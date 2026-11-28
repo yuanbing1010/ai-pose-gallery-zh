@@ -2,11 +2,13 @@ import { Hono } from 'hono'
 import {
   PROVIDER_ORDER,
   buildTextToImagePrompt,
+  doesChannelSupportImageToImage,
+  doesChannelSupportTextToImage,
   formatUserFacingGenerationError,
   getEffectiveProfileCreditCost,
   getEffectiveStyleCatalog,
   isChannelStitchedSingleMode,
-  isNativeArtistChannel,
+  isChannelTextFallbackCapable,
   mergeGenerationQueueConfig,
   mergeNegativePrompts,
   mergeVisionFallbackConfig,
@@ -214,13 +216,13 @@ generationRoutes.post('/', async (c) => {
     body.generationMode === 'prompt' ? 'prompt' : 'recipe'
   const userPrompt =
     typeof body.userPrompt === 'string'
-      ? body.userPrompt.replace(/\r\n?/g, '\n').trim().slice(0, 3000)
+      ? body.userPrompt.replace(/\r\n?/g, '\n').trim().slice(0, 8000)
       : ''
   const remixGalleryItemId =
     typeof body.remixGalleryItemId === 'string' && body.remixGalleryItemId.trim().length > 0
       ? body.remixGalleryItemId.trim().slice(0, 100)
       : undefined
-  const textFallbackOnly = generationMode === 'recipe' && body.textFallbackOnly === true
+  let textFallbackOnly = generationMode === 'recipe' && body.textFallbackOnly === true
 
   if (generationMode === 'prompt' && userPrompt.length < 2) {
     return c.json({ error: { message: '请输入文生图提示词（至少 2 个字符）' } }, 400)
@@ -346,19 +348,50 @@ generationRoutes.post('/', async (c) => {
     )
   }
 
+  const hasInputRefs = extractedSources.refs.length > 0
   let effectiveChannels = channels
-  if (textFallbackOnly) {
+  if (!hasInputRefs) {
+    const t2iChannels = channels.filter((ch) => doesChannelSupportTextToImage(ch))
+    if (t2iChannels.length === 0) {
+      return c.json(
+        { error: { message: '当前画笔仅支持图生图，请切至「配方合图」或更换支持文生图的画笔' } },
+        400
+      )
+    }
+    effectiveChannels = t2iChannels
+  } else if (textFallbackOnly) {
     if (!visionCfg.enabled) {
       return c.json({ error: { message: '当前暂未开启图转文生图功能' } }, 400)
     }
-    const nativeChannels = channels.filter((ch) => isNativeArtistChannel(ch))
-    if (nativeChannels.length === 0) {
+    const textCapableChannels = channels.filter((ch) => isChannelTextFallbackCapable(ch))
+    if (textCapableChannels.length === 0) {
       return c.json(
         { error: { message: '当前画笔暂不支持图转文纯文生图模式，请换支画笔或换位AI小画家试试' } },
         400
       )
     }
-    effectiveChannels = nativeChannels
+    effectiveChannels = textCapableChannels
+  } else {
+    const i2iChannels = channels.filter((ch) => doesChannelSupportImageToImage(ch))
+    if (i2iChannels.length > 0) {
+      effectiveChannels = i2iChannels
+    } else {
+      const textCapableChannels = channels.filter((ch) => isChannelTextFallbackCapable(ch))
+      if (
+        generationMode === 'recipe' &&
+        visionCfg.enabled &&
+        platform.textFallbackEnabled !== false &&
+        textCapableChannels.length > 0
+      ) {
+        textFallbackOnly = true
+        effectiveChannels = textCapableChannels
+      } else {
+        return c.json(
+          { error: { message: '当前画笔仅支持纯文生图，请切至「自由文生图」或更换支持图生图的画笔' } },
+          400
+        )
+      }
+    }
   }
 
   const primaryChannel = effectiveChannels[0]
@@ -411,7 +444,7 @@ generationRoutes.post('/', async (c) => {
 
   const recipeSummary =
     generationMode === 'prompt'
-      ? `文生图 · ${userPrompt.replace(/\s+/g, ' ').slice(0, 48)}${userPrompt.length > 48 ? '…' : ''}`
+      ? `${extractedSources.refs.length > 0 ? '参考转绘' : '文生图'} · ${userPrompt.replace(/\s+/g, ' ').slice(0, 48)}${userPrompt.length > 48 ? '…' : ''}`
       : [
           recipe.pose?.姿势名称,
           recipe.costume?.服装名称,

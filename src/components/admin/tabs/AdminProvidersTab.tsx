@@ -57,10 +57,12 @@ import {
   PROVIDER_SUPPORTED_RESOLUTIONS,
   STUDIO_RESOLUTION_META,
   extractWaveSpeedModelFromUrl,
+  getChannelGenerationCapability,
   getChannelModelOptions,
   getProfileCreditRange,
   getStudioArtist,
   isDreaminaBaseUrl,
+  isMoarkBaseUrl,
   isWaveSpeedBaseUrl,
   normalizeProfileResolutions,
   resolveProfileDefaultResolution,
@@ -129,6 +131,13 @@ function resolveDefaultChannelSetup(
       model: dreaminaOptions[0]?.value || PROVIDER_META[providerId].models[0].value,
     }
   }
+  if (supplierBaseUrl && isMoarkBaseUrl(supplierBaseUrl)) {
+    const moarkOptions = getChannelModelOptions(providerId, 'moark')
+    return {
+      endpointMode: 'moark',
+      model: moarkOptions[0]?.value || PROVIDER_META[providerId].models[0].value,
+    }
+  }
   if (providerId === 'gpt' && supplierBaseUrl && /chatgpt\.com\/backend-api\/codex/i.test(supplierBaseUrl)) {
     return {
       endpointMode: 'responses',
@@ -161,6 +170,12 @@ function adaptChannelModelForMode(
   }
   if (nextEndpointMode === 'dreamina') {
     if (nextOptions.some((m) => m.value === currentModel)) {
+      return currentModel
+    }
+    return nextOptions[0]?.value || currentModel
+  }
+  if (nextEndpointMode === 'moark') {
+    if (nextOptions.some((m) => m.value === currentModel) || supplierModels?.includes(currentModel)) {
       return currentModel
     }
     return nextOptions[0]?.value || currentModel
@@ -1154,7 +1169,22 @@ export function AdminProvidersTab({
                         </div>
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-bold">{effectiveModel}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold">{effectiveModel}</span>
+                          {(ch.params as { endpointMode?: string }).endpointMode === 'moark' && (() => {
+                            const cap = getChannelGenerationCapability({
+                              model: effectiveModel,
+                              params: ch.params as unknown as Record<string, unknown>,
+                            })
+                            return (
+                              <AdminBadge
+                                tone={cap === 'both' ? 'success' : cap === 't2i' ? 'info' : 'warning'}
+                              >
+                                {cap === 'both' ? '双模' : cap === 't2i' ? '仅文生图' : '仅图生图'}
+                              </AdminBadge>
+                            )
+                          })()}
+                        </div>
                         <div className="text-xs text-zinc-500">
                           {(ch.params as { endpointMode?: string }).endpointMode}
                         </div>
@@ -1882,7 +1912,10 @@ export function AdminProvidersTab({
                           : (channelForm.params as { endpointMode?: string }).endpointMode ===
                               'dreamina'
                             ? '输入 Seedream 模型标记（如 seedream-5.0-flash / seedream-5.5）'
-                            : '输入完整模型 ID'
+                            : (channelForm.params as { endpointMode?: string }).endpointMode ===
+                                'moark'
+                              ? '输入 MoArk 模型 ID（如 FLUX.2-klein-4B / Qwen-Image-Edit）'
+                              : '输入完整模型 ID'
                       }
                       className={ADMIN_INPUT_CLS}
                     />
@@ -1892,7 +1925,7 @@ export function AdminProvidersTab({
 
               <div className="border-t border-zinc-200 pt-3 dark:border-zinc-800">
                 <div className="mb-3 font-bold text-zinc-500">
-                  渠道专属协议参数（支持官方、WaveSpeed v3、Dreamina 与中转站混配）
+                  渠道专属协议参数（支持官方、WaveSpeed v3、Dreamina、MoArk 模力方舟与中转站混配）
                 </div>
                 {(() => {
                   const selectedSup = suppliers.find((s) => s.id === channelForm.supplierId)
@@ -1900,6 +1933,7 @@ export function AdminProvidersTab({
                     .endpointMode
                   const isWaveSpeedMode = currentEndpointMode === 'wavespeed'
                   const isDreaminaMode = currentEndpointMode === 'dreamina'
+                  const isMoarkMode = currentEndpointMode === 'moark'
                   const handleEndpointModeChange = (nextMode: string) => {
                     const nextModel = adaptChannelModelForMode(
                       channelForm.providerId,
@@ -1928,7 +1962,16 @@ export function AdminProvidersTab({
                                 dreaminaOutputQuality:
                                   channelForm.params.dreaminaOutputQuality || 'original',
                               }
-                            : {}),
+                            : nextMode === 'moark'
+                              ? {
+                                  moarkAsyncMode: channelForm.params.moarkAsyncMode ?? false,
+                                  moarkRefMode: channelForm.params.moarkRefMode || 'auto',
+                                  moarkFailoverEnabled:
+                                    channelForm.params.moarkFailoverEnabled ?? true,
+                                  moarkResponseFormat:
+                                    channelForm.params.moarkResponseFormat || 'url',
+                                }
+                              : {}),
                       } as GptParams | GeminiParams | GrokParams | MuseParams,
                     })
                   }
@@ -1962,10 +2005,13 @@ export function AdminProvidersTab({
                                 <SelectItem value="dreamina">
                                   Dreamina 浏览器桥 (dreamina-bridge)
                                 </SelectItem>
+                                <SelectItem value="moark">
+                                  MoArk 模力方舟 Serverless API (/v1/...)
+                                </SelectItem>
                               </SelectContent>
                             </Select>
                           </AdminField>
-                          {!isWaveSpeedMode && !isDreaminaMode && (
+                          {!isWaveSpeedMode && !isDreaminaMode && !isMoarkMode && (
                             <>
                               <AdminField label="原生协议鉴权方式">
                                 <Select
@@ -2046,10 +2092,13 @@ export function AdminProvidersTab({
                                 <SelectItem value="dreamina">
                                   Dreamina 浏览器桥 (dreamina-bridge)
                                 </SelectItem>
+                                <SelectItem value="moark">
+                                  MoArk 模力方舟 Serverless API (/v1/...)
+                                </SelectItem>
                               </SelectContent>
                             </Select>
                           </AdminField>
-                          {!isWaveSpeedMode && !isDreaminaMode && (
+                          {!isWaveSpeedMode && !isDreaminaMode && !isMoarkMode && (
                             <>
                               <AdminField label="渲染质量 (quality)">
                                 <Select
@@ -2125,10 +2174,13 @@ export function AdminProvidersTab({
                                 <SelectItem value="dreamina">
                                   Dreamina 浏览器桥 (dreamina-bridge)
                                 </SelectItem>
+                                <SelectItem value="moark">
+                                  MoArk 模力方舟 Serverless API (/v1/...)
+                                </SelectItem>
                               </SelectContent>
                             </Select>
                           </AdminField>
-                          {!isWaveSpeedMode && !isDreaminaMode && (
+                          {!isWaveSpeedMode && !isDreaminaMode && !isMoarkMode && (
                             <>
                               <AdminField
                                 label="兜底分辨率（前端自选会覆盖）"
@@ -2224,10 +2276,13 @@ export function AdminProvidersTab({
                                 <SelectItem value="dreamina">
                                   Dreamina 浏览器桥 (dreamina-bridge)
                                 </SelectItem>
+                                <SelectItem value="moark">
+                                  MoArk 模力方舟 Serverless API (/v1/...)
+                                </SelectItem>
                               </SelectContent>
                             </Select>
                           </AdminField>
-                          {!isWaveSpeedMode && !isDreaminaMode && (
+                          {!isWaveSpeedMode && !isDreaminaMode && !isMoarkMode && (
                             <AdminField label="返回格式">
                               <Select
                                 value={(channelForm.params as MuseParams).responseFormat || 'b64_json'}
@@ -2268,6 +2323,9 @@ export function AdminProvidersTab({
                                 <SelectItem value="dreamina">
                                   Dreamina 浏览器桥 (dreamina-bridge)
                                 </SelectItem>
+                                <SelectItem value="moark">
+                                  MoArk 模力方舟 Serverless API (/v1/...)
+                                </SelectItem>
                                 <SelectItem value="openai_edits_json">OpenAI Edits JSON</SelectItem>
                                 <SelectItem value="openai_edits">OpenAI Edits Multipart</SelectItem>
                                 <SelectItem value="openai_generations">
@@ -2276,7 +2334,7 @@ export function AdminProvidersTab({
                               </SelectContent>
                             </Select>
                           </AdminField>
-                          {!isWaveSpeedMode && !isDreaminaMode && (
+                          {!isWaveSpeedMode && !isDreaminaMode && !isMoarkMode && (
                             <AdminField label="返回格式">
                               <Select
                                 value={(channelForm.params as SeedreamParams).responseFormat || 'b64_json'}
@@ -2507,6 +2565,223 @@ export function AdminProvidersTab({
                             <span className="font-mono">DREAMINA_BRIDGE_TOKEN</span>；可与 WaveSpeed
                             Seedream 渠道挂在同一画笔档位下按优先级自动切换兜底。
                           </div>
+                        </>
+                      )}
+
+                      {isMoarkMode && (
+                        <>
+                          <AdminField label="MoArk 执行模式">
+                            <Select
+                              value={channelForm.params.moarkAsyncMode ? 'async' : 'sync'}
+                              onValueChange={(v) =>
+                                setChannelForm({
+                                  ...channelForm,
+                                  params: {
+                                    ...channelForm.params,
+                                    moarkAsyncMode: v === 'async',
+                                  },
+                                })
+                              }
+                            >
+                              <SelectTrigger className={`w-full ${ADMIN_SELECT_CLS}`}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent className="rounded-none">
+                                <SelectItem value="sync">
+                                  同步直返（默认 · /v1/images/*）
+                                </SelectItem>
+                                <SelectItem value="async">
+                                  异步队列轮询（/v1/async/images/* · 不支持异步的模型自动回退同步）
+                                </SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </AdminField>
+
+                          <AdminField label="参考图传输模式（图生图 / 双模）">
+                            <Select
+                              value={channelForm.params.moarkRefMode || 'auto'}
+                              onValueChange={(v) =>
+                                setChannelForm({
+                                  ...channelForm,
+                                  params: {
+                                    ...channelForm.params,
+                                    moarkRefMode: v as 'auto' | 'stitched_single' | 'multi',
+                                  },
+                                })
+                              }
+                            >
+                              <SelectTrigger className={`w-full ${ADMIN_SELECT_CLS}`}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent className="rounded-none">
+                                <SelectItem value="auto">
+                                  自动适配（推荐 · 单图/超双图自动拼合，多图模型直传独立图）
+                                </SelectItem>
+                                <SelectItem value="multi">
+                                  优先独立多图（Qwen-Edit / FLUX.2-klein / flux-3-klein）
+                                </SelectItem>
+                                <SelectItem value="stitched_single">
+                                  强制单张左中右拼合图（仅传 1 张拼图 · 省费）
+                                </SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </AdminField>
+
+                          <AdminField label="多集群容灾 & 返回格式">
+                            <div className="flex gap-1.5">
+                              <Select
+                                value={
+                                  channelForm.params.moarkFailoverEnabled === false
+                                    ? 'off'
+                                    : 'on'
+                                }
+                                onValueChange={(v) =>
+                                  setChannelForm({
+                                    ...channelForm,
+                                    params: {
+                                      ...channelForm.params,
+                                      moarkFailoverEnabled: v === 'on',
+                                    },
+                                  })
+                                }
+                              >
+                                <SelectTrigger className={`w-full ${ADMIN_SELECT_CLS}`}>
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent className="rounded-none">
+                                  <SelectItem value="on">容灾头开</SelectItem>
+                                  <SelectItem value="off">容灾头关</SelectItem>
+                                </SelectContent>
+                              </Select>
+                              <Select
+                                value={channelForm.params.moarkResponseFormat || 'url'}
+                                onValueChange={(v) =>
+                                  setChannelForm({
+                                    ...channelForm,
+                                    params: {
+                                      ...channelForm.params,
+                                      moarkResponseFormat: v as 'url' | 'b64_json',
+                                    },
+                                  })
+                                }
+                              >
+                                <SelectTrigger className={`w-full ${ADMIN_SELECT_CLS}`}>
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent className="rounded-none">
+                                  <SelectItem value="url">url</SelectItem>
+                                  <SelectItem value="b64_json">b64_json</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                          </AdminField>
+
+                          <AdminField label="采样步数 steps（留空用模型默认值）">
+                            <Input
+                              type="number"
+                              value={channelForm.params.moarkSteps ?? ''}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim()
+                                const parsed = raw === '' ? undefined : Number(raw)
+                                setChannelForm({
+                                  ...channelForm,
+                                  params: {
+                                    ...channelForm.params,
+                                    moarkSteps:
+                                      parsed !== undefined && Number.isFinite(parsed) && parsed > 0
+                                        ? Math.trunc(parsed)
+                                        : undefined,
+                                  },
+                                })
+                              }}
+                              placeholder="自动（如 Qwen 8 / Kontext 20 / z-image 9）"
+                              className={ADMIN_INPUT_CLS}
+                            />
+                          </AdminField>
+
+                          <AdminField label="引导系数 guidance / cfg（留空用默认值）">
+                            <Input
+                              type="number"
+                              step="0.5"
+                              value={channelForm.params.moarkGuidanceScale ?? ''}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim()
+                                const parsed = raw === '' ? undefined : Number(raw)
+                                setChannelForm({
+                                  ...channelForm,
+                                  params: {
+                                    ...channelForm.params,
+                                    moarkGuidanceScale:
+                                      parsed !== undefined && Number.isFinite(parsed) && parsed >= 0
+                                        ? Math.round(parsed * 100) / 100
+                                        : undefined,
+                                  },
+                                })
+                              }}
+                              placeholder="自动（如 LongCat 4.5 / Kontext 2.5 / Kolors 7.5）"
+                              className={ADMIN_INPUT_CLS}
+                            />
+                          </AdminField>
+
+                          <AdminField label="随机种子 seed（留空随机）">
+                            <Input
+                              type="number"
+                              value={channelForm.params.moarkSeed ?? ''}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim()
+                                const parsed = raw === '' ? undefined : Number(raw)
+                                setChannelForm({
+                                  ...channelForm,
+                                  params: {
+                                    ...channelForm.params,
+                                    moarkSeed:
+                                      parsed !== undefined && Number.isFinite(parsed) && parsed >= 0
+                                        ? Math.trunc(parsed)
+                                        : undefined,
+                                  },
+                                })
+                              }}
+                              placeholder="留空每次随机"
+                              className={ADMIN_INPUT_CLS}
+                            />
+                          </AdminField>
+
+                          {(() => {
+                            const effModel =
+                              channelForm.model === 'custom'
+                                ? channelForm.customModel.trim()
+                                : channelForm.model
+                            const cap = getChannelGenerationCapability({
+                              model: effModel,
+                              params: { endpointMode: 'moark' },
+                            })
+                            return (
+                              <div className="border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-500 sm:col-span-3 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-400">
+                                适配 MoArk 模力方舟 Serverless API（供应商地址填{' '}
+                                <span className="font-mono">https://api.moark.com/v1</span>，API Key 填访问令牌）。
+                                当前模型{' '}
+                                <span className="font-mono font-bold text-zinc-800 dark:text-zinc-200">
+                                  {effModel || '未选'}
+                                </span>{' '}
+                                识别能力为{' '}
+                                <span className="font-bold text-zinc-800 dark:text-zinc-200">
+                                  {cap === 'both'
+                                    ? '双模（文生图 + 多图生图）'
+                                    : cap === 't2i'
+                                      ? '仅文生图（配方模式将自动走图转文）'
+                                      : '仅图生图（文生图模式将自动隐藏/拦截）'}
+                                </span>
+                                ；系统会按各模型官方文档自动匹配{' '}
+                                <span className="font-mono">/v1/images/generations</span> JSON、
+                                <span className="font-mono">/v1/images/edits</span> Multipart（含{' '}
+                                <span className="font-mono">image</span> 重复字段 /{' '}
+                                <span className="font-mono">image2</span> 双图字段 /{' '}
+                                <span className="font-mono">cfg_scale</span> /{' '}
+                                <span className="font-mono">steps</span>）及异步轮询{' '}
+                                <span className="font-mono">/v1/task/{'{task_id}'}</span>。
+                              </div>
+                            )
+                          })()}
                         </>
                       )}
                     </div>

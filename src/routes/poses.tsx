@@ -19,6 +19,7 @@ import { GalleryDensityControl } from '@/components/common/GalleryDensityControl
 import { HorizontalFilterStrip } from '@/components/common/HorizontalFilterStrip'
 import { InfiniteScrollSentinel } from '@/components/common/InfiniteScrollSentinel'
 import { LibraryPageHeader } from '@/components/common/LibraryPageHeader'
+import { RedrawPickBanner } from '@/components/common/RedrawPickBanner'
 import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
 import { ShowcaseDialog, ShowcaseStageTabs, type ShowcaseStageTabItem } from '@/components/common/ShowcaseDialog'
 import { OpticalSplitCurtain } from '@/components/motion/SkeuomorphicInstruments'
@@ -46,6 +47,7 @@ export interface PosesSearchParams {
   category?: string
   angle?: string
   q?: string
+  pickFor?: 'redraw'
 }
 
 const POSE_SOURCE_LABELS: Array<{ id: PoseSourceFilter; label: string }> = [
@@ -65,6 +67,7 @@ export const Route = createFileRoute('/poses')({
     }
     if (typeof raw.angle === 'string' && raw.angle.trim()) out.angle = raw.angle.trim()
     if (typeof raw.q === 'string' && raw.q) out.q = raw.q
+    if (raw.pickFor === 'redraw') out.pickFor = 'redraw'
     return out
   },
   loader: ({ context }) => context.queryClient.ensureQueryData(posesQuery),
@@ -111,14 +114,17 @@ function useMasonryColumns(desktopCols: GalleryDesktopCols) {
 
 function PosesPage() {
   const { data } = useSuspenseQuery(posesQuery)
-  const { recipePose, poseDepthMode } = useStudioShallow((s) => ({
+  const { recipePose, poseDepthMode, extraImages } = useStudioShallow((s) => ({
     recipePose: s.recipe.pose,
     poseDepthMode: s.poseDepthMode,
+    extraImages: s.recipe.extraImages,
   }))
-  const { togglePose, setPoseDepthMode } = useStudioActions()
+  const { togglePose, setPoseDepthMode, applyLibraryRedrawSwap } = useStudioActions()
   const recipe = { pose: recipePose }
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
+  const isRedrawPick = search.pickFor === 'redraw'
+  const activeRedrawPoseId = extraImages?.find((img) => img.id.startsWith('lib_swap_pose_'))?.id
 
   const line = search.line ?? ''
   const sourceFilter: PoseSourceFilter = search.source ?? 'all'
@@ -135,6 +141,7 @@ function PosesPage() {
         if (!next.category || next.category === 'all') delete next.category
         if (!next.angle) delete next.angle
         if (!next.q) delete next.q
+        if (!next.pickFor) delete next.pickFor
         return next
       },
       replace: true,
@@ -253,8 +260,23 @@ function PosesPage() {
   const hasActiveFilters = Boolean(activeFilterCount > 0 || query.trim())
 
   const resetFilters = () => {
-    void navigate({ search: {}, replace: true })
+    void navigate({ search: isRedrawPick ? { pickFor: 'redraw' } : {}, replace: true })
     setShown(60)
+  }
+
+  const handlePickPose = (item: PoseItem, useDepth: boolean) => {
+    if (isRedrawPick) {
+      applyLibraryRedrawSwap({
+        kind: 'pose',
+        itemId: `${item.id}${useDepth ? '_depth' : ''}`,
+        label: item.姿势名称 || item.分类 || '姿势参考',
+        url: referenceImageUrl(poseImagePath(item, useDepth)),
+      })
+      setViewerOpen(false)
+      void navigate({ to: '/studio' })
+      return
+    }
+    togglePose({ ...item, useDepth })
   }
 
   useEffect(() => {
@@ -344,6 +366,7 @@ function PosesPage() {
 
   return (
     <div className="space-y-5">
+      {isRedrawPick && <RedrawPickBanner kind="pose" />}
       <LibraryPageHeader
         title="动作姿势"
         tabsLabel="姿势体系板块"
@@ -385,20 +408,20 @@ function PosesPage() {
         onResetFilters={resetFilters}
         extraControls={
           <>
-            <div className="inline-flex h-10 shrink-0 items-center rounded-full border border-white/15 bg-black/40 p-0.5 backdrop-blur-md">
+            <div className="inline-flex h-10 shrink-0 items-center rounded-full border border-border bg-card p-0.5">
               <button
                 type="button"
                 onClick={() => setPoseDepthMode(false)}
                 className={cn(
                   'relative h-full cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
-                  !poseDepthMode ? 'text-[#151412]' : 'text-[#D2C9B8] hover:text-white'
+                  !poseDepthMode ? 'text-background' : 'text-muted-foreground hover:text-foreground'
                 )}
               >
                 {!poseDepthMode && (
                   <motion.span
                     layoutId="pose-depth-mode-pill"
                     transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                    className="absolute inset-0 rounded-full bg-[#EFECE5] shadow-xs"
+                    className="absolute inset-0 rounded-full bg-foreground"
                   />
                 )}
                 <span className="relative z-10">白模</span>
@@ -408,14 +431,14 @@ function PosesPage() {
                 onClick={() => setPoseDepthMode(true)}
                 className={cn(
                   'relative h-full cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
-                  poseDepthMode ? 'text-[#151412]' : 'text-[#D2C9B8] hover:text-white'
+                  poseDepthMode ? 'text-background' : 'text-muted-foreground hover:text-foreground'
                 )}
               >
                 {poseDepthMode && (
                   <motion.span
                     layoutId="pose-depth-mode-pill"
                     transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                    className="absolute inset-0 rounded-full bg-[#E5A918] shadow-xs"
+                    className="absolute inset-0 rounded-full bg-foreground"
                   />
                 )}
                 <span className="relative z-10">深度</span>
@@ -532,7 +555,9 @@ function PosesPage() {
                 const hasDepth = hasPoseDepthMap(item)
                 const isFlipped = Boolean(flippedIds[group.key])
                 const activeLayerIsDepth = hasDepth && (isFlipped ? !poseDepthMode : poseDepthMode)
-                const picked = recipe.pose?.id === item.id && Boolean(recipe.pose?.useDepth) === activeLayerIsDepth
+                const picked = isRedrawPick
+                  ? activeRedrawPoseId === `lib_swap_pose_${item.id}${activeLayerIsDepth ? '_depth' : ''}`
+                  : recipe.pose?.id === item.id && Boolean(recipe.pose?.useDepth) === activeLayerIsDepth
                 const accent = getPoseAccent(group.category, group.system, gIdx)
                 const bounds = getPoseFrameBounds(item.id)
                 return (
@@ -546,7 +571,7 @@ function PosesPage() {
                     accent={accent}
                     flipAriaLabel="翻转查看深度图"
                     onFlipToggle={() => setFlippedIds((prev) => ({ ...prev, [group.key]: !prev[group.key] }))}
-                    onPickToggle={() => togglePose({ ...item, useDepth: activeLayerIsDepth })}
+                    onPickToggle={() => handlePickPose(item, activeLayerIsDepth)}
                     onOpenViewer={() => openViewer({ groupIndex: gIdx, item, depth: activeLayerIsDepth })}
                     media={
                       isMio ? (
@@ -637,7 +662,9 @@ function PosesPage() {
         const isMio = it.source === 'mio'
         const hasDepth = hasPoseDepthMap(it)
         const viewerDepth = hasDepth ? (viewer.depth ?? poseDepthMode) : false
-        const picked = recipe.pose?.id === it.id && Boolean(recipe.pose?.useDepth) === viewerDepth
+        const picked = isRedrawPick
+          ? activeRedrawPoseId === `lib_swap_pose_${it.id}${viewerDepth ? '_depth' : ''}`
+          : recipe.pose?.id === it.id && Boolean(recipe.pose?.useDepth) === viewerDepth
         const activeImgPath = poseImagePath(it, viewerDepth)
         const activeImgUrl = referenceImageUrl(activeImgPath)
         const accent = getPoseAccent(it.分类, it.体系)
@@ -676,13 +703,17 @@ function PosesPage() {
             title={it.姿势名称}
             picked={picked}
             pickLabel={
-              picked
-                ? '已在配方中（点击移除）'
-                : hasDepth
-                  ? `锁入角色配方（${viewerDepth ? '深度图' : '白模'}）`
-                  : '锁入角色配方'
+              isRedrawPick
+                ? hasDepth
+                  ? `选为转绘换姿素材（${viewerDepth ? '深度图' : '白模'}）`
+                  : '选为转绘换姿素材'
+                : picked
+                  ? '已在配方中（点击移除）'
+                  : hasDepth
+                    ? `锁入角色配方（${viewerDepth ? '深度图' : '白模'}）`
+                    : '锁入角色配方'
             }
-            onTogglePick={() => togglePose({ ...it, useDepth: viewerDepth })}
+            onTogglePick={() => handlePickPose(it, viewerDepth)}
             downloadHref={activeImgUrl}
             downloadName={downloadFileName(it.id, activeImgUrl, isMio ? 'jpg' : viewerDepth ? 'webp' : 'png')}
             downloadExternal={isMio}

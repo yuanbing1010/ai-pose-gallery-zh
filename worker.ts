@@ -157,6 +157,38 @@ app.onError((err, c) => {
   return c.json({ error: { message: '服务内部异常，请稍后重试' } }, 500)
 })
 
+// 允许浏览器油猴脚本从 X / Linux.do 跨域调用画廊采集与查重接口（兼容 Chrome Private Network Access 预检）
+const COLLECTOR_CORS_PATHS = new Set([
+  '/api/gallery/ingest',
+  '/api/gallery/ingest-raw',
+  '/api/gallery/check-existing',
+])
+app.use('/api/gallery/*', async (c, next) => {
+  const path = new URL(c.req.url).pathname
+  if (!COLLECTOR_CORS_PATHS.has(path)) {
+    return next()
+  }
+  const reqOrigin = c.req.header('origin') || '*'
+  const applyCors = (headers: Headers) => {
+    headers.set('Access-Control-Allow-Origin', reqOrigin)
+    headers.set('Vary', 'Origin')
+    headers.set('Access-Control-Allow-Methods', 'POST, OPTIONS')
+    headers.set(
+      'Access-Control-Allow-Headers',
+      'Authorization, Content-Type, X-Gallery-Ingest-Key'
+    )
+    headers.set('Access-Control-Allow-Credentials', 'true')
+    headers.set('Access-Control-Allow-Private-Network', 'true')
+  }
+  if (c.req.method === 'OPTIONS') {
+    const h = new Headers()
+    applyCors(h)
+    return new Response(null, { status: 204, headers: h })
+  }
+  await next()
+  applyCors(c.res.headers)
+})
+
 app.route('/api/gallery', galleryRoutes)
 
 app.use('/api/*', withSession)

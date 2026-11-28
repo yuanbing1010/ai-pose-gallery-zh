@@ -737,14 +737,22 @@ export function CanvasNodeCard({
           {brushes.length === 0 ? (
             <option value="">暂无可用画笔</option>
           ) : (
-            brushes.map((b) => (
-              <option
-                key={`${b.providerId}::${b.profile.profileId}`}
-                value={`${b.providerId}::${b.profile.profileId}`}
-              >
-                {b.profile.displayName || b.profile.profileId}
-              </option>
-            ))
+            brushes.map((b) => {
+              const modeSuffix =
+                b.profile.supportsTextToImage === false
+                  ? ' · 仅图生图'
+                  : b.profile.supportsImageToImage === false
+                    ? ' · 仅文生图'
+                    : ''
+              return (
+                <option
+                  key={`${b.providerId}::${b.profile.profileId}`}
+                  value={`${b.providerId}::${b.profile.profileId}`}
+                >
+                  {(b.profile.displayName || b.profile.profileId) + modeSuffix}
+                </option>
+              )
+            })
           )}
         </select>
 
@@ -802,6 +810,23 @@ export function CanvasNodeCard({
             </option>
           ))}
         </select>
+      )}
+
+      {activeBrush && resolved.refCount === 0 && activeBrush.profile.supportsTextToImage === false && (
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-200">
+          <AlertCircleIcon className="size-3.5 shrink-0 text-amber-400" />
+          <span>该画笔仅支持图生图，请连入参考图或更换文生图画笔</span>
+        </div>
+      )}
+      {activeBrush && resolved.refCount > 0 && activeBrush.profile.supportsImageToImage === false && (
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-200">
+          <AlertCircleIcon className="size-3.5 shrink-0 text-amber-400" />
+          <span>
+            {resolved.combinedPrompt
+              ? '该画笔仅支持纯文生图，请断开图片连线或更换图生图画笔'
+              : '纯文生图画笔 · 将自动走图转文模式生成'}
+          </span>
+        </div>
       )}
 
       {/* 唯一展示积分费用的主行动生成按钮（严格遵循 AGENTS.md 约定） */}

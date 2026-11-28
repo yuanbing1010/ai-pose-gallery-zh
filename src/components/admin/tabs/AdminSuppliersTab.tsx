@@ -51,6 +51,7 @@ import type {
   SupplierQueriedModel,
 } from '@/types/gallery'
 import {
+  MOARK_MODEL_OPTIONS,
   PROVIDER_META,
   SUPPLIER_AUTH_MODES,
   SUPPLIER_AUTH_MODE_META,
@@ -1403,13 +1404,38 @@ export function AdminSuppliersTab({
             </AdminField>
 
             <AdminField label="接口基础地址 (HTTPS)" required>
-              <Input
-                type="url"
-                value={supplierForm.baseUrl}
-                onChange={(e) => setSupplierForm((p) => ({ ...p, baseUrl: e.target.value }))}
-                placeholder={SUPPLIER_AUTH_MODE_META[supplierForm.authMode].defaultBaseUrl}
-                className={ADMIN_INPUT_CLS}
-              />
+              <div className="space-y-1.5">
+                <Input
+                  type="url"
+                  value={supplierForm.baseUrl}
+                  onChange={(e) => setSupplierForm((p) => ({ ...p, baseUrl: e.target.value }))}
+                  placeholder={SUPPLIER_AUTH_MODE_META[supplierForm.authMode].defaultBaseUrl}
+                  className={ADMIN_INPUT_CLS}
+                />
+                {supplierForm.authMode === 'api_key' && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSupplierForm((p) => ({
+                          ...p,
+                          name: p.name.trim() ? p.name : 'MoArk 模力方舟',
+                          baseUrl: 'https://api.moark.com/v1',
+                          selectedModels: Array.from(
+                            new Set([
+                              ...p.selectedModels,
+                              ...MOARK_MODEL_OPTIONS.map((m) => m.value),
+                            ])
+                          ),
+                        }))
+                      }
+                      className="border border-zinc-300 bg-zinc-50 px-2 py-0.5 text-xs text-zinc-700 transition-colors hover:border-zinc-950 hover:text-zinc-950 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-200 dark:hover:text-zinc-100"
+                    >
+                      + 预填 MoArk 模力方舟 (api.moark.com/v1 + 9 款生图模型)
+                    </button>
+                  </div>
+                )}
+              </div>
             </AdminField>
 
             {supplierForm.authMode !== 'api_key' ? (

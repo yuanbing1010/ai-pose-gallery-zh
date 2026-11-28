@@ -4,6 +4,42 @@ export interface StudioPromptChipGroup {
   chips: Array<{ label: string; text: string }>
 }
 
+/** 参考转绘模式专属快捷指令芯片 */
+export const STUDIO_REFERENCE_EDIT_CHIPS: Array<{ label: string; text: string }> = [
+  {
+    label: '保构图换胶片',
+    text: '严格保持图1的主体构图、人物姿态与穿搭，整体转绘为柔和胶片电影摄影质感',
+  },
+  {
+    label: '仅换背景场景',
+    text: '严格保持图1的人物相貌、穿搭与动作不变，将背景环境替换为黄昏海边落日场景并自然融合光影',
+  },
+  {
+    label: '升级黄金逆光',
+    text: '保持图1的主体、姿势与服装不变，升级为金色侧逆光发丝光与浅景深电影氛围',
+  },
+  {
+    label: '转二次元插画',
+    text: '保持图1的人物特征、服装造型与构图，转绘为高精细日系赛璐璐动漫插画风格',
+  },
+  {
+    label: '精修写实细节',
+    text: '保持图1构图与主体完全一致，提升皮肤真实肌理、发丝层次与服饰面料的高清质感',
+  },
+]
+
+export type LibrarySwapKind = 'portrait' | 'costume' | 'pose'
+
+/** 参考转绘「单维替换」自动填充模板（保图1整体，仅用图2替换单一维度） */
+export const LIBRARY_SWAP_TEMPLATES: Record<LibrarySwapKind, string> = {
+  portrait:
+    '严格保持图1的姿势、服装、场景构图与光影氛围，仅将图1中的人物替换为图2的人物相貌、五官神态与发型',
+  costume:
+    '严格保持图1的人物相貌、动作姿态、场景环境与光影氛围，仅将图1中的服装替换为图2的整套穿搭与配饰细节',
+  pose:
+    '严格保持图1的人物相貌、服装穿搭、场景构图与光影风格，仅将人物的身体动作与姿态调整为图2的姿势',
+}
+
 /** 结构化画面细节灵感词条（按构图、光影、材质与背景拆解，点击快速拼入画面细节） */
 export const STUDIO_PROMPT_CHIP_GROUPS: StudioPromptChipGroup[] = [
   {

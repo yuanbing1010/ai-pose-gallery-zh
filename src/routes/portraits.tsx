@@ -16,6 +16,7 @@ import { GalleryDensityControl } from '@/components/common/GalleryDensityControl
 import { HorizontalFilterStrip } from '@/components/common/HorizontalFilterStrip'
 import { InfiniteScrollSentinel } from '@/components/common/InfiniteScrollSentinel'
 import { LibraryPageHeader } from '@/components/common/LibraryPageHeader'
+import { RedrawPickBanner } from '@/components/common/RedrawPickBanner'
 import { ShowcaseDialog, ShowcaseStageTabs } from '@/components/common/ShowcaseDialog'
 import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
@@ -34,6 +35,7 @@ export interface PortraitsSearchParams {
   style?: string
   hot?: boolean
   q?: string
+  pickFor?: 'redraw'
 }
 
 export const Route = createFileRoute('/portraits')({
@@ -47,6 +49,7 @@ export const Route = createFileRoute('/portraits')({
     }
     if (raw.hot === true || raw.hot === 'true' || raw.hot === '1') out.hot = true
     if (typeof raw.q === 'string' && raw.q) out.q = raw.q
+    if (raw.pickFor === 'redraw') out.pickFor = 'redraw'
     return out
   },
   loader: ({ context }) => context.queryClient.ensureQueryData(portraitsQuery),
@@ -75,11 +78,16 @@ const HAIRS = ['短发', '中发', '中长发', '长发'] as const
 
 function PortraitsPage() {
   const { data: portraits } = useSuspenseQuery(portraitsQuery)
-  const { recipePortrait } = useStudioShallow((s) => ({ recipePortrait: s.recipe.portrait }))
-  const { togglePortrait } = useStudioActions()
+  const { recipePortrait, extraImages } = useStudioShallow((s) => ({
+    recipePortrait: s.recipe.portrait,
+    extraImages: s.recipe.extraImages,
+  }))
+  const { togglePortrait, applyLibraryRedrawSwap } = useStudioActions()
   const recipe = { portrait: recipePortrait }
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
+  const isRedrawPick = search.pickFor === 'redraw'
+  const activeRedrawPortraitId = extraImages?.find((img) => img.id.startsWith('lib_swap_portrait_'))?.id
 
   const section: '' | '正脸参考' | '造型氛围' = search.section ?? ''
   const hair = search.hair ?? ''
@@ -96,6 +104,7 @@ function PortraitsPage() {
         if (!next.style || next.style === 'all') delete next.style
         if (!next.hot) delete next.hot
         if (!next.q) delete next.q
+        if (!next.pickFor) delete next.pickFor
         return next
       },
       replace: true,
@@ -193,8 +202,23 @@ function PortraitsPage() {
   }, [portraits])
 
   const resetFilters = () => {
-    void navigate({ search: {}, replace: true })
+    void navigate({ search: isRedrawPick ? { pickFor: 'redraw' } : {}, replace: true })
     setShown(60)
+  }
+
+  const handlePickPortrait = (item: (typeof portraits)[number]) => {
+    if (isRedrawPick) {
+      applyLibraryRedrawSwap({
+        kind: 'portrait',
+        itemId: String(item.id),
+        label: item.发型名称 || item.标题 || '人像参考',
+        url: referenceImageUrl(item.原图 || item.缩略图),
+      })
+      setViewerOpen(false)
+      void navigate({ to: '/studio' })
+      return
+    }
+    togglePortrait(item)
   }
 
   const currentItem = viewerIndex !== null ? filtered[viewerIndex] : null
@@ -235,6 +259,7 @@ function PortraitsPage() {
 
   return (
     <div className="space-y-5">
+      {isRedrawPick && <RedrawPickBanner kind="portrait" />}
       <LibraryPageHeader
         title="人像颜值"
         tabsLabel="人像画面分区"
@@ -280,8 +305,8 @@ function PortraitsPage() {
               className={cn(
                 'inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
                 onlyHot
-                  ? 'border-[#E5A918] bg-[#E5A918] text-[#151412]'
-                  : 'border-white/15 bg-white/[0.08] text-white hover:border-[#E5A918]/55 hover:bg-white/[0.14]'
+                  ? 'border-foreground bg-foreground text-background'
+                  : 'border-border bg-card text-foreground hover:border-foreground/30 hover:bg-secondary/60'
               )}
             >
               <FlameIcon className="size-3.5" />
@@ -414,9 +439,13 @@ function PortraitsPage() {
               key={item.id}
               item={item}
               index={idx % 60}
-              picked={recipe.portrait?.id === item.id}
+              picked={
+                isRedrawPick
+                  ? activeRedrawPortraitId === `lib_swap_portrait_${item.id}`
+                  : recipe.portrait?.id === item.id
+              }
               eager={idx < 6}
-              onTogglePick={() => togglePortrait(item)}
+              onTogglePick={() => handlePickPortrait(item)}
               onOpenViewer={() => openViewer(idx)}
             />
           ))}
@@ -474,7 +503,9 @@ function PortraitsPage() {
 
       {/* 与服装库、姿势库完全统一的 ShowcaseDialog + GlowCard3D 详情弹框 */}
       {currentItem && viewerIndex !== null && (() => {
-        const picked = recipe.portrait?.id === currentItem.id
+        const picked = isRedrawPick
+          ? activeRedrawPortraitId === `lib_swap_portrait_${currentItem.id}`
+          : recipe.portrait?.id === currentItem.id
         const accent = getPortraitAccent(currentItem.分区, currentItem.发长, currentItem.热门)
         const fullImageUrl = referenceImageUrl(currentItem.原图)
 
@@ -490,8 +521,14 @@ function PortraitsPage() {
             secondaryTag={currentItem.发长}
             title={currentItem.标题}
             picked={picked}
-            pickLabel={picked ? '已在配方中（点击移除）' : '锁入角色配方'}
-            onTogglePick={() => togglePortrait(currentItem)}
+            pickLabel={
+              isRedrawPick
+                ? '选为转绘换人素材'
+                : picked
+                  ? '已在配方中（点击移除）'
+                  : '锁入角色配方'
+            }
+            onTogglePick={() => handlePickPortrait(currentItem)}
             downloadHref={fullImageUrl}
             downloadName={downloadFileName(currentItem.id, currentItem.原图, 'webp')}
             downloadLabel="下载高清原图"

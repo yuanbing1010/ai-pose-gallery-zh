@@ -2,6 +2,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { toast } from '@/lib/notifications'
+import { LIBRARY_SWAP_TEMPLATES, type LibrarySwapKind } from '@/lib/studioPromptChips'
 
 function arrayMove<T>(list: readonly T[], from: number, to: number): T[] {
   const next = list.slice()
@@ -35,10 +36,12 @@ import {
   PROVIDER_ORDER,
   getEffectiveProfileCreditCost,
   getEffectiveStyleCatalog,
+  getProfileModeCompatibility,
   getStudioArtist,
   hasPoseDepthMap,
   mergeGenerationQueueConfig,
   normalizeStudioResolution,
+  resolveGalleryModelBadge,
 } from '../../shared/studio'
 import type {
   CostumeItem,
@@ -76,6 +79,7 @@ export interface RemixGallerySource {
   itemId: string
   title: string
   authorName: string
+  mode?: 't2i' | 'redraw_own' | 'redraw_with_ref' | 'recipe'
 }
 
 interface ClientPrefs {
@@ -296,6 +300,7 @@ interface StudioZustandStore {
   aspectRatio: StudioAspectRatio
   promptAspectRatioEnabled: boolean
   promptAspectRatio: StudioAspectRatio
+  promptResolutionEnabled: boolean
   history: GenerationHistoryItem[]
   poseDepthMode: boolean
   poseFrontOnly: boolean
@@ -338,6 +343,7 @@ interface StudioZustandStore {
   setAspectRatio: (val: StudioAspectRatio) => void
   setPromptAspectRatioEnabled: (enabled: boolean) => void
   setPromptAspectRatio: (val: StudioAspectRatio) => void
+  setPromptResolutionEnabled: (enabled: boolean) => void
   setHistory: (updater: Updater<GenerationHistoryItem[]>) => void
   setPoseDepthModeState: (updater: Updater<boolean>) => void
   setPoseFrontOnly: (updater: Updater<boolean>) => void
@@ -388,6 +394,7 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
     aspectRatio: prefs.aspectRatio,
     promptAspectRatioEnabled: false,
     promptAspectRatio: '3:4',
+    promptResolutionEnabled: false,
     history: [],
     poseDepthMode: Boolean(rec.pose?.useDepth),
     poseFrontOnly: prefs.poseFrontOnly,
@@ -468,6 +475,7 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
     setAspectRatio: (aspectRatio) => set({ aspectRatio }),
     setPromptAspectRatioEnabled: (promptAspectRatioEnabled) => set({ promptAspectRatioEnabled }),
     setPromptAspectRatio: (promptAspectRatio) => set({ promptAspectRatio }),
+    setPromptResolutionEnabled: (promptResolutionEnabled) => set({ promptResolutionEnabled }),
     setHistory: (updater) =>
       set((s) => ({ history: typeof updater === 'function' ? updater(s.history) : updater })),
     setPoseDepthModeState: (updater) =>
@@ -533,6 +541,7 @@ interface StudioContextValue {
   aspectRatio: StudioAspectRatio
   promptAspectRatioEnabled: boolean
   promptAspectRatio: StudioAspectRatio
+  promptResolutionEnabled: boolean
   history: GenerationHistoryItem[]
   poseDepthMode: boolean
   poseFrontOnly: boolean
@@ -581,6 +590,7 @@ interface StudioContextValue {
   setAspectRatio: (ratio: StudioAspectRatio) => void
   setPromptAspectRatioEnabled: (enabled: boolean) => void
   setPromptAspectRatio: (ratio: StudioAspectRatio) => void
+  setPromptResolutionEnabled: (enabled: boolean) => void
   setPoseDepthMode: (val: boolean) => void
   setPoseFrontOnly: (val: boolean) => void
   setSceneNote: (updater: Updater<string>) => void
@@ -588,7 +598,16 @@ interface StudioContextValue {
   setStudioMode: (mode: StudioGenerationMode) => void
   setUserPrompt: (updater: Updater<string>) => void
   setRemixGallerySource: (source: RemixGallerySource | null) => void
-  applyGalleryRemix: (item: GalleryItemDTO) => void
+  applyGalleryRemix: (
+    item: GalleryItemDTO,
+    options?: { includeReferenceImages?: boolean; useArtworkAsReference?: boolean }
+  ) => void
+  applyLibraryRedrawSwap: (pick: {
+    kind: LibrarySwapKind
+    itemId: string
+    label: string
+    url: string
+  }) => void
   toggleRecipePoseDepth: () => void
   setPreviewUrl: (url: string) => void
   sendForegroundToBackground: () => void
@@ -639,6 +658,7 @@ export type StudioActionsValue = Pick<
   | 'setAspectRatio'
   | 'setPromptAspectRatioEnabled'
   | 'setPromptAspectRatio'
+  | 'setPromptResolutionEnabled'
   | 'setPoseDepthMode'
   | 'setPoseFrontOnly'
   | 'setSceneNote'
@@ -647,6 +667,7 @@ export type StudioActionsValue = Pick<
   | 'setUserPrompt'
   | 'setRemixGallerySource'
   | 'applyGalleryRemix'
+  | 'applyLibraryRedrawSwap'
   | 'toggleRecipePoseDepth'
   | 'setPreviewUrl'
   | 'sendForegroundToBackground'
@@ -698,6 +719,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     aspectRatio,
     promptAspectRatioEnabled,
     promptAspectRatio,
+    promptResolutionEnabled,
     history,
     poseDepthMode,
     poseFrontOnly,
@@ -740,6 +762,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setAspectRatio,
     setPromptAspectRatioEnabled,
     setPromptAspectRatio,
+    setPromptResolutionEnabled,
     setHistory,
     setPoseDepthModeState,
     setPoseFrontOnly,
@@ -1649,7 +1672,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       }
 
       if (changed) {
-        setRecipe(next)
+        const curr = useStudioStore.getState().recipe
+        setRecipe({
+          ...curr,
+          portrait: next.portrait ?? curr.portrait,
+          costume: next.costume ?? curr.costume,
+          pose: next.pose ?? curr.pose,
+          extraImages: next.extraImages ?? curr.extraImages,
+        })
       }
       return next
     },
@@ -1801,7 +1831,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
       try {
         uploadedRecipe = isPromptMode
-          ? { portrait: null, costume: null, pose: null, extraImages: [] }
+          ? await ensureRecipeImagesUploaded({
+              portrait: null,
+              costume: null,
+              pose: null,
+              extraImages: params.recipe.extraImages || [],
+            })
           : await ensureRecipeImagesUploaded(params.recipe)
 
         const refImageCount =
@@ -2155,12 +2190,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      const activeResolution = resolveActiveProfileResolution(
+      const isPromptMode = live.studioMode === 'prompt'
+      const rawSelectedResolution = resolveActiveProfileResolution(
         activeProfile,
         activeProfile ? live.selectedResolutionByProfile[activeProfile.profileId] : undefined
       )
+      const defaultProfileResolution = activeProfile
+        ? (activeProfile.defaultResolution ?? activeProfile.resolutions[0]?.resolution ?? null)
+        : null
+      const activeResolution =
+        isPromptMode && !live.promptResolutionEnabled ? null : rawSelectedResolution
+      const billingResolution =
+        isPromptMode && !live.promptResolutionEnabled ? defaultProfileResolution : rawSelectedResolution
       const activeCost = activeProfile
-        ? getEffectiveProfileCreditCost(activeProfile, activeResolution)
+        ? getEffectiveProfileCreditCost(activeProfile, billingResolution)
         : providerMeta.creditCost
 
       if (live.user.creditBalance < activeCost) {
@@ -2169,11 +2212,28 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      const isPromptMode = live.studioMode === 'prompt'
+      const promptExtraImages = isPromptMode ? live.recipe.extraImages || [] : []
+      const isPromptRedraw = isPromptMode && promptExtraImages.length > 0
+      const featureEnabled = live.platform.textFallbackEnabled !== false
+      const modeCompat = getProfileModeCompatibility(
+        activeProfile,
+        isPromptMode ? (isPromptRedraw ? 'recipe' : 'prompt') : 'recipe',
+        { textFallbackEnabled: isPromptRedraw ? false : featureEnabled }
+      )
+      if (!modeCompat.compatible) {
+        toast.error(
+          modeCompat.incompatibleReason || '当前画笔暂不支持该创作模式，请切换模式或更换画笔'
+        )
+        return
+      }
       if (isPromptMode) {
         const cleanPrompt = live.userPrompt.trim()
         if (cleanPrompt.length < 2) {
-          toast.error('请输入文生图提示词（至少 2 个字符）')
+          toast.error(
+            isPromptRedraw
+              ? '请输入参考转绘提示词（至少 2 个字符）'
+              : '请输入文生图提示词（至少 2 个字符）'
+          )
           return
         }
         const effectivePromptStyle = live.promptStyleEnabled ? live.promptStylePreset : 'none'
@@ -2190,7 +2250,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           allowPoseStyleShift: false,
           aspectRatio: effectivePromptAspectRatio,
           sceneNote: '',
-          recipe: { portrait: null, costume: null, pose: null, extraImages: [] },
+          recipe: { portrait: null, costume: null, pose: null, extraImages: promptExtraImages },
           providerMeta,
           mode: 'prompt',
           userPrompt: cleanPrompt,
@@ -2207,8 +2267,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      const requestedTextMode = options?.textToImage ?? live.textToImageMode
-      const featureEnabled = live.platform.textFallbackEnabled !== false
+      const requestedTextMode =
+        options?.textToImage ?? (live.textToImageMode || modeCompat.requiresTextFallback)
       const profileSupports =
         providerMeta.models.length === 0
           ? providerMeta.configured
@@ -2243,13 +2303,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   )
 
   const applyGalleryRemix = useCallback(
-    (item: GalleryItemDTO) => {
-      setRemixGallerySource({
-        itemId: item.id,
-        title: item.title || '画廊作品',
-        authorName: item.authorName || '创作者',
-      })
+    (
+      item: GalleryItemDTO,
+      options?: { includeReferenceImages?: boolean; useArtworkAsReference?: boolean }
+    ) => {
       if (item.sourceType === 'user_recipe' && item.recipePublic) {
+        setRemixGallerySource({
+          itemId: item.id,
+          title: item.title || '画廊作品',
+          authorName: item.authorName || '创作者',
+          mode: 'recipe',
+        })
         setAspectRatio(item.aspectRatio)
         setStudioMode('recipe')
         const nextRecipe: RecipeState = {
@@ -2269,9 +2333,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         return
       }
 
+      const currRecipe = useStudioStore.getState().recipe
+      const isRedraw = item.creationKind === 'i2i_redraw' || (item.referenceImages?.length ?? 0) > 0
+      const includeRefs = Boolean(options?.includeReferenceImages && item.referenceImages?.length > 0)
+
       setStudioMode('prompt')
       setPromptAspectRatio(item.aspectRatio)
       setPromptAspectRatioEnabled(false)
+      setPromptResolutionEnabled(false)
       const preferredPrompt = (item.promptText || item.promptZh || '').trim()
       if (preferredPrompt) {
         setUserPrompt(preferredPrompt)
@@ -2279,21 +2348,158 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const nextPromptStyle = item.stylePreset && item.stylePreset !== 'none' ? item.stylePreset : 'none'
       setPromptStylePreset(nextPromptStyle)
       setPromptStyleEnabled(nextPromptStyle !== 'none')
-      toast.success('已载入画廊提示词到文生图工作台')
+
+      const matchAndSelectProfile = (rawProfileName?: string | null): string | null => {
+        const clean = (rawProfileName || '').trim()
+        if (!clean) return null
+        const providers = useStudioStore
+          .getState()
+          .providers.filter((p) => p.enabled && p.configured)
+        if (providers.length === 0) return null
+        const lower = clean.toLowerCase()
+
+        // 仅站内用户投稿精确匹配原画笔；外部来源按模型系列选中对应厂商的第一个可用画笔
+        if (item.sourceType === 'user_t2i') {
+          for (const p of providers) {
+            const hit = p.models.find(
+              (prof) =>
+                prof.enabled && prof.configured && prof.displayName.trim().toLowerCase() === lower
+            )
+            if (hit) {
+              setSelectedProvider(p.providerId)
+              setSelectedProfileForProvider(p.providerId, hit.profileId)
+              return hit.displayName
+            }
+          }
+        }
+
+        const badge = resolveGalleryModelBadge(clean)
+        if (!badge?.providerId) return null
+        const targetProvider = providers.find((p) => p.providerId === badge.providerId)
+        if (!targetProvider) return null
+        const enabledProfiles = targetProvider.models.filter((prof) => prof.enabled && prof.configured)
+        if (enabledProfiles.length === 0) return null
+        const picked = enabledProfiles[0]
+        setSelectedProvider(targetProvider.providerId)
+        setSelectedProfileForProvider(targetProvider.providerId, picked.profileId)
+        return picked.displayName
+      }
+
+      const matchedProfileLabel = matchAndSelectProfile(item.profileName)
+      const switchedSuffix = matchedProfileLabel ? `，已切换至 ${matchedProfileLabel}` : ''
+
+      if (options?.useArtworkAsReference && item.imageUrl) {
+        const mediaMatch = item.imageUrl.match(
+          /^\/api\/gallery\/media\/([a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|gif))$/i
+        )
+        const derivedR2Key = mediaMatch ? `gallery/public/${mediaMatch[1]}` : undefined
+        setUserPrompt('')
+        applyRecipe({
+          ...currRecipe,
+          extraImages: [
+            {
+              id: `gallery_art_${item.id}`,
+              url: item.imageUrl,
+              r2Key: derivedR2Key,
+              name: item.title ? `底图：${item.title.slice(0, 14)}` : '主底图',
+            },
+          ],
+        })
+        setRemixGallerySource({
+          itemId: item.id,
+          title: item.title || '画廊作品',
+          authorName: item.authorName || '创作者',
+          mode: 'redraw_with_ref',
+        })
+        toast.success(`已将该成品图载入转绘底图位${switchedSuffix}，可选「单维转绘」或直接输入指令出图`)
+        return
+      }
+
+      if (isRedraw) {
+        const nextExtras: ExtraReferenceImage[] = includeRefs
+          ? item.referenceImages.slice(0, 4).map((ref, idx) => ({
+              id: `gallery_ref_${item.id}_${idx}`,
+              url: ref.url,
+              r2Key: ref.r2Key,
+              name: ref.label || `原参考图 ${idx + 1}`,
+            }))
+          : []
+        applyRecipe({
+          ...currRecipe,
+          extraImages: nextExtras,
+        })
+        setRemixGallerySource({
+          itemId: item.id,
+          title: item.title || '画廊作品',
+          authorName: item.authorName || '创作者',
+          mode: includeRefs ? 'redraw_with_ref' : 'redraw_own',
+        })
+        toast.success(
+          includeRefs
+            ? `已载入参考原图与转绘提示词${switchedSuffix}`
+            : `已载入转绘提示词${switchedSuffix}，请上传或选择你的参考图`
+        )
+        return
+      }
+
+      if ((currRecipe.extraImages?.length ?? 0) > 0) {
+        applyRecipe({
+          ...currRecipe,
+          extraImages: [],
+        })
+      }
+      setRemixGallerySource({
+        itemId: item.id,
+        title: item.title || '画廊作品',
+        authorName: item.authorName || '创作者',
+        mode: 't2i',
+      })
+      toast.success(`已载入画廊提示词到自由创作台${switchedSuffix}`)
     },
     [
       applyRecipe,
       setAspectRatio,
       setPromptAspectRatio,
       setPromptAspectRatioEnabled,
+      setPromptResolutionEnabled,
       setPromptStyleEnabled,
       setPromptStylePreset,
       setRemixGallerySource,
       setSceneNote,
+      setSelectedProfileForProvider,
+      setSelectedProvider,
       setStudioMode,
       setStylePreset,
       setUserPrompt,
     ]
+  )
+
+  const applyLibraryRedrawSwap = useCallback(
+    (pick: { kind: LibrarySwapKind; itemId: string; label: string; url: string }) => {
+      const live = useStudioStore.getState()
+      const baseExtras = (live.recipe.extraImages || []).filter(
+        (img) => !img.id.startsWith('lib_swap_')
+      )
+      const prefix =
+        pick.kind === 'portrait' ? '换人' : pick.kind === 'costume' ? '换装' : '换姿'
+      const nextExtra: ExtraReferenceImage = {
+        id: `lib_swap_${pick.kind}_${pick.itemId}`,
+        url: pick.url,
+        name: `${prefix}：${pick.label.slice(0, 12)}`,
+      }
+      setStudioMode('prompt')
+      applyRecipe({
+        ...live.recipe,
+        extraImages: [...baseExtras, nextExtra],
+      })
+      const knownTemplates = new Set(Object.values(LIBRARY_SWAP_TEMPLATES))
+      const currTrimmed = live.userPrompt.trim()
+      if (!currTrimmed || knownTemplates.has(currTrimmed)) {
+        setUserPrompt(LIBRARY_SWAP_TEMPLATES[pick.kind])
+      }
+      toast.success(`已载入转绘${prefix}素材「${pick.label}」（单维互斥替换）`)
+    },
+    [applyRecipe, setStudioMode, setUserPrompt]
   )
 
   const actionsValue = useMemo<StudioActionsValue>(
@@ -2320,6 +2526,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setAspectRatio,
       setPromptAspectRatioEnabled,
       setPromptAspectRatio,
+      setPromptResolutionEnabled,
       setPoseDepthMode,
       setPoseFrontOnly,
       setSceneNote,
@@ -2328,6 +2535,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setUserPrompt,
       setRemixGallerySource,
       applyGalleryRemix,
+      applyLibraryRedrawSwap,
       toggleRecipePoseDepth,
       setPreviewUrl,
       sendForegroundToBackground,
@@ -2376,6 +2584,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setAspectRatio,
       setPromptAspectRatioEnabled,
       setPromptAspectRatio,
+      setPromptResolutionEnabled,
       setPoseDepthMode,
       setPoseFrontOnly,
       setSceneNote,
@@ -2384,6 +2593,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setUserPrompt,
       setRemixGallerySource,
       applyGalleryRemix,
+      applyLibraryRedrawSwap,
       toggleRecipePoseDepth,
       setPreviewUrl,
       sendForegroundToBackground,
@@ -2432,6 +2642,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       aspectRatio,
       promptAspectRatioEnabled,
       promptAspectRatio,
+      promptResolutionEnabled,
       history,
       poseDepthMode,
       poseFrontOnly,
@@ -2475,6 +2686,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       aspectRatio,
       promptAspectRatioEnabled,
       promptAspectRatio,
+      promptResolutionEnabled,
       history,
       poseDepthMode,
       poseFrontOnly,

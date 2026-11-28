@@ -14,6 +14,7 @@ import {
   UserRoundIcon,
   ZoomInIcon,
 } from 'lucide-react'
+import { MOTION_EASE_OUT, MOTION_EASE_REVEAL } from '@/lib/motionTokens'
 import { cn } from '@/lib/utils'
 import type { StudioAspectRatio } from '@/lib/artists'
 
@@ -389,7 +390,7 @@ export function DarkroomExposureReveal({
             : prefersReduced
               ? { opacity: 0 }
               : variant === 'darkroom'
-                ? { opacity: 0, scale: 1.025 }
+                ? { opacity: 0, scale: 1.035 }
                 : variant === 'lookbook'
                   ? { opacity: 0, y: 14, scale: 0.96 }
                   : { opacity: 0, scale: 0.97 }
@@ -402,7 +403,9 @@ export function DarkroomExposureReveal({
         transition={
           prefersReduced
             ? { duration: 0.16, ease: 'easeOut' }
-            : { duration: variant === 'darkroom' ? 0.34 : 0.28, ease: [0.23, 1, 0.32, 1] }
+            : variant === 'darkroom'
+              ? { duration: 0.78, ease: MOTION_EASE_REVEAL }
+              : { duration: 0.28, ease: MOTION_EASE_OUT }
         }
         onClick={onZoom}
         onPointerEnter={(e) => {
@@ -533,10 +536,150 @@ export function SpringBurstRing({
           initial={{ scale: 0.6, opacity: 0.9 }}
           animate={{ scale: 1.85, opacity: 0 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.36, ease: [0.23, 1, 0.32, 1] }}
+          transition={{ duration: 0.36, ease: MOTION_EASE_OUT }}
           className={cn('pointer-events-none absolute inset-0 rounded-full border-2', colorClass)}
         />
       )}
     </AnimatePresence>
+  )
+}
+
+/* ============================================================================
+ * 6. DarkroomDotMatrixField
+ * 暖金箔暗房点阵呼吸场（借鉴 vibedesign.tips Tip 024 点阵生图显影）：
+ * 在 AI 生图排队或绘制期间，以极轻量 Canvas 2D 绘制程序化暖金箔/和纸微粒波场，
+ * 中央自动径向留白托衬 3D 小画家舞台，遵循 prefers-reduced-motion 静态降级。
+ * ============================================================================ */
+
+export function DarkroomDotMatrixField({
+  active,
+  mode = 'warp',
+  className,
+}: {
+  active: boolean
+  mode?: 'warp' | 'ripple'
+  className?: string
+}) {
+  const prefersReduced = useReducedMotion()
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+
+  useEffect(() => {
+    if (!active) return
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    let width = 0
+    let height = 0
+    let rafId = 0
+
+    const resize = () => {
+      const rect = canvas.getBoundingClientRect()
+      if (!rect.width || !rect.height) return
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      width = rect.width
+      height = rect.height
+      canvas.width = Math.round(width * dpr)
+      canvas.height = Math.round(height * dpr)
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    }
+
+    resize()
+    const ro = new ResizeObserver(resize)
+    ro.observe(canvas)
+
+    const start = performance.now()
+
+    const drawFrame = (now: number) => {
+      if (!width || !height) return
+      ctx.clearRect(0, 0, width, height)
+
+      const t = (now - start) * 0.001
+      const pitch = width < 420 ? 22 : 18
+      const cols = Math.ceil(width / pitch)
+      const rows = Math.ceil(height / pitch)
+      const offsetX = (width - (cols - 1) * pitch) * 0.5
+      const offsetY = (height - (rows - 1) * pitch) * 0.5
+      const cx = width * 0.5
+      const cy = height * 0.46
+      const maxDist = Math.hypot(cx, cy) || 1
+
+      for (let r = 0; r < rows; r++) {
+        const y = offsetY + r * pitch
+        for (let c = 0; c < cols; c++) {
+          const x = offsetX + c * pitch
+          const dx = x - cx
+          const dy = y - cy
+          const normDist = Math.hypot(dx, dy) / maxDist
+
+          // 中央给 3D 小画家舞台留出清晰视觉空间，中环区点阵呼吸最丰盈，边缘柔和收束
+          const centerClear = Math.min(1, Math.max(0.16, (normDist - 0.14) / 0.34))
+          const edgeFade = Math.max(0.12, 1 - Math.max(0, normDist - 0.62) / 0.48)
+          const spatialMask = centerClear * edgeFade
+
+          let wave: number
+          if (mode === 'ripple') {
+            wave = 0.5 + 0.5 * Math.sin(normDist * 14 - t * 2.6)
+          } else {
+            const nx = (x / width) * 4.2
+            const ny = (y / height) * 4.2
+            const warpX = Math.sin(ny * 1.35 + t * 0.85) * 0.85
+            const warpY = Math.cos(nx * 1.25 - t * 0.72) * 0.85
+            wave =
+              0.5 +
+              0.5 *
+                Math.sin(
+                  (nx + warpX) * 1.6 +
+                    (ny + warpY) * 1.4 -
+                    t * 1.35
+                )
+          }
+
+          const intensity = wave * spatialMask
+          if (intensity < 0.06) continue
+
+          const radius = 0.9 + intensity * 1.85
+          const isVermilionAccent = wave > 0.88 && (r + c) % 5 === 0
+          const alpha = (0.09 + intensity * 0.36).toFixed(3)
+
+          ctx.fillStyle = isVermilionAccent
+            ? `rgba(217, 56, 30, ${alpha})`
+            : `rgba(229, 169, 24, ${alpha})`
+          ctx.beginPath()
+          ctx.arc(x, y, radius, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
+    }
+
+    if (prefersReduced) {
+      drawFrame(start + 1200)
+      return () => ro.disconnect()
+    }
+
+    const loop = (now: number) => {
+      drawFrame(now)
+      rafId = requestAnimationFrame(loop)
+    }
+    rafId = requestAnimationFrame(loop)
+
+    return () => {
+      cancelAnimationFrame(rafId)
+      ro.disconnect()
+    }
+  }, [active, mode, prefersReduced])
+
+  if (!active) return null
+
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className={cn(
+        'pointer-events-none absolute inset-0 z-0 size-full transition-opacity duration-500',
+        className
+      )}
+    />
   )
 }

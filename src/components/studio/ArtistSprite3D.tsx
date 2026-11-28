@@ -40,11 +40,13 @@ import {
 } from '@/lib/studioAudio'
 import { cn } from '@/lib/utils'
 import '@/styles/studio-sprites.css'
-import type {
-  ImageProviderId,
-  ProviderModelPublicInfo,
-  ProviderPublicInfo,
-  StudioArtistPersona,
+import {
+  getProfileModeCompatibility,
+  type ImageProviderId,
+  type ProviderModelPublicInfo,
+  type ProviderPublicInfo,
+  type StudioArtistPersona,
+  type StudioGenerationMode,
 } from '../../../shared/studio'
 
 export interface PointerTiltState {
@@ -1309,6 +1311,8 @@ export interface ArtistStageSelectorProps {
   selectedProvider: ImageProviderId
   selectedProfileId?: string | null
   selectedProfileByProvider?: Partial<Record<ImageProviderId, string>>
+  studioMode?: StudioGenerationMode
+  textFallbackEnabled?: boolean
   activeBrushColorHex?: string
   activeBrushGlowHex?: string
   brushReactionTick?: number
@@ -1426,6 +1430,8 @@ export function ArtistStageSelector({
   selectedProvider,
   selectedProfileId = null,
   selectedProfileByProvider,
+  studioMode,
+  textFallbackEnabled = true,
   activeBrushColorHex,
   activeBrushGlowHex,
   brushReactionTick = 0,
@@ -1492,7 +1498,15 @@ export function ArtistStageSelector({
   }
 
   const activeProviderInfo = providers.find((p) => p.providerId === selectedProvider)
-  const activeEnabledModels = (activeProviderInfo?.models ?? []).filter((m) => m.enabled)
+  const allActiveEnabledModels = (activeProviderInfo?.models ?? []).filter((m) => m.enabled)
+  const activeCompatibleModels = studioMode
+    ? allActiveEnabledModels.filter(
+        (m) =>
+          getProfileModeCompatibility(m, studioMode, { textFallbackEnabled }).compatible
+      )
+    : allActiveEnabledModels
+  const activeEnabledModels =
+    activeCompatibleModels.length > 0 ? activeCompatibleModels : allActiveEnabledModels
   const activeArtistReady =
     providersLoaded &&
     Boolean(activeProviderInfo?.enabled) &&
@@ -1722,6 +1736,8 @@ export function ArtistStageSelector({
           <ArtistBrushRack
             models={activeEnabledModels}
             selectedProfileId={effectiveSelectedProfileId}
+            studioMode={studioMode}
+            textFallbackEnabled={textFallbackEnabled}
             uniformWidth={uniformBrushWidth}
             viewWidth={brushViewWidth}
             onPickBrush={handlePickBrush}
@@ -2479,12 +2495,16 @@ function ArtistPencilCaseRack({
 function ArtistBrushRack({
   models,
   selectedProfileId,
+  studioMode,
+  textFallbackEnabled = true,
   uniformWidth,
   viewWidth,
   onPickBrush,
 }: {
   models: ProviderModelPublicInfo[]
   selectedProfileId: string | null
+  studioMode?: StudioGenerationMode
+  textFallbackEnabled?: boolean
   uniformWidth: number
   viewWidth: number
   onPickBrush: (
@@ -2567,13 +2587,39 @@ function ArtistBrushRack({
       data-brush-count={models.length}
       className="space-y-1 pt-0.5"
     >
-      <div className="flex min-h-[18px] items-center gap-1.5 px-1 pb-1">
-        <span className="text-xs font-extrabold tracking-tight text-foreground">
-          选择画笔
-        </span>
-        <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-xs font-semibold leading-none text-muted-foreground dark:bg-white/[0.08]">
-          {models.length > 1 ? `${activeIdx + 1}/${models.length}` : models.length}
-        </span>
+      <div className="flex min-h-[18px] items-center justify-between gap-1.5 px-1 pb-1">
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs font-extrabold tracking-tight text-foreground">
+            选择画笔
+          </span>
+          <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-xs font-semibold leading-none text-muted-foreground dark:bg-white/[0.08]">
+            {models.length > 1 ? `${activeIdx + 1}/${models.length}` : models.length}
+          </span>
+        </div>
+        {studioMode && activeModel && (() => {
+          const compat = getProfileModeCompatibility(activeModel, studioMode, {
+            textFallbackEnabled,
+          })
+          if (compat.modeTag === '双模') return null
+          return (
+            <span
+              className={cn(
+                'rounded-full px-2 py-0.5 text-xs font-semibold leading-none',
+                !compat.compatible
+                  ? 'bg-destructive/15 text-destructive'
+                  : compat.requiresTextFallback
+                    ? 'bg-[#E5A918]/18 text-[#7A5200] dark:text-[#F5C443]'
+                    : 'bg-foreground/[0.06] text-muted-foreground dark:bg-white/[0.08]'
+              )}
+            >
+              {!compat.compatible
+                ? `${compat.modeTag} · 不适配当前模式`
+                : compat.requiresTextFallback
+                  ? `${compat.modeTag} · 自动图转文`
+                  : compat.modeTag}
+            </span>
+          )
+        })()}
       </div>
 
       {/* 实体主画笔笔搁（无缝内陷凹槽 + 左右切换按键 + 粗大拟物画笔本体） */}

@@ -125,8 +125,27 @@ export interface DreaminaChannelOptions {
   dreaminaOutputQuality?: 'original' | 'preview'
 }
 
-export interface GptParams extends WaveSpeedChannelOptions, DreaminaChannelOptions {
-  endpointMode: 'images_edits_json' | 'images_edits' | 'responses' | 'chat' | 'wavespeed' | 'dreamina'
+export type MoarkModelCapability = 't2i' | 'i2i' | 'both'
+
+export interface MoarkChannelOptions {
+  /** MoArk 异步队列轮询模式：仅对支持 /v1/async/images/* 的模型生效，不支持异步的模型自动走同步接口 */
+  moarkAsyncMode?: boolean
+  /** MoArk 参考图传输模式：auto 按模型能力自动适配（默认）；stitched_single 强制单张左中右拼合图；multi 独立多图 */
+  moarkRefMode?: 'auto' | 'stitched_single' | 'multi'
+  /** 是否携带 X-Failover-Enabled: true 多集群容灾请求头（z-image-turbo / flux-1-schnell 等支持） */
+  moarkFailoverEnabled?: boolean
+  /** 自定义采样步数（留空按各模型官方默认值） */
+  moarkSteps?: number
+  /** 自定义引导系数 guidance_scale / cfg_scale（留空按各模型官方默认值） */
+  moarkGuidanceScale?: number
+  /** 随机种子（留空或负数表示随机） */
+  moarkSeed?: number
+  /** 返回格式偏好：url（默认）或 b64_json */
+  moarkResponseFormat?: 'url' | 'b64_json'
+}
+
+export interface GptParams extends WaveSpeedChannelOptions, DreaminaChannelOptions, MoarkChannelOptions {
+  endpointMode: 'images_edits_json' | 'images_edits' | 'responses' | 'chat' | 'wavespeed' | 'dreamina' | 'moark'
   size: 'auto' | '1024x1536' | '1024x1024' | '1536x1024'
   quality: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   complexity?: 'auto' | 'low' | 'medium' | 'high'
@@ -136,29 +155,29 @@ export interface GptParams extends WaveSpeedChannelOptions, DreaminaChannelOptio
   moderation: 'auto' | 'low'
 }
 
-export interface GeminiParams extends WaveSpeedChannelOptions, DreaminaChannelOptions {
-  endpointMode: 'native' | 'openai_chat' | 'openai_edits_json' | 'openai_edits' | 'wavespeed' | 'dreamina'
+export interface GeminiParams extends WaveSpeedChannelOptions, DreaminaChannelOptions, MoarkChannelOptions {
+  endpointMode: 'native' | 'openai_chat' | 'openai_edits_json' | 'openai_edits' | 'wavespeed' | 'dreamina' | 'moark'
   authMode?: 'auto' | 'bearer' | 'goog_key' | 'both'
   aspectRatio: '3:4' | '1:1' | '4:3' | '9:16' | '16:9' | 'auto'
   imageSize: '1K' | '2K'
 }
 
-export interface GrokParams extends WaveSpeedChannelOptions, DreaminaChannelOptions {
-  endpointMode: 'xai_edits' | 'openai_edits_json' | 'openai_edits' | 'openai_chat' | 'wavespeed' | 'dreamina'
+export interface GrokParams extends WaveSpeedChannelOptions, DreaminaChannelOptions, MoarkChannelOptions {
+  endpointMode: 'xai_edits' | 'openai_edits_json' | 'openai_edits' | 'openai_chat' | 'wavespeed' | 'dreamina' | 'moark'
   aspectRatio: '3:4' | '1:1' | '4:3' | '9:16' | '16:9' | 'auto'
   resolution: '1k' | '2k'
   quality: 'auto' | 'low' | 'medium'
   responseFormat: 'b64_json' | 'url'
 }
 
-export interface MuseParams extends WaveSpeedChannelOptions, DreaminaChannelOptions {
-  endpointMode: 'muse_tasks' | 'openai_generations' | 'openai_edits_json' | 'openai_edits' | 'wavespeed' | 'dreamina'
+export interface MuseParams extends WaveSpeedChannelOptions, DreaminaChannelOptions, MoarkChannelOptions {
+  endpointMode: 'muse_tasks' | 'openai_generations' | 'openai_edits_json' | 'openai_edits' | 'wavespeed' | 'dreamina' | 'moark'
   aspectRatio: '3:4' | '1:1' | '4:3' | '9:16' | '16:9' | 'auto'
   responseFormat: 'b64_json' | 'url'
 }
 
-export interface SeedreamParams extends WaveSpeedChannelOptions, DreaminaChannelOptions {
-  endpointMode: 'wavespeed' | 'dreamina' | 'openai_edits_json' | 'openai_edits' | 'openai_generations'
+export interface SeedreamParams extends WaveSpeedChannelOptions, DreaminaChannelOptions, MoarkChannelOptions {
+  endpointMode: 'wavespeed' | 'dreamina' | 'moark' | 'openai_edits_json' | 'openai_edits' | 'openai_generations'
   aspectRatio: '3:4' | '1:1' | '4:3' | '9:16' | '16:9' | 'auto'
   resolution: '1k' | '1.5k' | '2k'
   responseFormat: 'b64_json' | 'url'
@@ -204,6 +223,104 @@ export const DREAMINA_MODEL_OPTIONS: ProviderModelOption[] = [
     label: 'Seedream 5.5（若账号页面已开放 5.5 可选）',
   },
 ]
+
+/** MoArk（模力方舟 Serverless API）图像生成与编辑模型目录（支持跨槽位混配） */
+export const MOARK_MODEL_OPTIONS: ProviderModelOption[] = [
+  {
+    value: 'FLUX.2-klein-4B',
+    label: 'FLUX.2-klein-4B（双模 · 文生图 + 多图生图 · 极速 4 步）',
+  },
+  {
+    value: 'flux-3-image-klein',
+    label: 'flux-3-image-klein（双模 · 文生图 + 多图生图 · 同步/异步）',
+  },
+  {
+    value: 'Qwen-Image-Edit',
+    label: 'Qwen-Image-Edit（图生图 · 多图参考 · 中文理解强）',
+  },
+  {
+    value: 'LongCat-Image-Edit',
+    label: 'LongCat-Image-Edit（图生图 · 单图/拼图 · 同步/异步）',
+  },
+  {
+    value: 'FLUX.1-Kontext-dev',
+    label: 'FLUX.1-Kontext-dev（图生图 · 双图/拼图 · 1K/1.5K/2K · 同步/异步）',
+  },
+  {
+    value: 'LongCat-Image',
+    label: 'LongCat-Image（文生图 · 1K · 同步/异步）',
+  },
+  {
+    value: 'z-image-turbo',
+    label: 'z-image-turbo（文生图 · 极速 9 步 · 1K/2K）',
+  },
+  {
+    value: 'flux-1-schnell',
+    label: 'flux-1-schnell（文生图 · 超低价 1K/1.5K/2K · 同步/异步）',
+  },
+  {
+    value: 'Kolors',
+    label: 'Kolors（文生图 · 中文写实 1K）',
+  },
+]
+
+/** 判断供应商地址是否属于 MoArk（模力方舟 / Gitee AI）Serverless API */
+export function isMoarkBaseUrl(baseUrl: string): boolean {
+  const trimmed = baseUrl.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    const host = parsed.hostname.toLowerCase()
+    return (
+      host === 'moark.com' ||
+      host.endsWith('.moark.com') ||
+      host === 'ai.gitee.com'
+    )
+  } catch {
+    return /moark\.com|ai\.gitee\.com/i.test(trimmed)
+  }
+}
+
+/** 规范化 MoArk 模型标识（剥离可选命名空间前缀并转小写，便于精确匹配规格） */
+export function normalizeMoarkModelKey(modelId: string): string {
+  const trimmed = modelId.trim()
+  if (!trimmed) return ''
+  const slashIdx = trimmed.lastIndexOf('/')
+  const bare = slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed
+  return bare.trim().toLowerCase()
+}
+
+const MOARK_CAPABILITY_BY_KEY: Record<string, MoarkModelCapability> = {
+  'longcat-image-edit': 'i2i',
+  'qwen-image-edit': 'i2i',
+  'flux.1-kontext-dev': 'i2i',
+  'longcat-image': 't2i',
+  'z-image-turbo': 't2i',
+  'flux-1-schnell': 't2i',
+  'flux.1-schnell': 't2i',
+  kolors: 't2i',
+  'flux.2-klein-4b': 'both',
+  'flux-3-image-klein': 'both',
+}
+
+/** 获取 MoArk 模型支持的生图能力（仅文生图 / 仅图生图 / 双模） */
+export function getMoarkModelCapability(modelId: string): MoarkModelCapability {
+  const key = normalizeMoarkModelKey(modelId)
+  if (key in MOARK_CAPABILITY_BY_KEY) {
+    return MOARK_CAPABILITY_BY_KEY[key]
+  }
+  if (/edit|kontext|inpaint/.test(key)) return 'i2i'
+  return 'both'
+}
+
+/** 判断 MoArk 模型在给定参考图数量下是否需要强制走单张左中右拼合图 */
+export function isMoarkStitchedSingleModel(modelId: string, refCount = 2): boolean {
+  if (refCount < 2) return false
+  const key = normalizeMoarkModelKey(modelId)
+  if (key === 'longcat-image-edit') return true
+  if (key === 'flux.1-kontext-dev') return refCount >= 3
+  return false
+}
 
 /** 判断供应商地址是否属于自建 Dreamina Workers 服务 */
 export function isDreaminaBaseUrl(baseUrl: string): boolean {
@@ -261,7 +378,64 @@ export function getChannelModelOptions(
       { value: 'custom', label: '自定义模型 ID' },
     ]
   }
+  if (endpointMode === 'moark') {
+    return [
+      ...MOARK_MODEL_OPTIONS,
+      { value: 'custom', label: '自定义模型 ID' },
+    ]
+  }
   return PROVIDER_META[providerId].models
+}
+
+function parseChannelParamsObject(channel: {
+  paramsJson?: string
+  params?: Record<string, unknown>
+}): Record<string, unknown> {
+  if (channel.params && typeof channel.params === 'object') {
+    return channel.params
+  }
+  if (typeof channel.paramsJson === 'string' && channel.paramsJson.trim()) {
+    try {
+      const parsed = JSON.parse(channel.paramsJson)
+      if (parsed && typeof parsed === 'object') {
+        return parsed as Record<string, unknown>
+      }
+    } catch {
+      return {}
+    }
+  }
+  return {}
+}
+
+/** 判断渠道支持的生成模式（t2i 仅文生图 / i2i 仅图生图 / both 双模） */
+export function getChannelGenerationCapability(channel: {
+  model: string
+  paramsJson?: string
+  params?: Record<string, unknown>
+}): MoarkModelCapability {
+  const params = parseChannelParamsObject(channel)
+  if (params.endpointMode === 'moark') {
+    return getMoarkModelCapability(channel.model)
+  }
+  return 'both'
+}
+
+/** 判断渠道是否支持纯文生图 */
+export function doesChannelSupportTextToImage(channel: {
+  model: string
+  paramsJson?: string
+  params?: Record<string, unknown>
+}): boolean {
+  return getChannelGenerationCapability(channel) !== 'i2i'
+}
+
+/** 判断渠道是否支持图生图 / 配方参考图生成 */
+export function doesChannelSupportImageToImage(channel: {
+  model: string
+  paramsJson?: string
+  params?: Record<string, unknown>
+}): boolean {
+  return getChannelGenerationCapability(channel) !== 't2i'
 }
 
 /** 判断 WaveSpeed 模型是否仅接受单张输入图（需在多参考图时强制使用拼合图） */
@@ -279,46 +453,45 @@ export function isChannelStitchedSingleMode(
   refCount = 2
 ): boolean {
   if (refCount < 2) return false
-  let params: Record<string, unknown> = {}
-  if (channel.params && typeof channel.params === 'object') {
-    params = channel.params
-  } else if (typeof channel.paramsJson === 'string' && channel.paramsJson.trim()) {
-    try {
-      const parsed = JSON.parse(channel.paramsJson)
-      if (parsed && typeof parsed === 'object') {
-        params = parsed as Record<string, unknown>
-      }
-    } catch {
-      params = {}
-    }
-  }
+  const params = parseChannelParamsObject(channel)
   if (params.endpointMode === 'dreamina') {
     return (params.dreaminaRefMode as string | undefined) === 'stitched_single'
+  }
+  if (params.endpointMode === 'moark') {
+    if (getMoarkModelCapability(channel.model) === 't2i') return false
+    const refMode = params.moarkRefMode as string | undefined
+    if (refMode === 'stitched_single') return true
+    return isMoarkStitchedSingleModel(channel.model, refCount)
   }
   if (params.endpointMode !== 'wavespeed') return false
   if (isWaveSpeedSingleImageModel(channel.model)) return true
   return (params.wavespeedRefMode as string | undefined) !== 'multi'
 }
 
-/** 判断渠道是否属于各画师自家协议渠道（非 WaveSpeed / Dreamina 跨槽位通用协议） */
+/** 判断渠道是否属于各画师自家协议渠道（非 WaveSpeed / Dreamina / MoArk 跨槽位通用协议） */
 export function isNativeArtistChannel(channel: {
   paramsJson?: string
   params?: Record<string, unknown>
 }): boolean {
-  let params: Record<string, unknown> = {}
-  if (channel.params && typeof channel.params === 'object') {
-    params = channel.params
-  } else if (typeof channel.paramsJson === 'string' && channel.paramsJson.trim()) {
-    try {
-      const parsed = JSON.parse(channel.paramsJson)
-      if (parsed && typeof parsed === 'object') {
-        params = parsed as Record<string, unknown>
-      }
-    } catch {
-      params = {}
-    }
+  const params = parseChannelParamsObject(channel)
+  return (
+    params.endpointMode !== 'wavespeed' &&
+    params.endpointMode !== 'dreamina' &&
+    params.endpointMode !== 'moark'
+  )
+}
+
+/** 判断渠道是否支持“图转文纯文生图”模式（自家协议渠道或支持文生图的 MoArk 渠道） */
+export function isChannelTextFallbackCapable(channel: {
+  model: string
+  paramsJson?: string
+  params?: Record<string, unknown>
+}): boolean {
+  const params = parseChannelParamsObject(channel)
+  if (params.endpointMode === 'moark') {
+    return getMoarkModelCapability(channel.model) !== 'i2i'
   }
-  return params.endpointMode !== 'wavespeed' && params.endpointMode !== 'dreamina'
+  return isNativeArtistChannel({ params })
 }
 
 export const PROVIDER_ORDER: ImageProviderId[] = ['gpt', 'grok', 'gemini', 'muse', 'seedream']
@@ -2553,7 +2726,7 @@ export function resolveEffectiveProcessingTimeoutSec(
   if (endpointMode === 'dreamina') {
     return globalMax
   }
-  if (endpointMode === 'wavespeed') {
+  if (endpointMode === 'wavespeed' || endpointMode === 'moark') {
     return Math.min(globalMax, 180)
   }
   if (provider === 'muse') {
@@ -2959,11 +3132,75 @@ export interface ProviderModelPublicInfo {
   defaultResolution: StudioResolution | null
   resolutions: Array<{ resolution: StudioResolution; creditCost: number }>
   isDefault: boolean
-  /** 当该档位下存在单图或 WaveSpeed 拼合省钱模式渠道时为 true，前端据此自动制备三合一拼图 */
+  /** 当该档位下存在单图或 WaveSpeed / MoArk 拼合模式渠道时为 true，前端据此自动制备三合一拼图 */
   needsStitchedSheet?: boolean
-  /** 当该档位下存在可用的自家协议（非 WaveSpeed）渠道时为 true，支持常驻“图转文 · 纯文生图” */
+  /** 当该档位下存在支持纯文生图降级的渠道时为 true，支持常驻“图转文 · 纯文生图” */
   supportsTextFallback?: boolean
+  /** 该画笔是否支持纯文生图（默认 true） */
+  supportsTextToImage?: boolean
+  /** 该画笔是否支持图生图 / 配方参考图直传（默认 true） */
+  supportsImageToImage?: boolean
   sortOrder: number
+}
+
+/** 判断画笔档位与目标创作模式的兼容性及展示标签 */
+export function getProfileModeCompatibility(
+  profile: Pick<
+    ProviderModelPublicInfo,
+    'supportsTextToImage' | 'supportsImageToImage' | 'supportsTextFallback'
+  > | null | undefined,
+  mode: StudioGenerationMode,
+  opts?: { textFallbackEnabled?: boolean }
+): {
+  supportsT2I: boolean
+  supportsI2I: boolean
+  compatible: boolean
+  requiresTextFallback: boolean
+  modeTag: '双模' | '仅文生图' | '仅图生图'
+  incompatibleReason: string | null
+} {
+  const supportsT2I = profile ? profile.supportsTextToImage !== false : true
+  const supportsI2I = profile ? profile.supportsImageToImage !== false : true
+  const modeTag: '双模' | '仅文生图' | '仅图生图' =
+    supportsT2I && supportsI2I ? '双模' : supportsT2I ? '仅文生图' : '仅图生图'
+
+  if (mode === 'prompt') {
+    return {
+      supportsT2I,
+      supportsI2I,
+      compatible: supportsT2I,
+      requiresTextFallback: false,
+      modeTag,
+      incompatibleReason: supportsT2I
+        ? null
+        : '当前画笔仅支持图生图，请切至「配方合图」或更换支持文生图的画笔',
+    }
+  }
+
+  if (supportsI2I) {
+    return {
+      supportsT2I,
+      supportsI2I,
+      compatible: true,
+      requiresTextFallback: false,
+      modeTag,
+      incompatibleReason: null,
+    }
+  }
+
+  const canAutoTextFallback = Boolean(
+    opts?.textFallbackEnabled !== false && profile?.supportsTextFallback !== false
+  )
+  return {
+    supportsT2I,
+    supportsI2I,
+    compatible: canAutoTextFallback,
+    requiresTextFallback: true,
+    modeTag,
+    incompatibleReason: canAutoTextFallback
+      ? null
+      : '当前画笔仅支持纯文生图，请切至「自由文生图」或更换支持图生图的画笔',
+  }
 }
 
 export interface ProviderPublicInfo {
@@ -3557,19 +3794,59 @@ export interface OutfitDbGalleryPayload extends OutfitDbSyncStatus {
 }
 
 export const GALLERY_CATEGORIES = [
-  '写实人像',
-  '二次元',
-  '时尚穿搭',
-  '光影氛围',
-  '场景建筑',
+  '日常抓拍',
+  '时尚写真',
+  '制服角色',
+  '古风国潮',
+  '动漫次元',
   '创意艺术',
-  '其他',
 ] as const
 
 export type GalleryCategory = (typeof GALLERY_CATEGORIES)[number]
-export type GalleryItemSourceType = 'user_t2i' | 'user_recipe' | 'x_sync'
+export type GalleryItemSourceType = 'user_t2i' | 'user_recipe' | 'x_sync' | 'linux_do'
+export type GalleryCreationKind = 't2i' | 'i2i_redraw' | 'recipe'
+export type GalleryPromptSource = 'original' | 'ai_inferred' | 'none'
+export type GallerySourcePlatform = 'community' | 'x' | 'linux_do' | 'editorial'
 export type GalleryItemStatus = 'pending' | 'published' | 'rejected' | 'hidden'
 export type GallerySortOrder = 'featured' | 'latest' | 'remixes' | 'popular'
+
+export interface GalleryModelBadgeInfo {
+  providerId: ImageProviderId | null
+  familyName: string
+  badgeText: string
+}
+
+/** 将画廊作品记录的模型名归一为厂商系列展示（避免外部来源把具体画笔型号说得过于绝对） */
+export function resolveGalleryModelBadge(rawModel?: string | null): GalleryModelBadgeInfo | null {
+  const clean = (rawModel || '').trim()
+  if (!clean) return null
+  const lower = clean.toLowerCase()
+  if (/\bgpt\b|gpt[- ]?image|chatgpt|sunburst|flare/i.test(lower)) {
+    return { providerId: 'gpt', familyName: 'GPT Image', badgeText: 'Made by GPT Image' }
+  }
+  if (/\bgrok\b|aurora/i.test(lower)) {
+    return { providerId: 'grok', familyName: 'Grok Imagine', badgeText: 'Made by Grok Imagine' }
+  }
+  if (/banana|gemini|imagen/i.test(lower)) {
+    return { providerId: 'gemini', familyName: 'Nano Banana', badgeText: 'Made by Nano Banana' }
+  }
+  if (/seedream|即梦|doubao|jimeng/i.test(lower)) {
+    return { providerId: 'seedream', familyName: 'Seedream', badgeText: 'Made by Seedream' }
+  }
+  if (/\bmuse\b/i.test(lower)) {
+    return { providerId: 'muse', familyName: 'Muse', badgeText: 'Made by Muse' }
+  }
+  return { providerId: null, familyName: clean, badgeText: `Made by ${clean}` }
+}
+
+export interface GalleryReferenceImageDTO {
+  url: string
+  thumbUrl: string
+  r2Key: string
+  width?: number | null
+  height?: number | null
+  label?: string
+}
 
 export interface GalleryPublicRecipeRef {
   pose?: { id: string; name: string; thumb: string; item?: PoseItem } | null
@@ -3583,6 +3860,8 @@ export interface GalleryPublicRecipeRef {
 export interface GalleryItemDTO {
   id: string
   sourceType: GalleryItemSourceType
+  creationKind: GalleryCreationKind
+  sourcePlatform: GallerySourcePlatform
   status: GalleryItemStatus
   authorUserId?: string | null
   authorName: string
@@ -3592,12 +3871,16 @@ export interface GalleryItemDTO {
   xAuthorName?: string | null
   xAuthorAvatar?: string | null
   xTweetUrl?: string | null
+  externalId?: string | null
+  externalUrl?: string | null
   title: string
-  /** 仅在用户公开文生图提示词或 X 同步作品时返回；配方合图绝不返回内部编译指令 */
+  /** 仅在用户公开文生图/转绘提示词或外部精选作品时返回；配方合图绝不返回内部编译指令 */
   promptText: string
   promptZh: string
   promptPublic: boolean
+  promptSource?: GalleryPromptSource
   recipePublic?: GalleryPublicRecipeRef | null
+  referenceImages: GalleryReferenceImageDTO[]
   aspectRatio: StudioAspectRatio
   width?: number | null
   height?: number | null
@@ -3649,22 +3932,94 @@ export interface AdminGalleryStatsSummary {
   rejected: number
   hidden: number
   xSync: number
+  linuxDo: number
+  i2iRedraw: number
   userT2i: number
   userRecipe: number
 }
 
+export type GallerySyncSourcePlatform = 'x' | 'linux_do' | 'static_site'
+
 export interface XSyncSourceDTO {
   id: string
+  platform: GallerySyncSourcePlatform
   handle: string
   displayName: string
+  sourceUrl: string
+  parserRule: string
   autoPublish: boolean
   enabled: boolean
   note: string
   lastTweetId?: string | null
+  oldestTweetId?: string | null
+  backfillDone?: boolean
   lastSyncedAt?: number | null
   lastError?: string | null
   createdAt: number
   updatedAt: number
+}
+
+export interface RawPostImageInput {
+  url?: string
+  base64?: string
+  width?: number
+  height?: number
+  alt?: string
+  externalId?: string
+}
+
+export interface RawPostBundle {
+  platform: 'x' | 'linux_do' | 'static_site'
+  postUrl: string
+  externalId?: string
+  authorHandle?: string
+  authorName?: string
+  authorAvatar?: string | null
+  title?: string
+  mainText: string
+  authorReplies?: string[]
+  quoteText?: string
+  images: RawPostImageInput[]
+  parserRule?: string
+  autoPublish?: boolean
+  isFeatured?: boolean
+}
+
+export interface AiParsedGalleryWork {
+  creationKind: 't2i' | 'i2i_redraw'
+  resultImageIndex: number
+  referenceImageIndices: number[]
+  title: string
+  promptOriginal: string
+  promptZh: string
+  promptSource?: GalleryPromptSource
+  category: string
+  tags: string[]
+  profileName?: string | null
+  aspectRatio?: StudioAspectRatio
+}
+
+export interface AiParsePostResult {
+  isValidArtPost: boolean
+  skipReason?: string
+  works: AiParsedGalleryWork[]
+  visionModel?: string
+}
+
+export interface StaticSiteSyncResult {
+  siteUrl: string
+  totalFound: number
+  alreadyExists: number
+  created: number
+  failed: number
+  remaining: number
+  items: Array<{
+    externalId: string
+    title: string
+    status: 'created' | 'skipped_duplicate' | 'failed'
+    itemId?: string
+    error?: string
+  }>
 }
 
 export interface ParsedXTweetPreview {
@@ -3682,5 +4037,26 @@ export interface ParsedXTweetPreview {
     height?: number
   }>
   suggestedAspectRatio: StudioAspectRatio
+  alreadyExists?: boolean
+}
+
+export interface ParsedExternalPostPreview {
+  platform: 'x' | 'linux_do'
+  externalId: string
+  postUrl: string
+  authorHandle: string
+  authorName: string
+  authorAvatar?: string | null
+  rawText: string
+  suggestedPrompt: string
+  suggestedTitle: string
+  images: Array<{
+    url: string
+    width?: number
+    height?: number
+    alt?: string
+  }>
+  suggestedAspectRatio: StudioAspectRatio
+  suggestedCreationKind: 't2i' | 'i2i_redraw'
   alreadyExists?: boolean
 }

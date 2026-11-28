@@ -11,8 +11,11 @@ import {
   formatUserFacingGenerationError,
   getEffectiveProfileCreditCost,
   getStudioArtist,
+  doesChannelSupportImageToImage,
+  doesChannelSupportTextToImage,
   isChannelStitchedSingleMode,
-  isNativeArtistChannel,
+  isChannelTextFallbackCapable,
+  isMoarkBaseUrl,
   mergeGenerationQueueConfig,
   mergePoseSanitizeConfig,
   mergePromptTemplate,
@@ -1487,7 +1490,9 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
 
   const readyByProfile = new Map<string, number>()
   const stitchedByProfile = new Map<string, boolean>()
-  const nativeByProfile = new Map<string, boolean>()
+  const textFallbackByProfile = new Map<string, boolean>()
+  const t2iByProfile = new Map<string, boolean>()
+  const i2iByProfile = new Map<string, boolean>()
   for (const ch of readyChannelsRes.results || []) {
     if (!ch.profile_id) continue
     const supKeys = keysBySupplier.get(ch.supplier_id) || []
@@ -1500,11 +1505,18 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
 
     readyByProfile.set(ch.profile_id, (readyByProfile.get(ch.profile_id) || 0) + 1)
     const effectiveModel = ch.model === 'custom' ? ch.custom_model.trim() : ch.model
-    if (isChannelStitchedSingleMode({ model: effectiveModel, paramsJson: ch.params_json }, 2)) {
+    const chDescriptor = { model: effectiveModel, paramsJson: ch.params_json }
+    if (isChannelStitchedSingleMode(chDescriptor, 3)) {
       stitchedByProfile.set(ch.profile_id, true)
     }
-    if (isNativeArtistChannel({ paramsJson: ch.params_json })) {
-      nativeByProfile.set(ch.profile_id, true)
+    if (isChannelTextFallbackCapable(chDescriptor)) {
+      textFallbackByProfile.set(ch.profile_id, true)
+    }
+    if (doesChannelSupportTextToImage(chDescriptor)) {
+      t2iByProfile.set(ch.profile_id, true)
+    }
+    if (doesChannelSupportImageToImage(chDescriptor)) {
+      i2iByProfile.set(ch.profile_id, true)
     }
   }
   const totalByProvider = new Map<ImageProviderId, number>()
@@ -1532,6 +1544,10 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
       const parsed = parseProfileRow(prof)
       const readyCount = readyByProfile.get(prof.id) || 0
       const configured = readyCount > 0 || (hasEnvFallback && prof.is_default === 1)
+      const supportsTextToImage =
+        readyCount > 0 ? t2iByProfile.get(prof.id) === true : true
+      const supportsImageToImage =
+        readyCount > 0 ? i2iByProfile.get(prof.id) === true : true
       return {
         profileId: prof.id,
         displayName: prof.display_name,
@@ -1547,7 +1563,9 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
         isDefault: prof.is_default === 1,
         needsStitchedSheet: stitchedByProfile.get(prof.id) === true,
         supportsTextFallback:
-          nativeByProfile.get(prof.id) === true || (hasEnvFallback && prof.is_default === 1),
+          textFallbackByProfile.get(prof.id) === true || (hasEnvFallback && prof.is_default === 1),
+        supportsTextToImage,
+        supportsImageToImage,
         sortOrder: prof.sort_order,
       }
     })
@@ -3336,6 +3354,9 @@ export async function resolveVisionFallbackTargets(
   const endpointMode = cfg.endpointMode === 'openai_chat' ? 'openai_chat' : 'gemini_native'
   const authMode = cfg.authMode || 'auto'
 
+  const primaryTargets: VisionFallbackTarget[] = []
+  const seenPrimarySuppliers = new Set<string>()
+
   if (cfg.supplierId.trim()) {
     const sup = await env.DB.prepare(
       `SELECT id, name, auth_mode, base_url, api_key_encrypted, enabled FROM suppliers WHERE id = ? LIMIT 1`
@@ -3349,21 +3370,86 @@ export async function resolveVisionFallbackTargets(
         api_key_encrypted: string
         enabled: number
       }>()
-    if (!sup || sup.enabled !== 1) return []
-    const creds = await resolveSupplierPoolRuntimeCredentials(env, sup.id, sup.api_key_encrypted)
-    if (creds.length === 0) return []
-    const supAuthMode = normalizeSupplierAuthMode(sup.auth_mode)
-    return creds.slice(0, 3).map((cred) => ({
-      supplierId: sup.id,
-      supplierName: sup.name,
-      supplierAuthMode: supAuthMode,
-      oauthAccountId: cred.oauthAccountId,
-      baseUrl: sup.base_url.trim(),
-      apiKey: cred.apiKey,
-      model,
-      endpointMode,
-      authMode,
-    }))
+    if (sup && sup.enabled === 1) {
+      const creds = await resolveSupplierPoolRuntimeCredentials(env, sup.id, sup.api_key_encrypted)
+      const supAuthMode = normalizeSupplierAuthMode(sup.auth_mode)
+      for (const cred of creds.slice(0, 3)) {
+        primaryTargets.push({
+          supplierId: sup.id,
+          supplierName: sup.name,
+          supplierAuthMode: supAuthMode,
+          oauthAccountId: cred.oauthAccountId,
+          baseUrl: sup.base_url.trim(),
+          apiKey: cred.apiKey,
+          model,
+          endpointMode,
+          authMode,
+        })
+      }
+      if (primaryTargets.length > 0) {
+        seenPrimarySuppliers.add(sup.id)
+      }
+    }
+  }
+
+  // 当主供应商（如 OpenAI 官方）在部分边缘节点遭遇区域封锁或故障时，自动追加其他已启用的多模态供应商作容灾兜底
+  if (primaryTargets.length > 0) {
+    const fallbackSupRows = await env.DB.prepare(
+      `SELECT id, name, auth_mode, base_url, api_key_encrypted
+       FROM suppliers
+       WHERE enabled = 1
+       ORDER BY created_at ASC`
+    ).all<{
+      id: string
+      name: string
+      auth_mode?: string
+      base_url: string
+      api_key_encrypted: string
+    }>()
+
+    const geminiFallbackModels = ['gemini-4-hydrogen', 'gemini-2.5-flash']
+    let addedFallbackSuppliers = 0
+    for (const sup of fallbackSupRows.results || []) {
+      if (seenPrimarySuppliers.has(sup.id) || addedFallbackSuppliers >= 3) continue
+      const lowerUrl = sup.base_url.toLowerCase()
+      const isGeminiNative = /googleapis\.com|aiplatform/.test(lowerUrl)
+      const isXaiOAuth = normalizeSupplierAuthMode(sup.auth_mode) === 'oauth_xai'
+      if (!isGeminiNative && !isXaiOAuth) continue
+
+      const creds = await resolveSupplierPoolRuntimeCredentials(env, sup.id, sup.api_key_encrypted)
+      if (creds.length === 0) continue
+
+      if (isGeminiNative) {
+        for (const fallbackModel of geminiFallbackModels) {
+          primaryTargets.push({
+            supplierId: sup.id,
+            supplierName: sup.name,
+            supplierAuthMode: normalizeSupplierAuthMode(sup.auth_mode),
+            oauthAccountId: creds[0].oauthAccountId,
+            baseUrl: sup.base_url.trim(),
+            apiKey: creds[0].apiKey,
+            model: fallbackModel,
+            endpointMode: 'gemini_native',
+            authMode: 'auto',
+          })
+        }
+        addedFallbackSuppliers += 1
+      } else if (isXaiOAuth) {
+        primaryTargets.push({
+          supplierId: sup.id,
+          supplierName: sup.name,
+          supplierAuthMode: 'oauth_xai',
+          oauthAccountId: creds[0].oauthAccountId,
+          baseUrl: sup.base_url.trim(),
+          apiKey: creds[0].apiKey,
+          model: 'grok-4',
+          endpointMode: 'openai_chat',
+          authMode: 'auto',
+        })
+        addedFallbackSuppliers += 1
+      }
+    }
+    return primaryTargets
   }
 
   const channelRows = await env.DB.prepare(
@@ -3400,7 +3486,13 @@ export async function resolveVisionFallbackTargets(
     } catch {
       parsedParams = {}
     }
-    if (parsedParams.endpointMode === 'wavespeed' || parsedParams.endpointMode === 'dreamina') continue
+    if (
+      parsedParams.endpointMode === 'wavespeed' ||
+      parsedParams.endpointMode === 'dreamina' ||
+      parsedParams.endpointMode === 'moark'
+    ) {
+      continue
+    }
 
     const effectiveChModel = (row.model === 'custom' ? row.custom_model : row.model).trim()
     const isExactModel = effectiveChModel.toLowerCase() === targetLower
@@ -3461,7 +3553,9 @@ export async function resolveVisionFallbackTargets(
     const matchesProtocol =
       endpointMode === 'gemini_native'
         ? /googleapis\.com|aiplatform|gemini/.test(lowerUrl)
-        : /api\.openai\.com|\/v1(?:\/|$)/.test(lowerUrl) && !/wavespeed\.ai/.test(lowerUrl)
+        : /api\.openai\.com|\/v1(?:\/|$)/.test(lowerUrl) &&
+          !/wavespeed\.ai/.test(lowerUrl) &&
+          !isMoarkBaseUrl(sup.base_url)
     if (!matchesProtocol) continue
     const creds = await resolveSupplierPoolRuntimeCredentials(env, sup.id, sup.api_key_encrypted)
     if (creds.length === 0) continue

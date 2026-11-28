@@ -1253,15 +1253,31 @@ export function InfiniteCanvasWorkbench() {
       return
     }
 
+    const isPromptMode = Boolean(resolved.combinedPrompt)
+    const brushSupportsT2I = brush.profile.supportsTextToImage !== false
+    const brushSupportsI2I = brush.profile.supportsImageToImage !== false
+    if (resolved.refCount === 0 && !brushSupportsT2I) {
+      toast.error('所选画笔仅支持图生图，请先连入参考图或更换支持文生图的画笔')
+      return
+    }
+    let autoTextFallback = false
+    if (resolved.refCount > 0 && !brushSupportsI2I) {
+      if (!isPromptMode && platform.textFallbackEnabled !== false && brush.profile.supportsTextFallback !== false) {
+        autoTextFallback = true
+      } else {
+        toast.error('所选画笔仅支持纯文生图，请断开图片连线或更换支持图生图的画笔')
+        return
+      }
+    }
+
     const controller = new AbortController()
     abortControllersRef.current.get(node.id)?.abort()
     abortControllersRef.current.set(node.id, controller)
 
-    const isPromptMode = Boolean(resolved.combinedPrompt)
     handleUpdateNode(node.id, {
       status: 'generating',
       progressPercent: 12,
-      progressMessage: '正在连接暗房引擎…',
+      progressMessage: autoTextFallback ? '正在将参考图转为文字描述…' : '正在连接暗房引擎…',
       errorMessage: undefined,
       providerId: brush.providerId,
       profileId: brush.profile.profileId,
@@ -1269,6 +1285,24 @@ export function InfiniteCanvasWorkbench() {
     })
 
     try {
+      let stitchedR2Key: string | undefined
+      if (
+        !autoTextFallback &&
+        resolved.refCount >= 2 &&
+        (platform.sendStitchedSheet || brush.profile.needsStitchedSheet)
+      ) {
+        const { dataUrlToBlob, stitchRecipeCanvas } = await import('@/services/aiGenerator')
+        const stitchedDataUrl = await stitchRecipeCanvas(resolved.recipe, {
+          sanitizeForCloud: true,
+        })
+        const stitchedRes = await uploadReferenceFileApi({
+          file: dataUrlToBlob(stitchedDataUrl),
+          filename: 'stitched.jpg',
+          purpose: 'stitched',
+        })
+        stitchedR2Key = stitchedRes.r2Key
+      }
+
       const result = await startGenerationStreamApi(
         {
           idempotencyKey: crypto.randomUUID(),
@@ -1281,6 +1315,8 @@ export function InfiniteCanvasWorkbench() {
           aspectRatio: node.aspectRatio || '3:4',
           sceneNote: isPromptMode ? '' : resolved.combinedPrompt,
           recipe: resolved.recipe,
+          ...(stitchedR2Key ? { stitchedR2Key } : {}),
+          ...(autoTextFallback ? { textFallbackOnly: true } : {}),
         },
         {
           signal: controller.signal,

@@ -20,9 +20,9 @@ import {
   WandSparklesIcon,
 } from 'lucide-react'
 import { useState, type MouseEvent } from 'react'
+import { motion } from 'motion/react'
 import { useTheme } from '@/components/theme/ThemeProvider'
 import { BrandMark } from '@/components/common/BrandMark'
-import { KineticRollText } from '@/components/motion/SignatureBlocks'
 import {
   Dialog,
   DialogContent,
@@ -37,7 +37,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
-import { playMechanicalSwitch } from '@/lib/tactileFoley'
+import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { openGlobalCommandPalette } from './nav'
@@ -90,7 +90,6 @@ export function ShowcaseNavbar() {
   const isExploreGroupActive = Boolean(activeExplore)
 
   const handleToggleTheme = (e: MouseEvent<HTMLButtonElement>) => {
-    playMechanicalSwitch(isDark ? 1.08 : 0.92)
     const rect = e.currentTarget.getBoundingClientRect()
     setTheme(isDark ? 'light' : 'dark', {
       x: rect.left + rect.width / 2,
@@ -101,9 +100,8 @@ export function ShowcaseNavbar() {
   return (
     <header
       data-frosted-surface
-      className="sticky top-0 z-40 w-full border-b border-black/[0.08] bg-[#f7f6f2]/92 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-white/[0.08] dark:bg-[#121110]/92"
+      className="sticky top-0 z-40 w-full border-b border-black/[0.07] bg-[#f7f6f2]/88 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-white/[0.08] dark:bg-[#121110]/88"
     >
-      <span aria-hidden="true" className="ks-foil-hairline pointer-events-none absolute inset-x-0 bottom-0 h-[1px] opacity-75" />
       <div className="mx-auto grid h-14 w-full max-w-[1440px] grid-cols-[auto_1fr] items-center gap-2 px-3 sm:h-15 sm:gap-3 sm:px-6 lg:grid-cols-[1fr_auto_1fr] lg:px-8">
         {/* 左区：汉堡抽屉 + 品牌字标（<640px 仅留图标避免 390px 碰撞） */}
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
@@ -297,14 +295,15 @@ export function ShowcaseNavbar() {
               <Link
                 key={item.to}
                 to={item.to}
-                onClick={() => playMechanicalSwitch(1.0)}
                 className={cn(
                   'relative inline-flex h-9 items-center gap-1.5 px-3 text-sm whitespace-nowrap transition-colors',
                   isAct ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
                 )}
               >
                 {isAct && (
-                  <span
+                  <motion.span
+                    layoutId="navbar-active-dot"
+                    transition={MOTION_SPRING_CRISP}
                     aria-hidden="true"
                     className="size-1.5 shrink-0 rounded-full bg-[#D9381E]"
                   />
@@ -318,7 +317,6 @@ export function ShowcaseNavbar() {
             to="/studio"
             search={{ mode: 'recipe' }}
             onClick={() => {
-              playMechanicalSwitch(0.95)
               setStudioMode('recipe')
             }}
             className={cn(
@@ -327,7 +325,9 @@ export function ShowcaseNavbar() {
             )}
           >
             {isStudio && (
-              <span
+              <motion.span
+                layoutId="navbar-active-dot"
+                transition={MOTION_SPRING_CRISP}
                 aria-hidden="true"
                 className="size-1.5 shrink-0 rounded-full bg-[#D9381E]"
               />
@@ -348,7 +348,9 @@ export function ShowcaseNavbar() {
                 )}
               >
                 {isExploreGroupActive && (
-                  <span
+                  <motion.span
+                    layoutId="navbar-active-dot"
+                    transition={MOTION_SPRING_CRISP}
                     aria-hidden="true"
                     className="size-1.5 shrink-0 rounded-full bg-[#D9381E]"
                   />
@@ -502,34 +504,26 @@ export function ShowcaseNavbar() {
               to="/studio"
               search={{ mode: selectedCount > 0 ? 'recipe' : 'prompt' }}
               onClick={() => {
-                playMechanicalSwitch(1.06)
                 setStudioMode(selectedCount > 0 ? 'recipe' : 'prompt')
               }}
               className={cn(
                 'group relative inline-flex h-10 shrink-0 items-center gap-1.5 overflow-hidden rounded-full py-1 pr-1.5 pl-3 text-xs font-semibold whitespace-nowrap select-none [-webkit-touch-callout:none] transition-[transform,opacity,border-color,background-color] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-9 sm:gap-2 sm:pr-1 sm:pl-4',
                 hasPagePrimaryCta && !hasRunningJob
-                  ? 'border border-foreground/20 bg-card text-foreground hover:border-foreground/45 hover:bg-secondary/60'
+                  ? 'border border-foreground/15 bg-card text-foreground hover:border-foreground/35 hover:bg-secondary/60'
                   : 'skin-accent-btn'
               )}
             >
-              {(!hasPagePrimaryCta || hasRunningJob) && (
-                <span
-                  aria-hidden="true"
-                  className="ks-cta-glint pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-transparent via-white/35 to-transparent"
-                />
-              )}
               {hasRunningJob ? (
                 <>
                   <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 animate-pulse rounded-full bg-[#FDE68A] motion-reduce:animate-none" />
-                  <KineticRollText text="绘制中" className="relative z-10" />
+                  <span className="relative z-10">绘制中</span>
                 </>
               ) : (
                 <>
                   <span className="relative z-10 sm:hidden">去创作</span>
-                  <KineticRollText
-                    text={selectedCount > 0 ? `去合成 (${selectedCount})` : '立即创作'}
-                    className="relative z-10 hidden sm:inline-flex"
-                  />
+                  <span className="relative z-10 hidden sm:inline">
+                    {selectedCount > 0 ? `去合成 (${selectedCount})` : '立即创作'}
+                  </span>
                 </>
               )}
               <span

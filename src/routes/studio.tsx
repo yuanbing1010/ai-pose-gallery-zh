@@ -92,6 +92,7 @@ import {
   NONE_STYLE_PRESET,
   getEffectiveProfileCreditCost,
   getEffectiveStyleCatalog,
+  getProfileModeCompatibility,
   mergeGenerationQueueConfig,
   type GenerationLiveStage,
   type ImageProviderId,
@@ -145,6 +146,8 @@ function StudioPage() {
     setPromptAspectRatioEnabled,
     promptAspectRatio,
     setPromptAspectRatio,
+    promptResolutionEnabled,
+    setPromptResolutionEnabled,
     history,
     previewUrl,
     setPreviewUrl,
@@ -300,17 +303,22 @@ function StudioPage() {
     selectedProfileByProvider[selectedProvider]
   )
   const activeProfileResolutions = activeProfile?.resolutions || []
+  const defaultProfileResolution = resolveActiveProfileResolution(activeProfile, undefined)
   const activeResolution = resolveActiveProfileResolution(
     activeProfile,
     activeProfile ? selectedResolutionByProfile[activeProfile.profileId] : undefined
   )
+  const effectiveResolutionForCost =
+    studioMode === 'prompt' && !promptResolutionEnabled
+      ? defaultProfileResolution
+      : activeResolution
   const activeProviderReady =
     activeProviderInfo.enabled &&
     activeProviderInfo.configured &&
     (activeProviderInfo.models.length === 0 ||
       Boolean(activeProfile && activeProfile.enabled && activeProfile.configured))
   const activeCost = activeProfile
-    ? getEffectiveProfileCreditCost(activeProfile, activeResolution)
+    ? getEffectiveProfileCreditCost(activeProfile, effectiveResolutionForCost)
     : activeProviderInfo.creditCost
   const activeBrushIndex = activeProfile
     ? Math.max(
@@ -324,9 +332,42 @@ function StudioPage() {
     activeProviderInfo.models.length === 0
       ? activeProviderInfo.configured
       : Boolean(activeProfile?.supportsTextFallback)
+  const isPromptWithRefs = studioMode === 'prompt' && (recipe.extraImages?.length ?? 0) > 0
+  const effectiveCompatMode = isPromptWithRefs ? 'recipe' : studioMode
+  const activeProfileCompat = getProfileModeCompatibility(activeProfile, effectiveCompatMode, {
+    textFallbackEnabled: isPromptWithRefs ? false : textFallbackFeatureEnabled,
+  })
+  const activeProfileModeCompatible = activeProfileCompat.compatible
+  const activeProfileRequiresTextFallback =
+    studioMode === 'recipe' && activeProfileCompat.requiresTextFallback
   const effectiveTextToImageMode = Boolean(
-    textFallbackFeatureEnabled && activeProfileSupportsTextFallback && textToImageMode
+    textFallbackFeatureEnabled &&
+      activeProfileSupportsTextFallback &&
+      (textToImageMode || activeProfileRequiresTextFallback)
   )
+
+  useEffect(() => {
+    if (activeProfileCompat.compatible || visibleModels.length <= 1) return
+    const firstCompatible = visibleModels.find(
+      (m) =>
+        m.configured &&
+        getProfileModeCompatibility(m, effectiveCompatMode, {
+          textFallbackEnabled: isPromptWithRefs ? false : textFallbackFeatureEnabled,
+        }).compatible
+    )
+    if (firstCompatible && firstCompatible.profileId !== activeProfile?.profileId) {
+      setSelectedProfileForProvider(selectedProvider, firstCompatible.profileId)
+    }
+  }, [
+    activeProfile?.profileId,
+    activeProfileCompat.compatible,
+    effectiveCompatMode,
+    isPromptWithRefs,
+    selectedProvider,
+    setSelectedProfileForProvider,
+    textFallbackFeatureEnabled,
+    visibleModels,
+  ])
   const activeAspectRatio = studioMode === 'prompt' ? promptAspectRatio : aspectRatio
   const handleAspectRatioChange = useCallback(
     (nextRatio: StudioAspectRatio) => {
@@ -345,7 +386,7 @@ function StudioPage() {
   const displayRatioDims = getEstimatedOutputDimensions(
     selectedProvider,
     displayRatio.id,
-    activeResolution
+    effectiveResolutionForCost
   )
 
   const extraImages = recipe.extraImages || []
@@ -1091,6 +1132,7 @@ function StudioPage() {
       } else {
         setPromptAspectRatioEnabled(false)
       }
+      setPromptResolutionEnabled(Boolean(snap.resolution))
     } else {
       setStudioMode('recipe')
       if (snap.aspectRatio && snap.aspectRatio !== 'auto' && validRatioIds.has(snap.aspectRatio)) {
@@ -1165,6 +1207,12 @@ function StudioPage() {
     }
     if (userQueueFull) {
       void startGeneration(sceneNote, opts)
+      return
+    }
+    if (!activeProfileModeCompatible) {
+      toast.error(
+        activeProfileCompat.incompatibleReason || '当前画笔暂不支持该创作模式，请换支画笔试试'
+      )
       return
     }
     if (studioMode === 'prompt') {
@@ -1406,12 +1454,18 @@ function StudioPage() {
     setAspectRatio: handleAspectRatioChange,
     promptAspectRatioEnabled,
     setPromptAspectRatioEnabled,
+    promptResolutionEnabled,
+    setPromptResolutionEnabled,
     hoveredRatio,
     setHoveredRatio,
     displayRatio,
     displayRatioDims,
     textFallbackFeatureEnabled,
     activeProfileSupportsTextFallback,
+    activeProfileRequiresTextFallback,
+    activeProfileModeCompatible,
+    activeProfileModeTag: activeProfileCompat.modeTag,
+    activeProfileIncompatibleReason: activeProfileCompat.incompatibleReason,
     effectiveTextToImageMode,
     setTextToImageMode,
     history,

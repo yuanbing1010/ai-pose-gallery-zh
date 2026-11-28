@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { motion } from 'motion/react'
 import {
+  AccessibilityIcon,
   ArrowRightIcon,
   ArrowUpRightIcon,
   CheckCircle2Icon,
@@ -16,8 +17,10 @@ import {
   LoaderCircleIcon,
   LogInIcon,
   Share2Icon,
+  ShirtIcon,
   SparklesIcon,
   Trash2Icon,
+  UserRoundIcon,
   Volume2Icon,
   VolumeXIcon,
   WandSparklesIcon,
@@ -28,6 +31,7 @@ import {
 import { ArtistStageSelector } from '@/components/studio/ArtistSprite3D'
 import { StylePresetSelector } from '@/components/studio/StylePresetSelector'
 import {
+  DarkroomDotMatrixField,
   DarkroomExposureReveal,
   InteractiveRecipeFan,
 } from '@/components/motion/TactileMotion'
@@ -48,8 +52,10 @@ import { toast } from '@/lib/notifications'
 import { downloadFileName } from '@/lib/recipeImages'
 import {
   STUDIO_PROMPT_CHIP_GROUPS,
+  STUDIO_REFERENCE_EDIT_CHIPS,
   rollAnalogInspirationPrompt,
   toggleSceneNoteChip,
+  type LibrarySwapKind,
 } from '@/lib/studioPromptChips'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -145,6 +151,17 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
   }
 
   // 移动端点击吸底生成按钮开始绘制时，自动平滑滚至暗房监视器，确保实时看到排队位次、进度条与小画家状态
+  const activeSwapEntry = s.extraImages.find((img) => img.id.startsWith('lib_swap_'))
+  const activeSwapKind: LibrarySwapKind | null = activeSwapEntry
+    ? activeSwapEntry.id.startsWith('lib_swap_portrait_')
+      ? 'portrait'
+      : activeSwapEntry.id.startsWith('lib_swap_costume_')
+        ? 'costume'
+        : activeSwapEntry.id.startsWith('lib_swap_pose_')
+          ? 'pose'
+          : null
+    : null
+
   useEffect(() => {
     const isNowActive = s.showGeneratingState || s.showForegroundQueued
     if (s.isMobile && isNowActive && !prevGeneratingRef.current) {
@@ -173,7 +190,7 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
             options={[
               {
                 id: 'prompt',
-                label: '自由文生图',
+                label: '自由创作',
                 icon: <WandSparklesIcon className="size-3.5" />,
                 ledColor: '#D9381E',
               },
@@ -251,24 +268,31 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
         </div>
       </header>
 
-      {/* 上区：文生图编辑部提示词稿纸 OR 三合一角色标本槽位 */}
+      {/* 上区：自由创作稿纸（纯文字文生图 / 附参考图即转绘编辑） OR 三合一角色标本槽位 */}
       {s.studioMode === 'prompt' ? (
         <section className="shrink-0 space-y-2.5 rounded-[18px] border border-border/90 bg-card p-3 sm:p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-extrabold tracking-tight text-foreground">文生图稿纸</span>
+              <span className="text-xs font-extrabold tracking-tight text-foreground">
+                {s.extraImages.length > 0 ? '参考转绘' : '自由创作稿纸'}
+              </span>
+              {s.extraImages.length > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#19857B]/35 bg-[#19857B]/10 px-2 py-0.5 font-mono text-xs font-semibold text-[#116E65] dark:text-[#4FD1C5]">
+                  <span>已附 {s.extraImages.length} 张参考图 · 参考转绘</span>
+                </span>
+              )}
               <Link
                 to="/gallery"
                 className="group inline-flex h-7 items-center gap-1 rounded-full border border-border/90 bg-secondary/50 px-3 text-xs font-semibold text-foreground transition-colors hover:border-foreground/35 hover:bg-secondary"
               >
                 <ImagesIcon className="size-3.5 text-[#D9381E]" />
-                <span>去灵感画廊挑提示词</span>
+                <span>去灵感画廊挑灵感</span>
                 <ArrowUpRightIcon className="size-3 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
               </Link>
               <button
                 type="button"
                 onClick={handleRollInspiration}
-                title="随机填入一条文生图灵感（覆盖已有内容时支持撤销）"
+                title="随机填入一条创作灵感（覆盖已有内容时支持撤销）"
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/90 bg-secondary/50 px-3 text-xs font-semibold text-foreground transition-[transform,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/35 hover:bg-secondary active:scale-95"
               >
                 <DicesIcon
@@ -296,7 +320,11 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
               {s.remixGallerySource && (
                 <span className="inline-flex max-w-[260px] items-center gap-1.5 rounded-full border border-[#19857B]/35 bg-[#19857B]/10 px-2.5 py-0.5 text-xs font-semibold text-[#116E65] dark:text-[#4FD1C5]">
                   <SparklesIcon className="size-3 shrink-0" />
-                  <span className="truncate">同款灵感：{s.remixGallerySource.title}</span>
+                  <span className="truncate">
+                    {s.remixGallerySource.mode === 'redraw_own'
+                      ? `同款转绘：${s.remixGallerySource.title}`
+                      : `同款灵感：${s.remixGallerySource.title}`}
+                  </span>
                   <button
                     type="button"
                     aria-label="清除同款来源标记"
@@ -307,16 +335,16 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
                   </button>
                 </span>
               )}
-              <span className="font-mono tabular-nums">{s.userPrompt.length}/3000</span>
+              <span className="font-mono tabular-nums">{s.userPrompt.length}/8000</span>
               <span className="hidden font-mono sm:inline">⌘/Ctrl+Enter</span>
             </div>
           </div>
 
           <Textarea
             id="studio-t2i-prompt"
-            aria-label="文生图提示词"
+            aria-label="创作提示词"
             rows={3}
-            maxLength={3000}
+            maxLength={8000}
             value={s.userPrompt}
             onChange={(e) => s.setUserPrompt(e.target.value)}
             onKeyDown={(e) => {
@@ -332,19 +360,90 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
                 s.handleGenerate()
               }
             }}
-            placeholder="输入中/英文画面描述（支持直接粘贴灵感画廊或 X 博主分享的提示词）…"
-            className="min-h-[88px] max-h-[168px] resize-y rounded-xl border-border/80 bg-secondary/40 text-xs leading-relaxed sm:text-sm"
+            placeholder={
+              s.extraImages.length > 0
+                ? '输入参考转绘指令（例如：保持图1构图与光影，替换人物/穿搭，或转绘为胶片质感…）'
+                : '输入中/英文画面描述（纯文字直接文生图，下方拖入/粘贴参考图即自动转为参考转绘）…'
+            }
+            className="min-h-[82px] max-h-[168px] resize-y rounded-xl border-border/80 bg-secondary/40 text-xs leading-relaxed sm:text-sm"
           />
 
+          <StudioExtraRefsStrip
+            s={s}
+            className={cn(
+              s.remixGallerySource?.mode === 'redraw_own' &&
+                s.extraImages.length === 0 &&
+                'border-[#19857B]/70 bg-[#19857B]/8 ring-1 ring-[#19857B]/25'
+            )}
+          />
+
+          {s.remixGallerySource?.mode === 'redraw_own' && s.extraImages.length === 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#19857B]/30 bg-[#19857B]/8 px-3 py-1.5 text-xs text-[#116E65] dark:text-[#4FD1C5]">
+              <span>已载入同款转绘提示词：点击上方「+ 图」、直接拖入或 Ctrl+V 粘贴你的参考图即可开始转绘。</span>
+              <button
+                type="button"
+                onClick={s.triggerExtraFileUpload}
+                className="shrink-0 cursor-pointer font-semibold underline underline-offset-2 hover:opacity-80"
+              >
+                立即上传参考图
+              </button>
+            </div>
+          )}
+
+          {s.extraImages.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/75 bg-secondary/30 px-2.5 py-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="shrink-0 font-mono text-xs font-semibold text-muted-foreground">
+                  单维转绘
+                </span>
+                {(
+                  [
+                    { kind: 'portrait', label: '换人', to: '/portraits' as const, icon: UserRoundIcon },
+                    { kind: 'costume', label: '换装', to: '/costumes' as const, icon: ShirtIcon },
+                    { kind: 'pose', label: '换姿', to: '/poses' as const, icon: AccessibilityIcon },
+                  ] as const
+                ).map(({ kind, label, to, icon: SwapIcon }) => {
+                  const isActive = activeSwapKind === kind
+                  return (
+                    <Link
+                      key={`lib-swap-btn-${kind}`}
+                      to={to}
+                      search={{ pickFor: 'redraw' }}
+                      onClick={() => playBrassDialTick()}
+                      className={cn(
+                        'inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors',
+                        isActive
+                          ? 'border-[#19857B]/55 bg-[#19857B]/12 text-[#116E65] dark:text-[#4FD1C5]'
+                          : 'border-border/80 bg-card text-foreground hover:border-foreground/35 hover:bg-secondary'
+                      )}
+                    >
+                      <SwapIcon className="size-3" />
+                      <span>{isActive ? `已选${label}·重挑` : `+ 去图库${label}`}</span>
+                      <ArrowUpRightIcon className="size-3 opacity-65" />
+                    </Link>
+                  )
+                })}
+              </div>
+              <span className="text-xs text-muted-foreground">
+                保底图 · 三选一互斥（多维拼装请用配方合图）
+              </span>
+            </div>
+          )}
+
           <div className="ed-fade-mask-x no-scrollbar flex items-center gap-1.5 overflow-x-auto pr-8">
-            <span className="shrink-0 font-mono text-xs text-muted-foreground">点缀</span>
-            {STUDIO_PROMPT_CHIP_GROUPS.filter((g) => g.id !== 'refine')
-              .flatMap((g) => g.chips.slice(0, 2))
-              .map((chip) => {
+            <span className="shrink-0 font-mono text-xs text-muted-foreground">
+              {s.extraImages.length > 0 ? '转绘' : '点缀'}
+            </span>
+            {(s.extraImages.length > 0
+              ? STUDIO_REFERENCE_EDIT_CHIPS
+              : STUDIO_PROMPT_CHIP_GROUPS.filter((g) => g.id !== 'refine').flatMap((g) =>
+                  g.chips.slice(0, 2)
+                )
+            ).map((chip) => {
               const active = s.userPrompt.includes(chip.text)
               return (
                 <button
-                  key={`classic-t2i-${chip.label}`}
+                  key={`classic-t2i-${s.extraImages.length > 0 ? 'edit' : 't2i'}-${chip.label}`}
                   type="button"
                   onClick={() => s.setUserPrompt((prev) => toggleSceneNoteChip(prev, chip.text).next)}
                   className={cn(
@@ -440,6 +539,8 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
                     selectedProvider={s.selectedProvider}
                     selectedProfileId={s.activeProfile?.profileId ?? null}
                     selectedProfileByProvider={s.selectedProfileByProvider}
+                    studioMode={s.studioMode}
+                    textFallbackEnabled={s.textFallbackFeatureEnabled}
                     activeBrushColorHex={s.activeBrushPalette?.hex}
                     activeBrushGlowHex={s.activeBrushPalette?.glowHex}
                     brushReactionTick={s.artistReturnTick}
@@ -564,6 +665,12 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
                     'radial-gradient(78% 62% at 50% 42%, rgba(229,169,24,0.11) 0%, rgba(217,56,30,0.04) 46%, transparent 74%)',
                 }}
               >
+                {/* 暖金箔暗房点阵呼吸场（生图排队/绘制期间轻柔呼吸，中央留白托衬 3D 小画家舞台） */}
+                <DarkroomDotMatrixField
+                  active={s.showGeneratingState || s.showForegroundQueued}
+                  mode={s.showForegroundQueued ? 'ripple' : 'warp'}
+                />
+
                 {/* 8 叶片徕卡金属快门光圈（按下生成即刻机械开合） */}
                 <MechanicalCameraShutter triggerTick={s.shutterTick} />
 
@@ -590,12 +697,12 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
                       />
                     </div>
 
-                    {/* 黑金悬浮磨砂操作胶囊 */}
+                    {/* 黑金液态光学玻璃悬浮操作胶囊 */}
                     <motion.div
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ duration: 0.22, ease: MOTION_EASE_OUT }}
-                      className="absolute bottom-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-center gap-1 rounded-full border border-white/15 bg-[#171614]/88 px-2 py-1 text-[#F5F1E8] shadow-[0_14px_34px_rgba(0,0,0,0.65)] backdrop-blur-xl"
+                      className="ks-liquid-glass-dark absolute bottom-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-center gap-1 rounded-full border border-white/15 px-2 py-1"
                     >
                       {s.previewResult && (
                         <>

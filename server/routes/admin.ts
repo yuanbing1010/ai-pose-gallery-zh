@@ -157,6 +157,16 @@ const DREAMINA_CHANNEL_PARAM_KEYS = [
   'dreaminaOutputQuality',
 ] as const
 
+const MOARK_CHANNEL_PARAM_KEYS = [
+  'moarkAsyncMode',
+  'moarkRefMode',
+  'moarkFailoverEnabled',
+  'moarkSteps',
+  'moarkGuidanceScale',
+  'moarkSeed',
+  'moarkResponseFormat',
+] as const
+
 const ALLOWED_CHANNEL_PARAM_KEYS: Record<ImageProviderId, ReadonlySet<string>> = {
   gpt: new Set([
     'endpointMode',
@@ -169,6 +179,7 @@ const ALLOWED_CHANNEL_PARAM_KEYS: Record<ImageProviderId, ReadonlySet<string>> =
     'moderation',
     ...WAVESPEED_CHANNEL_PARAM_KEYS,
     ...DREAMINA_CHANNEL_PARAM_KEYS,
+    ...MOARK_CHANNEL_PARAM_KEYS,
   ]),
   gemini: new Set([
     'endpointMode',
@@ -177,6 +188,7 @@ const ALLOWED_CHANNEL_PARAM_KEYS: Record<ImageProviderId, ReadonlySet<string>> =
     'imageSize',
     ...WAVESPEED_CHANNEL_PARAM_KEYS,
     ...DREAMINA_CHANNEL_PARAM_KEYS,
+    ...MOARK_CHANNEL_PARAM_KEYS,
   ]),
   grok: new Set([
     'endpointMode',
@@ -186,6 +198,7 @@ const ALLOWED_CHANNEL_PARAM_KEYS: Record<ImageProviderId, ReadonlySet<string>> =
     'responseFormat',
     ...WAVESPEED_CHANNEL_PARAM_KEYS,
     ...DREAMINA_CHANNEL_PARAM_KEYS,
+    ...MOARK_CHANNEL_PARAM_KEYS,
   ]),
   muse: new Set([
     'endpointMode',
@@ -193,6 +206,7 @@ const ALLOWED_CHANNEL_PARAM_KEYS: Record<ImageProviderId, ReadonlySet<string>> =
     'responseFormat',
     ...WAVESPEED_CHANNEL_PARAM_KEYS,
     ...DREAMINA_CHANNEL_PARAM_KEYS,
+    ...MOARK_CHANNEL_PARAM_KEYS,
   ]),
   seedream: new Set([
     'endpointMode',
@@ -201,6 +215,7 @@ const ALLOWED_CHANNEL_PARAM_KEYS: Record<ImageProviderId, ReadonlySet<string>> =
     'responseFormat',
     ...WAVESPEED_CHANNEL_PARAM_KEYS,
     ...DREAMINA_CHANNEL_PARAM_KEYS,
+    ...MOARK_CHANNEL_PARAM_KEYS,
   ]),
 }
 
@@ -215,7 +230,9 @@ function sanitizeChannelParams(providerId: ImageProviderId, raw: unknown): Recor
       out[k] =
         k === 'dreaminaSampleStrength'
           ? Math.max(0, Math.min(1, Math.round(v * 100) / 100))
-          : Math.trunc(v)
+          : k === 'moarkGuidanceScale'
+            ? Math.max(0, Math.min(100, Math.round(v * 100) / 100))
+            : Math.trunc(v)
     } else if (typeof v === 'boolean') out[k] = v
   }
   return out

@@ -48,8 +48,7 @@ function PublishFormContent({
     : (job.recipeSummary || '灵感作品').slice(0, 32)
 
   const [title, setTitle] = useState(defaultTitle)
-  const [category, setCategory] = useState<string>('写实人像')
-  const [tagsInput, setTagsInput] = useState('')
+  const [category, setCategory] = useState<string>('时尚写真')
   const [promptPublic, setPromptPublic] = useState(true)
   const [promptZh, setPromptZh] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -62,7 +61,6 @@ function PublishFormContent({
         jobId: job.id,
         title: title.trim() || undefined,
         category,
-        tags: tagsInput,
         promptPublic: isPromptMode ? promptPublic : false,
         promptZh: isPromptMode ? promptZh.trim() : undefined,
       })
@@ -117,34 +115,20 @@ function PublishFormContent({
           />
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label className="text-xs font-semibold">画廊分类</Label>
-            <Select value={category} onValueChange={setCategory}>
-              <SelectTrigger className="h-9 w-full rounded-xl text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {GALLERY_CATEGORIES.map((cat) => (
-                  <SelectItem key={cat} value={cat} className="text-xs">
-                    {cat}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="gallery-pub-tags" className="text-xs font-semibold">
-              标签（逗号分隔，最多 8 个）
-            </Label>
-            <Input
-              id="gallery-pub-tags"
-              value={tagsInput}
-              onChange={(e) => setTagsInput(e.target.value)}
-              placeholder="例如：胶片感, 逆光, 少女"
-              className="h-9 rounded-xl text-xs"
-            />
-          </div>
+        <div className="space-y-1.5">
+          <Label className="text-xs font-semibold">画廊分类</Label>
+          <Select value={category} onValueChange={setCategory}>
+            <SelectTrigger className="h-9 w-full rounded-xl text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {GALLERY_CATEGORIES.map((cat) => (
+                <SelectItem key={cat} value={cat} className="text-xs">
+                  {cat}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
 
         {isPromptMode ? (

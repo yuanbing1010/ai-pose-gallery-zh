@@ -1,11 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { CreativeHubExperience } from '@/components/home/CreativeHubExperience'
+import { EditorialHome } from '@/components/home/EditorialHome'
 
 export const Route = createFileRoute('/')({
-  staticData: { title: '全能 AI 视觉工坊' },
+  staticData: { title: '角色参考图鉴与合成工作台' },
   component: HomePage,
 })
 
 function HomePage() {
-  return <CreativeHubExperience />
+  return <EditorialHome />
 }

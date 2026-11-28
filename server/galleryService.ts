@@ -1,22 +1,36 @@
 import {
   GALLERY_CATEGORIES,
+  type GalleryCreationKind,
   type GalleryItemDTO,
   type GalleryItemSourceType,
   type GalleryItemStatus,
+  type GalleryPromptSource,
   type GalleryPublicRecipeRef,
+  type GalleryReferenceImageDTO,
+  type GallerySourcePlatform,
   type GenerationSnapshot,
+  type ParsedExternalPostPreview,
   type ParsedXTweetPreview,
   type StudioAspectRatio,
   type XSyncSourceDTO,
 } from '../shared/studio'
-import { detectImageFormat } from './crypto'
+import { base64ToBytes, decryptSecret, detectImageFormat, encryptSecret, timingSafeEqualText } from './crypto'
 import type { Env } from './types'
 import { devProxyAwareFetch, safeExternalFetch } from './upstreamFetch'
 import { readResponseBodyWithLimit, readResponseTextWithLimit, validateExternalImageUrl } from './validation'
 
+export interface StoredGalleryReferenceImage {
+  r2Key: string
+  width?: number | null
+  height?: number | null
+  label?: string
+}
+
 export interface GalleryItemRow {
   id: string
-  source_type: GalleryItemSourceType
+  source_type: 'user_t2i' | 'user_recipe' | 'x_sync'
+  creation_kind?: GalleryCreationKind | null
+  source_platform?: GallerySourcePlatform | null
   status: GalleryItemStatus
   author_user_id: string | null
   author_name: string
@@ -26,11 +40,15 @@ export interface GalleryItemRow {
   x_author_name: string | null
   x_author_avatar: string | null
   x_tweet_url: string | null
+  external_id?: string | null
+  external_url?: string | null
   title: string
   prompt_text: string
   prompt_zh: string
   prompt_public: number
+  prompt_source?: GalleryPromptSource | null
   recipe_public_json: string | null
+  reference_images_json?: string | null
   aspect_ratio: string
   width: number | null
   height: number | null
@@ -57,12 +75,17 @@ export interface GalleryItemRow {
 
 export interface XSyncSourceRow {
   id: string
+  platform?: 'x' | 'linux_do' | 'static_site' | null
   handle: string
   display_name: string
+  source_url?: string | null
+  parser_rule?: string | null
   auto_publish: number
   enabled: number
   note: string
   last_tweet_id: string | null
+  oldest_tweet_id?: string | null
+  backfill_done?: number | null
   last_synced_at: number | null
   last_error: string | null
   created_at: number
@@ -72,6 +95,78 @@ export interface XSyncSourceRow {
 const VALID_RATIOS = new Set<StudioAspectRatio>(['3:4', '1:1', '4:3', '9:16', '16:9'])
 const VALID_CATEGORIES = new Set<string>(GALLERY_CATEGORIES)
 const MAX_INGEST_IMAGE_BYTES = 18 * 1024 * 1024
+
+const GALLERY_INGEST_KEY_SETTING = 'gallery_ingest_key'
+
+function generateRandomIngestKey(): string {
+  const bytes = new Uint8Array(24)
+  crypto.getRandomValues(bytes)
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `cd_ingest_${hex}`
+}
+
+/** 读取或自动生成并加密保存画廊采集密钥（优先环境变量 GALLERY_INGEST_KEY，其次 D1 system_settings） */
+export async function getOrCreateGalleryIngestKey(
+  env: Env,
+  options: { rotate?: boolean; createIfMissing?: boolean } = {}
+): Promise<{ key: string; source: 'env' | 'db' | 'none' }> {
+  const envKey = (env.GALLERY_INGEST_KEY || '').trim()
+  if (envKey && !options.rotate) {
+    return { key: envKey, source: 'env' }
+  }
+
+  if (!options.rotate) {
+    const row = await env.DB.prepare(
+      `SELECT value_json FROM system_settings WHERE key = ? LIMIT 1`
+    )
+      .bind(GALLERY_INGEST_KEY_SETTING)
+      .first<{ value_json: string }>()
+    if (row?.value_json) {
+      try {
+        const parsed = JSON.parse(row.value_json) as { encrypted?: string }
+        if (parsed?.encrypted) {
+          const plain = await decryptSecret(parsed.encrypted, env.APP_ENCRYPTION_KEY)
+          if (plain.trim()) {
+            return { key: plain.trim(), source: 'db' }
+          }
+        }
+      } catch {
+        // ignore corrupted row and regenerate below if requested
+      }
+    }
+  }
+
+  if (options.createIfMissing === false) {
+    return { key: '', source: 'none' }
+  }
+
+  const nextKey = generateRandomIngestKey()
+  const encrypted = await encryptSecret(nextKey, env.APP_ENCRYPTION_KEY)
+  await env.DB.prepare(
+    `INSERT INTO system_settings (key, value_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+  )
+    .bind(GALLERY_INGEST_KEY_SETTING, JSON.stringify({ encrypted }), Date.now())
+    .run()
+
+  return { key: nextKey, source: 'db' }
+}
+
+/** 校验画廊采集请求密钥（同时兼容环境变量 GALLERY_INGEST_KEY 与 D1 托管加密密钥） */
+export async function verifyGalleryIngestKey(env: Env, suppliedKey: string): Promise<boolean> {
+  const clean = suppliedKey.trim()
+  if (!clean) return false
+  const envKey = (env.GALLERY_INGEST_KEY || '').trim()
+  if (envKey && (await timingSafeEqualText(clean, envKey))) {
+    return true
+  }
+  const dbRes = await getOrCreateGalleryIngestKey(env, { createIfMissing: false })
+  if (dbRes.key && (await timingSafeEqualText(clean, dbRes.key))) {
+    return true
+  }
+  return false
+}
 
 export function normalizeGalleryAspectRatio(raw?: string | null): StudioAspectRatio {
   if (raw && VALID_RATIOS.has(raw as StudioAspectRatio)) {
@@ -102,39 +197,64 @@ export function inferAspectRatioFromDims(width?: number, height?: number): Studi
   return best.ratio
 }
 
+const LEGACY_CATEGORY_MAP: Record<string, string> = {
+  写实人像: '时尚写真',
+  时尚穿搭: '时尚写真',
+  光影氛围: '时尚写真',
+  二次元: '动漫次元',
+  场景建筑: '创意艺术',
+  风景静物: '创意艺术',
+  其他: '创意艺术',
+}
+
 export function normalizeGalleryCategory(raw?: string | null): string {
   const clean = (raw || '').trim()
   if (clean && VALID_CATEGORIES.has(clean)) return clean
-  return '其他'
-}
-
-export function normalizeGalleryTags(raw: unknown): string[] {
-  let list: string[] = []
-  if (Array.isArray(raw)) {
-    list = raw.map((x) => String(x || '').trim())
-  } else if (typeof raw === 'string') {
-    list = raw
-      .split(/[,，#、\n]+/)
-      .map((x) => x.trim())
-  }
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const item of list) {
-    const clean = item.replace(/^#+/, '').trim().slice(0, 24)
-    if (!clean) continue
-    const key = clean.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(clean)
-    if (out.length >= 8) break
-  }
-  return out
+  if (clean && LEGACY_CATEGORY_MAP[clean]) return LEGACY_CATEGORY_MAP[clean]
+  return '时尚写真'
 }
 
 export function toGalleryMediaUrl(r2Key: string | null | undefined): string {
   if (!r2Key) return ''
   const filename = r2Key.replace(/^gallery\/public\//, '')
   return `/api/gallery/media/${encodeURIComponent(filename)}`
+}
+
+export function parseStoredReferenceImages(rawJson: string | null | undefined): StoredGalleryReferenceImage[] {
+  if (!rawJson) return []
+  try {
+    const parsed = JSON.parse(rawJson)
+    if (!Array.isArray(parsed)) return []
+    const out: StoredGalleryReferenceImage[] = []
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      const r2Key = typeof rec.r2Key === 'string' ? rec.r2Key.trim() : ''
+      if (!r2Key) continue
+      out.push({
+        r2Key,
+        width: typeof rec.width === 'number' && Number.isFinite(rec.width) ? rec.width : null,
+        height: typeof rec.height === 'number' && Number.isFinite(rec.height) ? rec.height : null,
+        label: typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim().slice(0, 40) : undefined,
+      })
+      if (out.length >= 4) break
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+export async function deleteGalleryReferenceImagesFromR2(
+  rawJson: string | null | undefined,
+  bucket: R2Bucket
+): Promise<void> {
+  const refs = parseStoredReferenceImages(rawJson)
+  for (const ref of refs) {
+    if (ref.r2Key) {
+      await bucket.delete(ref.r2Key).catch(() => {})
+    }
+  }
 }
 
 export function mapGalleryItemRow(
@@ -145,20 +265,49 @@ export function mapGalleryItemRow(
   const isAdmin = Boolean(options.isAdmin)
   const promptPublic = row.prompt_public === 1
 
+  const sourcePlatform: GallerySourcePlatform =
+    row.source_platform === 'x' ||
+    row.source_platform === 'linux_do' ||
+    row.source_platform === 'editorial' ||
+    row.source_platform === 'community'
+      ? row.source_platform
+      : row.source_type === 'x_sync'
+        ? 'x'
+        : 'community'
+
+  const effectiveSourceType: GalleryItemSourceType =
+    sourcePlatform === 'linux_do' ? 'linux_do' : row.source_type
+
+  const storedRefs = parseStoredReferenceImages(row.reference_images_json)
+  const referenceImages: GalleryReferenceImageDTO[] = storedRefs.map((ref) => ({
+    r2Key: ref.r2Key,
+    url: toGalleryMediaUrl(ref.r2Key),
+    thumbUrl: toGalleryMediaUrl(ref.r2Key),
+    width: ref.width ?? null,
+    height: ref.height ?? null,
+    label: ref.label,
+  }))
+
+  const creationKind: GalleryCreationKind =
+    row.creation_kind === 't2i' ||
+    row.creation_kind === 'i2i_redraw' ||
+    row.creation_kind === 'recipe'
+      ? row.creation_kind
+      : row.source_type === 'user_recipe'
+        ? 'recipe'
+        : referenceImages.length > 0
+          ? 'i2i_redraw'
+          : 't2i'
+
   // 严格遵守安全边界：user_recipe 绝不暴露内部编译指令；user_t2i 仅在公开或本人/管理员可见时返回
   const canExposePrompt =
     row.source_type === 'x_sync' ||
+    sourcePlatform === 'linux_do' ||
+    sourcePlatform === 'x' ||
     (row.source_type === 'user_t2i' && (promptPublic || isOwner || isAdmin))
 
-  let tags: string[] = []
-  try {
-    const parsed = JSON.parse(row.tags_json || '[]')
-    if (Array.isArray(parsed)) {
-      tags = parsed.map((x) => String(x || '')).filter(Boolean)
-    }
-  } catch {
-    tags = []
-  }
+  // 标签功能已废弃，统一返回空数组
+  const tags: string[] = []
 
   let recipePublic: GalleryPublicRecipeRef | null = null
   if (row.recipe_public_json) {
@@ -169,26 +318,44 @@ export function mapGalleryItemRow(
     }
   }
 
+  const externalUrl = row.external_url || row.x_tweet_url || null
+  const externalId =
+    row.external_id ||
+    (row.x_tweet_id ? `${sourcePlatform === 'linux_do' ? 'linux_do' : 'x'}:${row.x_tweet_id}` : null)
+
   return {
     id: row.id,
-    sourceType: row.source_type,
+    sourceType: effectiveSourceType,
+    creationKind,
+    sourcePlatform,
     status: row.status,
     authorUserId: isAdmin || isOwner ? row.author_user_id : undefined,
     authorName:
-      row.source_type === 'x_sync'
-        ? row.x_author_name || (row.x_author_handle ? `@${row.x_author_handle}` : 'X 精选')
-        : row.author_name || '站内创作者',
+      sourcePlatform === 'linux_do'
+        ? row.x_author_name || row.author_name || (row.x_author_handle ? `@${row.x_author_handle}` : '社区创作者')
+        : row.source_type === 'x_sync'
+          ? row.x_author_name || (row.x_author_handle ? `@${row.x_author_handle}` : '外部创作者')
+          : row.author_name || '站内创作者',
     sourceJobId: isAdmin || isOwner ? row.source_job_id : undefined,
     xTweetId: row.x_tweet_id,
     xAuthorHandle: row.x_author_handle,
     xAuthorName: row.x_author_name,
     xAuthorAvatar: row.x_author_avatar,
-    xTweetUrl: row.x_tweet_url,
+    xTweetUrl: externalUrl,
+    externalId,
+    externalUrl,
     title: row.title || '',
     promptText: canExposePrompt ? row.prompt_text || '' : '',
     promptZh: canExposePrompt ? row.prompt_zh || '' : '',
     promptPublic,
+    promptSource:
+      row.prompt_source === 'ai_inferred' || row.prompt_source === 'none'
+        ? row.prompt_source
+        : (row.prompt_text || row.prompt_zh || '').trim()
+          ? 'original'
+          : 'none',
     recipePublic,
+    referenceImages,
     aspectRatio: normalizeGalleryAspectRatio(row.aspect_ratio),
     width: row.width,
     height: row.height,
@@ -199,7 +366,7 @@ export function mapGalleryItemRow(
     imageMime: row.image_mime || 'image/webp',
     imageBytes: Number(row.image_bytes || 0),
     tags,
-    category: row.category || '其他',
+    category: normalizeGalleryCategory(row.category),
     likeCount: Number(row.like_count || 0),
     bookmarkCount: Number(row.bookmark_count || 0),
     commentCount: Number(row.comment_count || 0),
@@ -218,14 +385,21 @@ export function mapGalleryItemRow(
 }
 
 export function mapXSyncSourceRow(row: XSyncSourceRow): XSyncSourceDTO {
+  const platform =
+    row.platform === 'linux_do' || row.platform === 'static_site' ? row.platform : 'x'
   return {
     id: row.id,
+    platform,
     handle: row.handle,
-    displayName: row.display_name || `@${row.handle}`,
+    displayName: row.display_name || (platform === 'x' ? `@${row.handle}` : row.handle),
+    sourceUrl: row.source_url || '',
+    parserRule: row.parser_rule || '',
     autoPublish: row.auto_publish === 1,
     enabled: row.enabled === 1,
     note: row.note || '',
     lastTweetId: row.last_tweet_id,
+    oldestTweetId: row.oldest_tweet_id ?? null,
+    backfillDone: row.backfill_done === 1,
     lastSyncedAt: row.last_synced_at,
     lastError: row.last_error,
     createdAt: row.created_at,
@@ -338,9 +512,15 @@ export function parseXTweetUrl(rawUrl: string): {
   }
 }
 
-/** 轻量清洗推文文本：去除 t.co 短链与末尾纯 hashtag 串 */
+/** 轻量清洗推文文本：解码常见 HTML 实体、去除 t.co 短链与多余空行 */
 export function cleanTweetTextToPrompt(rawText: string): string {
   return rawText
+    .replace(/&#x20;|&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
     .replace(/https?:\/\/t\.co\/\S+/gi, '')
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+\n/g, '\n')
@@ -504,4 +684,366 @@ export async function downloadExternalImageToGalleryR2(
     mime: detected.mime,
     bytes: bytes.byteLength,
   }
+}
+
+/** 将 HTTPS 外链或 base64 图片存入 R2 公共画廊前缀（支持成品图与转绘参考原图） */
+export async function storeGalleryImageToR2(
+  input: { imageUrl?: string; imageBase64?: string },
+  keyStem: string,
+  env: Env,
+  meta?: Record<string, string>
+): Promise<{ r2Key: string; mime: string; bytes: number }> {
+  const b64 = (input.imageBase64 || '').trim()
+  if (b64) {
+    const cleanB64 = b64.replace(/^data:[^;]+;base64,/, '').trim()
+    const bytes = base64ToBytes(cleanB64)
+    const detected = detectImageFormat(bytes)
+    if (!detected || bytes.byteLength === 0 || bytes.byteLength > MAX_INGEST_IMAGE_BYTES) {
+      throw new Error('上传图片格式无效或超过 18MB 限制（仅支持 PNG / JPEG / WebP / GIF）')
+    }
+    const r2Key = `gallery/public/${keyStem}.${detected.ext}`
+    await env.BUCKET.put(r2Key, bytes, {
+      httpMetadata: { contentType: detected.mime },
+      customMetadata: { source: 'gallery_upload_base64', ...meta },
+    })
+    return { r2Key, mime: detected.mime, bytes: bytes.byteLength }
+  }
+
+  const url = (input.imageUrl || '').trim()
+  if (!url) {
+    throw new Error('请提供有效的图片 HTTPS 地址或本地上传图片')
+  }
+  return downloadExternalImageToGalleryR2(url, keyStem, env)
+}
+
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024
+
+/**
+ * 将外部创作者头像缓存到 R2 公共目录（gallery/public/avatar_<platform>_<handle>.<ext>），
+ * 并优先复用 D1 中已为同一创作者缓存过的站内头像地址，彻底避免浏览器直连 X/外站链接失效。
+ */
+export async function resolveAndCacheAuthorAvatar(options: {
+  platform: 'x' | 'linux_do' | 'editorial'
+  authorHandle?: string | null
+  avatarUrl?: string | null
+  env: Env
+}): Promise<string | null> {
+  const rawUrl = (options.avatarUrl || '').trim()
+  if (rawUrl.startsWith('/api/gallery/media/')) {
+    return rawUrl.slice(0, 400)
+  }
+
+  const handleSlug = (options.authorHandle || '')
+    .replace(/^@+/, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '')
+    .slice(0, 60)
+
+  if (handleSlug) {
+    const cached = await options.env.DB.prepare(
+      `SELECT x_author_avatar
+       FROM gallery_items
+       WHERE LOWER(x_author_handle) = ?
+         AND COALESCE(source_platform, 'x') = ?
+         AND x_author_avatar LIKE '/api/gallery/media/%'
+       LIMIT 1`
+    )
+      .bind(handleSlug, options.platform)
+      .first<{ x_author_avatar: string | null }>()
+    if (cached?.x_author_avatar) {
+      return cached.x_author_avatar
+    }
+  }
+
+  if (!rawUrl.startsWith('https://')) {
+    return null
+  }
+  const validUrl = validateExternalImageUrl(rawUrl)
+  if (!validUrl) return null
+
+  try {
+    const res = await safeExternalFetch(
+      validUrl.toString(),
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'image/*,*/*;q=0.8',
+          'User-Agent': 'ai-pose-gallery-zh/2.0',
+        },
+        signal: AbortSignal.timeout(8_000),
+      },
+      options.env,
+      8_000
+    )
+    if (!res.ok) return null
+    const bytes = await readResponseBodyWithLimit(res, MAX_AVATAR_BYTES)
+    const detected = detectImageFormat(bytes)
+    if (!detected || bytes.byteLength === 0) return null
+    const stem = `avatar_${options.platform}_${handleSlug || crypto.randomUUID().slice(0, 10)}`
+    const r2Key = `gallery/public/${stem}.${detected.ext}`
+    await options.env.BUCKET.put(r2Key, bytes, {
+      httpMetadata: { contentType: detected.mime },
+      customMetadata: {
+        role: 'author_avatar',
+        platform: options.platform,
+        handle: handleSlug || '',
+      },
+    })
+    return toGalleryMediaUrl(r2Key)
+  } catch {
+    return null
+  }
+}
+
+/** 从 Linux.do Discourse 链接解析 topicId 与可选楼层号 */
+export function parseLinuxDoTopicUrl(rawUrl: string): {
+  topicId: string
+  postNumber: number
+  canonicalUrl: string
+  jsonUrl: string
+  externalId: string
+} | null {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
+  if (host !== 'linux.do') return null
+
+  // 匹配 /t/topic-slug/123456 或 /t/topic-slug/123456/3 或 /t/123456 或 /t/123456/3
+  const mWithSlug = parsed.pathname.match(/^\/t\/[^/]+\/(\d+)(?:\/(\d+))?\/?$/i)
+  const mDirect = parsed.pathname.match(/^\/t\/(\d+)(?:\/(\d+))?\/?$/i)
+  const match = mWithSlug || mDirect
+  if (!match) return null
+
+  const topicId = match[1]
+  const postNumber = match[2] ? Math.max(1, Number(match[2]) || 1) : 1
+  const canonicalUrl =
+    postNumber > 1
+      ? `https://linux.do/t/topic/${topicId}/${postNumber}`
+      : `https://linux.do/t/topic/${topicId}`
+  const jsonUrl = `https://linux.do/t/${topicId}.json`
+  const externalId = postNumber > 1 ? `linux_do:${topicId}:${postNumber}` : `linux_do:${topicId}`
+  return { topicId, postNumber, canonicalUrl, jsonUrl, externalId }
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&#x27;/gi, "'")
+    .replace(/&#(\d+);/g, (_, num) => {
+      const code = Number(num)
+      return Number.isFinite(code) && code > 0 ? String.fromCharCode(code) : ''
+    })
+}
+
+function htmlToCleanText(html: string): string {
+  return decodeHtmlEntities(
+    html
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|blockquote|pre|h[1-6])>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+  )
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function extractLinuxDoCookedAssets(cookedHtml: string): {
+  images: Array<{ url: string; width?: number; height?: number; alt?: string }>
+  suggestedPrompt: string
+  plainText: string
+} {
+  const images: Array<{ url: string; width?: number; height?: number; alt?: string }> = []
+  const seenUrls = new Set<string>()
+
+  // 优先收集 Discourse lightbox 原图链接 (<a class="lightbox" href="...">)
+  const lightboxRegex = /<a\b[^>]*class="[^"]*lightbox[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi
+  let lbMatch: RegExpExecArray | null
+  while ((lbMatch = lightboxRegex.exec(cookedHtml)) !== null) {
+    const rawHref = decodeHtmlEntities(lbMatch[1] || '').trim()
+    const inner = lbMatch[2] || ''
+    const resolved = rawHref.startsWith('/') ? `https://linux.do${rawHref}` : rawHref
+    if (!/^https:\/\//i.test(resolved) || seenUrls.has(resolved)) continue
+    seenUrls.add(resolved)
+    const wMatch = inner.match(/\bwidth="(\d+)"/i)
+    const hMatch = inner.match(/\bheight="(\d+)"/i)
+    const altMatch = inner.match(/\balt="([^"]*)"/i)
+    images.push({
+      url: resolved,
+      width: wMatch ? Number(wMatch[1]) || undefined : undefined,
+      height: hMatch ? Number(hMatch[1]) || undefined : undefined,
+      alt: altMatch ? decodeHtmlEntities(altMatch[1]).trim() || undefined : undefined,
+    })
+  }
+
+  // 补充普通 <img> 标签（跳过 emoji / avatar / site-icon）
+  const imgRegex = /<img\b([^>]+)>/gi
+  let imgMatch: RegExpExecArray | null
+  while ((imgMatch = imgRegex.exec(cookedHtml)) !== null) {
+    const attrs = imgMatch[1] || ''
+    if (/class="[^"]*(emoji|avatar|site-icon|thumbnail)[^"]*"/i.test(attrs)) continue
+    const srcMatch = attrs.match(/\bsrc="([^"]+)"/i)
+    if (!srcMatch) continue
+    const rawSrc = decodeHtmlEntities(srcMatch[1]).trim()
+    if (!rawSrc || /\/images\/emoji\/|\/user_avatar\/|\/letter_avatar/i.test(rawSrc)) continue
+    const resolved = rawSrc.startsWith('/') ? `https://linux.do${rawSrc}` : rawSrc
+    if (!/^https:\/\//i.test(resolved) || seenUrls.has(resolved)) continue
+    seenUrls.add(resolved)
+    const wMatch = attrs.match(/\bwidth="(\d+)"/i)
+    const hMatch = attrs.match(/\bheight="(\d+)"/i)
+    const altMatch = attrs.match(/\balt="([^"]*)"/i)
+    images.push({
+      url: resolved,
+      width: wMatch ? Number(wMatch[1]) || undefined : undefined,
+      height: hMatch ? Number(hMatch[1]) || undefined : undefined,
+      alt: altMatch ? decodeHtmlEntities(altMatch[1]).trim() || undefined : undefined,
+    })
+  }
+
+  // 优先提取 <pre><code> 代码块作为提示词（Linux.do 创作者常把 Prompt 放在代码块里）
+  const codeBlocks: string[] = []
+  const preRegex = /<pre\b[^>]*><code\b[^>]*>([\s\S]*?)<\/code><\/pre>/gi
+  let preMatch: RegExpExecArray | null
+  while ((preMatch = preRegex.exec(cookedHtml)) !== null) {
+    const text = decodeHtmlEntities(preMatch[1].replace(/<[^>]+>/g, '')).trim()
+    if (text.length >= 12) codeBlocks.push(text)
+  }
+
+  const plainText = htmlToCleanText(cookedHtml)
+  const suggestedPrompt = (codeBlocks.length > 0 ? codeBlocks.join('\n\n') : plainText).slice(0, 3000)
+
+  return { images: images.slice(0, 12), suggestedPrompt, plainText }
+}
+
+/** 抓取并解析 Linux.do 公开帖子（若帖子受权限或人机校验限制，则提示使用下方手动/本地上传模式） */
+export async function fetchLinuxDoTopicPreview(
+  rawUrl: string,
+  env: Env
+): Promise<ParsedExternalPostPreview> {
+  const parsed = parseLinuxDoTopicUrl(rawUrl)
+  if (!parsed) {
+    throw new Error('请输入有效的 Linux.do 帖子链接（例如 https://linux.do/t/topic/123456）')
+  }
+
+  const res = await devProxyAwareFetch(
+    parsed.jsonUrl,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'ai-pose-gallery-zh/2.0',
+      },
+      signal: AbortSignal.timeout(18_000),
+    },
+    env,
+    18_000
+  )
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase()
+  if (!res.ok || !contentType.includes('json')) {
+    throw new Error(
+      `Linux.do 帖子暂无法直接拉取（HTTP ${res.status}，可能需登录或受站点访问保护），请直接使用下方「手动填写 / 本地上传图片」完成导入`
+    )
+  }
+
+  const rawJsonText = await readResponseTextWithLimit(res, 2 * 1024 * 1024)
+  const data = JSON.parse(rawJsonText) as {
+    id?: number
+    title?: string
+    post_stream?: {
+      posts?: Array<{
+        post_number?: number
+        username?: string
+        name?: string
+        avatar_template?: string
+        cooked?: string
+      }>
+    }
+  }
+
+  const posts = Array.isArray(data.post_stream?.posts) ? data.post_stream!.posts : []
+  const targetPost =
+    posts.find((p) => p.post_number === parsed.postNumber) || posts[0]
+  if (!targetPost) {
+    throw new Error('未在帖子 JSON 中找到对应楼层内容，请使用下方手动录入')
+  }
+
+  const { images, suggestedPrompt, plainText } = extractLinuxDoCookedAssets(targetPost.cooked || '')
+  const authorHandle = (targetPost.username || '').trim()
+  const authorName = (targetPost.name || '').trim() || (authorHandle ? `@${authorHandle}` : 'Linux.do 创作者')
+  const rawAvatar = (targetPost.avatar_template || '').replace('{size}', '120').trim()
+  const authorAvatar = rawAvatar
+    ? rawAvatar.startsWith('https://')
+      ? rawAvatar
+      : rawAvatar.startsWith('/')
+        ? `https://linux.do${rawAvatar}`
+        : null
+    : null
+
+  const suggestedTitle = (data.title || '').trim().slice(0, 80) || `${authorName} 创作分享`
+  const lastImg = images[images.length - 1]
+  const suggestedAspectRatio = inferAspectRatioFromDims(lastImg?.width, lastImg?.height)
+
+  const existing = await env.DB.prepare(
+    `SELECT id FROM gallery_items WHERE external_id = ? LIMIT 1`
+  )
+    .bind(parsed.externalId)
+    .first<{ id: string }>()
+
+  return {
+    platform: 'linux_do',
+    externalId: parsed.externalId,
+    postUrl: parsed.canonicalUrl,
+    authorHandle,
+    authorName,
+    authorAvatar,
+    rawText: plainText,
+    suggestedPrompt,
+    suggestedTitle,
+    images,
+    suggestedAspectRatio,
+    suggestedCreationKind: images.length >= 2 ? 'i2i_redraw' : 't2i',
+    alreadyExists: Boolean(existing),
+  }
+}
+
+/** 统一解析 X / Twitter 或 Linux.do 帖子链接 */
+export async function fetchExternalPostPreview(
+  rawUrl: string,
+  env: Env
+): Promise<ParsedExternalPostPreview> {
+  if (parseLinuxDoTopicUrl(rawUrl)) {
+    return fetchLinuxDoTopicPreview(rawUrl, env)
+  }
+  if (parseXTweetUrl(rawUrl)) {
+    const x = await fetchXTweetPreview(rawUrl, env)
+    return {
+      platform: 'x',
+      externalId: `x:${x.tweetId}`,
+      postUrl: x.tweetUrl,
+      authorHandle: x.authorHandle,
+      authorName: x.authorName,
+      authorAvatar: x.authorAvatar ?? null,
+      rawText: x.rawText,
+      suggestedPrompt: x.suggestedPrompt,
+      suggestedTitle: x.suggestedTitle,
+      images: x.images,
+      suggestedAspectRatio: x.suggestedAspectRatio,
+      suggestedCreationKind: x.images.length >= 2 ? 'i2i_redraw' : 't2i',
+      alreadyExists: x.alreadyExists,
+    }
+  }
+  throw new Error('请输入有效的 X (x.com) 推文链接或 Linux.do (linux.do/t/...) 帖子链接')
 }

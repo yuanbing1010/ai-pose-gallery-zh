@@ -1,4 +1,5 @@
 import type {
+  AiParsePostResult,
   AdminGalleryStatsSummary,
   AdminJobsStatsSummary,
   AdminOverviewPayload,
@@ -11,11 +12,13 @@ import type {
   BootstrapPayload,
   CreditLedgerItem,
   GalleryCommentDTO,
+  GalleryCreationKind,
   GalleryItemDTO,
   GalleryItemSourceType,
   GalleryItemStatus,
   GalleryListResponse,
   GallerySortOrder,
+  GallerySyncSourcePlatform,
   GenerationHistoryItem,
   GenerationAspectRatio,
   GenerationLiveStage,
@@ -23,14 +26,17 @@ import type {
   ImageProviderId,
   MioSyncStatus,
   OutfitDbSyncStatus,
+  ParsedExternalPostPreview,
   ParsedXTweetPreview,
   PlatformConfig,
   ProfileResolutionOption,
   PublicUser,
+  RawPostBundle,
   RecipeState,
   RedeemCodeItem,
   ReferenceDescriptionDTO,
   ReferenceDescriptionKind,
+  StaticSiteSyncResult,
   StudioAspectRatio,
   StudioGenerationMode,
   StudioResolution,
@@ -1143,18 +1149,22 @@ export function deleteAdminReferenceDescriptionApi(id: string): Promise<{ ok: bo
 export function fetchPublicGalleryItemsApi(params?: {
   sort?: GallerySortOrder
   source?: 'all' | GalleryItemSourceType
+  kind?: 'all' | GalleryCreationKind
   category?: string
   aspectRatio?: string
   q?: string
+  seed?: number
   limit?: number
   offset?: number
 }): Promise<GalleryListResponse> {
   const sp = new URLSearchParams()
   if (params?.sort) sp.set('sort', params.sort)
   if (params?.source && params.source !== 'all') sp.set('source', params.source)
+  if (params?.kind && params.kind !== 'all') sp.set('kind', params.kind)
   if (params?.category && params.category !== '全部') sp.set('category', params.category)
   if (params?.aspectRatio && params.aspectRatio !== 'all') sp.set('aspectRatio', params.aspectRatio)
   if (params?.q) sp.set('q', params.q)
+  if (params?.seed) sp.set('seed', String(params.seed))
   if (params?.limit) sp.set('limit', String(params.limit))
   if (params?.offset) sp.set('offset', String(params.offset))
   const qs = sp.toString()
@@ -1200,6 +1210,7 @@ export function deleteMyGalleryItemApi(id: string): Promise<{ ok: boolean }> {
 export function fetchAdminGalleryApi(params?: {
   status?: 'all' | GalleryItemStatus
   source?: 'all' | GalleryItemSourceType
+  kind?: 'all' | GalleryCreationKind
   q?: string
   limit?: number
   offset?: number
@@ -1212,6 +1223,7 @@ export function fetchAdminGalleryApi(params?: {
   const sp = new URLSearchParams()
   if (params?.status && params.status !== 'all') sp.set('status', params.status)
   if (params?.source && params.source !== 'all') sp.set('source', params.source)
+  if (params?.kind && params.kind !== 'all') sp.set('kind', params.kind)
   if (params?.q) sp.set('q', params.q)
   if (params?.limit) sp.set('limit', String(params.limit))
   if (params?.offset) sp.set('offset', String(params.offset))
@@ -1223,6 +1235,7 @@ export function updateAdminGalleryItemApi(
   id: string,
   payload: {
     status?: GalleryItemStatus
+    creationKind?: GalleryCreationKind
     title?: string
     promptText?: string
     promptZh?: string
@@ -1230,6 +1243,7 @@ export function updateAdminGalleryItemApi(
     category?: string
     tags?: string[] | string
     aspectRatio?: StudioAspectRatio
+    profileName?: string | null
     isFeatured?: boolean
     reviewNote?: string
   }
@@ -1246,10 +1260,75 @@ export function deleteAdminGalleryItemApi(id: string): Promise<{ ok: boolean }> 
   })
 }
 
+export function inferAdminGalleryPromptApi(
+  id: string,
+  payload: { includeOriginalPrompt: boolean; currentPrompt?: string }
+): Promise<{ ok: boolean; prompt: string; visionModel?: string }> {
+  return requestJson(`/api/admin/gallery/${encodeURIComponent(id)}/infer-prompt`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function batchAdminGalleryItemsApi(payload: {
+  ids: string[]
+  action: 'publish' | 'hide' | 'reject' | 'feature' | 'unfeature' | 'delete'
+  reviewNote?: string
+}): Promise<{ ok: boolean; affected: number }> {
+  return requestJson('/api/admin/gallery/batch', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
 export function parseAdminXTweetApi(url: string): Promise<{ preview: ParsedXTweetPreview }> {
   return requestJson('/api/admin/gallery/parse-x', {
     method: 'POST',
     body: JSON.stringify({ url }),
+  })
+}
+
+export function parseAdminExternalPostApi(
+  url: string
+): Promise<{ preview: ParsedExternalPostPreview }> {
+  return requestJson('/api/admin/gallery/parse-post', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  })
+}
+
+export function importAdminExternalPostApi(payload: {
+  platform: 'x' | 'linux_do' | 'editorial'
+  creationKind?: 't2i' | 'i2i_redraw'
+  postUrl?: string
+  externalId?: string
+  tweetId?: string
+  authorHandle?: string
+  authorName?: string
+  authorAvatar?: string | null
+  title?: string
+  promptText?: string
+  promptZh?: string
+  imageUrl?: string
+  imageBase64?: string
+  width?: number
+  height?: number
+  referenceImages?: Array<{
+    imageUrl?: string
+    imageBase64?: string
+    width?: number
+    height?: number
+    label?: string
+  }>
+  aspectRatio?: StudioAspectRatio
+  category?: string
+  tags?: string[] | string
+  publishNow?: boolean
+  isFeatured?: boolean
+}): Promise<{ ok: boolean; item: GalleryItemDTO | null }> {
+  return requestJson('/api/admin/gallery/import-post', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   })
 }
 
@@ -1277,13 +1356,55 @@ export function importAdminXTweetApi(payload: {
   })
 }
 
+export function aiParseAdminGalleryPostApi(
+  bundle: Partial<RawPostBundle>
+): Promise<{ ok: boolean; result: AiParsePostResult }> {
+  return requestJson('/api/admin/gallery/ai-parse', {
+    method: 'POST',
+    body: JSON.stringify(bundle),
+  })
+}
+
+export function syncAdminStaticGallerySiteApi(payload: {
+  siteUrl: string
+  limit?: number
+  publishNow?: boolean
+  isFeatured?: boolean
+}): Promise<{ ok: boolean; result: StaticSiteSyncResult }> {
+  return requestJson('/api/admin/gallery/sync-static-site', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchAdminCollectorKeyApi(): Promise<{
+  ok: boolean
+  key: string
+  source: 'env' | 'db' | 'none'
+}> {
+  return requestJson('/api/admin/gallery/collector-key')
+}
+
+export function rotateAdminCollectorKeyApi(): Promise<{
+  ok: boolean
+  key: string
+  source: 'env' | 'db' | 'none'
+}> {
+  return requestJson('/api/admin/gallery/collector-key/rotate', {
+    method: 'POST',
+  })
+}
+
 export function fetchAdminXSyncSourcesApi(): Promise<{ items: XSyncSourceDTO[] }> {
   return requestJson('/api/admin/gallery/x-sources')
 }
 
 export function createAdminXSyncSourceApi(payload: {
+  platform?: GallerySyncSourcePlatform
   handle: string
   displayName?: string
+  sourceUrl?: string
+  parserRule?: string
   autoPublish?: boolean
   note?: string
 }): Promise<{ ok: boolean; source: XSyncSourceDTO | null }> {
@@ -1296,7 +1417,10 @@ export function createAdminXSyncSourceApi(payload: {
 export function updateAdminXSyncSourceApi(
   id: string,
   payload: {
+    platform?: GallerySyncSourcePlatform
     displayName?: string
+    sourceUrl?: string
+    parserRule?: string
     autoPublish?: boolean
     enabled?: boolean
     note?: string
@@ -1358,9 +1482,15 @@ export function deleteGalleryCommentApi(
   })
 }
 
-export function fetchAdminGalleryCommentsApi(q = ''): Promise<{ items: GalleryCommentDTO[] }> {
+export function fetchAdminGalleryCommentsApi(params?: {
+  q?: string
+  limit?: number
+  offset?: number
+}): Promise<{ items: GalleryCommentDTO[]; total: number }> {
   const sp = new URLSearchParams()
-  if (q.trim()) sp.set('q', q.trim())
+  if (params?.q?.trim()) sp.set('q', params.q.trim())
+  if (params?.limit) sp.set('limit', String(params.limit))
+  if (params?.offset) sp.set('offset', String(params.offset))
   const qs = sp.toString()
   return requestJson(`/api/admin/gallery/comments${qs ? `?${qs}` : ''}`)
 }

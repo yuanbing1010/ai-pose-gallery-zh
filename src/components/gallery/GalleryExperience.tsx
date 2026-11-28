@@ -1,5 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import {
+  type InfiniteData,
+  keepPreviousData,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ArrowRightIcon,
@@ -9,7 +15,6 @@ import {
   CheckIcon,
   ClockIcon,
   CopyIcon,
-  ExternalLinkIcon,
   EyeOffIcon,
   HeartIcon,
   ImageOffIcon,
@@ -34,7 +39,9 @@ import {
 import { motion } from 'motion/react'
 import { EmptyState } from '@/components/common/EmptyState'
 import { ImageViewer } from '@/components/common/ImageViewer'
+import { GalleryModelBadge } from '@/components/gallery/GalleryModelBadge'
 import { PublishToGalleryDialog } from '@/components/gallery/PublishToGalleryDialog'
+import { SourcePlatformLogo } from '@/components/gallery/SourcePlatformIcon'
 import { SpringBurstRing } from '@/components/motion/TactileMotion'
 import {
   EditorialMarqueeRibbon,
@@ -43,7 +50,10 @@ import {
   KineticRollText,
   type MarqueeRibbonItem,
 } from '@/components/motion/SignatureBlocks'
-import { VermilionHankoStamp } from '@/components/motion/SkeuomorphicInstruments'
+import {
+  OpticalSplitCurtain,
+  VermilionHankoStamp,
+} from '@/components/motion/SkeuomorphicInstruments'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -78,9 +88,10 @@ import { useStudio } from '@/store/studioStore'
 import { GALLERY_CATEGORIES, referenceImageUrl } from '../../../shared/studio'
 import type {
   GalleryCommentDTO,
+  GalleryCreationKind,
   GalleryItemDTO,
-  GalleryItemSourceType,
   GalleryItemStatus,
+  GalleryListResponse,
   GallerySortOrder,
   GenerationHistoryItem,
   StudioAspectRatio,
@@ -93,19 +104,40 @@ type GalleryMainTab = 'public' | 'mine'
 type MineSubTab = 'works' | 'bookmarks' | 'submissions'
 type MasonryDensity = 3 | 4 | 5
 
-const SOURCE_OPTIONS: Array<{ value: 'all' | GalleryItemSourceType; label: string }> = [
-  { value: 'all', label: '全部来源' },
-  { value: 'x_sync', label: 'X 精选' },
-  { value: 'user_t2i', label: '文生图' },
-  { value: 'user_recipe', label: '配方合图' },
+const KIND_OPTIONS: Array<{ value: 'all' | GalleryCreationKind; label: string }> = [
+  { value: 'all', label: '全部类型' },
+  { value: 't2i', label: '文生图' },
+  { value: 'i2i_redraw', label: '参考转绘' },
 ]
 
+type DetailViewMode = 'result' | 'curtain' | 'side_by_side'
+
+const GALLERY_PAGE_SIZE = 36
+
 const SORT_OPTIONS: Array<{ value: GallerySortOrder; label: string }> = [
-  { value: 'featured', label: '精选推荐' },
+  { value: 'featured', label: '随机推荐' },
   { value: 'popular', label: '最受欢迎' },
   { value: 'latest', label: '最新发布' },
   { value: 'remixes', label: '最多同款' },
 ]
+
+function computeGalleryCols(width: number, density: MasonryDensity): number {
+  if (width >= 1280) return density
+  if (width >= 1024) return density === 3 ? 3 : 4
+  if (width >= 640) return density === 3 ? 2 : 3
+  return density === 3 ? 1 : 2
+}
+
+function estimateCardHeightWeight(item: GalleryItemDTO): number {
+  if (item.width && item.height && item.width > 0) {
+    return Math.min(2.4, Math.max(0.5, item.height / item.width)) + 0.18
+  }
+  const parts = (item.aspectRatio || '3:4').split(':').map(Number)
+  if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
+    return Math.min(2.4, Math.max(0.5, parts[1] / parts[0])) + 0.18
+  }
+  return 1.33 + 0.18
+}
 
 const STATUS_BADGE_META: Record<
   GalleryItemStatus,
@@ -137,9 +169,9 @@ function formatRelativeTime(ts?: number | null): string {
   if (!ts) return ''
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
   if (diffSec < 60) return '刚刚'
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟`
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时`
-  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}天`
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`
+  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}天前`
   return new Date(ts).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
 }
 
@@ -164,18 +196,25 @@ export function GalleryExperience() {
   const [quickPrompt, setQuickPrompt] = useState('')
   const [quickRatio, setQuickRatio] = useState<StudioAspectRatio>('3:4')
 
-  // 公共画廊筛选状态
-  const [sourceFilter, setSourceFilter] = useState<'all' | GalleryItemSourceType>('all')
+  // 公共画廊筛选状态（隐藏外部采集渠道细节，仅保留创作范式/分类/排序/比例）
+  const [kindFilter, setKindFilter] = useState<'all' | GalleryCreationKind>('all')
   const [categoryFilter, setCategoryFilter] = useState<string>('全部')
   const [sortOrder, setSortOrder] = useState<GallerySortOrder>('featured')
   const [aspectFilter, setAspectFilter] = useState<string>('all')
   const [searchInput, setSearchInput] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [density, setDensity] = useState<MasonryDensity>(4)
-  const [pageLimit, setPageLimit] = useState(40)
+  const [shuffleSeed] = useState(() => Math.floor(Math.random() * 2_000_000_000) + 1)
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window === 'undefined' ? 1280 : window.innerWidth
+  )
+  const loadMoreRef = useRef<HTMLDivElement>(null)
 
   // 详情、互动与弹窗状态
   const [activeItem, setActiveItem] = useState<GalleryItemDTO | null>(null)
+  const [detailViewMode, setDetailViewMode] = useState<DetailViewMode>('result')
+  const [activeRefIndex, setActiveRefIndex] = useState(0)
+  const [cardPreviewRefIds, setCardPreviewRefIds] = useState<Record<string, boolean>>({})
   const [promptLang, setPromptLang] = useState<'orig' | 'zh'>('orig')
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [detailStampTick, setDetailStampTick] = useState(0)
@@ -188,6 +227,7 @@ export function GalleryExperience() {
     item: GalleryItemDTO
   } | null>(null)
   const [brokenImgIds, setBrokenImgIds] = useState<Record<string, boolean>>({})
+  const [brokenAvatarUrls, setBrokenAvatarUrls] = useState<Record<string, boolean>>({})
   const [filterPopoverOpen, setFilterPopoverOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [interactionPendingIds, setInteractionPendingIds] = useState<Record<string, boolean>>({})
@@ -240,27 +280,35 @@ export function GalleryExperience() {
     }
   }, [])
 
-  const publicQuery = useQuery({
+  const publicQuery = useInfiniteQuery({
     queryKey: [
       'gallery-public',
       user?.id ?? 'anon',
-      sourceFilter,
+      kindFilter,
       categoryFilter,
       sortOrder,
       aspectFilter,
       searchQuery,
-      pageLimit,
+      sortOrder === 'featured' ? shuffleSeed : 0,
     ],
-    queryFn: () =>
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
       fetchPublicGalleryItemsApi({
-        source: sourceFilter,
+        kind: kindFilter,
         category: categoryFilter,
         sort: sortOrder,
         aspectRatio: aspectFilter,
         q: searchQuery,
-        limit: pageLimit,
-        offset: 0,
+        seed: sortOrder === 'featured' ? shuffleSeed : undefined,
+        limit: GALLERY_PAGE_SIZE,
+        offset: pageParam,
       }),
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce((sum, p) => sum + p.items.length, 0)
+      if (lastPage.items.length === 0 || loaded >= lastPage.total) return undefined
+      return loaded
+    },
+    placeholderData: keepPreviousData,
     staleTime: 25_000,
   })
 
@@ -285,8 +333,69 @@ export function GalleryExperience() {
     staleTime: 10_000,
   })
 
-  const publicItems = publicQuery.data?.items ?? []
-  const publicTotal = publicQuery.data?.total ?? 0
+  const publicItems = useMemo(() => {
+    const pages = publicQuery.data?.pages ?? []
+    const seen = new Set<string>()
+    const list: GalleryItemDTO[] = []
+    for (const page of pages) {
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id)
+          list.push(item)
+        }
+      }
+    }
+    return list
+  }, [publicQuery.data?.pages])
+  const publicTotal = publicQuery.data?.pages[0]?.total ?? 0
+  const hasMorePublic = Boolean(publicQuery.hasNextPage)
+  const isFetchingMorePublic = publicQuery.isFetchingNextPage
+  const triggerLoadNextPage = useEffectEvent(() => {
+    if (publicQuery.hasNextPage && !publicQuery.isFetchingNextPage) {
+      void publicQuery.fetchNextPage()
+    }
+  })
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth)
+    window.addEventListener('resize', onResize, { passive: true })
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  useEffect(() => {
+    if (mainTab !== 'public' || !hasMorePublic) return
+    const el = loadMoreRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          triggerLoadNextPage()
+        }
+      },
+      { rootMargin: '640px 0px' }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [mainTab, hasMorePublic, publicItems.length])
+
+  const publicMasonryColCount = computeGalleryCols(viewportWidth, density)
+  const distributedPublicCols = useMemo(() => {
+    const cols: Array<Array<{ item: GalleryItemDTO; idx: number }>> = Array.from(
+      { length: publicMasonryColCount },
+      () => []
+    )
+    const heights = new Array<number>(publicMasonryColCount).fill(0)
+    for (let idx = 0; idx < publicItems.length; idx++) {
+      const item = publicItems[idx]
+      let minCol = 0
+      for (let c = 1; c < publicMasonryColCount; c++) {
+        if (heights[c] < heights[minCol]) minCol = c
+      }
+      cols[minCol].push({ item, idx })
+      heights[minCol] += estimateCardHeightWeight(item)
+    }
+    return cols
+  }, [publicItems, publicMasonryColCount])
   const mySubmissions = useMemo(() => mineQuery.data?.items ?? [], [mineQuery.data?.items])
   const myBookmarks = useMemo(() => bookmarksQuery.data?.items ?? [], [bookmarksQuery.data?.items])
   const comments = commentsQuery.data?.items ?? []
@@ -305,7 +414,7 @@ export function GalleryExperience() {
   )
 
   const activeFilterCount =
-    (sourceFilter !== 'all' ? 1 : 0) +
+    (kindFilter !== 'all' ? 1 : 0) +
     (sortOrder !== 'featured' ? 1 : 0) +
     (aspectFilter !== 'all' ? 1 : 0)
 
@@ -322,13 +431,16 @@ export function GalleryExperience() {
 
   const patchItemAcrossCaches = (itemId: string, patch: Partial<GalleryItemDTO>) => {
     setActiveItem((curr) => (curr && curr.id === itemId ? { ...curr, ...patch } : curr))
-    queryClient.setQueriesData<{ items: GalleryItemDTO[]; total: number }>(
+    queryClient.setQueriesData<InfiniteData<GalleryListResponse>>(
       { queryKey: ['gallery-public'] },
       (old) =>
         old
           ? {
               ...old,
-              items: old.items.map((it) => (it.id === itemId ? { ...it, ...patch } : it)),
+              pages: old.pages.map((page) => ({
+                ...page,
+                items: page.items.map((it) => (it.id === itemId ? { ...it, ...patch } : it)),
+              })),
             }
           : old
     )
@@ -455,13 +567,22 @@ export function GalleryExperience() {
 
   const handleOpenDetail = (item: GalleryItemDTO) => {
     setActiveItem(item)
+    setActiveRefIndex(0)
+    setDetailViewMode(
+      item.creationKind === 'i2i_redraw' && (item.referenceImages?.length ?? 0) > 0
+        ? 'curtain'
+        : 'result'
+    )
     setPromptLang(item.promptText ? 'orig' : 'zh')
     setCommentInput('')
     setReplyTarget(null)
   }
 
-  const handleRemix = (item: GalleryItemDTO) => {
-    applyGalleryRemix(item)
+  const handleRemix = (
+    item: GalleryItemDTO,
+    options?: { includeReferenceImages?: boolean; useArtworkAsReference?: boolean }
+  ) => {
+    applyGalleryRemix(item, options)
     setActiveItem(null)
     void navigate({ to: '/studio' })
   }
@@ -570,16 +691,16 @@ export function GalleryExperience() {
         </div>
 
         <div className="space-y-2">
-          <div className="text-xs font-semibold text-muted-foreground">作品来源</div>
+          <div className="text-xs font-semibold text-muted-foreground">作品类型</div>
           <div className="flex flex-wrap gap-1.5">
-            {SOURCE_OPTIONS.map((opt) => (
+            {KIND_OPTIONS.map((opt) => (
               <button
                 key={opt.value}
                 type="button"
-                onClick={() => setSourceFilter(opt.value)}
+                onClick={() => setKindFilter(opt.value)}
                 className={cn(
                   'h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors',
-                  sourceFilter === opt.value
+                  kindFilter === opt.value
                     ? 'bg-foreground text-background'
                     : 'bg-muted text-foreground hover:bg-accent'
                 )}
@@ -605,7 +726,7 @@ export function GalleryExperience() {
                     : 'bg-muted text-foreground hover:bg-accent'
                 )}
               >
-                {r === 'all' ? '全部' : r}
+                {r === 'all' ? '全部比例' : r}
               </button>
             ))}
           </div>
@@ -636,7 +757,7 @@ export function GalleryExperience() {
           <button
             type="button"
             onClick={() => {
-              setSourceFilter('all')
+              setKindFilter('all')
               setSortOrder('featured')
               setAspectFilter('all')
             }}
@@ -661,6 +782,11 @@ export function GalleryExperience() {
           ? item.aspectRatio.replace(':', ' / ')
           : '3 / 4'
     const isBroken = Boolean(brokenImgIds[item.id])
+    const isRedraw =
+      item.creationKind === 'i2i_redraw' && (item.referenceImages?.length ?? 0) > 0
+    const primaryRef = isRedraw ? item.referenceImages[0] : null
+    const showingRefOnCard = Boolean(primaryRef && cardPreviewRefIds[item.id])
+    const displaySrc = showingRefOnCard && primaryRef ? primaryRef.thumbUrl || primaryRef.url : item.thumbUrl || item.imageUrl
 
     return (
       <motion.article
@@ -669,9 +795,9 @@ export function GalleryExperience() {
         whileInView={{ opacity: 1, y: 0 }}
         viewport={{ once: true, amount: 0.05 }}
         transition={{ duration: 0.24, ease: [0.23, 1, 0.32, 1] }}
-        className="group mb-5 break-inside-avoid"
+        className="group/card mb-5 break-inside-avoid"
       >
-        {/* 博物馆装裱画框：静息态零文字零徽章干扰，悬停渐进披露操作胶囊 */}
+        {/* 博物馆装裱画框：静息态零文字干扰，转绘作品左上轻置参考原图小窗支持对比 */}
         <div
           role="button"
           tabIndex={0}
@@ -682,7 +808,7 @@ export function GalleryExperience() {
               handleOpenDetail(item)
             }
           }}
-          className="ed-mat relative cursor-pointer overflow-hidden rounded-[12px] p-1.5 transition-[border-color] duration-200 group-hover:border-foreground/25 group-hover:shadow-[0_14px_30px_rgba(10,10,10,0.08)] dark:group-hover:shadow-[0_16px_36px_rgba(0,0,0,0.55)]"
+          className="ed-mat relative cursor-pointer overflow-hidden rounded-[12px] p-1.5 transition-[border-color] duration-200 group-hover/card:border-foreground/25 group-hover/card:shadow-[0_14px_30px_rgba(10,10,10,0.08)] dark:group-hover/card:shadow-[0_16px_36px_rgba(0,0,0,0.55)]"
         >
           <div
             className="relative overflow-hidden rounded-[8px] bg-muted"
@@ -695,7 +821,7 @@ export function GalleryExperience() {
               </div>
             ) : (
               <img
-                src={item.thumbUrl || item.imageUrl}
+                src={displaySrc}
                 alt={item.title || '画廊作品'}
                 loading={eager ? 'eager' : 'lazy'}
                 fetchPriority={index < 4 ? 'high' : undefined}
@@ -703,14 +829,45 @@ export function GalleryExperience() {
                 onError={() =>
                   setBrokenImgIds((prev) => (prev[item.id] ? prev : { ...prev, [item.id]: true }))
                 }
-                className="block size-full object-cover transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-[1.028] motion-reduce:transform-none"
+                className="block size-full object-cover transition-transform duration-200 ease-[var(--ease-out)] group-hover/card:scale-[1.028] motion-reduce:transform-none"
               />
             )}
 
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/72 via-black/10 to-transparent opacity-100 transition-opacity duration-200 sm:opacity-0 sm:group-hover:opacity-100" />
+            {primaryRef && (
+              <button
+                type="button"
+                title={showingRefOnCard ? '切回成品图' : '预览参考原图'}
+                aria-label={showingRefOnCard ? '切回成品图' : '预览参考原图'}
+                onMouseEnter={() =>
+                  setCardPreviewRefIds((prev) => ({ ...prev, [item.id]: true }))
+                }
+                onMouseLeave={() =>
+                  setCardPreviewRefIds((prev) => ({ ...prev, [item.id]: false }))
+                }
+                onClick={(e) => {
+                  e.stopPropagation()
+                  playMechanicalSwitch(1.04)
+                  setCardPreviewRefIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                }}
+                className="absolute top-2 left-2 z-10 flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/40 bg-black/65 p-1 pr-2 text-white shadow-md backdrop-blur-md transition hover:border-[#E5A918]/80 hover:bg-black/80"
+              >
+                <img
+                  src={showingRefOnCard ? item.thumbUrl || item.imageUrl : primaryRef.thumbUrl || primaryRef.url}
+                  alt={showingRefOnCard ? '成品图' : '参考原图'}
+                  loading="lazy"
+                  decoding="async"
+                  className="size-8 rounded object-cover ring-1 ring-white/25"
+                />
+                <span className="text-xs font-semibold leading-none">
+                  {showingRefOnCard ? '成品' : '原图'}
+                </span>
+              </button>
+            )}
+
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/72 via-black/10 to-transparent opacity-100 transition-opacity duration-200 sm:opacity-0 sm:group-hover/card:opacity-100" />
 
             {/* 悬停浮现磨砂互动条（移动端常显防触屏盲区，桌面端悬停/聚焦披露） */}
-            <div className="absolute inset-x-2.5 bottom-2.5 flex items-center justify-between gap-2 opacity-100 transition-opacity duration-200 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+            <div className="absolute inset-x-2.5 bottom-2.5 flex items-center justify-between gap-2 opacity-100 transition-opacity duration-200 sm:opacity-0 sm:group-hover/card:opacity-100 sm:group-focus-within/card:opacity-100">
               <div className="flex items-center gap-1.5">
                 <motion.button
                   type="button"
@@ -748,47 +905,114 @@ export function GalleryExperience() {
                 </motion.button>
               </div>
 
-              {(item.promptText || item.promptZh || item.sourceType === 'user_recipe') && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    handleRemix(item)
-                  }}
-                  className="group/btn inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-white/95 pr-2.5 pl-3 text-xs font-bold text-zinc-950 shadow-sm backdrop-blur-md transition hover:bg-white"
-                >
-                  <KineticRollText text="做同款" />
-                  <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5" />
-                </button>
-              )}
+              <div className="flex items-center gap-1.5">
+                {isRedraw ? (
+                  <>
+                    {(item.promptText || item.promptZh) && (
+                      <button
+                        type="button"
+                        title="连同原参考图与提示词一起复现"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleRemix(item, { includeReferenceImages: true })
+                        }}
+                        className="group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-white/25 bg-black/65 pr-2 pl-2.5 text-xs font-semibold text-white shadow-sm backdrop-blur-md transition-[transform,background-color] duration-150 hover:bg-black/85 active:scale-[0.96]"
+                      >
+                        <KineticRollText text="带原图复现" />
+                        <ArrowUpRightIcon className="size-3.5 text-white/80 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                      </button>
+                    )}
+                    {(item.promptText || item.promptZh) && (
+                      <button
+                        type="button"
+                        title="套用同款转绘提示词，上传你的图片"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleRemix(item, { includeReferenceImages: false })
+                        }}
+                        className="group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-white/95 pr-2 pl-2.5 text-xs font-bold text-zinc-950 shadow-sm backdrop-blur-md transition-[transform,background-color] duration-150 hover:bg-white active:scale-[0.96]"
+                      >
+                        <KineticRollText text="换图做同款" />
+                        <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {item.sourceType !== 'user_recipe' && item.imageUrl && (
+                      <button
+                        type="button"
+                        title="以此成品图作为底图继续转绘"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleRemix(item, { useArtworkAsReference: true })
+                        }}
+                        className="group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-white/25 bg-black/65 pr-2 pl-2.5 text-xs font-semibold text-white shadow-sm backdrop-blur-md transition-[transform,background-color] duration-150 hover:bg-black/85 active:scale-[0.96]"
+                      >
+                        <KineticRollText text="转绘" />
+                        <ArrowUpRightIcon className="size-3.5 text-white/80 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                      </button>
+                    )}
+                    {(item.promptText || item.promptZh || item.sourceType === 'user_recipe') && (
+                      <button
+                        type="button"
+                        title="用同款提示词生成"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleRemix(item, { includeReferenceImages: false })
+                        }}
+                        className="group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-white/95 pr-2 pl-2.5 text-xs font-bold text-zinc-950 shadow-sm backdrop-blur-md transition-[transform,background-color] duration-150 hover:bg-white active:scale-[0.96]"
+                      >
+                        <KineticRollText text="做同款" />
+                        <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Minimal Gallery 单基线画签：左标题 · 右作者与点赞数 */}
-        <div className="mt-2 flex items-center justify-between gap-3 px-1">
+        {/* Minimal Gallery 单基线画签：左标题 · 右作者、点赞数与收藏数 */}
+        <div className="mt-2 flex items-center justify-between gap-2.5 px-1">
           <button
             type="button"
             onClick={() => handleOpenDetail(item)}
             className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs font-medium tracking-tight text-foreground transition-colors hover:text-[#D9381E]"
           >
-            {item.title || item.promptZh || item.promptText || '未命名灵感'}
+            {item.title || item.promptZh || item.promptText || '未命名作品'}
           </button>
 
           <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-            <span className="hidden max-w-[88px] truncate sm:inline">
+            <span className="hidden max-w-[84px] truncate sm:inline">
               {item.xAuthorHandle ? `@${item.xAuthorHandle}` : item.authorName}
             </span>
             <button
               type="button"
+              aria-label={liked ? '取消点赞' : '点赞'}
               onClick={() => void handleToggleLike(item)}
               className={cn(
-                'inline-flex cursor-pointer items-center gap-1 font-mono tabular-nums transition-colors',
+                'inline-flex cursor-pointer items-center gap-0.5 font-mono tabular-nums transition-colors',
                 liked ? 'font-semibold text-[#D9381E]' : 'text-muted-foreground hover:text-foreground'
               )}
             >
               <HeartIcon className={cn('size-3', liked && 'fill-current')} />
               <span>{item.likeCount}</span>
+            </button>
+            <button
+              type="button"
+              aria-label={bookmarked ? '取消收藏' : '收藏'}
+              onClick={() => void handleToggleBookmark(item)}
+              className={cn(
+                'inline-flex cursor-pointer items-center gap-0.5 font-mono tabular-nums transition-colors',
+                bookmarked
+                  ? 'font-semibold text-[#B88300] dark:text-[#E5A918]'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <BookmarkIcon className={cn('size-3', bookmarked && 'fill-current')} />
+              <span>{item.bookmarkCount}</span>
             </button>
           </div>
         </div>
@@ -821,14 +1045,14 @@ export function GalleryExperience() {
   const showSpotlight =
     mainTab === 'public' &&
     categoryFilter === '全部' &&
-    sourceFilter === 'all' &&
+    kindFilter === 'all' &&
     !searchQuery &&
     publicItems.length >= 2
 
   return (
     <div className="flex w-full flex-col">
-      {/* 仅在存在公开画廊作品时展示精选跑马灯带，避免空态与跑马灯宣传自相矛盾 */}
-      {mainTab === 'public' && publicItems.length > 0 && (
+      {/* 公共画廊顶部跑马灯带：常驻渲染（空态回退分类），切换筛选时零高度跳动 */}
+      {mainTab === 'public' && (
         <EditorialMarqueeRibbon
           items={marqueeItems}
           className="rounded-none border-x-0"
@@ -915,7 +1139,7 @@ export function GalleryExperience() {
                   </span>
                 </h1>
                 <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground sm:text-sm">
-                  同步全网精选 X 提示词博主与社区创作者作品，支持中英双语提示词一键复制、点赞珍藏、讨论与直达工作台复现。
+                  同步全网精选提示词创作者与社区作品，支持提示词一键复制、点赞珍藏、讨论与直达工作台复现。
                 </p>
               </div>
 
@@ -997,7 +1221,42 @@ export function GalleryExperience() {
           )}
 
           {/* 暖和纸主展厅瀑布流区 */}
-          <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 pt-8 pb-28 sm:px-6 lg:px-10">
+          <div className="mx-auto w-full max-w-[1440px] space-y-5 px-4 pt-8 pb-28 sm:px-6 lg:px-10">
+            {/* 顶部快捷作品类型切换条 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {KIND_OPTIONS.map((opt) => {
+                  const active = kindFilter === opt.value
+                  return (
+                    <button
+                      key={`bar-kind-${opt.value}`}
+                      type="button"
+                      onClick={() => {
+                        if (!active) {
+                          playBrassDialTick()
+                          setKindFilter(opt.value)
+                        }
+                      }}
+                      className={cn(
+                        'inline-flex h-8 cursor-pointer items-center rounded-full border px-3.5 text-xs transition-colors',
+                        active
+                          ? 'border-foreground bg-foreground font-semibold text-background'
+                          : 'border-border/80 bg-card text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+              {publicQuery.isPlaceholderData && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                  <span>更新中…</span>
+                </span>
+              )}
+            </div>
+
             {/* Curated 右侧渐隐横向分类条 + 搜索 + 筛选 + 密度切换 */}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="ed-fade-mask-x no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overscroll-x-contain pr-10">
@@ -1014,20 +1273,13 @@ export function GalleryExperience() {
                         }
                       }}
                       className={cn(
-                        'relative inline-flex h-8.5 shrink-0 cursor-pointer items-center rounded-full px-3.5 text-xs whitespace-nowrap transition-colors',
+                        'inline-flex h-8.5 shrink-0 cursor-pointer items-center rounded-full border px-3.5 text-xs whitespace-nowrap transition-colors',
                         active
-                          ? 'font-semibold text-background'
-                          : 'border border-border/75 bg-card/75 font-medium text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+                          ? 'border-foreground bg-foreground font-semibold text-background'
+                          : 'border-border/75 bg-card/75 font-medium text-muted-foreground hover:border-foreground/30 hover:text-foreground'
                       )}
                     >
-                      {active && (
-                        <motion.span
-                          layoutId="gallery-cat-pill"
-                          transition={{ type: 'spring', stiffness: 500, damping: 36 }}
-                          className="pointer-events-none absolute inset-0 rounded-full bg-foreground"
-                        />
-                      )}
-                      <span className="relative z-10">{cat}</span>
+                      {cat === '全部' ? '全部分类' : cat}
                     </button>
                   )
                 })}
@@ -1049,8 +1301,8 @@ export function GalleryExperience() {
                       setSearchInput(e.target.value)
                       if (!e.target.value.trim() && searchQuery) setSearchQuery('')
                     }}
-                    placeholder="搜索提示词、风格或博主…"
-                    className="h-9 w-full rounded-full border-border/90 bg-card/90 pr-7 pl-9 text-xs shadow-none sm:w-52"
+                    placeholder="搜索标题、提示词或作者…"
+                    className="h-9 w-full rounded-full border-border/90 bg-card/90 pr-7 pl-9 text-xs shadow-none sm:w-64 lg:w-72"
                   />
                   {searchInput && (
                     <button
@@ -1093,7 +1345,7 @@ export function GalleryExperience() {
               </div>
             </div>
 
-          {publicQuery.isLoading ? (
+          {publicQuery.isLoading && publicItems.length === 0 ? (
             <div className="flex min-h-[360px] items-center justify-center">
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <LoaderCircleIcon className="size-4 animate-spin" />
@@ -1111,7 +1363,7 @@ export function GalleryExperience() {
               description={
                 activeFilterCount > 0 || categoryFilter !== '全部' || searchQuery
                   ? '可以一键重置筛选条件，或前往创作台生成新作品。'
-                  : '当前公共灵感库还是空的，去自由文生图或配方创作台发布第一件作品吧。'
+                  : '当前画廊暂无公开作品，前往创作台生成并分享第一件作品吧。'
               }
               action={
                 <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1122,7 +1374,7 @@ export function GalleryExperience() {
                       size="sm"
                       className="rounded-full text-xs"
                       onClick={() => {
-                        setSourceFilter('all')
+                        setKindFilter('all')
                         setCategoryFilter('全部')
                         setSortOrder('featured')
                         setAspectFilter('all')
@@ -1150,22 +1402,33 @@ export function GalleryExperience() {
             />
           ) : (
             <>
-              <div className={masonryColsCls}>
-                {publicItems.map((item, idx) => renderMasonryCard(item, idx))}
+              <div
+                className={cn(
+                  'grid items-start transition-opacity duration-150',
+                  density === 5 ? 'gap-4' : 'gap-5',
+                  publicQuery.isPlaceholderData && 'opacity-65'
+                )}
+                style={{ gridTemplateColumns: `repeat(${publicMasonryColCount}, minmax(0, 1fr))` }}
+              >
+                {distributedPublicCols.map((col, colIdx) => (
+                  <div key={colIdx} className="flex min-w-0 flex-col">
+                    {col.map(({ item, idx }) => renderMasonryCard(item, idx))}
+                  </div>
+                ))}
               </div>
 
-              {publicItems.length < publicTotal && (
-                <div className="flex justify-center pt-4">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setPageLimit((n) => n + 40)}
-                    className="h-9 rounded-full px-7 text-xs font-medium"
-                  >
-                    查看更多（{publicItems.length} / {publicTotal}）
-                  </Button>
-                </div>
-              )}
+              <div ref={loadMoreRef} className="flex min-h-10 items-center justify-center pt-2">
+                {isFetchingMorePublic ? (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    <span>加载更多作品…</span>
+                  </div>
+                ) : !hasMorePublic && publicItems.length > 0 ? (
+                  <span className="font-mono text-xs text-muted-foreground/75">
+                    已浏览全部 {publicTotal.toLocaleString('zh-CN')} 件作品
+                  </span>
+                ) : null}
+              </div>
             </>
           )}
           </div>
@@ -1464,9 +1727,18 @@ export function GalleryExperience() {
           showCloseButton={false}
           className="max-h-[92dvh] w-[96vw] max-w-[1060px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-[1060px] md:overflow-hidden"
         >
-          {activeItem && (
+          {activeItem && (() => {
+            const detailRefs = activeItem.referenceImages || []
+            const hasDetailRefs = detailRefs.length > 0
+            const selectedRef = hasDetailRefs
+              ? detailRefs[Math.min(activeRefIndex, detailRefs.length - 1)]
+              : null
+            const isDetailRedraw = activeItem.creationKind === 'i2i_redraw' || hasDetailRefs
+            const externalLinkUrl = activeItem.externalUrl || activeItem.xTweetUrl
+
+            return (
             <div className="relative grid md:h-[min(88dvh,780px)] md:grid-cols-[1.24fr_410px]">
-              <div className="ks-obsidian-stage dark relative flex min-h-[280px] items-center justify-center overflow-hidden p-5 sm:min-h-[420px] sm:p-8">
+              <div className="ks-obsidian-stage dark relative flex min-h-[320px] flex-col items-center justify-center overflow-hidden p-5 sm:min-h-[420px] sm:p-8">
                 <span
                   aria-hidden="true"
                   className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1px]"
@@ -1476,6 +1748,35 @@ export function GalleryExperience() {
                 <span aria-hidden="true" className="pointer-events-none absolute bottom-3.5 left-3.5 size-3.5 border-b border-l border-[#E5A918]/45" />
                 <span aria-hidden="true" className="pointer-events-none absolute right-3.5 bottom-3.5 size-3.5 border-r border-b border-[#E5A918]/45" />
 
+                {hasDetailRefs && (
+                  <div className="relative z-20 mb-3 flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-white/15 bg-black/55 p-1 backdrop-blur-md">
+                    {(
+                      [
+                        ['curtain', '拉帘对比'],
+                        ['side_by_side', '并排对比'],
+                        ['result', '仅看成品'],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => {
+                          playMechanicalSwitch(1.02)
+                          setDetailViewMode(mode)
+                        }}
+                        className={cn(
+                          'h-7 cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
+                          detailViewMode === mode
+                            ? 'bg-[#E5A918] text-zinc-950'
+                            : 'text-white/75 hover:bg-white/10 hover:text-white'
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <VermilionHankoStamp
                   stampTick={detailStampTick}
                   label={detailStampLabel}
@@ -1484,17 +1785,55 @@ export function GalleryExperience() {
                   className="right-6 bottom-16"
                 />
 
-                <img
-                  src={activeItem.imageUrl}
-                  alt={activeItem.title}
-                  decoding="async"
-                  onClick={() => setZoomUrl(activeItem.imageUrl)}
-                  className="relative z-10 max-h-[76dvh] w-auto max-w-full cursor-zoom-in rounded-xl border border-white/10 object-contain shadow-[0_20px_50px_rgba(0,0,0,0.65)]"
-                />
+                {hasDetailRefs && selectedRef && detailViewMode === 'curtain' ? (
+                  <div className="relative z-10 w-full max-w-[560px]">
+                    <OpticalSplitCurtain
+                      leftSrc={selectedRef.url}
+                      rightSrc={activeItem.imageUrl}
+                      leftLabel={selectedRef.label || '参考原图'}
+                      rightLabel="转绘成品"
+                      title={activeItem.title || '参考图 ⇄ 转绘成品对比'}
+                      countLabel="参考对比"
+                      viewportClassName="h-[300px] sm:h-[440px]"
+                    />
+                  </div>
+                ) : hasDetailRefs && selectedRef && detailViewMode === 'side_by_side' ? (
+                  <div className="relative z-10 grid w-full max-w-[600px] grid-cols-2 gap-3">
+                    <div className="space-y-1.5 text-center">
+                      <img
+                        src={selectedRef.url}
+                        alt={selectedRef.label || '参考原图'}
+                        onClick={() => setZoomUrl(selectedRef.url)}
+                        className="max-h-[60dvh] w-full cursor-zoom-in rounded-xl border border-white/15 bg-black/40 object-contain"
+                      />
+                      <div className="font-mono text-xs text-white/75">
+                        {selectedRef.label || '参考原图'}
+                      </div>
+                    </div>
+                    <div className="space-y-1.5 text-center">
+                      <img
+                        src={activeItem.imageUrl}
+                        alt={activeItem.title}
+                        onClick={() => setZoomUrl(activeItem.imageUrl)}
+                        className="max-h-[60dvh] w-full cursor-zoom-in rounded-xl border border-[#E5A918]/40 bg-black/40 object-contain"
+                      />
+                      <div className="font-mono text-xs text-[#F5C443]">转绘成品</div>
+                    </div>
+                  </div>
+                ) : (
+                  <img
+                    src={activeItem.imageUrl}
+                    alt={activeItem.title}
+                    decoding="async"
+                    onClick={() => setZoomUrl(activeItem.imageUrl)}
+                    className="relative z-10 max-h-[72dvh] w-auto max-w-full cursor-zoom-in rounded-xl border border-white/10 object-contain shadow-[0_20px_50px_rgba(0,0,0,0.65)]"
+                  />
+                )}
+
                 <button
                   type="button"
                   onClick={() => setZoomUrl(activeItem.imageUrl)}
-                  aria-label="放大原图"
+                  aria-label="放大查看"
                   className="absolute right-4 bottom-4 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white backdrop-blur-md transition hover:border-[#E5A918]/60 hover:bg-black/85"
                 >
                   <ZoomInIcon className="size-4" />
@@ -1503,29 +1842,109 @@ export function GalleryExperience() {
 
               <div className="flex min-h-0 flex-col border-t border-border bg-card md:border-t-0 md:border-l">
                 <DialogHeader className="flex shrink-0 flex-row items-start justify-between gap-3 border-b border-border px-6 py-4 text-left">
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center rounded-full border border-border/80 bg-secondary/50 px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                        {isDetailRedraw
+                          ? '参考转绘'
+                          : activeItem.creationKind === 'recipe'
+                            ? '角色配方'
+                            : '文生图'}
+                      </span>
+                      <span className="text-xs text-muted-foreground/80">
+                        {formatRelativeTime(activeItem.publishedAt || activeItem.createdAt)}
+                      </span>
+                    </div>
                     <DialogTitle className="line-clamp-2 text-base font-bold leading-snug">
-                      {activeItem.title || '无题作品'}
+                      {activeItem.title || '未命名作品'}
                     </DialogTitle>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      <span className="font-semibold text-foreground">{activeItem.authorName}</span>
-                      {activeItem.xAuthorHandle && (
-                        <span className="font-mono">@{activeItem.xAuthorHandle}</span>
-                      )}
-                      {activeItem.xTweetUrl && (
-                        <a
-                          href={activeItem.xTweetUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-0.5 hover:underline"
-                          style={{ color: 'var(--skin-accent)' }}
-                        >
-                          <span>原推文</span>
-                          <ExternalLinkIcon className="size-3" />
-                        </a>
-                      )}
-                      <span>·</span>
-                      <span>{formatRelativeTime(activeItem.publishedAt || activeItem.createdAt)}</span>
+                      {(() => {
+                        const cleanHandle = (activeItem.xAuthorHandle || '').replace(/^@+/, '').trim()
+                        const rawName = (activeItem.authorName || '').trim()
+                        const normalizedName = rawName.replace(/^@+/, '').trim()
+                        const isDuplicate =
+                          Boolean(cleanHandle) &&
+                          normalizedName.toLowerCase() === cleanHandle.toLowerCase()
+                        const primaryName =
+                          rawName && !isDuplicate
+                            ? rawName
+                            : cleanHandle
+                              ? `@${cleanHandle}`
+                              : '匿名创作者'
+                        const secondaryHandle = cleanHandle && !isDuplicate ? `@${cleanHandle}` : null
+                        const initial = (normalizedName || cleanHandle || '?').slice(0, 1).toUpperCase()
+                        const hasExternalLogo =
+                          activeItem.sourcePlatform === 'x' || activeItem.sourcePlatform === 'linux_do'
+                        const sourceLinkTitle =
+                          activeItem.sourcePlatform === 'linux_do'
+                            ? '在 Linux.do 查看原帖'
+                            : '在 X 查看原帖'
+                        return (
+                          <div className="inline-flex max-w-full items-center overflow-hidden rounded-full border border-border/80 bg-secondary/55">
+                            <span className="inline-flex min-w-0 items-center gap-1.5 py-0.5 pr-2.5 pl-1">
+                              {activeItem.xAuthorAvatar && !brokenAvatarUrls[activeItem.xAuthorAvatar] ? (
+                                <img
+                                  src={activeItem.xAuthorAvatar}
+                                  alt={primaryName}
+                                  referrerPolicy="no-referrer"
+                                  onError={() => {
+                                    const failedUrl = activeItem.xAuthorAvatar
+                                    if (failedUrl) {
+                                      setBrokenAvatarUrls((prev) =>
+                                        prev[failedUrl] ? prev : { ...prev, [failedUrl]: true }
+                                      )
+                                    }
+                                  }}
+                                  className="size-5 shrink-0 rounded-full object-cover ring-1 ring-border/70"
+                                />
+                              ) : (
+                                <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-foreground/10 font-mono text-xs font-bold text-foreground/80">
+                                  {initial}
+                                </span>
+                              )}
+                              <span className="truncate font-semibold text-foreground">{primaryName}</span>
+                              {secondaryHandle && (
+                                <span className="truncate font-mono text-muted-foreground/85">
+                                  {secondaryHandle}
+                                </span>
+                              )}
+                            </span>
+                            {hasExternalLogo &&
+                              (externalLinkUrl ? (
+                                <a
+                                  href={externalLinkUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={sourceLinkTitle}
+                                  aria-label={sourceLinkTitle}
+                                  className="inline-flex h-6 shrink-0 items-center gap-0.5 border-l border-border/80 bg-card/60 px-2 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                                >
+                                  <SourcePlatformLogo platform={activeItem.sourcePlatform} />
+                                  <ArrowUpRightIcon className="size-3 opacity-75" />
+                                </a>
+                              ) : (
+                                <span className="inline-flex h-6 shrink-0 items-center border-l border-border/80 bg-card/60 px-2">
+                                  <SourcePlatformLogo platform={activeItem.sourcePlatform} />
+                                </span>
+                              ))}
+                          </div>
+                        )
+                      })()}
+                      {externalLinkUrl &&
+                        activeItem.sourcePlatform !== 'x' &&
+                        activeItem.sourcePlatform !== 'linux_do' && (
+                          <a
+                            href={externalLinkUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-0.5 hover:underline"
+                            style={{ color: 'var(--skin-accent)' }}
+                          >
+                            <span>查看原帖</span>
+                            <ArrowUpRightIcon className="size-3" />
+                          </a>
+                        )}
                     </div>
                   </div>
                   <DialogClose asChild>
@@ -1540,12 +1959,64 @@ export function GalleryExperience() {
                 </DialogHeader>
 
                 <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+                  {hasDetailRefs && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-muted-foreground">
+                          参考原图（{detailRefs.length} 张 · 点击切换对比或放大）
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {detailRefs.map((ref, idx) => {
+                          const isSelected = idx === activeRefIndex
+                          return (
+                            <button
+                              key={`${ref.r2Key}-${idx}`}
+                              type="button"
+                              onClick={() => {
+                                setActiveRefIndex(idx)
+                                if (detailViewMode === 'result') setDetailViewMode('curtain')
+                              }}
+                              onDoubleClick={() => setZoomUrl(ref.url)}
+                              className={cn(
+                                'group/ref relative h-18 w-16 cursor-pointer overflow-hidden rounded-xl border-2 bg-muted transition',
+                                isSelected
+                                  ? 'border-[#19857B] ring-2 ring-[#19857B]/25'
+                                  : 'border-border hover:border-foreground/40'
+                              )}
+                            >
+                              <img
+                                src={ref.thumbUrl || ref.url}
+                                alt={ref.label || `参考图 ${idx + 1}`}
+                                className="size-full object-cover"
+                              />
+                              <span className="absolute inset-x-0 bottom-0 truncate bg-black/65 px-1 py-0.5 text-center text-[12px] leading-tight text-white">
+                                {ref.label || `参考 ${idx + 1}`}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {activeItem.sourceType !== 'user_recipe' &&
                     (activeItem.promptText || activeItem.promptZh ? (
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-muted-foreground">提示词</span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-muted-foreground">
+                              {activeItem.promptSource === 'ai_inferred'
+                                ? 'AI 反推参考词'
+                                : isDetailRedraw
+                                  ? '转绘提示词'
+                                  : '提示词'}
+                            </span>
+                            {activeItem.promptSource === 'ai_inferred' && (
+                              <span className="inline-flex items-center rounded-full border border-border/80 bg-secondary/80 px-2 py-0.5 text-xs text-muted-foreground">
+                                原帖未附词
+                              </span>
+                            )}
                             {activeItem.promptText && activeItem.promptZh && (
                               <div className="inline-flex items-center gap-1 rounded-full bg-secondary p-0.5">
                                 <button
@@ -1653,20 +2124,10 @@ export function GalleryExperience() {
                   )}
 
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span>{activeItem.category || '其他'}</span>
+                    <span>{activeItem.category || '时尚写真'}</span>
                     <span>·</span>
                     <span className="font-mono">{activeItem.aspectRatio}</span>
-                    {activeItem.profileName && (
-                      <>
-                        <span>·</span>
-                        <span>{activeItem.profileName}</span>
-                      </>
-                    )}
-                    {activeItem.tags.slice(0, 4).map((tag) => (
-                      <span key={tag} className="text-muted-foreground/80">
-                        #{tag}
-                      </span>
-                    ))}
+                    <GalleryModelBadge profileName={activeItem.profileName} />
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -1676,7 +2137,7 @@ export function GalleryExperience() {
                           type="button"
                           onClick={() => {
                             if (!activeItem.likedByMe) {
-                              setDetailStampLabel('已赞赏')
+                              setDetailStampLabel('已点赞')
                               setDetailStampTick((t) => t + 1)
                             }
                             void handleToggleLike(activeItem)
@@ -1698,7 +2159,7 @@ export function GalleryExperience() {
                           type="button"
                           onClick={() => {
                             if (!activeItem.bookmarkedByMe) {
-                              setDetailStampLabel('已珍藏')
+                              setDetailStampLabel('已收藏')
                               setDetailStampTick((t) => t + 1)
                             }
                             void handleToggleBookmark(activeItem)
@@ -1723,12 +2184,16 @@ export function GalleryExperience() {
                       activeItem.sourceType === 'user_recipe') && (
                       <Button
                         type="button"
-                        onClick={() => handleRemix(activeItem)}
+                        onClick={() => handleRemix(activeItem, { includeReferenceImages: false })}
                         className="skin-accent-btn h-10 flex-1 rounded-full border-0 text-xs font-bold"
                       >
                         <SparklesIcon className="size-4" />
                         <span>
-                          {activeItem.sourceType === 'user_recipe' ? '套用同款配方' : '一键做同款'}
+                          {activeItem.sourceType === 'user_recipe'
+                            ? '套用配方'
+                            : isDetailRedraw && hasDetailRefs
+                              ? '换图做同款'
+                              : '做同款'}
                         </span>
                         {activeItem.remixCount > 0 && (
                           <span className="font-mono opacity-85">({activeItem.remixCount})</span>
@@ -1736,6 +2201,49 @@ export function GalleryExperience() {
                       </Button>
                     )}
                   </div>
+
+                  {(() => {
+                    const showReplayWithRef = Boolean(
+                      isDetailRedraw && hasDetailRefs && (activeItem.promptText || activeItem.promptZh)
+                    )
+                    const showRedrawFromResult = Boolean(
+                      activeItem.sourceType !== 'user_recipe' && activeItem.imageUrl
+                    )
+                    if (!showReplayWithRef && !showRedrawFromResult) return null
+                    return (
+                      <div
+                        className={cn(
+                          'grid gap-2',
+                          showReplayWithRef && showRedrawFromResult ? 'grid-cols-2' : 'grid-cols-1'
+                        )}
+                      >
+                        {showReplayWithRef && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            title="连同原参考图与提示词一起带入创作台复现"
+                            onClick={() => handleRemix(activeItem, { includeReferenceImages: true })}
+                            className="h-9 w-full rounded-full border-border/90 text-xs font-semibold"
+                          >
+                            <ImagesIcon className="size-3.5 text-[#19857B]" />
+                            <span>带原图复现</span>
+                          </Button>
+                        )}
+                        {showRedrawFromResult && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            title="以当前成品图作为底图继续转绘或换装换人"
+                            onClick={() => handleRemix(activeItem, { useArtworkAsReference: true })}
+                            className="h-9 w-full rounded-full border-border/90 text-xs font-semibold"
+                          >
+                            <ImagesIcon className="size-3.5 text-primary" />
+                            <span>用此图转绘</span>
+                          </Button>
+                        )}
+                      </div>
+                    )
+                  })()}
 
                   {activeItem.status === 'published' && (
                     <div className="space-y-3 border-t border-border pt-4">
@@ -1875,7 +2383,8 @@ export function GalleryExperience() {
                 )}
               </div>
             </div>
-          )}
+            )
+          })()}
         </DialogContent>
       </Dialog>
 

@@ -3,10 +3,17 @@
  * - EASE_OUT: 常规 UI 进出场与反馈（与 CSS --ease-out 一致）
  * - EASE_IN_OUT: 屏内位移动效（与 CSS --ease-in-out 一致）
  * - EASE_DRAWER: 抽屉/面板滑入曲线（与 CSS --ease-drawer 一致）
+ * - EASE_REVEAL: 成图暗房显影长落定曲线（快进长收，适配 AI 图像揭示）
  */
 export const MOTION_EASE_OUT = [0.23, 1, 0.32, 1] as const
 export const MOTION_EASE_IN_OUT = [0.77, 0, 0.175, 1] as const
 export const MOTION_EASE_DRAWER = [0.32, 0.72, 0, 1] as const
+export const MOTION_EASE_REVEAL = [0.16, 1, 0.3, 1] as const
+
+/** 意图感知悬停延迟契约（同组首悬预热 / 热态瞬切 / 退出宽限） */
+export const HOVER_INTENT_WARMUP_MS = 380
+export const HOVER_INTENT_RESET_MS = 400
+export const HOVER_EXIT_GRACE_MS = 180
 
 export const MOTION_SPRING_CRISP = {
   type: 'spring' as const,

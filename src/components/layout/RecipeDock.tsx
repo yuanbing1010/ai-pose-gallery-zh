@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
-import { KineticRollText, TactileHoldButton } from '@/components/motion/SignatureBlocks'
+import { TactileHoldButton } from '@/components/motion/SignatureBlocks'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,39 +32,6 @@ import { toast } from '@/lib/notifications'
 import { hasPoseDepthMap, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
-
-type CoreSlot = 'portrait' | 'costume' | 'pose'
-
-const SLOT_SPARK_ANGLES = [-55, -22, 12, 46, 130, 215]
-const SLOT_SPARK_COLORS: Record<CoreSlot, string> = {
-  portrait: '#E5A918',
-  costume: '#19857B',
-  pose: '#D9381E',
-}
-
-function SlotSparkBurst({ slot, burstKey }: { slot: CoreSlot; burstKey: number }) {
-  if (!burstKey) return null
-  const color = SLOT_SPARK_COLORS[slot]
-  return (
-    <span
-      key={burstKey}
-      aria-hidden="true"
-      className="pointer-events-none absolute top-1/2 left-1/2 z-20 size-0"
-    >
-      {SLOT_SPARK_ANGLES.map((deg, idx) => (
-        <span
-          key={deg}
-          className="hp-spark-dot absolute top-0 left-0 size-1.5 rounded-full"
-          style={{
-            backgroundColor: idx % 2 === 0 ? color : '#FFFFFF',
-            boxShadow: `0 0 6px ${color}`,
-            ['--spark-a' as string]: `${deg}deg`,
-          }}
-        />
-      ))}
-    </span>
-  )
-}
 
 export function RecipeDock() {
   const { pathname } = useLocation()
@@ -85,18 +52,6 @@ export function RecipeDock() {
   } = useStudioActions()
   const qc = useQueryClient()
 
-  const dockGlassRef = useRef<HTMLDivElement | null>(null)
-  const ctaLinkRef = useRef<HTMLAnchorElement | null>(null)
-  const impactTimerRef = useRef<number | null>(null)
-  const prevReadyRef = useRef(false)
-
-  const [sparkKeys, setSparkKeys] = useState<Record<CoreSlot, number>>({
-    portrait: 0,
-    costume: 0,
-    pose: 0,
-  })
-  const [ctaIgniteKey, setCtaIgniteKey] = useState(0)
-  const [diceSpin, setDiceSpin] = useState(0)
   const [randomizing, setRandomizing] = useState(false)
   const extraImages = recipe.extraImages || []
   const extraCount = extraImages.length
@@ -104,9 +59,10 @@ export function RecipeDock() {
   const hasAnyItem = coreSlotsFilled > 0 || extraCount > 0
   const isFullReady = coreSlotsFilled === 3
   const isHome = pathname === '/blindbox'
+  const isPortalHome = pathname === '/'
   const isGallery = pathname.startsWith('/gallery')
 
-  // 三库空态（0/3）默认折叠为迷你胶囊不遮挡参考图，首次选入参考卡时自动弹簧展开
+  // 三库空态（0/3）默认折叠为迷你胶囊不遮挡参考图，首次选入参考卡时自动展开
   const [minimized, setMinimized] = useState(() => !hasAnyItem)
   const prevHasAnyRef = useRef(hasAnyItem)
 
@@ -117,75 +73,12 @@ export function RecipeDock() {
     prevHasAnyRef.current = hasAnyItem
   }, [hasAnyItem])
 
-  useEffect(() => {
-    const onImpact = (e: Event) => {
-      const detail = (e as CustomEvent<{ slot?: CoreSlot; index?: number; isFinal?: boolean }>).detail
-      const slot = detail?.slot
-      if (!slot) return
-
-      const slotEl = document.querySelector<HTMLElement>(`[data-dock-slot="${slot}"]`)
-      if (slotEl) {
-        slotEl.classList.remove('hp-slot-pop')
-        void slotEl.offsetWidth
-        slotEl.classList.add('hp-slot-pop')
-        window.setTimeout(() => slotEl.classList.remove('hp-slot-pop'), 480)
-      }
-      setSparkKeys((prev) => ({ ...prev, [slot]: prev[slot] + 1 }))
-
-      const glass = dockGlassRef.current
-      if (glass) {
-        const cls =
-          slot === 'pose'
-            ? 'dock-impact-left'
-            : slot === 'costume'
-              ? 'dock-impact-center'
-              : 'dock-impact-right'
-        glass.classList.remove('dock-impact-left', 'dock-impact-center', 'dock-impact-right')
-        void glass.offsetWidth
-        glass.classList.add(cls)
-        if (impactTimerRef.current) window.clearTimeout(impactTimerRef.current)
-        impactTimerRef.current = window.setTimeout(() => {
-          glass.classList.remove('dock-impact-left', 'dock-impact-center', 'dock-impact-right')
-        }, 300)
-      }
-
-      if (detail?.isFinal) {
-        setCtaIgniteKey((k) => k + 1)
-      }
-    }
-
-    window.addEventListener('recipe-dock-impact', onImpact)
-    return () => {
-      window.removeEventListener('recipe-dock-impact', onImpact)
-      if (impactTimerRef.current) window.clearTimeout(impactTimerRef.current)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (isFullReady && !prevReadyRef.current) {
-      setCtaIgniteKey((k) => k + 1)
-    }
-    prevReadyRef.current = isFullReady
-  }, [isFullReady])
-
-  useEffect(() => {
-    if (!ctaIgniteKey || !isFullReady) return
-    const ctaEl = ctaLinkRef.current
-    if (!ctaEl) return
-    ctaEl.classList.remove('cta-ignite')
-    void ctaEl.offsetWidth
-    ctaEl.classList.add('cta-ignite')
-    const tid = window.setTimeout(() => ctaEl.classList.remove('cta-ignite'), 600)
-    return () => window.clearTimeout(tid)
-  }, [ctaIgniteKey, isFullReady])
-
   if (
-    pathname === '/' ||
     pathname.startsWith('/studio') ||
     pathname.startsWith('/canvas') ||
     pathname.startsWith('/settings') ||
     pathname.startsWith('/admin') ||
-    (isGallery && !hasAnyItem)
+    ((isPortalHome || isGallery) && !hasAnyItem)
   ) {
     return null
   }
@@ -193,7 +86,6 @@ export function RecipeDock() {
   const handleRandom = async () => {
     if (randomizing) return
     setRandomizing(true)
-    setDiceSpin((s) => s + 1)
     try {
       const [posesRes, costumes, portraits] = await Promise.all([
         qc.ensureQueryData(posesQuery),
@@ -215,23 +107,26 @@ export function RecipeDock() {
   if (!isHome && minimized) {
     return (
       <div className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto mt-2 w-fit max-w-[calc(100vw-1rem)] px-2 sm:max-w-[calc(100vw-1.5rem)]">
-        <div className="dark ks-obsidian-stage flex items-center gap-1.5 rounded-full px-1.5 py-1 text-[#F5F1E8] shadow-md sm:px-2 sm:py-1.5">
+        <div
+          data-frosted-surface
+          className="flex items-center gap-1.5 rounded-full border border-border/90 bg-card/95 px-1.5 py-1 text-foreground shadow-[0_12px_32px_-10px_rgba(20,18,14,0.16)] backdrop-blur-md sm:px-2 sm:py-1.5 dark:bg-[#191815]/95 dark:shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
+        >
           <button
             type="button"
             onClick={() => setMinimized(false)}
             aria-label="展开底部配方栏"
             title="展开底部配方栏"
-            className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full bg-white/10 px-3.5 text-xs font-semibold text-[#F5F1E8] transition-[transform,background-color] duration-150 hover:bg-white/16 active:scale-[0.97] sm:h-8 sm:px-3"
+            className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full bg-secondary/75 px-3.5 text-xs font-semibold text-foreground transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-secondary active:scale-[0.97] sm:h-8 sm:px-3"
           >
             <span className="flex items-center gap-1" aria-hidden="true">
-              <span className={cn('size-2 rounded-full', recipe.pose ? 'bg-[var(--skin-accent)]' : 'bg-white/25')} />
-              <span className={cn('size-2 rounded-full', recipe.costume ? 'bg-[#19857B]' : 'bg-white/25')} />
-              <span className={cn('size-2 rounded-full', recipe.portrait ? 'bg-[#E5A918]' : 'bg-white/25')} />
+              <span className={cn('size-2 rounded-full', recipe.pose ? 'bg-[#D9381E]' : 'bg-foreground/20')} />
+              <span className={cn('size-2 rounded-full', recipe.costume ? 'bg-[#19857B]' : 'bg-foreground/20')} />
+              <span className={cn('size-2 rounded-full', recipe.portrait ? 'bg-[#E5A918]' : 'bg-foreground/20')} />
             </span>
             <span className="whitespace-nowrap">
               配方 {coreSlotsFilled}/3{extraCount > 0 ? ` +${extraCount}` : ''}
             </span>
-            <ChevronUpIcon className="size-3.5 text-[#C8C0B2]" />
+            <ChevronUpIcon className="size-3.5 text-muted-foreground" />
           </button>
 
           <button
@@ -240,17 +135,17 @@ export function RecipeDock() {
             onClick={handleRandom}
             aria-label="随机抽一套配方"
             title="随机抽一套配方"
-            className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-white/14 bg-white/8 text-[#F5F1E8] transition-[transform,background-color] duration-150 hover:bg-white/16 active:scale-[0.97] disabled:cursor-wait disabled:opacity-50 sm:size-8"
+            className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-wait disabled:opacity-50 sm:size-8"
           >
-            <DicesIcon className={cn('size-4 text-[#E5A918] sm:size-3.5', randomizing && 'animate-spin')} />
+            <DicesIcon className={cn('size-4 text-[#855B00] sm:size-3.5 dark:text-[#E5A918]', randomizing && 'animate-spin')} />
           </button>
 
           <Link
             to="/studio"
             data-dock-cta
             className={cn(
-              'inline-flex h-11 items-center gap-1 rounded-full px-4 text-xs font-bold whitespace-nowrap transition-[transform,opacity] duration-150 active:scale-[0.97] sm:h-8 sm:px-3',
-              isFullReady ? 'skin-accent-btn' : 'bg-[#F5F1E8] text-[#151412] hover:opacity-90'
+              'inline-flex h-11 items-center gap-1 rounded-full px-4 text-xs font-semibold whitespace-nowrap transition-[transform,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-8 sm:px-3',
+              isFullReady ? 'skin-accent-btn' : 'bg-foreground text-background hover:opacity-90'
             )}
           >
             <span>{hasRunningJob ? '绘制中…' : '去合成'}</span>
@@ -263,9 +158,9 @@ export function RecipeDock() {
 
   return (
     <motion.div
-      initial={{ opacity: 0, scale: 0.985 }}
-      animate={{ opacity: 1, scale: 1 }}
-      transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2, ease: MOTION_EASE_OUT }}
       className={cn(
         isHome
           ? 'z-30 mx-auto w-fit max-w-[calc(100vw-0.75rem)] shrink-0 px-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:max-w-[calc(100vw-1.5rem)] sm:px-2'
@@ -273,11 +168,11 @@ export function RecipeDock() {
       )}
     >
       <div
-        ref={dockGlassRef}
+        data-frosted-surface
         data-impeccable-ignore="nested-cards"
         className={cn(
-          'dark ks-obsidian-stage relative overflow-visible rounded-[24px] p-2 text-[#F5F1E8] sm:rounded-[28px] sm:px-3.5 sm:py-3',
-          isFullReady && 'ring-1 ring-[#E5A918]/55'
+          'relative overflow-visible rounded-[22px] border border-border/90 bg-card/95 p-2 text-foreground shadow-[0_14px_38px_-12px_rgba(20,18,14,0.16)] backdrop-blur-md sm:rounded-[24px] sm:px-3.5 sm:py-3 dark:bg-[#191815]/95 dark:shadow-[0_18px_46px_rgba(0,0,0,0.55)]',
+          isFullReady && 'border-[#C42F16]/35 dark:border-[#E5A918]/40'
         )}
       >
         {!isHome && (
@@ -294,24 +189,23 @@ export function RecipeDock() {
           </button>
         )}
 
-        {/* 底部极细充能进度条（纯合成层 scaleX 零布局重排） */}
-        <div className="pointer-events-none absolute inset-x-5 bottom-0 h-[2px] overflow-hidden rounded-b-[28px] bg-border/80">
+        {/* 底部极细进度指示线 */}
+        <div className="pointer-events-none absolute inset-x-5 bottom-0 h-[2px] overflow-hidden rounded-b-[24px] bg-border/60">
           <motion.div
             animate={{ scaleX: coreSlotsFilled / 3 }}
-            transition={{ duration: 0.24, ease: [0.23, 1, 0.32, 1] }}
+            transition={{ duration: 0.22, ease: MOTION_EASE_OUT }}
             className={cn(
-              'h-full w-full origin-left transition-colors duration-300',
-              isFullReady ? 'bg-gradient-to-r from-[#E5A918] via-[#D9381E] to-[#D9381E]' : 'bg-foreground'
+              'h-full w-full origin-left transition-colors duration-250',
+              isFullReady ? 'bg-[#C42F16] dark:bg-[#E5A918]' : 'bg-foreground/75'
             )}
           />
         </div>
 
         <div className="flex flex-row items-center gap-2 sm:gap-3.5">
           {/* 三张纯图像配方卡槽 + 可选附加参考卡管理 */}
-          <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-muted/75 p-1 sm:gap-2.5 sm:rounded-2xl sm:p-1.5">
+          <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-muted/70 p-1 sm:gap-2 sm:rounded-2xl sm:p-1.5">
             {/* Slot 1: Pose */}
             <div data-dock-slot="pose" className="group/slot relative shrink-0">
-              <SlotSparkBurst slot="pose" burstKey={sparkKeys.pose} />
               {recipe.pose ? (
                 <motion.div
                   key={`${recipe.pose.id}-${Boolean(recipe.pose.useDepth)}`}
@@ -435,7 +329,6 @@ export function RecipeDock() {
 
             {/* Slot 2: Costume */}
             <div data-dock-slot="costume" className="group/slot relative shrink-0">
-              <SlotSparkBurst slot="costume" burstKey={sparkKeys.costume} />
               {recipe.costume ? (
                 <motion.div
                   key={`${recipe.costume.id}-${recipe.costume.selectedView || 'front'}`}
@@ -573,7 +466,6 @@ export function RecipeDock() {
 
             {/* Slot 3: Portrait */}
             <div data-dock-slot="portrait" className="group/slot relative shrink-0">
-              <SlotSparkBurst slot="portrait" burstKey={sparkKeys.portrait} />
               {recipe.portrait ? (
                 <motion.div
                   key={recipe.portrait.id}
@@ -707,22 +599,15 @@ export function RecipeDock() {
           </div>
 
           {/* 右侧上下两行操作区：上排整理配方（随机 + 清空），下排主 CTA（立即合成），移动端保证 44px 触控高度 */}
-          <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 sm:min-w-[216px] sm:gap-2">
+          <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 sm:min-w-[208px] sm:gap-2">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 disabled={randomizing}
                 onClick={handleRandom}
-                className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-wait disabled:opacity-50 sm:h-10 sm:gap-1.5 sm:px-3.5"
+                className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-wait disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3.5"
               >
-                <motion.span
-                  key={diceSpin}
-                  animate={{ rotate: diceSpin ? 360 : 0 }}
-                  transition={{ duration: 0.28, ease: [0.23, 1, 0.32, 1] }}
-                  className="inline-flex items-center"
-                >
-                  <DicesIcon className="size-3.5 text-[#E5A918]" />
-                </motion.span>
+                <DicesIcon className={cn('size-3.5 text-[#855B00] dark:text-[#E5A918]', randomizing && 'animate-spin')} />
                 <span>随机</span>
               </button>
 
@@ -732,60 +617,40 @@ export function RecipeDock() {
                   holdingLabel="清空中…"
                   icon={<Trash2Icon className="size-3.5" />}
                   onConfirm={clearRecipe}
-                  className="h-11 shrink-0 px-2.5 sm:h-10 sm:px-3"
+                  className="h-11 shrink-0 px-2.5 sm:h-9 sm:px-3"
                 />
               )}
             </div>
 
-            {/* 满槽觉醒的「立即合成」主按钮 */}
-            <div className="relative flex">
-              {ctaIgniteKey > 0 && isFullReady && (
-                <span
-                  key={ctaIgniteKey}
-                  aria-hidden="true"
-                  className="cta-ripple-ring pointer-events-none absolute inset-0 rounded-full border-2 border-[#D9381E]"
-                />
+            {/* 立即合成主按钮 */}
+            <Link
+              to="/studio"
+              data-dock-cta
+              className={cn(
+                'group inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold whitespace-nowrap transition-[transform,background-color,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.98] sm:h-10 sm:px-5 sm:text-sm',
+                isFullReady
+                  ? 'skin-accent-btn'
+                  : 'bg-foreground text-background hover:opacity-90'
               )}
-              <Link
-                ref={ctaLinkRef}
-                to="/studio"
-                data-dock-cta
-                className={cn(
-                  'group relative inline-flex h-11 w-full items-center justify-center gap-1.5 overflow-hidden rounded-full px-3 text-xs font-bold whitespace-nowrap transition-[transform,background-color,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.98] sm:h-11 sm:px-5 sm:text-sm',
-                  isFullReady
-                    ? 'ks-keycap skin-accent-btn shadow-sm hover:-translate-y-0.5'
-                    : 'bg-[#151412] text-white hover:bg-[#24221E] dark:bg-[#2A2722] dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45 dark:hover:bg-[#35312A]'
-                )}
-              >
-                {isFullReady && !hasRunningJob && (
-                  <span
-                    aria-hidden="true"
-                    className="cta-sheen-bar pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-transparent via-white/40 to-transparent"
-                  />
-                )}
-                {hasRunningJob ? (
-                  <>
-                    <LoaderCircleIcon className="size-3.5 animate-spin sm:size-4" />
-                    <span>绘制中…</span>
-                  </>
-                ) : (
-                  <>
-                    <SparklesIcon className="size-3.5 shrink-0 sm:size-4" />
-                    <span className="sm:hidden">
-                      <KineticRollText
-                        text={`去合成 (${coreSlotsFilled}/3${extraCount > 0 ? `+${extraCount}` : ''})`}
-                      />
-                    </span>
-                    <span className="hidden sm:inline">
-                      <KineticRollText
-                        text={`立即合成 (${coreSlotsFilled}/3${extraCount > 0 ? ` +${extraCount}` : ''})`}
-                      />
-                    </span>
-                    {isFullReady && <ArrowRightIcon className="size-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />}
-                  </>
-                )}
-              </Link>
-            </div>
+            >
+              {hasRunningJob ? (
+                <>
+                  <LoaderCircleIcon className="size-3.5 animate-spin sm:size-4" />
+                  <span>绘制中…</span>
+                </>
+              ) : (
+                <>
+                  <SparklesIcon className="size-3.5 shrink-0 sm:size-4" />
+                  <span className="sm:hidden">
+                    {`去合成 (${coreSlotsFilled}/3${extraCount > 0 ? `+${extraCount}` : ''})`}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {`立即合成 (${coreSlotsFilled}/3${extraCount > 0 ? ` +${extraCount}` : ''})`}
+                  </span>
+                  <ArrowRightIcon className="size-3.5 shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-hover:translate-x-0.5" />
+                </>
+              )}
+            </Link>
           </div>
         </div>
       </div>

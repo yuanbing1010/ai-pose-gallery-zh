@@ -9,6 +9,7 @@ import { GalleryDensityControl } from '@/components/common/GalleryDensityControl
 import { HorizontalFilterStrip } from '@/components/common/HorizontalFilterStrip'
 import { InfiniteScrollSentinel } from '@/components/common/InfiniteScrollSentinel'
 import { LibraryPageHeader } from '@/components/common/LibraryPageHeader'
+import { RedrawPickBanner } from '@/components/common/RedrawPickBanner'
 import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
 import { CostumeDetailModal } from '@/components/costumes/CostumeDetailModal'
 import {
@@ -23,6 +24,7 @@ import {
 } from '@/lib/costumeFrame'
 import { COSTUME_SOURCES, costumeSourceId, selectCostumeView } from '@/lib/costumeSources'
 import { galleryGridClassName, useGalleryDesktopCols } from '@/lib/galleryDensity'
+import { referenceImageUrl } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { OUTFIT_DB_SOURCE_LABEL } from '../../shared/outfitDbArchive'
@@ -33,6 +35,7 @@ export interface CostumesSearchParams {
   category?: string
   tag?: string
   q?: string
+  pickFor?: 'redraw'
 }
 
 export const Route = createFileRoute('/costumes')({
@@ -55,6 +58,7 @@ export const Route = createFileRoute('/costumes')({
     if (typeof raw.category === 'string' && raw.category.trim()) out.category = raw.category.trim()
     if (typeof raw.tag === 'string' && raw.tag.trim() && raw.tag !== 'all') out.tag = raw.tag.trim()
     if (typeof raw.q === 'string' && raw.q) out.q = raw.q
+    if (raw.pickFor === 'redraw') out.pickFor = 'redraw'
     return out
   },
   loader: ({ context }) => context.queryClient.ensureQueryData(costumesQuery),
@@ -91,11 +95,16 @@ const SOURCE_FILTER_LABELS: Array<{ id: CostumeSourceFilter; label: string }> = 
 
 function CostumesPage() {
   const { data: costumes } = useSuspenseQuery(costumesQuery)
-  const { recipeCostume } = useStudioShallow((s) => ({ recipeCostume: s.recipe.costume }))
-  const { toggleCostume } = useStudioActions()
+  const { recipeCostume, extraImages } = useStudioShallow((s) => ({
+    recipeCostume: s.recipe.costume,
+    extraImages: s.recipe.extraImages,
+  }))
+  const { toggleCostume, applyLibraryRedrawSwap } = useStudioActions()
   const recipe = { costume: recipeCostume }
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
+  const isRedrawPick = search.pickFor === 'redraw'
+  const activeRedrawCostumeId = extraImages?.find((img) => img.id.startsWith('lib_swap_costume_'))?.id
 
   const styleTab: CostumeStyleTab = search.style ?? 'all'
   const sourceFilter: CostumeSourceFilter = search.source ?? 'all'
@@ -112,6 +121,7 @@ function CostumesPage() {
         if (!next.category) delete next.category
         if (!next.tag || next.tag === 'all') delete next.tag
         if (!next.q) delete next.q
+        if (!next.pickFor) delete next.pickFor
         return next
       },
       replace: true,
@@ -270,12 +280,28 @@ function CostumesPage() {
   }, [viewerOpen, viewerIndex, viewerStageMode, filtered.length, currentItem])
 
   const resetFilters = () => {
-    void navigate({ search: {}, replace: true })
+    void navigate({ search: isRedrawPick ? { pickFor: 'redraw' } : {}, replace: true })
     setShown(60)
+  }
+
+  const handlePickCostume = (item: (typeof costumes)[number]) => {
+    if (isRedrawPick) {
+      applyLibraryRedrawSwap({
+        kind: 'costume',
+        itemId: String(item.id),
+        label: item.服装名称 || item.分类 || '服装参考',
+        url: referenceImageUrl(item.原图 || item.缩略图),
+      })
+      setViewerOpen(false)
+      void navigate({ to: '/studio' })
+      return
+    }
+    toggleCostume(item)
   }
 
   return (
     <div className="space-y-5">
+      {isRedrawPick && <RedrawPickBanner kind="costume" />}
       <LibraryPageHeader
         title="服装穿搭"
         tabsLabel="穿搭风格板块"
@@ -411,9 +437,13 @@ function CostumesPage() {
               item={item}
               index={idx % 60}
               aspect={styleTab === 'historical' ? '3/4' : '2/3'}
-              picked={recipe.costume?.id === item.id}
+              picked={
+                isRedrawPick
+                  ? activeRedrawCostumeId === `lib_swap_costume_${item.id}`
+                  : recipe.costume?.id === item.id
+              }
               eager={idx < 6}
-              onTogglePick={() => toggleCostume(item)}
+              onTogglePick={() => handlePickCostume(item)}
               onOpenViewer={() => openViewer(idx)}
             />
           ))}
@@ -487,10 +517,13 @@ function CostumesPage() {
           onStageModeChange={setViewerStageMode}
           item={currentItem}
           picked={
-            recipe.costume?.id === currentItem.id &&
-            (recipe.costume.selectedView || 'front') === (currentItem.selectedView || 'front')
+            isRedrawPick
+              ? activeRedrawCostumeId === `lib_swap_costume_${currentItem.id}`
+              : recipe.costume?.id === currentItem.id &&
+                (recipe.costume.selectedView || 'front') === (currentItem.selectedView || 'front')
           }
-          onTogglePick={() => toggleCostume(currentItem)}
+          pickLabel={isRedrawPick ? '选为转绘换装素材' : undefined}
+          onTogglePick={() => handlePickCostume(currentItem)}
           onSelectTag={(t) => {
             setTag(t)
             setShown(60)

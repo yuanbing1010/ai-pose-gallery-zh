@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import {
+  ArrowLeftRightIcon,
   CheckCircle2Icon,
   CopyIcon,
+  DownloadIcon,
   ExternalLinkIcon,
   EyeOffIcon,
+  GlobeIcon,
+  ImagePlusIcon,
   ImportIcon,
   LoaderCircleIcon,
   MessageSquareIcon,
@@ -11,10 +15,16 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
+  SparklesIcon,
   StarIcon,
   Trash2Icon,
+  UploadIcon,
   XCircleIcon,
+  XIcon,
 } from 'lucide-react'
+import collectorScriptTemplate from '../../../../scripts/castdeck-gallery-collector.user.js?raw'
+import { AdminPagination } from '@/components/admin/AdminPrimitives'
+import { SourcePlatformLogo } from '@/components/gallery/SourcePlatformIcon'
 import {
   ADMIN_BTN_CLS,
   ADMIN_BTN_SM_CLS,
@@ -47,15 +57,21 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
+  aiParseAdminGalleryPostApi,
+  batchAdminGalleryItemsApi,
   createAdminXSyncSourceApi,
   deleteAdminGalleryCommentApi,
   deleteAdminGalleryItemApi,
   deleteAdminXSyncSourceApi,
+  fetchAdminCollectorKeyApi,
   fetchAdminGalleryApi,
   fetchAdminGalleryCommentsApi,
   fetchAdminXSyncSourcesApi,
-  importAdminXTweetApi,
-  parseAdminXTweetApi,
+  importAdminExternalPostApi,
+  inferAdminGalleryPromptApi,
+  parseAdminExternalPostApi,
+  rotateAdminCollectorKeyApi,
+  syncAdminStaticGallerySiteApi,
   updateAdminGalleryItemApi,
   updateAdminXSyncSourceApi,
 } from '@/lib/apiClient'
@@ -65,10 +81,13 @@ import { GALLERY_CATEGORIES } from '../../../../shared/studio'
 import type {
   AdminGalleryStatsSummary,
   GalleryCommentDTO,
+  GalleryCreationKind,
   GalleryItemDTO,
   GalleryItemSourceType,
   GalleryItemStatus,
-  ParsedXTweetPreview,
+  GallerySyncSourcePlatform,
+  ParsedExternalPostPreview,
+  StaticSiteSyncResult,
   StudioAspectRatio,
   XSyncSourceDTO,
 } from '@/types/gallery'
@@ -81,6 +100,16 @@ export interface AdminGalleryTabProps {
 
 type GalleryAdminSection = 'moderation' | 'import_x' | 'x_sources' | 'comments'
 
+interface DraftReferenceImage {
+  id: string
+  previewUrl: string
+  imageUrl?: string
+  imageBase64?: string
+  width?: number
+  height?: number
+  label: string
+}
+
 const STATUS_LABELS: Record<GalleryItemStatus, string> = {
   pending: '待审核',
   published: '已上架',
@@ -89,9 +118,40 @@ const STATUS_LABELS: Record<GalleryItemStatus, string> = {
 }
 
 const SOURCE_LABELS: Record<GalleryItemSourceType, string> = {
-  x_sync: 'X 同步',
-  user_t2i: '用户文生图',
-  user_recipe: '用户配方',
+  x_sync: 'X 精选',
+  linux_do: 'Linux.do',
+  user_t2i: '站内自由创作',
+  user_recipe: '站内配方',
+}
+
+const GALLERY_PAGE_LIMIT = 50
+const COMMENTS_PAGE_LIMIT = 50
+
+const KIND_LABELS: Record<GalleryCreationKind, string> = {
+  t2i: '文生图',
+  i2i_redraw: '参考图转绘',
+  recipe: '角色配方',
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '')
+    reader.onerror = () => reject(new Error('读取本地图片失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function formatAuthorMeta(authorName?: string | null, authorHandle?: string | null) {
+  const cleanHandle = (authorHandle || '').replace(/^@+/, '').trim()
+  const rawName = (authorName || '').trim()
+  const normalizedName = rawName.replace(/^@+/, '').trim()
+  const isDuplicate =
+    Boolean(cleanHandle) && normalizedName.toLowerCase() === cleanHandle.toLowerCase()
+  const primary = rawName && !isDuplicate ? rawName : cleanHandle ? `@${cleanHandle}` : '匿名创作者'
+  const secondary = cleanHandle && !isDuplicate ? `@${cleanHandle}` : null
+  const initial = (normalizedName || cleanHandle || '?').slice(0, 1).toUpperCase()
+  return { primary, secondary, initial }
 }
 
 export function AdminGalleryTab({
@@ -104,13 +164,19 @@ export function AdminGalleryTab({
   // 审核列表状态
   const [statusFilter, setStatusFilter] = useState<'all' | GalleryItemStatus>('all')
   const [sourceFilter, setSourceFilter] = useState<'all' | GalleryItemSourceType>('all')
+  const [kindFilter, setKindFilter] = useState<'all' | GalleryCreationKind>('all')
   const [searchInput, setSearchInput] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
+  const [offset, setOffset] = useState(0)
+  const [loadingGallery, setLoadingGallery] = useState(false)
   const [items, setItems] = useState<GalleryItemDTO[]>([])
   const [total, setTotal] = useState(0)
   const [stats, setStats] = useState<AdminGalleryStatsSummary | null>(null)
   const [ingestKeyConfigured, setIngestKeyConfigured] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [batchBusy, setBatchBusy] = useState(false)
+  const moderationTopRef = useRef<HTMLDivElement | null>(null)
 
   // 驳回弹窗
   const [rejectTarget, setRejectTarget] = useState<GalleryItemDTO | null>(null)
@@ -120,46 +186,79 @@ export function AdminGalleryTab({
   const [editTarget, setEditTarget] = useState<GalleryItemDTO | null>(null)
   const [editTitle, setEditTitle] = useState('')
   const [editPromptText, setEditPromptText] = useState('')
-  const [editPromptZh, setEditPromptZh] = useState('')
-  const [editCategory, setEditCategory] = useState<string>('写实人像')
-  const [editTags, setEditTags] = useState('')
+  const [editCategory, setEditCategory] = useState<string>('时尚写真')
+  const [editProfileName, setEditProfileName] = useState('')
   const [editAspectRatio, setEditAspectRatio] = useState<StudioAspectRatio>('3:4')
   const [editFeatured, setEditFeatured] = useState(false)
   const [editStatus, setEditStatus] = useState<GalleryItemStatus>('published')
   const [editSaving, setEditSaving] = useState(false)
+  const [editInferWithOriginal, setEditInferWithOriginal] = useState(true)
+  const [editInferring, setEditInferring] = useState(false)
 
-  // X 推文导入表单
+  // 外部作品导入表单（支持文生图 & 参考图转绘，支持链接解析 + 本地上传兜底）
   const [xUrlInput, setXUrlInput] = useState('')
   const [parsingX, setParsingX] = useState(false)
-  const [parsedPreview, setParsedPreview] = useState<ParsedXTweetPreview | null>(null)
+  const [parsedPreview, setParsedPreview] = useState<ParsedExternalPostPreview | null>(null)
+  const [importPlatform, setImportPlatform] = useState<'x' | 'linux_do' | 'editorial'>('x')
+  const [importCreationKind, setImportCreationKind] = useState<'t2i' | 'i2i_redraw'>('t2i')
   const [importImageUrl, setImportImageUrl] = useState('')
+  const [importImageBase64, setImportImageBase64] = useState('')
   const [importWidth, setImportWidth] = useState<number | undefined>(undefined)
   const [importHeight, setImportHeight] = useState<number | undefined>(undefined)
+  const [importRefImages, setImportRefImages] = useState<DraftReferenceImage[]>([])
+  const [refUrlInput, setRefUrlInput] = useState('')
   const [importAuthorHandle, setImportAuthorHandle] = useState('')
   const [importAuthorName, setImportAuthorName] = useState('')
   const [importAuthorAvatar, setImportAuthorAvatar] = useState<string | null>(null)
   const [importTitle, setImportTitle] = useState('')
   const [importPromptText, setImportPromptText] = useState('')
-  const [importPromptZh, setImportPromptZh] = useState('')
-  const [importCategory, setImportCategory] = useState<string>('写实人像')
-  const [importTags, setImportTags] = useState('')
+  const [importCategory, setImportCategory] = useState<string>('时尚写真')
   const [importAspectRatio, setImportAspectRatio] = useState<StudioAspectRatio>('3:4')
   const [importPublishNow, setImportPublishNow] = useState(true)
   const [importFeatured, setImportFeatured] = useState(false)
   const [importingX, setImportingX] = useState(false)
+  const [aiParsing, setAiParsing] = useState(false)
+  const [importReplyText, setImportReplyText] = useState('')
+  const [importParserRuleOverride, setImportParserRuleOverride] = useState('')
+  const [importReplyPromptNotice, setImportReplyPromptNotice] = useState(false)
+  const resultFileInputRef = useRef<HTMLInputElement | null>(null)
+  const refFileInputRef = useRef<HTMLInputElement | null>(null)
 
-  // X 博主白名单状态
+  // 来源列表 & 可选自定义 AI 解析规则状态
   const [xSources, setXSources] = useState<XSyncSourceDTO[]>([])
+  const [newSourcePlatform, setNewSourcePlatform] = useState<GallerySyncSourcePlatform>('x')
   const [newSourceHandle, setNewSourceHandle] = useState('')
   const [newSourceDisplayName, setNewSourceDisplayName] = useState('')
-  const [newSourceAutoPublish, setNewSourceAutoPublish] = useState(false)
+  const [newSourceUrl, setNewSourceUrl] = useState('')
+  const [newSourceParserRule, setNewSourceParserRule] = useState('')
+  const [newSourceAutoPublish, setNewSourceAutoPublish] = useState(true)
   const [newSourceNote, setNewSourceNote] = useState('')
   const [creatingSource, setCreatingSource] = useState(false)
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null)
+  const [editingRuleText, setEditingRuleText] = useState('')
+
+  // 公开作品站增量同步状态
+  const [staticSiteUrl, setStaticSiteUrl] = useState('')
+  const [staticSiteLimit, setStaticSiteLimit] = useState('10')
+  const [staticSitePublishNow, setStaticSitePublishNow] = useState(true)
+  const [syncingStaticSite, setSyncingStaticSite] = useState(false)
+  const [staticSyncReport, setStaticSyncReport] = useState<StaticSiteSyncResult | null>(null)
+
+  // Grok Bot 云端定时同步（Routine）目标站点地址（需公网 HTTPS 域名）
+  const [grokRoutineOrigin, setGrokRoutineOrigin] = useState(() => {
+    if (typeof window === 'undefined') return ''
+    const origin = window.location.origin
+    return /^https:\/\//i.test(origin) && !/localhost|127\.0\.0\.1/i.test(origin) ? origin : ''
+  })
 
   // 评论治理状态
   const [adminComments, setAdminComments] = useState<GalleryCommentDTO[]>([])
+  const [commentsTotal, setCommentsTotal] = useState(0)
+  const [commentsOffset, setCommentsOffset] = useState(0)
+  const [loadingComments, setLoadingComments] = useState(false)
   const [commentSearch, setCommentSearch] = useState('')
   const [commentsRefreshTick, setCommentsRefreshTick] = useState(0)
+  const commentsTopRef = useRef<HTMLDivElement | null>(null)
 
   const [localRefreshTick, setLocalRefreshTick] = useState(0)
   const triggerRefreshGallery = useCallback(() => {
@@ -173,42 +272,63 @@ export function AdminGalleryTab({
 
   useEffect(() => {
     let active = true
-    onLoadingChange(true)
-    void fetchAdminGalleryApi({
-      status: statusFilter,
-      source: sourceFilter,
-      q: searchQuery,
-      limit: 80,
-      offset: 0,
-    })
-      .then((res) => {
-        if (!active) return
-        setItems(res.items)
-        setTotal(res.total)
-        setStats(res.stats)
-        setIngestKeyConfigured(res.ingestKeyConfigured)
+    const timer = window.setTimeout(() => {
+      if (!active) return
+      setLoadingGallery(true)
+      onLoadingChange(true)
+      void fetchAdminGalleryApi({
+        status: statusFilter,
+        source: sourceFilter,
+        kind: kindFilter,
+        q: searchQuery,
+        limit: GALLERY_PAGE_LIMIT,
+        offset,
       })
-      .catch((err) => {
-        if (!active) return
-        toast.error(err instanceof Error ? err.message : '加载画廊管理列表失败')
-      })
-      .finally(() => {
-        if (active) onLoadingChange(false)
-      })
+        .then((res) => {
+          if (!active) return
+          // 若删光/审完当前页导致越界，自动回退到最后一个有效页
+          if (res.items.length === 0 && offset > 0) {
+            const lastPageOffset =
+              res.total > 0
+                ? Math.floor((res.total - 1) / GALLERY_PAGE_LIMIT) * GALLERY_PAGE_LIMIT
+                : 0
+            if (lastPageOffset !== offset) {
+              setOffset(lastPageOffset)
+              return
+            }
+          }
+          setItems(res.items)
+          setTotal(res.total)
+          setStats(res.stats)
+          setIngestKeyConfigured(res.ingestKeyConfigured)
+          setSelectedIds((prev) => prev.filter((id) => res.items.some((it) => it.id === id)))
+        })
+        .catch((err) => {
+          if (!active) return
+          toast.error(err instanceof Error ? err.message : '加载画廊管理列表失败')
+        })
+        .finally(() => {
+          if (active) {
+            setLoadingGallery(false)
+            onLoadingChange(false)
+          }
+        })
+    }, 0)
     return () => {
       active = false
+      window.clearTimeout(timer)
     }
-  }, [onLoadingChange, searchQuery, sourceFilter, statusFilter, reloadTick, localRefreshTick])
+  }, [onLoadingChange, searchQuery, sourceFilter, kindFilter, statusFilter, offset, reloadTick, localRefreshTick])
 
   useEffect(() => {
-    if (section !== 'x_sources') return
+    if (section !== 'x_sources' && section !== 'import_x') return
     let active = true
     void fetchAdminXSyncSourcesApi()
       .then((res) => {
         if (active) setXSources(res.items)
       })
       .catch((err) => {
-        if (active) toast.error(err instanceof Error ? err.message : '加载 X 博主白名单失败')
+        if (active) toast.error(err instanceof Error ? err.message : '加载外部来源列表失败')
       })
     return () => {
       active = false
@@ -218,20 +338,77 @@ export function AdminGalleryTab({
   useEffect(() => {
     if (section !== 'comments') return
     let active = true
-    void fetchAdminGalleryCommentsApi(commentSearch)
-      .then((res) => {
-        if (active) setAdminComments(res.items)
+    const timer = window.setTimeout(() => {
+      if (!active) return
+      setLoadingComments(true)
+      void fetchAdminGalleryCommentsApi({
+        q: commentSearch,
+        limit: COMMENTS_PAGE_LIMIT,
+        offset: commentsOffset,
       })
-      .catch((err) => {
-        if (active) toast.error(err instanceof Error ? err.message : '加载评论列表失败')
-      })
+        .then((res) => {
+          if (!active) return
+          if (res.items.length === 0 && commentsOffset > 0) {
+            const lastPageOffset =
+              res.total > 0
+                ? Math.floor((res.total - 1) / COMMENTS_PAGE_LIMIT) * COMMENTS_PAGE_LIMIT
+                : 0
+            if (lastPageOffset !== commentsOffset) {
+              setCommentsOffset(lastPageOffset)
+              return
+            }
+          }
+          setAdminComments(res.items)
+          setCommentsTotal(res.total)
+        })
+        .catch((err) => {
+          if (active) toast.error(err instanceof Error ? err.message : '加载评论列表失败')
+        })
+        .finally(() => {
+          if (active) setLoadingComments(false)
+        })
+    }, 0)
     return () => {
       active = false
+      window.clearTimeout(timer)
     }
-  }, [section, commentSearch, reloadTick, commentsRefreshTick])
+  }, [section, commentSearch, commentsOffset, reloadTick, commentsRefreshTick])
 
   const loadGallery = triggerRefreshGallery
   const loadXSources = triggerRefreshXSources
+
+  const handleBatchAction = async (
+    action: 'publish' | 'hide' | 'reject' | 'feature' | 'unfeature' | 'delete',
+    successMsg: string
+  ) => {
+    if (selectedIds.length === 0 || batchBusy) return
+    setBatchBusy(true)
+    try {
+      const res = await batchAdminGalleryItemsApi({ ids: selectedIds, action })
+      toast.success(`${successMsg}（共 ${res.affected} 条）`)
+      setSelectedIds([])
+      await loadGallery()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '批量操作失败')
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  const allVisibleSelected = items.length > 0 && items.every((it) => selectedIds.includes(it.id))
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedIds([])
+    } else {
+      setSelectedIds(items.map((it) => it.id))
+    }
+  }
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    )
+  }
 
   const handleQuickPatch = async (
     item: GalleryItemDTO,
@@ -273,12 +450,35 @@ export function AdminGalleryTab({
     setEditTarget(item)
     setEditTitle(item.title)
     setEditPromptText(item.promptText)
-    setEditPromptZh(item.promptZh)
-    setEditCategory(item.category || '其他')
-    setEditTags(item.tags.join(', '))
+    const normalizedCat = (GALLERY_CATEGORIES as readonly string[]).includes(item.category)
+      ? item.category
+      : '时尚写真'
+    setEditCategory(normalizedCat)
+    setEditProfileName(item.profileName || '')
     setEditAspectRatio(item.aspectRatio)
     setEditFeatured(item.isFeatured)
     setEditStatus(item.status)
+    setEditInferWithOriginal(Boolean(item.promptText?.trim()))
+    setEditInferring(false)
+  }
+
+  const handleInferEditPrompt = async () => {
+    if (!editTarget || editInferring) return
+    setEditInferring(true)
+    try {
+      const res = await inferAdminGalleryPromptApi(editTarget.id, {
+        includeOriginalPrompt: editInferWithOriginal,
+        currentPrompt: editPromptText,
+      })
+      setEditPromptText(res.prompt)
+      toast.success(
+        `AI 已${editInferWithOriginal && editPromptText.trim() ? '结合原提示词' : '纯看图'}生成新提示词${res.visionModel ? `（${res.visionModel}）` : ''}，确认无误后点击保存`
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'AI 看图重推提示词失败')
+    } finally {
+      setEditInferring(false)
+    }
   }
 
   const handleSaveEdit = async () => {
@@ -290,11 +490,10 @@ export function AdminGalleryTab({
         ...(editTarget.sourceType !== 'user_recipe'
           ? {
               promptText: editPromptText.trim(),
-              promptZh: editPromptZh.trim(),
             }
           : {}),
         category: editCategory,
-        tags: editTags,
+        profileName: editProfileName.trim() || null,
         aspectRatio: editAspectRatio,
         isFeatured: editFeatured,
         status: editStatus,
@@ -309,22 +508,40 @@ export function AdminGalleryTab({
     }
   }
 
-  const handleParseX = async () => {
+  const handleParsePost = async () => {
     const clean = xUrlInput.trim()
     if (!clean) {
-      toast.error('请先粘贴 X / Twitter 推文链接')
+      toast.error('请先粘贴 X 推文或 Linux.do 帖子链接')
       return
+    }
+    if (/linux\.do/i.test(clean)) {
+      setImportPlatform('linux_do')
+    } else if (/x\.com|twitter\.com/i.test(clean)) {
+      setImportPlatform('x')
     }
     setParsingX(true)
     try {
-      const { preview } = await parseAdminXTweetApi(clean)
+      const { preview } = await parseAdminExternalPostApi(clean)
       setParsedPreview(preview)
+      setImportPlatform(preview.platform)
       setImportAuthorHandle(preview.authorHandle)
       setImportAuthorName(preview.authorName)
       setImportAuthorAvatar(preview.authorAvatar ?? null)
       setImportTitle(preview.suggestedTitle)
-      setImportPromptText(preview.suggestedPrompt)
       setImportAspectRatio(preview.suggestedAspectRatio)
+      setImportImageBase64('')
+      setImportRefImages([])
+      setImportCreationKind('t2i')
+
+      // 检测是否属于「提示词在评论区回复中」的帖子：不要把引导正文误当成提示词填进去
+      const promptInReplyHint =
+        /see\s+reply|in\s+(?:the\s+)?repl(?:y|ies)|prompt\s*[↓⬇👇]|提示词见?(?:评论|回复|一楼|楼下)/iu.test(
+          preview.rawText || ''
+        )
+      setImportReplyPromptNotice(promptInReplyHint)
+      setImportPromptText(promptInReplyHint ? '' : preview.suggestedPrompt)
+
+      // 绝不盲目把多图当参考图转绘：默认选第 1 张作候选成品图（若需转绘可手动点「设参考」或点「AI 智能看图拆解」）
       if (preview.images.length > 0) {
         setImportImageUrl(preview.images[0].url)
         setImportWidth(preview.images[0].width)
@@ -335,44 +552,172 @@ export function AdminGalleryTab({
         setImportHeight(undefined)
       }
       if (preview.alreadyExists) {
-        toast.warning('该条推文已在画廊中，请确认是否重复')
+        toast.warning('该条原帖已在画廊中，请确认是否重复')
+      } else if (promptInReplyHint) {
+        toast.warning('检测到提示词在作者评论区中：请把评论区提示词粘贴到下方，或直接用油猴脚本在 X 网页一键收录')
       } else {
-        toast.success(`解析成功：检测到 ${preview.images.length} 张配图`)
+        toast.success(`解析成功：检测到 ${preview.images.length} 张配图，可点击「AI 智能看图拆解」自动挑图提词`)
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '解析推文失败')
+      toast.error(err instanceof Error ? err.message : '解析链接失败，请使用下方手动填写或本地上传')
     } finally {
       setParsingX(false)
     }
   }
 
-  const handleImportX = async () => {
+  const handleToggleParsedRefImage = (img: { url: string; width?: number; height?: number }) => {
+    setImportRefImages((prev) => {
+      const exists = prev.some((r) => r.imageUrl === img.url)
+      if (exists) {
+        const next = prev.filter((r) => r.imageUrl !== img.url)
+        if (next.length === 0) setImportCreationKind('t2i')
+        return next
+      }
+      if (prev.length >= 4) {
+        toast.warning('单条作品最多添加 4 张参考原图')
+        return prev
+      }
+      setImportCreationKind('i2i_redraw')
+      return [
+        ...prev,
+        {
+          id: `ref-${Date.now()}-${prev.length}`,
+          previewUrl: img.url,
+          imageUrl: img.url,
+          width: img.width,
+          height: img.height,
+          label: prev.length === 0 ? '参考原图' : `参考图 ${prev.length + 1}`,
+        },
+      ]
+    })
+  }
+
+  const handleSwapResultAndFirstRef = () => {
+    if (importRefImages.length === 0 || (!importImageUrl && !importImageBase64)) return
+    const firstRef = importRefImages[0]
+    const prevResultUrl = importImageUrl
+    const prevResultB64 = importImageBase64
+    const prevResultWidth = importWidth
+    const prevResultHeight = importHeight
+
+    setImportImageUrl(firstRef.imageUrl || '')
+    setImportImageBase64(firstRef.imageBase64 || '')
+    setImportWidth(firstRef.width)
+    setImportHeight(firstRef.height)
+
+    setImportRefImages((prev) => [
+      {
+        ...prev[0],
+        previewUrl: prevResultB64 || prevResultUrl,
+        imageUrl: prevResultB64 ? undefined : prevResultUrl,
+        imageBase64: prevResultB64 || undefined,
+        width: prevResultWidth,
+        height: prevResultHeight,
+      },
+      ...prev.slice(1),
+    ])
+  }
+
+  const handleResultLocalFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const dataUrl = await readFileAsDataUrl(file)
+      setImportImageBase64(dataUrl)
+      setImportImageUrl('')
+      toast.success(`已选择本地成品图：${file.name}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '读取成品图失败')
+    }
+  }
+
+  const handleRefLocalFiles = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || [])
+    e.target.value = ''
+    if (files.length === 0) return
+    const remaining = Math.max(0, 4 - importRefImages.length)
+    if (remaining === 0) {
+      toast.warning('最多添加 4 张参考原图')
+      return
+    }
+    try {
+      const added: DraftReferenceImage[] = []
+      for (const file of files.slice(0, remaining)) {
+        const dataUrl = await readFileAsDataUrl(file)
+        added.push({
+          id: `ref-local-${Date.now()}-${added.length}`,
+          previewUrl: dataUrl,
+          imageBase64: dataUrl,
+          label: importRefImages.length + added.length === 0 ? '参考原图' : `参考图 ${importRefImages.length + added.length + 1}`,
+        })
+      }
+      setImportRefImages((prev) => [...prev, ...added])
+      setImportCreationKind('i2i_redraw')
+      toast.success(`已添加 ${added.length} 张本地参考图`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '读取参考图失败')
+    }
+  }
+
+  const handleAddRefUrl = () => {
+    const url = refUrlInput.trim()
+    if (!url.startsWith('https://')) {
+      toast.error('请输入有效的 HTTPS 图片链接')
+      return
+    }
+    if (importRefImages.length >= 4) {
+      toast.warning('最多添加 4 张参考原图')
+      return
+    }
+    setImportRefImages((prev) => [
+      ...prev,
+      {
+        id: `ref-url-${Date.now()}`,
+        previewUrl: url,
+        imageUrl: url,
+        label: prev.length === 0 ? '参考原图' : `参考图 ${prev.length + 1}`,
+      },
+    ])
+    setRefUrlInput('')
+    setImportCreationKind('i2i_redraw')
+  }
+
+  const handleImportPost = async () => {
     if (importingX) return
-    if (!importImageUrl.trim()) {
-      toast.error('请先选择推文配图或手动填入图片 HTTPS 地址')
+    if (!importImageUrl.trim() && !importImageBase64.trim()) {
+      toast.error('请先选择成品图 HTTPS 地址或上传本地成品图')
       return
     }
     if (!importPromptText.trim()) {
-      toast.error('请填写提示词正文')
+      toast.error('请填写作品提示词')
       return
     }
     setImportingX(true)
     try {
-      await importAdminXTweetApi({
-        tweetUrl: parsedPreview?.tweetUrl || xUrlInput.trim() || undefined,
-        tweetId: parsedPreview?.tweetId,
+      await importAdminExternalPostApi({
+        platform: importPlatform,
+        creationKind: importRefImages.length > 0 ? 'i2i_redraw' : importCreationKind,
+        postUrl: parsedPreview?.postUrl || xUrlInput.trim() || undefined,
+        externalId: parsedPreview?.externalId,
         authorHandle: importAuthorHandle.trim(),
         authorName: importAuthorName.trim(),
         authorAvatar: importAuthorAvatar,
         title: importTitle.trim(),
         promptText: importPromptText.trim(),
-        promptZh: importPromptZh.trim(),
-        imageUrl: importImageUrl.trim(),
+        imageUrl: importImageUrl.trim() || undefined,
+        imageBase64: importImageBase64.trim() || undefined,
         width: importWidth,
         height: importHeight,
+        referenceImages: importRefImages.map((r) => ({
+          imageUrl: r.imageUrl,
+          imageBase64: r.imageBase64,
+          width: r.width,
+          height: r.height,
+          label: r.label.trim() || '参考原图',
+        })),
         aspectRatio: importAspectRatio,
         category: importCategory,
-        tags: importTags,
         publishNow: importPublishNow,
         isFeatured: importFeatured,
       })
@@ -382,10 +727,11 @@ export function AdminGalleryTab({
       setXUrlInput('')
       setParsedPreview(null)
       setImportImageUrl('')
+      setImportImageBase64('')
+      setImportRefImages([])
+      setImportCreationKind('t2i')
       setImportTitle('')
       setImportPromptText('')
-      setImportPromptZh('')
-      setImportTags('')
       await loadGallery()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '导入失败')
@@ -394,20 +740,201 @@ export function AdminGalleryTab({
     }
   }
 
+  const handleAiParseCurrentDraft = async () => {
+    if (aiParsing) return
+    const images: Array<{ url?: string; base64?: string; width?: number; height?: number; alt?: string }> = []
+    if (parsedPreview && parsedPreview.images.length > 0) {
+      for (const img of parsedPreview.images.slice(0, 6)) {
+        images.push({ url: img.url, width: img.width, height: img.height, alt: img.alt })
+      }
+    } else {
+      if (importImageBase64 || importImageUrl) {
+        images.push({
+          url: importImageBase64 ? undefined : importImageUrl,
+          base64: importImageBase64 || undefined,
+          width: importWidth,
+          height: importHeight,
+        })
+      }
+      for (const r of importRefImages) {
+        images.push({
+          url: r.imageUrl,
+          base64: r.imageBase64,
+          width: r.width,
+          height: r.height,
+        })
+      }
+    }
+
+    if (images.length === 0) {
+      toast.error('请先解析链接或添加至少一张图片，再使用 AI 智能拆解')
+      return
+    }
+
+    setAiParsing(true)
+    try {
+      const { result } = await aiParseAdminGalleryPostApi({
+        platform: importPlatform === 'linux_do' ? 'linux_do' : 'x',
+        postUrl: parsedPreview?.postUrl || xUrlInput.trim(),
+        authorHandle: importAuthorHandle.trim(),
+        authorName: importAuthorName.trim(),
+        title: importTitle.trim() || undefined,
+        mainText: parsedPreview?.rawText || importPromptText.trim(),
+        authorReplies: importReplyText.trim() ? [importReplyText.trim()] : undefined,
+        parserRule: importParserRuleOverride.trim() || undefined,
+        images,
+      })
+      if (!result.isValidArtPost || result.works.length === 0) {
+        toast.warning(result.skipReason || 'AI 判定该帖不含可用提示词（若提示词在评论区，请粘贴到评论区文本框后再试）')
+        return
+      }
+      const w = result.works[0]
+      setImportCreationKind(w.creationKind)
+      setImportTitle(w.title)
+      setImportPromptText(w.promptOriginal)
+      setImportCategory(w.category)
+      if (w.aspectRatio) setImportAspectRatio(w.aspectRatio)
+
+      const chosenResult = images[w.resultImageIndex]
+      if (chosenResult) {
+        setImportImageUrl(chosenResult.url || '')
+        setImportImageBase64(chosenResult.base64 || '')
+        setImportWidth(chosenResult.width)
+        setImportHeight(chosenResult.height)
+      }
+      const nextRefs: DraftReferenceImage[] = []
+      w.referenceImageIndices.forEach((idx, i) => {
+        const item = images[idx]
+        if (!item) return
+        nextRefs.push({
+          id: `ai-ref-${Date.now()}-${i}`,
+          previewUrl: item.base64 || item.url || '',
+          imageUrl: item.url,
+          imageBase64: item.base64,
+          width: item.width,
+          height: item.height,
+          label: i === 0 ? '参考原图' : `参考图 ${i + 1}`,
+        })
+      })
+      setImportRefImages(nextRefs)
+      toast.success(
+        `AI 智能拆解完成（${w.creationKind === 'i2i_redraw' ? `参考图转绘 · ${nextRefs.length} 张原图` : '文生图'}）`
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'AI 智能拆解失败')
+    } finally {
+      setAiParsing(false)
+    }
+  }
+
+  const handleSyncStaticSite = async (overrideUrl?: string) => {
+    if (syncingStaticSite) return
+    const url = (overrideUrl ?? staticSiteUrl).trim()
+    if (!url.startsWith('https://')) {
+      toast.error('请输入有效的公网 HTTPS 公开作品站或 JSON 数据源地址')
+      return
+    }
+    if (overrideUrl) setStaticSiteUrl(url)
+    setSyncingStaticSite(true)
+    try {
+      const { result } = await syncAdminStaticGallerySiteApi({
+        siteUrl: url,
+        limit: Number(staticSiteLimit) || 10,
+        publishNow: staticSitePublishNow,
+      })
+      setStaticSyncReport(result)
+      toast.success(
+        `同步完成：共发现 ${result.totalFound} 条，本轮新增 ${result.created} 条，剩余 ${result.remaining} 条待同步`
+      )
+      await loadGallery()
+      if (section === 'x_sources') await loadXSources()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '同步公开作品站失败')
+    } finally {
+      setSyncingStaticSite(false)
+    }
+  }
+
+  const buildPersonalizedCollectorScript = async () => {
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173'
+    const keyRes = await fetchAdminCollectorKeyApi()
+    return {
+      code: collectorScriptTemplate
+        .replace(/__CASTDECK_ORIGIN__/g, currentOrigin)
+        .replace(/__CASTDECK_INGEST_KEY__/g, keyRes.key || ''),
+      key: keyRes.key || '',
+    }
+  }
+
+  const handleDownloadCollectorScript = async () => {
+    try {
+      const { code } = await buildPersonalizedCollectorScript()
+      const blob = new Blob([code], { type: 'application/javascript;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'castdeck-gallery-collector.user.js'
+      a.click()
+      URL.revokeObjectURL(url)
+      setIngestKeyConfigured(true)
+      toast.success('已下载油猴脚本 v1.4.0（已自动内置当前站点地址与采集密钥，安装即用）')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '生成脚本失败')
+    }
+  }
+
+  const handleCopyCollectorScript = async () => {
+    try {
+      const { code } = await buildPersonalizedCollectorScript()
+      await navigator.clipboard.writeText(code)
+      setIngestKeyConfigured(true)
+      toast.success('已复制完整油猴脚本源码（已内置站点地址与采集密钥）')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '复制脚本失败')
+    }
+  }
+
+  const handleCopyCollectorKey = async () => {
+    try {
+      const { key } = await fetchAdminCollectorKeyApi()
+      await navigator.clipboard.writeText(key)
+      setIngestKeyConfigured(true)
+      toast.success('已复制采集密钥（粘贴到油猴右下角 ⚙ CASTDECK 即可）')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '获取采集密钥失败')
+    }
+  }
+
+  const handleRotateCollectorKey = async () => {
+    try {
+      const { key } = await rotateAdminCollectorKeyApi()
+      await navigator.clipboard.writeText(key).catch(() => {})
+      setIngestKeyConfigured(true)
+      toast.success('已重置并复制新采集密钥（旧密钥已立即失效）')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '重置采集密钥失败')
+    }
+  }
+
   const handleAddXSource = async () => {
     if (!newSourceHandle.trim() || creatingSource) return
     setCreatingSource(true)
     try {
       await createAdminXSyncSourceApi({
+        platform: newSourcePlatform,
         handle: newSourceHandle.trim(),
         displayName: newSourceDisplayName.trim() || undefined,
+        sourceUrl: newSourceUrl.trim() || undefined,
+        parserRule: newSourceParserRule.trim() || undefined,
         autoPublish: newSourceAutoPublish,
         note: newSourceNote.trim() || undefined,
       })
-      toast.success('已添加 X 同步博主')
+      toast.success('已添加创作者/来源规则')
       setNewSourceHandle('')
       setNewSourceDisplayName('')
-      setNewSourceAutoPublish(false)
+      setNewSourceUrl('')
+      setNewSourceParserRule('')
+      setNewSourceAutoPublish(true)
       setNewSourceNote('')
       await loadXSources()
     } catch (err) {
@@ -417,22 +944,130 @@ export function AdminGalleryTab({
     }
   }
 
+  const handleCopyGrokRoutinePrompt = async (includeSecret: boolean) => {
+    const cleanOrigin = grokRoutineOrigin.trim().replace(/\/+$/, '') || 'https://你的公网域名'
+    let authToken = '<你的_GALLERY_INGEST_KEY>'
+    if (includeSecret) {
+      try {
+        const keyRes = await fetchAdminCollectorKeyApi()
+        if (keyRes.key) {
+          authToken = keyRes.key
+          setIngestKeyConfigured(true)
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '获取采集密钥失败')
+        return
+      }
+    }
+
+    const promptDoc = [
+      '# CASTDECK X 画廊自动采集与游标同步规范（Grok Bot Routine）',
+      '',
+      '你是一个对接 CASTDECK 公共画廊的定时采集 Agent。每次执行时严格按以下 5 步闭环完成采集与游标上报。',
+      '',
+      '## 1. 接口配置（所有请求均需携带此 Header）',
+      `- \`SITE_ORIGIN\`: \`${cleanOrigin}\``,
+      `- Header: \`Authorization: Bearer ${authToken}\``,
+      '- Content-Type（POST 请求）: `application/json`',
+      '',
+      '## 2. 执行流程',
+      '',
+      '### Step 1：拉取启用中的 X 博主名单与双游标（严禁硬编码博主）',
+      `- 请求：\`GET ${cleanOrigin}/api/gallery/sync-sources?platform=x\``,
+      '  （若本次仅测试单个博主，可加查询参数 `&handle=<username>`）',
+      '- 响应字段说明（`items[]` 每项）：',
+      '  - `handle`: 博主 X 用户名（不含 @）',
+      '  - `lastTweetId`: **上界游标（since_id）**，已扫描过的最新推文 ID（可能为 null）',
+      '  - `oldestTweetId`: **下界游标（until_id）**，已扫描过的最旧推文 ID（可能为 null）',
+      '  - `backfillDone`: 是否已完成历史回填（boolean）',
+      '  - `autoPublish`: 是否自动上架（boolean）',
+      '',
+      '### Step 2：按双游标规则检索推文（避免重复抓取浪费 X 额度）',
+      '遍历 `items` 中的每位博主：',
+      '- **日常追新模式（默认）**：',
+      '  - 若 `lastTweetId` 不为空：仅抓 **`tweet_id > lastTweetId`** 的原创推文（即 `since_id = lastTweetId`）；',
+      '  - 若 `lastTweetId` 为空（首次同步）：抓取最近 7 天内最多 15 条原创推文。',
+      '- **历史回填模式（仅当用户明确要求“补历史/回填旧帖”且 `backfillDone !== true` 时）**：',
+      '  - 仅抓 **`tweet_id < oldestTweetId`** 的更早原创推文（即 `until_id = oldestTweetId`）；若再无更早帖子，在 Step 5 上报 `backfillDone: true`。',
+      '- **抓取时务必记录本轮实际扫描到的最大 ID（`scannedNewestId`）与最小 ID（`scannedOldestId`）**（包含被跳过的纯聊天/无提示词推文，以便推进游标不再重扫）。',
+      '- **数据整理规则**：',
+      '  - 跳过纯转发（retweet）、无 `photo` 图片的帖子以及明显的软件/聊天/报错截图。**不要跳过「只发高质量成品图、未附文字提示词」的帖子**——服务端视觉模型会自动识别真作品并反推参考提示词（不做额外尺度/SFW 审查过滤）。',
+      '  - **媒体**：仅保留 `type === "photo"` 的图片，按原帖附件顺序保留全部 `{ url, width, height }`（最多 10 张）；不要在采集端按模型筛图，由服务端按当前启用模型自动拆分。',
+      '  - **严禁发送 280 字符截断预览（极重要）**：无论主推 `mainText` 还是作者自回 `authorReplies`，都必须取完整长推文（`note_tweet`）正文；凡是从列表/搜索拿到的文本接近 240–280 权重字符（中文约 120–140 字）或结尾断句/带 `…`，必须按该推文或该条自回回复的 `tweet_id` 单独拉取完整详情后再推送，切勿把半截提示词推给接口。',
+      '  - **提示词分字段传出（严禁把同一段提示词重复拼两遍）**：',
+      '    - `mainText`：仅放主推正文完整原文（去掉末尾 `https://t.co/...` 短链）；',
+      '    - `authorReplies`：作者在推文下方自回评论里的完整提示词原文数组（无则传 `[]`）；',
+      '    - `quoteText`：仅当主推明确指向引用原帖作为提示词来源、且 `mainText` 与 `authorReplies` 均不含完整提示词时，才填入被引用原帖正文；否则传 `""`。',
+      '',
+      '### Step 3：批量前置查重',
+      `- 请求：\`POST ${cleanOrigin}/api/gallery/check-existing\``,
+      '- 请求体：`{ "externalIds": ["x:<tweetId1>", "x:<tweetId2>"] }`（单次最多 200 个）',
+      '- 响应：`{ "existingIds": [...], "missingIds": [...] }` — 仅对 `missingIds` 中的推文执行 Step 4。',
+      '',
+      '### Step 4：推送精简 8 字段原始包入库（支持 3–4 条并发）',
+      `- 请求：\`POST ${cleanOrigin}/api/gallery/ingest-raw\`（建议按 3–4 条并发推送提速，避免对同一推文重复并发）`,
+      '- 请求体（严格遵循以下字段，不要附带 `mapping_notes / missing / gpt_image_urls / public_metrics` 等冗余字段）：',
+      '```json',
+      '{',
+      '  "platform": "x",',
+      '  "postUrl": "https://x.com/<handle>/status/<tweetId>",',
+      '  "authorHandle": "<handle>",',
+      '  "authorName": "<作者显示名>",',
+      '  "mainText": "<主推正文完整原文>",',
+      '  "authorReplies": ["<作者自回提示词完整原文，无则空数组>"],',
+      '  "quoteText": "<仅当提示词在引用原帖且正文无完整词时填写，否则空字符串>",',
+      '  "images": [',
+      '    { "url": "https://pbs.twimg.com/media/...", "width": 1024, "height": 1536 }',
+      '  ]',
+      '}',
+      '```',
+      '- 响应说明：',
+      '  - `201` `status: "created"`：成功入库（`created` 为拆出的作品条数）；',
+      '  - `200` `status: "skipped_duplicate"`：已存在跳过；',
+      '  - `200` `status: "skipped_non_art"`：服务端判定无可用提示词跳过；',
+      '  - `4xx / 5xx`：记录错误信息并继续处理下一条。',
+      '',
+      '### Step 5：必须上报游标 Checkpoint（形成闭环！）',
+      '每处理完一位博主（**无论本轮入库 0 条还是多条，也无论是否遇到报错**），必须调用一次：',
+      `- 请求：\`POST ${cleanOrigin}/api/gallery/sync-sources/checkpoint\``,
+      '- 请求体：',
+      '```json',
+      '{',
+      '  "platform": "x",',
+      '  "handle": "<handle>",',
+      '  "newestTweetId": "<本轮扫描到的最大纯数字 tweetId，未扫到新帖可省略>",',
+      '  "oldestTweetId": "<本轮扫描到的最小纯数字 tweetId，未扫到可省略>",',
+      '  "backfillDone": false,',
+      '  "error": ""',
+      '}',
+      '```',
+      '- 服务端会自动按 `max(lastTweetId, newestTweetId)` 与 `min(oldestTweetId, oldestTweetId)` 单调扩张已覆盖区间，绝不会回退游标，并返回更新后的 `source`。',
+      '',
+      '## 3. 执行完毕汇报格式',
+      '按博主逐行简洁汇报：博主 `@handle`、扫描区间 `[oldest, newest]`、新增入库数、重复跳过数、无提示词跳过数、Checkpoint 新游标以及任何报错。',
+    ].join('\n')
+
+    try {
+      await navigator.clipboard.writeText(promptDoc)
+      toast.success(
+        includeSecret
+          ? '已复制 Grok Bot 定时指令（含采集密钥），直接粘进 Grok Bot 创建每日 Routine 即可'
+          : '已复制 Grok Bot 定时指令模板（不含密钥）'
+      )
+    } catch {
+      toast.error('复制失败，请检查浏览器剪贴板权限')
+    }
+  }
+
   const webhookExample = JSON.stringify(
     {
-      items: [
-        {
-          tweetUrl: 'https://x.com/example_blogger/status/1900000000000000000',
-          authorHandle: 'example_blogger',
-          authorName: 'Example Blogger',
-          title: '黄金时刻胶片人像',
-          promptText: 'Cinematic portrait at golden hour, 35mm Kodak Portra 400...',
-          promptZh: '黄金时刻电影感人像，35mm 柯达胶片颗粒质感……',
-          imageUrl: 'https://pbs.twimg.com/media/EXAMPLE.jpg',
-          category: '写实人像',
-          tags: ['胶片', '黄金时刻'],
-          autoPublish: false,
-        },
-      ],
+      platform: 'x',
+      postUrl: 'https://x.com/example_creator/status/1900000000000000000',
+      authorHandle: 'example_creator',
+      authorName: 'Example Creator',
+      mainText: '主推正文原文（或留空由服务端自动补全）',
+      authorReplies: ['作者评论区一楼自回的完整提示词（可选）'],
+      images: [{ url: 'https://pbs.twimg.com/media/EXAMPLE.jpg' }],
     },
     null,
     2
@@ -463,7 +1098,7 @@ export function AdminGalleryTab({
             onClick={() => setSection('import_x')}
           >
             <ImportIcon className="size-3.5" />
-            <span>X 推文一键导入</span>
+            <span>外部作品导入</span>
           </Button>
           <Button
             type="button"
@@ -471,7 +1106,7 @@ export function AdminGalleryTab({
             className={ADMIN_BTN_CLS}
             onClick={() => setSection('x_sources')}
           >
-            <span>X 博主白名单 & Webhook</span>
+            <span>采集工具 & 来源管理</span>
           </Button>
           <Button
             type="button"
@@ -501,14 +1136,14 @@ export function AdminGalleryTab({
 
       {/* KPI 总览条 */}
       {stats && (
-        <div className="grid grid-cols-2 border border-border sm:grid-cols-4 lg:grid-cols-6">
+        <div className="grid grid-cols-2 border border-border sm:grid-cols-3 lg:grid-cols-6">
           {[
             { label: '画廊总数', value: stats.total },
             { label: '待审核', value: stats.pending, highlight: stats.pending > 0 },
             { label: '已上架公开', value: stats.published },
-            { label: 'X 精选来源', value: stats.xSync },
-            { label: '用户文生图', value: stats.userT2i },
-            { label: '用户配方', value: stats.userRecipe },
+            { label: 'X 精选', value: stats.xSync },
+            { label: 'Linux.do', value: stats.linuxDo ?? 0 },
+            { label: '参考图转绘', value: stats.i2iRedraw ?? 0 },
           ].map((kpi) => (
             <div
               key={kpi.label}
@@ -530,7 +1165,7 @@ export function AdminGalleryTab({
 
       {/* ==================== 子区 1：审核与作品管理 ==================== */}
       {section === 'moderation' && (
-        <div className="space-y-4">
+        <div ref={moderationTopRef} className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               {(
@@ -547,7 +1182,10 @@ export function AdminGalleryTab({
                   type="button"
                   variant={statusFilter === val ? 'default' : 'outline'}
                   className={ADMIN_BTN_SM_CLS}
-                  onClick={() => setStatusFilter(val)}
+                  onClick={() => {
+                    setStatusFilter(val)
+                    setOffset(0)
+                  }}
                 >
                   {label}
                 </Button>
@@ -557,7 +1195,10 @@ export function AdminGalleryTab({
             <div className="flex flex-wrap items-center gap-2">
               <Select
                 value={sourceFilter}
-                onValueChange={(v) => setSourceFilter(v as 'all' | GalleryItemSourceType)}
+                onValueChange={(v) => {
+                  setSourceFilter(v as 'all' | GalleryItemSourceType)
+                  setOffset(0)
+                }}
               >
                 <SelectTrigger className={cn(ADMIN_SELECT_CLS, 'w-32')}>
                   <SelectValue />
@@ -567,13 +1208,42 @@ export function AdminGalleryTab({
                     全部来源
                   </SelectItem>
                   <SelectItem value="x_sync" className="text-xs">
-                    X 同步
+                    X 精选
+                  </SelectItem>
+                  <SelectItem value="linux_do" className="text-xs">
+                    Linux.do
                   </SelectItem>
                   <SelectItem value="user_t2i" className="text-xs">
-                    用户文生图
+                    站内自由创作
                   </SelectItem>
                   <SelectItem value="user_recipe" className="text-xs">
-                    用户配方
+                    站内配方
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select
+                value={kindFilter}
+                onValueChange={(v) => {
+                  setKindFilter(v as 'all' | GalleryCreationKind)
+                  setOffset(0)
+                }}
+              >
+                <SelectTrigger className={cn(ADMIN_SELECT_CLS, 'w-32')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="rounded-none">
+                  <SelectItem value="all" className="text-xs">
+                    全部范式
+                  </SelectItem>
+                  <SelectItem value="t2i" className="text-xs">
+                    文生图
+                  </SelectItem>
+                  <SelectItem value="i2i_redraw" className="text-xs">
+                    参考图转绘
+                  </SelectItem>
+                  <SelectItem value="recipe" className="text-xs">
+                    角色配方
                   </SelectItem>
                 </SelectContent>
               </Select>
@@ -582,6 +1252,7 @@ export function AdminGalleryTab({
                 onSubmit={(e) => {
                   e.preventDefault()
                   setSearchQuery(searchInput.trim())
+                  setOffset(0)
                 }}
                 className="flex items-center gap-1"
               >
@@ -601,6 +1272,87 @@ export function AdminGalleryTab({
             </div>
           </div>
 
+          {items.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-muted/30 px-3 py-2 text-xs">
+              <div className="flex items-center gap-3">
+                <label className="flex cursor-pointer items-center gap-2 font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAllVisible}
+                    className="size-3.5 accent-zinc-950 dark:accent-white"
+                  />
+                  <span>
+                    全选当前页（{items.length} 条 / 共 {total} 条）
+                  </span>
+                </label>
+                {selectedIds.length > 0 && (
+                  <span className="font-mono text-muted-foreground">
+                    已选 {selectedIds.length} 条
+                  </span>
+                )}
+              </div>
+
+              {selectedIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={batchBusy}
+                    className={cn(ADMIN_BTN_SM_CLS, 'bg-emerald-700 text-white hover:bg-emerald-800')}
+                    onClick={() => void handleBatchAction('publish', '已批量通过上架')}
+                  >
+                    <CheckCircle2Icon className="size-3.5" />
+                    <span>批量通过上架</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={batchBusy}
+                    className={ADMIN_BTN_SM_CLS}
+                    onClick={() => void handleBatchAction('hide', '已批量下架')}
+                  >
+                    <EyeOffIcon className="size-3.5" />
+                    <span>批量下架</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={batchBusy}
+                    className={ADMIN_BTN_SM_CLS}
+                    onClick={() => void handleBatchAction('feature', '已批量设为精选')}
+                  >
+                    <StarIcon className="size-3.5" />
+                    <span>批量精选</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={batchBusy}
+                    className={cn(ADMIN_BTN_SM_CLS, 'text-destructive hover:bg-destructive/10')}
+                    onClick={() =>
+                      onConfirm({
+                        title: '批量删除画廊作品',
+                        description: `确定永久删除已勾选的 ${selectedIds.length} 条作品及其 R2 图片吗？此操作不可恢复。`,
+                        confirmLabel: '确认批量删除',
+                        destructive: true,
+                        run: async () => {
+                          await handleBatchAction('delete', '已批量删除')
+                        },
+                      })
+                    }
+                  >
+                    <Trash2Icon className="size-3.5" />
+                    <span>批量删除</span>
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
           {items.length === 0 ? (
             <div className="border border-border p-10 text-center text-xs text-muted-foreground">
               当前筛选条件下暂无画廊记录（共 {total} 条）
@@ -609,24 +1361,37 @@ export function AdminGalleryTab({
             <div className="divide-y divide-border border border-border">
               {items.map((item) => {
                 const busy = busyId === item.id
+                const checked = selectedIds.includes(item.id)
                 return (
                   <div
                     key={item.id}
-                    className="flex flex-col gap-3 p-3 sm:flex-row sm:items-start"
+                    className={cn(
+                      'flex flex-col gap-3 p-3 sm:flex-row sm:items-start',
+                      checked && 'bg-muted/35'
+                    )}
                   >
-                    <a
-                      href={item.imageUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="block h-28 w-24 shrink-0 overflow-hidden border border-border bg-muted"
-                    >
-                      <img
-                        src={item.thumbUrl || item.imageUrl}
-                        alt={item.title}
-                        loading="lazy"
-                        className="h-full w-full object-cover"
+                    <div className="flex shrink-0 items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        aria-label={`选择作品 ${item.title || item.id}`}
+                        checked={checked}
+                        onChange={() => toggleSelectOne(item.id)}
+                        className="mt-1 size-4 cursor-pointer accent-zinc-950 dark:accent-white"
                       />
-                    </a>
+                      <a
+                        href={item.imageUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="block h-28 w-24 shrink-0 overflow-hidden border border-border bg-muted"
+                      >
+                        <img
+                          src={item.thumbUrl || item.imageUrl}
+                          alt={item.title}
+                          loading="lazy"
+                          className="h-full w-full object-cover"
+                        />
+                      </a>
+                    </div>
 
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
@@ -644,11 +1409,21 @@ export function AdminGalleryTab({
                         >
                           {STATUS_LABELS[item.status]}
                         </span>
-                        <span className="border border-border px-1.5 py-0.5 font-mono text-xs">
-                          {SOURCE_LABELS[item.sourceType]}
+                        {item.sourcePlatform === 'x' || item.sourcePlatform === 'linux_do' ? (
+                          <span className="inline-flex items-center justify-center border border-border px-1.5 py-0.5">
+                            <SourcePlatformLogo platform={item.sourcePlatform} />
+                          </span>
+                        ) : (
+                          <span className="border border-border px-1.5 py-0.5 font-mono text-xs">
+                            {SOURCE_LABELS[item.sourceType] ?? item.sourceType}
+                          </span>
+                        )}
+                        <span className="border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                          {KIND_LABELS[item.creationKind] ?? '文生图'}
+                          {item.referenceImages?.length > 0 ? ` · ${item.referenceImages.length}图` : ''}
                         </span>
                         <span className="border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
-                          {item.category || '其他'}
+                          {item.category || '时尚写真'}
                         </span>
                         <span className="font-mono text-xs text-muted-foreground">
                           {item.aspectRatio} · {formatAdminBytes(item.imageBytes)}
@@ -664,29 +1439,51 @@ export function AdminGalleryTab({
                         {item.title || '未命名作品'}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                        <span>作者：{item.authorName}</span>
-                        {item.xAuthorHandle && (
-                          <span className="font-mono">@{item.xAuthorHandle}</span>
-                        )}
-                        {item.xTweetUrl && (
-                          <a
-                            href={item.xTweetUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 underline"
-                          >
-                            <span>原推文</span>
-                            <ExternalLinkIcon className="size-3" />
-                          </a>
-                        )}
-                        <span className="font-mono">同款 {item.remixCount}</span>
-                        <span className="font-mono">{formatAdminDateTime(item.createdAt)}</span>
-                      </div>
+                      {(() => {
+                        const author = formatAuthorMeta(item.authorName, item.xAuthorHandle)
+                        const sourceUrl = item.externalUrl || item.xTweetUrl
+                        return (
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
+                            <span className="inline-flex items-center gap-1.5 border border-border bg-muted/40 py-0.5 pr-2 pl-1 text-foreground">
+                              {item.xAuthorAvatar ? (
+                                <img
+                                  src={item.xAuthorAvatar}
+                                  alt={author.primary}
+                                  referrerPolicy="no-referrer"
+                                  className="size-4 object-cover"
+                                />
+                              ) : (
+                                <span className="flex size-4 items-center justify-center bg-zinc-900 font-mono text-[10px] font-bold text-white dark:bg-zinc-100 dark:text-zinc-950">
+                                  {author.initial}
+                                </span>
+                              )}
+                              <span className="font-semibold">{author.primary}</span>
+                              {author.secondary && (
+                                <span className="font-mono text-muted-foreground">
+                                  {author.secondary}
+                                </span>
+                              )}
+                            </span>
+                            {sourceUrl && (
+                              <a
+                                href={sourceUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 border border-border px-1.5 py-0.5 text-foreground/80 transition hover:bg-muted"
+                              >
+                                <span>查看原帖</span>
+                                <ExternalLinkIcon className="size-3" />
+                              </a>
+                            )}
+                            <span className="font-mono">同款 {item.remixCount}</span>
+                            <span className="font-mono">{formatAdminDateTime(item.createdAt)}</span>
+                          </div>
+                        )
+                      })()}
 
-                      {(item.promptText || item.promptZh) && (
-                        <p className="line-clamp-2 border-l-2 border-border pl-2 text-xs text-muted-foreground">
-                          {item.promptZh || item.promptText}
+                      {item.promptText && (
+                        <p className="line-clamp-2 border-l-2 border-border pl-2 font-mono text-xs text-muted-foreground">
+                          {item.promptText}
                         </p>
                       )}
 
@@ -812,86 +1609,351 @@ export function AdminGalleryTab({
               })}
             </div>
           )}
+
+          <AdminPagination
+            offset={offset}
+            limit={GALLERY_PAGE_LIMIT}
+            total={total}
+            loading={loadingGallery}
+            unitLabel="条"
+            alwaysShowSummary
+            onPageChange={(nextOffset) => {
+              setOffset(nextOffset)
+              moderationTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }}
+          />
         </div>
       )}
 
-      {/* ==================== 子区 2：粘贴 X 推文一键导入 ==================== */}
+      {/* ==================== 子区 2：外部作品导入（文生图 & 参考图转绘） ==================== */}
       {section === 'import_x' && (
         <div className="space-y-4 border border-border p-4">
           <div className="space-y-1">
-            <h3 className="text-sm font-bold">粘贴 X / Twitter 推文链接一键解析入库</h3>
+            <h3 className="text-sm font-bold">外部作品导入（支持文生图 & 参考图转绘）</h3>
             <p className="text-xs text-muted-foreground">
-              支持自动拉取推文正文、原作者署名与配图，入库时会自动把图片转存至本站 Cloudflare R2 公共画廊前缀，国内用户高速直连且永不裂图。
+              支持粘贴常见外部社区链接自动提取正文与配图，或直接通过「上传本地图片 / 外链图片」录入任意外部站点的优秀作品；所有成品图与参考原图均自动转存至本站 R2。
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <Input
               value={xUrlInput}
-              onChange={(e) => setXUrlInput(e.target.value)}
-              placeholder="粘贴 https://x.com/username/status/123456789..."
+              onChange={(e) => {
+                const next = e.target.value
+                setXUrlInput(next)
+                if (/linux\.do/i.test(next)) setImportPlatform('linux_do')
+                else if (/x\.com|twitter\.com/i.test(next)) setImportPlatform('x')
+                else if (/^https?:\/\//i.test(next)) setImportPlatform('editorial')
+              }}
+              placeholder="粘贴外部原帖/作品链接（可选，支持自动识别常见站点）"
               className={cn(ADMIN_INPUT_CLS, 'min-w-[260px] flex-1')}
             />
             <Button
               type="button"
               disabled={parsingX}
               className={ADMIN_BTN_CLS}
-              onClick={() => void handleParseX()}
+              onClick={() => void handleParsePost()}
             >
               {parsingX ? (
                 <LoaderCircleIcon className="size-3.5 animate-spin" />
               ) : (
                 <ImportIcon className="size-3.5" />
               )}
-              <span>抓取解析推文</span>
+              <span>尝试解析链接</span>
             </Button>
+          </div>
+
+          {/* 来源平台 & 范式切换 */}
+          <div className="flex flex-wrap items-center gap-4 border-t border-border pt-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-semibold text-muted-foreground">来源平台：</span>
+              {(
+                [
+                  ['x', 'X'],
+                  ['linux_do', 'Linux.do'],
+                  ['editorial', '其他外部站点'],
+                ] as const
+              ).map(([plat, label]) => (
+                <Button
+                  key={plat}
+                  type="button"
+                  variant={importPlatform === plat ? 'default' : 'outline'}
+                  className={ADMIN_BTN_SM_CLS}
+                  onClick={() => setImportPlatform(plat)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-muted-foreground">创作范式：</span>
+              {(
+                [
+                  ['t2i', '纯文生图'],
+                  ['i2i_redraw', '参考图 + 转绘提示词'],
+                ] as const
+              ).map(([kind, label]) => (
+                <Button
+                  key={kind}
+                  type="button"
+                  variant={importCreationKind === kind ? 'default' : 'outline'}
+                  className={ADMIN_BTN_SM_CLS}
+                  onClick={() => setImportCreationKind(kind)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
           </div>
 
           {parsedPreview && parsedPreview.images.length > 0 && (
             <div className="space-y-2 border-t border-border pt-3">
-              <div className="text-xs font-semibold">
-                选择要作为画廊展示图的一张配图（共 {parsedPreview.images.length} 张）：
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold">
+                  检测到 {parsedPreview.images.length} 张配图：请点选「成品图」及可选的「参考原图」
+                </div>
+                {importRefImages.length > 0 && (importImageUrl || importImageBase64) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={ADMIN_BTN_SM_CLS}
+                    onClick={handleSwapResultAndFirstRef}
+                  >
+                    <ArrowLeftRightIcon className="size-3" />
+                    <span>互换参考原图与成品图</span>
+                  </Button>
+                )}
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2.5">
                 {parsedPreview.images.map((img, idx) => {
-                  const selected = importImageUrl === img.url
+                  const isResult = !importImageBase64 && importImageUrl === img.url
+                  const isRef = importRefImages.some((r) => r.imageUrl === img.url)
                   return (
-                    <button
+                    <div
                       key={`${img.url}-${idx}`}
-                      type="button"
-                      onClick={() => {
-                        setImportImageUrl(img.url)
-                        setImportWidth(img.width)
-                        setImportHeight(img.height)
-                      }}
                       className={cn(
-                        'relative h-28 w-24 cursor-pointer overflow-hidden border-2 bg-muted',
-                        selected ? 'border-zinc-950 dark:border-white' : 'border-border opacity-70 hover:opacity-100'
+                        'flex w-32 flex-col border bg-muted/40 p-1.5',
+                        isResult
+                          ? 'border-zinc-950 ring-1 ring-zinc-950 dark:border-white dark:ring-white'
+                          : isRef
+                            ? 'border-emerald-600 ring-1 ring-emerald-600'
+                            : 'border-border'
                       )}
                     >
-                      <img src={img.url} alt={`配图 ${idx + 1}`} className="h-full w-full object-cover" />
-                      {selected && (
-                        <span className="absolute right-1 bottom-1 bg-zinc-950 px-1.5 py-0.5 font-mono text-xs text-white">
-                          已选
-                        </span>
-                      )}
-                    </button>
+                      <div className="relative h-28 w-full overflow-hidden bg-muted">
+                        <img
+                          src={img.url}
+                          alt={img.alt || `配图 ${idx + 1}`}
+                          className="h-full w-full object-cover"
+                        />
+                        {isResult && (
+                          <span className="absolute top-1 left-1 bg-zinc-950 px-1.5 py-0.5 font-mono text-xs font-bold text-white">
+                            成品图
+                          </span>
+                        )}
+                        {isRef && (
+                          <span className="absolute right-1 bottom-1 bg-emerald-700 px-1.5 py-0.5 font-mono text-xs font-bold text-white">
+                            参考原图
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1.5 grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImportImageBase64('')
+                            setImportImageUrl(img.url)
+                            setImportWidth(img.width)
+                            setImportHeight(img.height)
+                          }}
+                          className={cn(
+                            'cursor-pointer border py-1 text-xs font-medium',
+                            isResult
+                              ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                              : 'border-border bg-background hover:bg-muted'
+                          )}
+                        >
+                          设成品
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleParsedRefImage(img)}
+                          className={cn(
+                            'cursor-pointer border py-1 text-xs font-medium',
+                            isRef
+                              ? 'border-emerald-700 bg-emerald-700 text-white'
+                              : 'border-border bg-background hover:bg-muted'
+                          )}
+                        >
+                          {isRef ? '取消参考' : '设参考'}
+                        </button>
+                      </div>
+                    </div>
                   )
                 })}
               </div>
             </div>
           )}
 
-          <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">作品图片 HTTPS 地址（必填）</Label>
+          {/* 成品图 & 参考原图区（支持 HTTPS URL 或本地上传） */}
+          <div className="grid gap-4 border-t border-border pt-4 lg:grid-cols-2">
+            <div className="space-y-2 border border-border p-3">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs font-bold">成品图（必填 · 支持外链或本地上传）</Label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={resultFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => void handleResultLocalFile(e)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={ADMIN_BTN_SM_CLS}
+                    onClick={() => resultFileInputRef.current?.click()}
+                  >
+                    <UploadIcon className="size-3" />
+                    <span>上传本地成品图</span>
+                  </Button>
+                </div>
+              </div>
+
               <Input
                 value={importImageUrl}
-                onChange={(e) => setImportImageUrl(e.target.value)}
-                placeholder="https://pbs.twimg.com/media/..."
+                onChange={(e) => {
+                  setImportImageUrl(e.target.value)
+                  if (e.target.value.trim()) setImportImageBase64('')
+                }}
+                placeholder="https://... （或点击右上角上传本地图片）"
                 className={ADMIN_INPUT_CLS}
               />
+
+              {(importImageBase64 || importImageUrl) && (
+                <div className="flex items-center gap-3 border border-border bg-muted/30 p-2">
+                  <img
+                    src={importImageBase64 || importImageUrl}
+                    alt="成品图预览"
+                    className="h-20 w-16 shrink-0 border border-border object-cover"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1 text-xs">
+                    <div className="font-semibold">
+                      {importImageBase64 ? '已选本地成品图（Base64 待转存 R2）' : '已填外链成品图（入库时转存 R2）'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImportImageUrl('')
+                        setImportImageBase64('')
+                      }}
+                      className="cursor-pointer text-xs text-destructive underline"
+                    >
+                      清空成品图
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
+
+            <div className="space-y-2 border border-border p-3">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs font-bold">
+                  参考原图（参考图转绘时添加，0~4 张）
+                </Label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={refFileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => void handleRefLocalFiles(e)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={ADMIN_BTN_SM_CLS}
+                    onClick={() => refFileInputRef.current?.click()}
+                  >
+                    <ImagePlusIcon className="size-3" />
+                    <span>上传参考图</span>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Input
+                  value={refUrlInput}
+                  onChange={(e) => setRefUrlInput(e.target.value)}
+                  placeholder="粘贴参考原图 HTTPS 链接后点添加…"
+                  className={cn(ADMIN_INPUT_CLS, 'flex-1')}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={ADMIN_BTN_CLS}
+                  onClick={handleAddRefUrl}
+                >
+                  添加
+                </Button>
+              </div>
+
+              {importRefImages.length === 0 ? (
+                <div className="border border-dashed border-border p-3 text-center text-xs text-muted-foreground">
+                  未添加参考原图（留空即作为「纯文生图」入库；添加参考原图后自动启用「参考图转绘」与画廊光学拉帘对比）
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {importRefImages.map((ref, idx) => (
+                    <div
+                      key={ref.id}
+                      className="flex items-center gap-2 border border-border bg-muted/30 p-1.5"
+                    >
+                      <img
+                        src={ref.previewUrl}
+                        alt={ref.label}
+                        className="h-14 w-12 shrink-0 border border-border object-cover"
+                      />
+                      <div className="space-y-1">
+                        <Input
+                          value={ref.label}
+                          onChange={(e) =>
+                            setImportRefImages((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, label: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="h-7 w-24 rounded-none px-1.5 text-xs"
+                        />
+                        <div className="font-mono text-xs text-muted-foreground">
+                          {ref.imageBase64 ? '本地上传' : '外链转存'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="移除参考原图"
+                        onClick={() =>
+                          setImportRefImages((prev) => {
+                            const next = prev.filter((_, i) => i !== idx)
+                            if (next.length === 0) setImportCreationKind('t2i')
+                            return next
+                          })
+                        }
+                        className="cursor-pointer p-1 text-muted-foreground hover:text-destructive"
+                      >
+                        <XIcon className="size-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
             <div className="space-y-1">
               <Label className="text-xs font-semibold">作品标题</Label>
               <Input
@@ -902,16 +1964,18 @@ export function AdminGalleryTab({
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs font-semibold">原作者 @handle</Label>
+              <Label className="text-xs font-semibold">
+                {importPlatform === 'linux_do' ? '原作者论坛用户名' : '原作者 @handle'}
+              </Label>
               <Input
                 value={importAuthorHandle}
                 onChange={(e) => setImportAuthorHandle(e.target.value)}
-                placeholder="例如：prompt_master"
+                placeholder={importPlatform === 'linux_do' ? '例如：creator_id' : '例如：prompt_master'}
                 className={ADMIN_INPUT_CLS}
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs font-semibold">原作者昵称</Label>
+              <Label className="text-xs font-semibold">原作者昵称（前台署名展示）</Label>
               <Input
                 value={importAuthorName}
                 onChange={(e) => setImportAuthorName(e.target.value)}
@@ -934,7 +1998,7 @@ export function AdminGalleryTab({
                 </SelectContent>
               </Select>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:col-span-2">
               <div className="space-y-1">
                 <Label className="text-xs font-semibold">推荐比例</Label>
                 <Select
@@ -953,39 +2017,89 @@ export function AdminGalleryTab({
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1">
-                <Label className="text-xs font-semibold">标签（逗号分隔）</Label>
-                <Input
-                  value={importTags}
-                  onChange={(e) => setImportTags(e.target.value)}
-                  placeholder="胶片, 赛博, 人像"
-                  className={ADMIN_TEXT_INPUT_CLS}
-                />
-              </div>
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">原始提示词（英文/原文，用于做同款）</Label>
-              <Textarea
-                rows={5}
-                value={importPromptText}
-                onChange={(e) => setImportPromptText(e.target.value)}
-                placeholder="清理后的纯提示词…"
-                className="rounded-none font-mono text-xs"
-              />
+          {importReplyPromptNotice && (
+            <div className="border border-amber-600/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+              检测到该帖提示词在<strong>作者评论区一楼回复</strong>中（X 公开接口仅返回主推，拿不到评论区）。请把作者一楼回复里的<strong>实际英文/中文提示词</strong>贴到下方，再点「AI 智能看图拆解」；或直接在 X 推文详情页点击油猴脚本的<strong>「收录」</strong>按钮（油猴会自动抓评论区）。
             </div>
+          )}
+
+          <div className="grid gap-3 border-t border-border pt-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <Label className="text-xs font-semibold">中文译文 / 说明（可选，方便浏览）</Label>
+              <Label className="text-xs font-semibold">
+                作者评论区实际提示词（仅当原帖提示词写在评论区一楼时粘贴此处）
+              </Label>
               <Textarea
-                rows={5}
-                value={importPromptZh}
-                onChange={(e) => setImportPromptZh(e.target.value)}
-                placeholder="中文翻译或画面风格亮点说明…"
+                rows={3}
+                value={importReplyText}
+                onChange={(e) => setImportReplyText(e.target.value)}
+                placeholder="请粘贴博主一楼回复里的实际提示词正文（不是解析规则）…"
                 className="rounded-none text-xs"
               />
             </div>
+            <div className="flex flex-col justify-between gap-2">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">
+                  临时 AI 解析补充说明（可选 · 留空按来源规则 / 通用拆解执行）
+                </Label>
+                <Input
+                  value={importParserRuleOverride}
+                  onChange={(e) => setImportParserRuleOverride(e.target.value)}
+                  placeholder="一般留空即可；仅当该帖有特殊格式需求时补充自然语言说明…"
+                  className={ADMIN_TEXT_INPUT_CLS}
+                />
+                {(() => {
+                  const cleanAuthor = importAuthorHandle.replace(/^@+/, '').trim().toLowerCase()
+                  const matched = cleanAuthor
+                    ? xSources.find(
+                        (s) =>
+                          s.enabled &&
+                          s.parserRule &&
+                          s.handle.toLowerCase() === cleanAuthor &&
+                          (s.platform === importPlatform || (importPlatform === 'editorial' && s.platform === 'x'))
+                      )
+                    : undefined
+                  if (!matched) return null
+                  return (
+                    <div className="border-l-2 border-foreground/40 bg-muted/35 px-2 py-1 text-xs text-muted-foreground">
+                      <span className="font-semibold text-foreground">已自动命中来源规则（@{matched.handle}）：</span>
+                      {matched.parserRule}
+                    </div>
+                  )
+                })()}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={aiParsing}
+                className={cn(ADMIN_BTN_CLS, 'w-full border-zinc-950 font-bold dark:border-white')}
+                onClick={() => void handleAiParseCurrentDraft()}
+              >
+                {aiParsing ? (
+                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                ) : (
+                  <SparklesIcon className="size-3.5" />
+                )}
+                <span>AI 智能看图拆解（自动挑图 + 提词打标）</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <Label className="text-xs font-semibold">
+              {importCreationKind === 'i2i_redraw' || importRefImages.length > 0
+                ? '转绘提示词（用于做同款）'
+                : '提示词（用于做同款）'}
+            </Label>
+            <Textarea
+              rows={5}
+              value={importPromptText}
+              onChange={(e) => setImportPromptText(e.target.value)}
+              placeholder="清理后的纯提示词…"
+              className="rounded-none font-mono text-xs"
+            />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
@@ -1004,7 +2118,7 @@ export function AdminGalleryTab({
               type="button"
               disabled={importingX}
               className={ADMIN_BTN_CLS}
-              onClick={() => void handleImportX()}
+              onClick={() => void handleImportPost()}
             >
               {importingX ? (
                 <LoaderCircleIcon className="size-3.5 animate-spin" />
@@ -1017,37 +2131,252 @@ export function AdminGalleryTab({
         </div>
       )}
 
-      {/* ==================== 子区 3：X 博主白名单 & Grok Bot Webhook ==================== */}
+      {/* ==================== 子区 3：采集工具、公开站同步 & 来源管理 ==================== */}
       {section === 'x_sources' && (
         <div className="space-y-6">
+          {/* 卡片 A：公开作品站增量同步 */}
+          <div className="space-y-3 border border-border p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <h3 className="flex items-center gap-1.5 text-sm font-bold">
+                  <GlobeIcon className="size-4" />
+                  <span>公开作品站增量同步</span>
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  支持从任意公开静态画廊页（含作品数组）或标准 JSON 数据源按原帖自动去重并分批转存高清图至 R2；也可在下方来源列表中登记多个公开站点随时一键同步。
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                value={staticSiteUrl}
+                onChange={(e) => setStaticSiteUrl(e.target.value)}
+                placeholder="输入公开作品站或 JSON 数据源地址（https://...）"
+                className={cn(ADMIN_INPUT_CLS, 'min-w-[240px] flex-1')}
+              />
+              <Select value={staticSiteLimit} onValueChange={setStaticSiteLimit}>
+                <SelectTrigger className={cn(ADMIN_SELECT_CLS, 'w-28')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="rounded-none">
+                  <SelectItem value="5" className="font-mono text-xs">每次 5 条</SelectItem>
+                  <SelectItem value="10" className="font-mono text-xs">每次 10 条</SelectItem>
+                  <SelectItem value="20" className="font-mono text-xs">每次 20 条</SelectItem>
+                </SelectContent>
+              </Select>
+              <label className="flex items-center gap-1.5 text-xs">
+                <Switch checked={staticSitePublishNow} onCheckedChange={setStaticSitePublishNow} />
+                <span>直接上架</span>
+              </label>
+              <Button
+                type="button"
+                disabled={syncingStaticSite}
+                className={ADMIN_BTN_CLS}
+                onClick={() => void handleSyncStaticSite()}
+              >
+                {syncingStaticSite ? (
+                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCwIcon className="size-3.5" />
+                )}
+                <span>增量同步一批</span>
+              </Button>
+            </div>
+
+            {(() => {
+              const savedStaticSites = xSources.filter(
+                (s) => s.platform === 'static_site' && s.enabled && s.sourceUrl
+              )
+              if (savedStaticSites.length === 0) return null
+              return (
+                <div className="space-y-1.5 border-t border-border pt-2.5">
+                  <div className="text-xs font-semibold text-muted-foreground">
+                    已登记公开作品站（{savedStaticSites.length} 个，可在下方来源管理中增删改）
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {savedStaticSites.map((site) => (
+                      <div
+                        key={site.id}
+                        className="flex flex-wrap items-center gap-2 border border-border bg-muted/25 px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="font-semibold text-foreground">
+                          {site.displayName || site.handle}
+                        </span>
+                        <a
+                          href={site.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-mono text-muted-foreground hover:underline"
+                        >
+                          <span>{site.sourceUrl}</span>
+                          <ExternalLinkIcon className="size-3" />
+                        </a>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={syncingStaticSite}
+                          className={ADMIN_BTN_SM_CLS}
+                          onClick={() => void handleSyncStaticSite(site.sourceUrl)}
+                        >
+                          <RefreshCwIcon className="size-3" />
+                          <span>同步</span>
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )
+            })()}
+
+            {staticSyncReport && (
+              <div className="space-y-1.5 border border-border bg-muted/30 p-3 font-mono text-xs">
+                <div>
+                  共发现 <strong>{staticSyncReport.totalFound}</strong> 条 · 已入库跳过{' '}
+                  <strong>{staticSyncReport.alreadyExists}</strong> · 本轮新增{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    {staticSyncReport.created}
+                  </strong>{' '}
+                  · 失败 <strong>{staticSyncReport.failed}</strong> · 剩余待同步{' '}
+                  <strong>{staticSyncReport.remaining}</strong>
+                </div>
+                {staticSyncReport.items.length > 0 && (
+                  <div className="max-h-32 space-y-0.5 overflow-y-auto text-muted-foreground">
+                    {staticSyncReport.items.map((it) => (
+                      <div key={it.externalId}>
+                        [{it.status === 'created' ? 'OK' : 'ERR'}] {it.title}
+                        {it.error ? ` — ${it.error}` : ''}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 卡片 B：浏览器油猴采集脚本（通吃 X 自回评论 + Linux.do 单楼/楼主合集增量） */}
+          <div className="space-y-3 border border-border p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold">浏览器油猴一键采集脚本（X 推文含评论区 + Linux.do 整帖增量）</h3>
+                <p className="text-xs text-muted-foreground">
+                  安装到 Tampermonkey 后：在 <strong>X 推文页</strong>自动附带作者评论区自回并交由后台多模态 AI 解析；在{' '}
+                  <strong>Linux.do 帖子页</strong>支持「收录本楼」及右下角「扫描楼主新楼层」（自动前置查重、直接走你的已登录浏览器会话传图，无惧 403 / 登录板块）。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  className={ADMIN_BTN_CLS}
+                  onClick={() => void handleDownloadCollectorScript()}
+                >
+                  <DownloadIcon className="size-3.5" />
+                  <span>下载 .user.js（已内置密钥）</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={ADMIN_BTN_CLS}
+                  onClick={() => void handleCopyCollectorScript()}
+                >
+                  <CopyIcon className="size-3.5" />
+                  <span>复制源码</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={ADMIN_BTN_CLS}
+                  onClick={() => void handleCopyCollectorKey()}
+                >
+                  <span>复制采集密钥</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={ADMIN_BTN_CLS}
+                  onClick={() =>
+                    onConfirm({
+                      title: '重置画廊采集密钥',
+                      description: '重置后旧采集密钥将立即失效，油猴脚本需更新为新密钥。确定重置吗？',
+                      confirmLabel: '确认重置',
+                      destructive: true,
+                      run: handleRotateCollectorKey,
+                    })
+                  }
+                >
+                  <span>重置密钥</span>
+                </Button>
+              </div>
+            </div>
+            <ol className="list-decimal space-y-1 pl-5 text-xs text-muted-foreground">
+              <li>点击上方「下载 .user.js」或「复制源码」安装到 Tampermonkey，<strong>已自动预填本站地址与采集密钥，安装即用无需手动配环境变量</strong>。</li>
+              <li>若之前安装过旧版脚本，也可直接点「复制采集密钥」粘贴到网页右下角 <code className="font-mono">⚙ CASTDECK</code> 中。</li>
+              <li>采集入库默认直接上架公开，且多模型对比帖会自动匹配本站已启用的全部模型（如 GPT / Grok / Gemini 等）。</li>
+            </ol>
+          </div>
+
+          {/* 卡片 C：来源管理与可选自定义 AI 解析规则 */}
           <div className="space-y-3 border border-border p-4">
             <div className="space-y-1">
-              <h3 className="text-sm font-bold">X 提示词博主白名单</h3>
+              <h3 className="text-sm font-bold">来源管理 & 可选自定义 AI 解析规则</h3>
               <p className="text-xs text-muted-foreground">
-                配置你要定期追踪的 X 提示词博主。GCP VPS 定时任务（结合你的 Grok Bot X 连接器）推送推文时，将按此处配置决定是直接上架还是进入待审核队列。
+                通用多模态 AI 已自动处理多模型对比、作者评论区自回、多变体挑图、参考图转绘与水印清理；此处用于长期跟踪常驻创作者或公开作品站，仅在个别来源有特殊排版习惯时补充自定义自然语言规则（可选）。
               </p>
             </div>
 
             <div className="grid gap-2 sm:grid-cols-4">
+              <Select
+                value={newSourcePlatform}
+                onValueChange={(v) => setNewSourcePlatform(v as GallerySyncSourcePlatform)}
+              >
+                <SelectTrigger className={ADMIN_SELECT_CLS}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="rounded-none">
+                  <SelectItem value="x" className="text-xs">X 创作者</SelectItem>
+                  <SelectItem value="linux_do" className="text-xs">Linux.do 创作者</SelectItem>
+                  <SelectItem value="static_site" className="text-xs">公开作品站 / JSON</SelectItem>
+                </SelectContent>
+              </Select>
               <Input
                 value={newSourceHandle}
                 onChange={(e) => setNewSourceHandle(e.target.value)}
-                placeholder="@handle 或主页链接"
+                placeholder={newSourcePlatform === 'static_site' ? '站点标识（如 my-gallery）' : '@handle 或用户名'}
                 className={ADMIN_INPUT_CLS}
               />
               <Input
                 value={newSourceDisplayName}
                 onChange={(e) => setNewSourceDisplayName(e.target.value)}
-                placeholder="博主昵称（可选）"
+                placeholder="显示名称（可选）"
                 className={ADMIN_TEXT_INPUT_CLS}
               />
               <Input
                 value={newSourceNote}
                 onChange={(e) => setNewSourceNote(e.target.value)}
-                placeholder="擅长方向备注（如 写实人像）"
+                placeholder="备注（如 擅长古风/转绘）"
                 className={ADMIN_TEXT_INPUT_CLS}
               />
-              <div className="flex items-center justify-between gap-2">
+            </div>
+
+            {newSourcePlatform === 'static_site' && (
+              <Input
+                value={newSourceUrl}
+                onChange={(e) => setNewSourceUrl(e.target.value)}
+                placeholder="公开作品站或 JSON 数据源地址（https://...，保存后可在列表一键同步）"
+                className={ADMIN_INPUT_CLS}
+              />
+            )}
+
+            <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+              <Textarea
+                rows={2}
+                value={newSourceParserRule}
+                onChange={(e) => setNewSourceParserRule(e.target.value)}
+                placeholder="可选自定义 AI 解析规则（留空使用通用多模态拆解；仅在有特殊格式习惯时补充）"
+                className="rounded-none text-xs"
+              />
+              <div className="flex items-center justify-between gap-3">
                 <label className="flex items-center gap-1.5 text-xs">
                   <Switch
                     checked={newSourceAutoPublish}
@@ -1062,105 +2391,224 @@ export function AdminGalleryTab({
                   onClick={() => void handleAddXSource()}
                 >
                   <PlusIcon className="size-3.5" />
-                  <span>添加</span>
+                  <span>添加来源</span>
                 </Button>
               </div>
             </div>
 
             {xSources.length === 0 ? (
               <div className="border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-                暂无已配置的 X 提示词博主，请在上方添加首个博主 handle。
+                暂无已登记的外部来源或自定义解析规则，可按需在上方添加。
               </div>
             ) : (
               <div className="divide-y divide-border border border-border">
-                {xSources.map((src) => (
+                {xSources.map((src) => {
+                  const srcAuthor = formatAuthorMeta(src.displayName, src.handle)
+                  return (
                   <div
                     key={src.id}
-                    className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs"
+                    className="space-y-2 p-3 text-xs"
                   >
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold">@{src.handle}</span>
-                        <span className="text-muted-foreground">{src.displayName}</span>
-                        {src.note && (
-                          <span className="border border-border px-1.5 py-0.5 text-muted-foreground">
-                            {src.note}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-xs">
+                            {src.platform === 'linux_do'
+                              ? 'Linux.do'
+                              : src.platform === 'static_site'
+                                ? '公开作品站'
+                                : 'X'}
                           </span>
-                        )}
+                          <span className="font-semibold text-foreground">
+                            {src.platform === 'static_site' ? src.displayName || src.handle : srcAuthor.primary}
+                          </span>
+                          {src.platform !== 'static_site' && srcAuthor.secondary && (
+                            <span className="font-mono text-muted-foreground">{srcAuthor.secondary}</span>
+                          )}
+                          {src.platform === 'static_site' && src.sourceUrl && (
+                            <a
+                              href={src.sourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-mono text-muted-foreground underline"
+                            >
+                              <span>{src.sourceUrl}</span>
+                              <ExternalLinkIcon className="size-3" />
+                            </a>
+                          )}
+                          {src.note && (
+                            <span className="border border-border px-1.5 py-0.5 text-muted-foreground">
+                              {src.note}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-muted-foreground">
+                          <span>
+                            上次同步：
+                            {src.lastSyncedAt ? formatAdminDateTime(src.lastSyncedAt) : '尚未同步'}
+                          </span>
+                          {src.lastTweetId && <span>· 追新游标 {src.lastTweetId}</span>}
+                          {src.oldestTweetId && <span>· 补旧游标 {src.oldestTweetId}</span>}
+                          {src.backfillDone && (
+                            <span className="border border-emerald-700/50 bg-emerald-500/10 px-1 text-emerald-700 dark:text-emerald-300">
+                              历史已扫完
+                            </span>
+                          )}
+                          {src.lastError && (
+                            <span className="text-red-600 dark:text-red-400">
+                              · 错误：{src.lastError}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="font-mono text-muted-foreground">
-                        上次同步：
-                        {src.lastSyncedAt ? formatAdminDateTime(src.lastSyncedAt) : '尚未同步'}
-                        {src.lastTweetId ? ` · 游标 ${src.lastTweetId}` : ''}
+
+                      <div className="flex items-center gap-3">
+                        {src.platform === 'static_site' && src.sourceUrl && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={syncingStaticSite}
+                            className={ADMIN_BTN_SM_CLS}
+                            onClick={() => void handleSyncStaticSite(src.sourceUrl)}
+                          >
+                            <RefreshCwIcon className="size-3" />
+                            <span>同步</span>
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className={ADMIN_BTN_SM_CLS}
+                          onClick={() => {
+                            if (editingRuleId === src.id) {
+                              setEditingRuleId(null)
+                            } else {
+                              setEditingRuleId(src.id)
+                              setEditingRuleText(src.parserRule || '')
+                            }
+                          }}
+                        >
+                          <PencilIcon className="size-3" />
+                          <span>{src.parserRule ? '编辑规则' : '加解析规则'}</span>
+                        </Button>
+                        <label className="flex items-center gap-1.5">
+                          <Switch
+                            checked={src.enabled}
+                            onCheckedChange={(checked) => {
+                              void updateAdminXSyncSourceApi(src.id, { enabled: checked })
+                                .then(() => loadXSources())
+                                .catch((err) => {
+                                  toast.error(err instanceof Error ? err.message : '更新启用状态失败')
+                                })
+                            }}
+                          />
+                          <span>启用</span>
+                        </label>
+                        <label className="flex items-center gap-1.5">
+                          <Switch
+                            checked={src.autoPublish}
+                            onCheckedChange={(checked) => {
+                              void updateAdminXSyncSourceApi(src.id, { autoPublish: checked })
+                                .then(() => loadXSources())
+                                .catch((err) => {
+                                  toast.error(err instanceof Error ? err.message : '更新自动上架状态失败')
+                                })
+                            }}
+                          />
+                          <span>自动上架</span>
+                        </label>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          aria-label={`移除来源 ${src.handle}`}
+                          title={`移除 ${src.handle}`}
+                          className={cn(ADMIN_BTN_SM_CLS, 'text-destructive')}
+                          onClick={() =>
+                            onConfirm({
+                              title: '移除来源规则',
+                              description: `确认将 ${src.handle} 从列表移除吗？（已导入的画廊作品不会删除）`,
+                              confirmLabel: '确认移除',
+                              destructive: true,
+                              run: async () => {
+                                await deleteAdminXSyncSourceApi(src.id)
+                                toast.success('已移除')
+                                await loadXSources()
+                              },
+                            })
+                          }
+                        >
+                          <Trash2Icon className="size-3.5" />
+                        </Button>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      <label className="flex items-center gap-1.5">
-                        <Switch
-                          checked={src.enabled}
-                          onCheckedChange={(checked) => {
-                            void updateAdminXSyncSourceApi(src.id, { enabled: checked })
-                              .then(() => loadXSources())
-                              .catch((err) => {
-                                toast.error(err instanceof Error ? err.message : '更新启用状态失败')
-                              })
-                          }}
+                    {src.parserRule && editingRuleId !== src.id && (
+                      <div className="border-l-2 border-foreground/40 bg-muted/35 px-2.5 py-1.5 text-xs text-foreground/85">
+                        <span className="font-semibold">AI 解析规则：</span>
+                        {src.parserRule}
+                      </div>
+                    )}
+
+                    {editingRuleId === src.id && (
+                      <div className="flex flex-col gap-2 border border-border bg-muted/20 p-2 sm:flex-row sm:items-end">
+                        <Textarea
+                          rows={2}
+                          value={editingRuleText}
+                          onChange={(e) => setEditingRuleText(e.target.value)}
+                          placeholder="输入针对该来源的自然语言 AI 解析规则…"
+                          className="flex-1 rounded-none text-xs"
                         />
-                        <span>启用</span>
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <Switch
-                          checked={src.autoPublish}
-                          onCheckedChange={(checked) => {
-                            void updateAdminXSyncSourceApi(src.id, { autoPublish: checked })
-                              .then(() => loadXSources())
-                              .catch((err) => {
-                                toast.error(err instanceof Error ? err.message : '更新自动上架状态失败')
+                        <div className="flex gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            className={ADMIN_BTN_SM_CLS}
+                            onClick={() => {
+                              void updateAdminXSyncSourceApi(src.id, {
+                                parserRule: editingRuleText.trim(),
                               })
-                          }}
-                        />
-                        <span>自动上架</span>
-                      </label>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        aria-label={`移除 X 同步博主 @${src.handle}`}
-                        title={`移除 @${src.handle}`}
-                        className={cn(ADMIN_BTN_SM_CLS, 'text-destructive')}
-                        onClick={() =>
-                          onConfirm({
-                            title: '移除 X 同步博主',
-                            description: `确认将 @${src.handle} 从同步白名单移除吗？（已导入的画廊作品不会删除）`,
-                            confirmLabel: '确认移除',
-                            destructive: true,
-                            run: async () => {
-                              await deleteAdminXSyncSourceApi(src.id)
-                              toast.success('已移除')
-                              await loadXSources()
-                            },
-                          })
-                        }
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
-                    </div>
+                                .then(() => {
+                                  toast.success('已保存自定义解析规则')
+                                  setEditingRuleId(null)
+                                  void loadXSources()
+                                })
+                                .catch((err) => {
+                                  toast.error(err instanceof Error ? err.message : '保存失败')
+                                })
+                            }}
+                          >
+                            保存规则
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className={ADMIN_BTN_SM_CLS}
+                            onClick={() => setEditingRuleId(null)}
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </div>
 
           <div className="space-y-3 border border-border p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
                 <h3 className="text-sm font-bold">
-                  GCP VPS / Grok Bot 自动同步入库接口（已就绪）
+                  Grok Bot 每日定时同步（Routine / Skill）与开放采集接口
                 </h3>
                 <p className="text-xs text-muted-foreground">
-                  在 Cloudflare Worker 中设置 Secret <code className="font-mono">GALLERY_INGEST_KEY</code>，即可由 VPS 定时任务通过{' '}
-                  <code className="font-mono">POST /api/gallery/ingest</code> 批量推送清洗后的 X 提示词作品（支持 `tweetId` 自动幂等去重与 R2 自动转存）。
+                  将下方指令复制到桌面版 <strong>Grok Bot</strong> 创建每日 Routine（定时任务），即可在云端自动消耗每日 X 额度拉取上方已启用的 X 创作者新帖（含评论区自回）并推送入库，电脑关机也能定时运行。
                 </p>
               </div>
               <span
@@ -1171,13 +2619,38 @@ export function AdminGalleryTab({
                     : 'border-amber-600 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                 )}
               >
-                {ingestKeyConfigured ? 'GALLERY_INGEST_KEY 已配置' : '待配置 GALLERY_INGEST_KEY'}
+                {ingestKeyConfigured ? '采集密钥已就绪' : '点击复制时自动生成密钥'}
               </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                value={grokRoutineOrigin}
+                onChange={(e) => setGrokRoutineOrigin(e.target.value)}
+                placeholder="填写线上公网 HTTPS 站点地址（Grok Bot 运行在云端，无法直连 127.0.0.1）"
+                className={cn(ADMIN_INPUT_CLS, 'min-w-[260px] flex-1')}
+              />
+              <Button
+                type="button"
+                className={ADMIN_BTN_CLS}
+                onClick={() => void handleCopyGrokRoutinePrompt(true)}
+              >
+                <CopyIcon className="size-3.5" />
+                <span>复制 Grok Bot 定时指令（含密钥）</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className={ADMIN_BTN_CLS}
+                onClick={() => void handleCopyGrokRoutinePrompt(false)}
+              >
+                <span>仅复制模板（不含密钥）</span>
+              </Button>
             </div>
 
             <div className="relative">
               <pre className="overflow-x-auto border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
-                {`POST /api/gallery/ingest\nAuthorization: Bearer <GALLERY_INGEST_KEY>\nContent-Type: application/json\n\n${webhookExample}`}
+                {`# 1. 拉取启用中的 X 创作者及双游标（可加 &handle=xxx 单测）\nGET /api/gallery/sync-sources?platform=x\nAuthorization: Bearer <GALLERY_INGEST_KEY>\n\n# 2. 批量前置查重（返回 existingIds 与 missingIds）\nPOST /api/gallery/check-existing\nBody: { "externalIds": ["x:<tweetId>"] }\n\n# 3. 推送单帖精简 8 字段原始包（自动多模态拆图 + 转存 R2）\nPOST /api/gallery/ingest-raw\n\n${webhookExample}\n\n# 4. 每扫完一位博主上报双游标（含跳过的非画作帖，单调扩张不回退）\nPOST /api/gallery/sync-sources/checkpoint\nBody: { "platform": "x", "handle": "<handle>", "newestTweetId": "...", "oldestTweetId": "...", "backfillDone": false }`}
               </pre>
               <Button
                 type="button"
@@ -1199,15 +2672,18 @@ export function AdminGalleryTab({
 
       {/* ==================== 子区 4：评论治理 ==================== */}
       {section === 'comments' && (
-        <div className="space-y-4">
+        <div ref={commentsTopRef} className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-muted-foreground">
-              最近公开评论列表（共 {adminComments.length} 条），支持关键词筛选与一键屏蔽删除。
+              公开评论列表（共 {commentsTotal} 条），支持关键词筛选与一键屏蔽删除。
             </div>
             <div className="flex items-center gap-1.5">
               <Input
                 value={commentSearch}
-                onChange={(e) => setCommentSearch(e.target.value)}
+                onChange={(e) => {
+                  setCommentSearch(e.target.value)
+                  setCommentsOffset(0)
+                }}
                 placeholder="搜索评论内容、用户或作品名…"
                 className={cn(ADMIN_TEXT_INPUT_CLS, 'w-60')}
               />
@@ -1265,6 +2741,19 @@ export function AdminGalleryTab({
               ))}
             </div>
           )}
+
+          <AdminPagination
+            offset={commentsOffset}
+            limit={COMMENTS_PAGE_LIMIT}
+            total={commentsTotal}
+            loading={loadingComments}
+            unitLabel="条"
+            alwaysShowSummary
+            onPageChange={(nextOffset) => {
+              setCommentsOffset(nextOffset)
+              commentsTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }}
+          />
         </div>
       )}
 
@@ -1389,35 +2878,55 @@ export function AdminGalleryTab({
               </div>
 
               <div className="space-y-1">
-                <Label className="text-xs font-semibold">标签（逗号分隔）</Label>
+                <Label className="text-xs font-semibold">来源生图模型（留空则不指定）</Label>
                 <Input
-                  value={editTags}
-                  onChange={(e) => setEditTags(e.target.value)}
+                  value={editProfileName}
+                  onChange={(e) => setEditProfileName(e.target.value)}
+                  placeholder="例如 GPT Image / Grok Imagine / Nano Banana / Seedream"
                   className={ADMIN_TEXT_INPUT_CLS}
                 />
               </div>
 
               {editTarget.sourceType !== 'user_recipe' && (
-                <>
-                  <div className="space-y-1">
-                    <Label className="text-xs font-semibold">原始提示词</Label>
-                    <Textarea
-                      rows={4}
-                      value={editPromptText}
-                      onChange={(e) => setEditPromptText(e.target.value)}
-                      className="rounded-none font-mono text-xs"
-                    />
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label className="text-xs font-semibold">提示词</Label>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none">
+                        <input
+                          type="checkbox"
+                          checked={editInferWithOriginal}
+                          onChange={(e) => setEditInferWithOriginal(e.target.checked)}
+                          disabled={editInferring}
+                          className="size-3.5 accent-foreground"
+                        />
+                        <span>参考当前提示词</span>
+                      </label>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={editInferring || editSaving}
+                        onClick={() => void handleInferEditPrompt()}
+                        className={ADMIN_BTN_SM_CLS}
+                      >
+                        {editInferring ? (
+                          <LoaderCircleIcon className="size-3 animate-spin" />
+                        ) : (
+                          <SparklesIcon className="size-3" />
+                        )}
+                        <span>{editInferring ? '看图推断中…' : 'AI 看图重推'}</span>
+                      </Button>
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs font-semibold">中文译文 / 说明</Label>
-                    <Textarea
-                      rows={3}
-                      value={editPromptZh}
-                      onChange={(e) => setEditPromptZh(e.target.value)}
-                      className="rounded-none text-xs"
-                    />
-                  </div>
-                </>
+                  <Textarea
+                    rows={5}
+                    value={editPromptText}
+                    onChange={(e) => setEditPromptText(e.target.value)}
+                    disabled={editInferring}
+                    className="rounded-none font-mono text-xs"
+                  />
+                </div>
               )}
 
               <label className="flex items-center gap-2 text-xs">

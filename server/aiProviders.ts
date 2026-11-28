@@ -2,7 +2,9 @@ import {
   DEFAULT_PROVIDER_PARAMS,
   PROVIDER_META,
   buildAspectRatioPatches,
+  getMoarkModelCapability,
   isChannelStitchedSingleMode,
+  normalizeMoarkModelKey,
   poseImagePath,
   type DreaminaChannelOptions,
   type GeminiParams,
@@ -15,6 +17,8 @@ import {
   type GrokParams,
   type ImagePassMode,
   type ImageProviderId,
+  type MoarkChannelOptions,
+  type MoarkModelCapability,
   type MuseParams,
   type SeedreamParams,
   type RecipeState,
@@ -35,7 +39,7 @@ import {
 } from './db'
 import { buildCodexRequestHeaders, buildXaiOAuthRequestHeaders } from './supplierOAuth'
 import type { Env } from './types'
-import { devProxyAwareFetch, safeExternalFetch } from './upstreamFetch'
+import { devProxyAwareFetch, isGeoBlockedMessage, safeExternalFetch } from './upstreamFetch'
 import {
   isPrivateOrLocalHostname,
   readResponseBodyWithLimit,
@@ -124,12 +128,26 @@ function classifySource(
   meta: { slot: ResolvedSource['slot']; label: string }
 ): ResolvedSource | null {
   if (r2Key) {
-    if (!r2Key.startsWith(`uploads/${userId}/`) && !r2Key.startsWith(`generations/${userId}/`)) {
+    const isPublicGalleryKey =
+      /^gallery\/public\/[a-zA-Z0-9._-]+\.(png|jpe?g|webp|gif)$/i.test(r2Key) &&
+      !r2Key.includes('..')
+    if (
+      !r2Key.startsWith(`uploads/${userId}/`) &&
+      !r2Key.startsWith(`generations/${userId}/`) &&
+      !isPublicGalleryKey
+    ) {
       throw new Error('无权引用其他用户上传的图片')
     }
     return { kind: 'r2', r2Key, slot: meta.slot, label: meta.label, rawPath: r2Key }
   }
   if (!rawPath) return null
+  const publicGalleryMediaMatch = rawPath.match(
+    /^\/api\/gallery\/media\/([a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|gif))$/i
+  )
+  if (publicGalleryMediaMatch && !publicGalleryMediaMatch[1].includes('..')) {
+    const derivedKey = `gallery/public/${publicGalleryMediaMatch[1]}`
+    return { kind: 'r2', r2Key: derivedKey, slot: meta.slot, label: meta.label, rawPath: derivedKey }
+  }
   if (/^https:\/\//i.test(rawPath)) {
     const validated = validateExternalImageUrl(rawPath)
     if (!validated) throw new Error('外部参考图链接不合法或存在安全风险')
@@ -2331,6 +2349,727 @@ async function runWaveSpeedGeneration(args: {
   throw new UpstreamError(timeoutMsg, false, 504, false)
 }
 
+interface MoarkModelSpec {
+  capability: MoarkModelCapability
+  imageMode: 'none' | 'single' | 'dual' | 'multi'
+  maxImages: number
+  supportsAsyncT2I?: boolean
+  supportsAsyncEdit?: boolean
+  sizeMode: 'none' | '1k' | '1k_2k' | '1k_1.5k_2k'
+  editSizeMode?: 'none' | '1k' | '1k_2k' | '1k_1.5k_2k'
+  stepField?: 'num_inference_steps' | 'steps'
+  defaultSteps?: number
+  minSteps?: number
+  maxSteps?: number
+  guidanceField?: 'guidance_scale' | 'cfg_scale'
+  defaultGuidance?: number
+  minGuidance?: number
+  maxGuidance?: number
+  supportsNegativePrompt?: boolean
+  supportsSeed?: boolean
+  supportsResponseFormat?: boolean
+  supportsFailoverHeader?: boolean
+  returnImageFormat?: 'PNG' | 'JPEG'
+}
+
+const MOARK_MODEL_SPECS: Record<string, MoarkModelSpec> = {
+  'longcat-image-edit': {
+    capability: 'i2i',
+    imageMode: 'single',
+    maxImages: 1,
+    supportsAsyncEdit: true,
+    sizeMode: 'none',
+    stepField: 'num_inference_steps',
+    defaultSteps: 15,
+    minSteps: 10,
+    maxSteps: 50,
+    guidanceField: 'guidance_scale',
+    defaultGuidance: 4.5,
+    minGuidance: 1,
+    maxGuidance: 10,
+    supportsNegativePrompt: true,
+    supportsSeed: true,
+  },
+  'qwen-image-edit': {
+    capability: 'i2i',
+    imageMode: 'multi',
+    maxImages: 6,
+    supportsAsyncEdit: false,
+    sizeMode: '1k',
+    stepField: 'num_inference_steps',
+    defaultSteps: 8,
+    minSteps: 4,
+    maxSteps: 50,
+    guidanceField: 'cfg_scale',
+    defaultGuidance: 1,
+    minGuidance: 1,
+    maxGuidance: 20,
+    supportsNegativePrompt: true,
+    supportsSeed: true,
+  },
+  'flux.1-kontext-dev': {
+    capability: 'i2i',
+    imageMode: 'dual',
+    maxImages: 2,
+    supportsAsyncEdit: true,
+    sizeMode: '1k_1.5k_2k',
+    stepField: 'steps',
+    defaultSteps: 20,
+    minSteps: 1,
+    maxSteps: 50,
+    guidanceField: 'guidance_scale',
+    defaultGuidance: 2.5,
+    minGuidance: 0,
+    maxGuidance: 10,
+    supportsSeed: true,
+    returnImageFormat: 'PNG',
+  },
+  'longcat-image': {
+    capability: 't2i',
+    imageMode: 'none',
+    maxImages: 0,
+    supportsAsyncT2I: true,
+    sizeMode: '1k',
+    stepField: 'num_inference_steps',
+    defaultSteps: 40,
+    minSteps: 10,
+    maxSteps: 50,
+    guidanceField: 'guidance_scale',
+    defaultGuidance: 4.5,
+    minGuidance: 1,
+    maxGuidance: 10,
+    supportsNegativePrompt: true,
+    supportsSeed: true,
+  },
+  'z-image-turbo': {
+    capability: 't2i',
+    imageMode: 'none',
+    maxImages: 0,
+    supportsAsyncT2I: false,
+    sizeMode: '1k_2k',
+    stepField: 'num_inference_steps',
+    defaultSteps: 9,
+    minSteps: 1,
+    maxSteps: 50,
+    supportsNegativePrompt: true,
+    supportsSeed: true,
+    supportsFailoverHeader: true,
+  },
+  'flux-1-schnell': {
+    capability: 't2i',
+    imageMode: 'none',
+    maxImages: 0,
+    supportsAsyncT2I: true,
+    sizeMode: '1k_1.5k_2k',
+    guidanceField: 'guidance_scale',
+    defaultGuidance: 7.5,
+    minGuidance: 0,
+    maxGuidance: 100,
+    supportsNegativePrompt: true,
+    supportsSeed: true,
+    supportsResponseFormat: true,
+    supportsFailoverHeader: true,
+  },
+  'flux.1-schnell': {
+    capability: 't2i',
+    imageMode: 'none',
+    maxImages: 0,
+    supportsAsyncT2I: true,
+    sizeMode: '1k_1.5k_2k',
+    guidanceField: 'guidance_scale',
+    defaultGuidance: 7.5,
+    minGuidance: 0,
+    maxGuidance: 100,
+    supportsNegativePrompt: true,
+    supportsSeed: true,
+    supportsResponseFormat: true,
+    supportsFailoverHeader: true,
+  },
+  kolors: {
+    capability: 't2i',
+    imageMode: 'none',
+    maxImages: 0,
+    supportsAsyncT2I: false,
+    sizeMode: '1k',
+    stepField: 'num_inference_steps',
+    defaultSteps: 25,
+    minSteps: 20,
+    maxSteps: 30,
+    guidanceField: 'guidance_scale',
+    defaultGuidance: 7.5,
+    minGuidance: 0,
+    maxGuidance: 100,
+    supportsNegativePrompt: true,
+  },
+  'flux.2-klein-4b': {
+    capability: 'both',
+    imageMode: 'multi',
+    maxImages: 6,
+    supportsAsyncT2I: false,
+    supportsAsyncEdit: false,
+    sizeMode: '1k_2k',
+    editSizeMode: '1k',
+    stepField: 'num_inference_steps',
+    defaultSteps: 4,
+    minSteps: 1,
+    maxSteps: 50,
+    guidanceField: 'guidance_scale',
+    defaultGuidance: 1,
+    minGuidance: 1,
+    maxGuidance: 10,
+    supportsSeed: true,
+  },
+  'flux-3-image-klein': {
+    capability: 'both',
+    imageMode: 'multi',
+    maxImages: 6,
+    supportsAsyncT2I: true,
+    supportsAsyncEdit: true,
+    sizeMode: '1k',
+    supportsSeed: true,
+  },
+}
+
+function getMoarkModelSpec(modelId: string): MoarkModelSpec {
+  const key = normalizeMoarkModelKey(modelId)
+  if (key in MOARK_MODEL_SPECS) {
+    return MOARK_MODEL_SPECS[key]
+  }
+  const capability = getMoarkModelCapability(modelId)
+  return {
+    capability,
+    imageMode: capability === 't2i' ? 'none' : 'multi',
+    maxImages: capability === 't2i' ? 0 : 6,
+    supportsAsyncT2I: true,
+    supportsAsyncEdit: true,
+    sizeMode: '1k',
+    supportsSeed: true,
+  }
+}
+
+function splitMoarkPromptAndNegative(
+  rawPrompt: string,
+  supportsNegativePrompt: boolean,
+  usedCollapsedStitched: boolean
+): { prompt: string; negativePrompt: string } {
+  let normalized = usedCollapsedStitched
+    ? rawPrompt.replace(/<IMAGE_\d+>/gi, '图1').trim()
+    : replaceImageTagsWithOneBased(rawPrompt)
+  let negativePrompt = ''
+
+  if (supportsNegativePrompt) {
+    const keptLines: string[] = []
+    const negParts: string[] = []
+    for (const line of normalized.split(/\r?\n/)) {
+      const m = line.match(/^\s*(?:避免|负向提示词|负面提示词|negative[_\s]*prompt)[：:]\s*(.+)$/i)
+      if (m && m[1].trim()) {
+        negParts.push(m[1].trim())
+      } else {
+        keptLines.push(line)
+      }
+    }
+    if (negParts.length > 0) {
+      normalized = keptLines.join('\n').trim()
+      negativePrompt = negParts.join('，').slice(0, 600)
+    }
+  }
+
+  // MoArk Serverless API 规定 prompt 长度上限 2000 字符
+  if (normalized.length > 2000) {
+    normalized = normalized.slice(0, 2000).trimEnd()
+  }
+  return { prompt: normalized, negativePrompt }
+}
+
+function computeMoarkSize(
+  sizeMode: MoarkModelSpec['sizeMode'],
+  aspectRatio: GenerationAspectRatio,
+  resolution?: StudioResolution | null
+): string | null {
+  if (sizeMode === 'none') return null
+  const ratio: StudioAspectRatio = aspectRatio === 'auto' ? '1:1' : aspectRatio
+
+  const presets1k: Record<StudioAspectRatio, string> = {
+    '1:1': '1024x1024',
+    '3:4': '768x1024',
+    '4:3': '1024x768',
+    '9:16': '576x1024',
+    '16:9': '1024x576',
+  }
+  const presets1536: Record<StudioAspectRatio, string> = {
+    '1:1': '1536x1536',
+    '3:4': '1152x1536',
+    '4:3': '1536x1152',
+    '9:16': '864x1536',
+    '16:9': '1536x864',
+  }
+  const presets2k: Record<StudioAspectRatio, string> = {
+    '1:1': '2048x2048',
+    '3:4': '1536x2048',
+    '4:3': '2048x1536',
+    '9:16': '1152x2048',
+    '16:9': '2048x1152',
+  }
+
+  if (sizeMode === '1k') {
+    return presets1k[ratio]
+  }
+  if (sizeMode === '1k_2k') {
+    return resolution === '2K' ? presets2k[ratio] : presets1k[ratio]
+  }
+  // 1k_1.5k_2k
+  if (resolution === '2K') return presets2k[ratio]
+  if (resolution === '1.5K') return presets1536[ratio]
+  return presets1k[ratio]
+}
+
+function extractMoarkAsyncOutput(json: any): string | null {
+  const out = json?.output ?? json?.data?.output
+  if (out && typeof out === 'object') {
+    const url = out.file_url || out.image_url || out.url
+    if (typeof url === 'string' && url.trim()) return url.trim()
+    if (typeof out.b64_json === 'string' && out.b64_json.trim()) {
+      return `data:image/png;base64,${out.b64_json.trim()}`
+    }
+  }
+  return extractUniversalImage(json)
+}
+
+function clampOptionalNumber(
+  raw: number | undefined,
+  min?: number,
+  max?: number,
+  integer = false
+): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
+  let v = integer ? Math.trunc(raw) : Math.round(raw * 100) / 100
+  if (typeof min === 'number') v = Math.max(min, v)
+  if (typeof max === 'number') v = Math.min(max, v)
+  return v
+}
+
+/** 统一执行 MoArk（模力方舟 Serverless API）文生图 / 图生图（同步 + 异步轮询，精准适配各模型参数） */
+async function runMoarkGeneration(args: {
+  env: Env
+  provider: ImageProviderId
+  baseUrl: string
+  apiKey: string
+  rawModel: string
+  prompt: string
+  aspectRatio: GenerationAspectRatio
+  resolution?: StudioResolution | null
+  resolvedAll: Array<{ source: ResolvedSource; ref: string; loaded?: LoadedImage }>
+  moarkOpts: MoarkChannelOptions
+  trackedFetch: (spec: TrackedFetchSpec) => Promise<{ res: Response; json: any }>
+  attemptState: { current: GenerationAttemptTrace | null }
+  emitPendingFailure: (errMsg: string, retryable: boolean | null, safetyBlocked: boolean | null) => void
+  onStage?: GenerationTraceContext['onStage']
+}): Promise<{ res: Response; json: any; outputRef: string | null }> {
+  const {
+    env,
+    provider,
+    baseUrl,
+    apiKey,
+    rawModel,
+    prompt,
+    aspectRatio,
+    resolution,
+    resolvedAll,
+    moarkOpts,
+    trackedFetch,
+    attemptState,
+    emitPendingFailure,
+    onStage,
+  } = args
+
+  const model = rawModel.trim() || 'FLUX.2-klein-4B'
+  const spec = getMoarkModelSpec(model)
+  const v1 = normalizeV1Base(baseUrl)
+
+  const refsOnly = resolvedAll.filter((item) => item.source.slot !== 'stitched')
+  const stitchedItem = resolvedAll.find((item) => item.source.slot === 'stitched')
+  const hasInputRefs = resolvedAll.length > 0
+
+  if (spec.capability === 't2i' && hasInputRefs) {
+    throw new UpstreamError(`模型 ${model} 仅支持纯文生图，无法直接接收参考图`, false)
+  }
+  if (spec.capability === 'i2i' && !hasInputRefs) {
+    throw new UpstreamError(`模型 ${model} 仅支持图生图，请至少提供 1 张参考图`, false)
+  }
+
+  let selectedRefs: Array<{ source: ResolvedSource; ref: string; loaded?: LoadedImage }> = []
+  let usedCollapsedStitched = false
+  if (hasInputRefs) {
+    const preferStitched = moarkOpts.moarkRefMode === 'stitched_single'
+    if (spec.imageMode === 'single') {
+      if (refsOnly.length > 1 && stitchedItem) {
+        selectedRefs = [stitchedItem]
+        usedCollapsedStitched = true
+      } else if (refsOnly[0] || resolvedAll[0]) {
+        selectedRefs = [refsOnly[0] || resolvedAll[0]]
+      }
+    } else if (spec.imageMode === 'dual') {
+      if ((preferStitched || refsOnly.length > 2) && stitchedItem) {
+        selectedRefs = [stitchedItem]
+        usedCollapsedStitched = true
+      } else {
+        selectedRefs = (refsOnly.length > 0 ? refsOnly : resolvedAll).slice(0, 2)
+      }
+    } else {
+      if (preferStitched && refsOnly.length > 1 && stitchedItem) {
+        selectedRefs = [stitchedItem]
+        usedCollapsedStitched = true
+      } else {
+        selectedRefs = (refsOnly.length > 0 ? refsOnly : resolvedAll).slice(0, spec.maxImages)
+      }
+    }
+  }
+
+  const isEditMode = selectedRefs.length > 0
+  const useAsync = Boolean(
+    moarkOpts.moarkAsyncMode &&
+      (isEditMode ? spec.supportsAsyncEdit : spec.supportsAsyncT2I)
+  )
+
+  const { prompt: moarkPrompt, negativePrompt } = splitMoarkPromptAndNegative(
+    prompt,
+    Boolean(spec.supportsNegativePrompt),
+    usedCollapsedStitched
+  )
+
+  const activeSizeMode = isEditMode && spec.editSizeMode ? spec.editSizeMode : spec.sizeMode
+  const computedSize = computeMoarkSize(activeSizeMode, aspectRatio, resolution)
+
+  const stepsVal = spec.stepField
+    ? clampOptionalNumber(moarkOpts.moarkSteps, spec.minSteps, spec.maxSteps, true) ??
+      spec.defaultSteps
+    : undefined
+  const guidanceVal = spec.guidanceField
+    ? clampOptionalNumber(moarkOpts.moarkGuidanceScale, spec.minGuidance, spec.maxGuidance, false) ??
+      spec.defaultGuidance
+    : undefined
+  const seedVal =
+    spec.supportsSeed &&
+    typeof moarkOpts.moarkSeed === 'number' &&
+    Number.isFinite(moarkOpts.moarkSeed) &&
+    moarkOpts.moarkSeed >= 0
+      ? Math.trunc(moarkOpts.moarkSeed)
+      : undefined
+  const useFailoverHeader =
+    spec.supportsFailoverHeader && moarkOpts.moarkFailoverEnabled !== false
+
+  const baseHeaders: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    ...(useFailoverHeader ? { 'X-Failover-Enabled': 'true' } : {}),
+  }
+
+  const submitUrl = isEditMode
+    ? useAsync
+      ? `${v1}/async/images/edits`
+      : `${v1}/images/edits`
+    : useAsync
+      ? `${v1}/async/images/generations`
+      : `${v1}/images/generations`
+
+  const buildJsonPayload = (omittedKeys: Set<string>) => {
+    const payload: Record<string, unknown> = {
+      model,
+      prompt: moarkPrompt,
+    }
+    if (computedSize && !omittedKeys.has('size')) {
+      payload.size = computedSize
+    }
+    if (spec.supportsNegativePrompt && negativePrompt && !omittedKeys.has('negative_prompt')) {
+      payload.negative_prompt = negativePrompt
+    }
+    if (spec.stepField && stepsVal !== undefined && !omittedKeys.has(spec.stepField)) {
+      payload[spec.stepField] = stepsVal
+    }
+    if (spec.guidanceField && guidanceVal !== undefined && !omittedKeys.has(spec.guidanceField)) {
+      payload[spec.guidanceField] = guidanceVal
+    }
+    if (seedVal !== undefined && !omittedKeys.has('seed')) {
+      payload.seed = seedVal
+    }
+    if (
+      spec.supportsResponseFormat &&
+      moarkOpts.moarkResponseFormat &&
+      !omittedKeys.has('response_format')
+    ) {
+      payload.response_format = moarkOpts.moarkResponseFormat
+    }
+    return payload
+  }
+
+  const buildEditFormData = (omittedKeys: Set<string>) => {
+    const fd = new FormData()
+    const summary: Record<string, unknown> = {
+      model,
+      prompt: moarkPrompt,
+    }
+    fd.append('model', model)
+    fd.append('prompt', moarkPrompt)
+
+    if (spec.imageMode === 'dual' && selectedRefs.length >= 2) {
+      const firstSummaries = appendMultipartImages(fd, [selectedRefs[0]], 'image')
+      summary.image = firstSummaries[0]
+      const second = selectedRefs[1].loaded!
+      const copy2 = new Uint8Array(second.bytes.byteLength)
+      copy2.set(second.bytes)
+      const fn2 = `ref_2.${second.ext}`
+      fd.append('image2', new Blob([copy2], { type: second.mime }), fn2)
+      summary.image2 = `[Multipart ${fn2} · ${second.mime} · ${(second.bytes.byteLength / 1024).toFixed(1)} KB]`
+    } else {
+      const imgSummaries = appendMultipartImages(fd, selectedRefs, 'image')
+      summary.image = imgSummaries.length === 1 ? imgSummaries[0] : imgSummaries
+    }
+
+    if (computedSize && !omittedKeys.has('size')) {
+      fd.append('size', computedSize)
+      summary.size = computedSize
+    }
+    if (spec.supportsNegativePrompt && negativePrompt && !omittedKeys.has('negative_prompt')) {
+      fd.append('negative_prompt', negativePrompt)
+      summary.negative_prompt = negativePrompt
+    }
+    if (spec.stepField && stepsVal !== undefined && !omittedKeys.has(spec.stepField)) {
+      fd.append(spec.stepField, String(stepsVal))
+      summary[spec.stepField] = stepsVal
+    }
+    if (spec.guidanceField && guidanceVal !== undefined && !omittedKeys.has(spec.guidanceField)) {
+      fd.append(spec.guidanceField, String(guidanceVal))
+      summary[spec.guidanceField] = guidanceVal
+    }
+    if (seedVal !== undefined && !omittedKeys.has('seed')) {
+      fd.append('seed', String(seedVal))
+      summary.seed = seedVal
+    }
+    if (spec.returnImageFormat && !omittedKeys.has('return_image_format')) {
+      fd.append('return_image_format', spec.returnImageFormat)
+      summary.return_image_format = spec.returnImageFormat
+    }
+    if (
+      !useAsync &&
+      moarkOpts.moarkResponseFormat &&
+      !omittedKeys.has('response_format')
+    ) {
+      fd.append('response_format', moarkOpts.moarkResponseFormat)
+      summary.response_format = moarkOpts.moarkResponseFormat
+    }
+    return { fd, summary }
+  }
+
+  const omittedKeys = new Set<string>()
+  let res!: Response
+  let json: any
+  let lastTriggerOverride: TrackedFetchSpec['triggerOverride'] | undefined
+
+  for (let submitTry = 0; submitTry < 2; submitTry++) {
+    if (isEditMode) {
+      const built = buildEditFormData(omittedKeys)
+      ;({ res, json } = await trackedFetch({
+        url: submitUrl,
+        headers: baseHeaders,
+        body: built.fd,
+        auditParams: built.summary,
+        modelOverride: model,
+        timeoutMs: useAsync ? 45_000 : 110_000,
+        triggerOverride: lastTriggerOverride,
+      }))
+    } else {
+      const payload = buildJsonPayload(omittedKeys)
+      ;({ res, json } = await trackedFetch({
+        url: submitUrl,
+        headers: {
+          'Content-Type': 'application/json',
+          ...baseHeaders,
+        },
+        body: JSON.stringify(payload),
+        auditParams: payload,
+        modelOverride: model,
+        timeoutMs: useAsync ? 45_000 : 110_000,
+        triggerOverride: lastTriggerOverride,
+      }))
+    }
+
+    if (res.ok) break
+
+    const errMsg = summarizeUpstreamError(json, res.status)
+    if (
+      res.status === 400 &&
+      submitTry === 0 &&
+      !isSafetyOrPolicyError(errMsg) &&
+      isUnsupportedParamError(errMsg)
+    ) {
+      const stripped: string[] = []
+      for (const candidate of [
+        'response_format',
+        'return_image_format',
+        'negative_prompt',
+        'guidance_scale',
+        'cfg_scale',
+        'num_inference_steps',
+        'steps',
+        'seed',
+      ]) {
+        if (!omittedKeys.has(candidate) && new RegExp(`\\b${candidate}\\b`, 'i').test(errMsg)) {
+          omittedKeys.add(candidate)
+          stripped.push(candidate)
+        }
+      }
+      if (stripped.length > 0) {
+        emitPendingFailure(`[${PROVIDER_META[provider].shortName}] ${errMsg}`, true, false)
+        lastTriggerOverride = {
+          triggerType: 'compat_downgrade',
+          triggerReason: `MoArk 模型 ${model} 不兼容字段 [${stripped.join(', ')}]，自动剔除后重试`,
+          previousError: errMsg,
+        }
+        continue
+      }
+    }
+
+    const safety = isSafetyOrPolicyError(errMsg)
+    const retryable = isRetryableStatus(res.status) && !safety
+    const fullMsg = `[${PROVIDER_META[provider].shortName}] ${errMsg}`
+    emitPendingFailure(fullMsg, retryable, safety)
+    throw new UpstreamError(fullMsg, retryable, res.status, safety)
+  }
+
+  // 同步模式直接返回结果
+  if (!useAsync) {
+    return { res, json, outputRef: extractUniversalImage(json) }
+  }
+
+  // 异步模式：解析 task_id 并轮询 /v1/task/{task_id}
+  const taskId = String(json?.task_id || json?.id || json?.data?.task_id || '').trim()
+  if (taskId && attemptState.current?.response && !attemptState.current.response.requestId) {
+    attemptState.current.response.requestId = taskId
+  }
+
+  const immediateStatus = typeof json?.status === 'string' ? json.status.toLowerCase() : ''
+  const immediateOut = extractMoarkAsyncOutput(json)
+  if ((immediateStatus === 'success' || immediateStatus === 'succeeded' || immediateStatus === 'completed') && immediateOut) {
+    return { res, json, outputRef: immediateOut }
+  }
+
+  if (!taskId) {
+    const errMsg = summarizeUpstreamError(json, res.status || 502)
+    const fullMsg = `[${PROVIDER_META[provider].shortName}] MoArk 异步接口未返回任务 ID：${errMsg}`
+    emitPendingFailure(fullMsg, false, false)
+    throw new UpstreamError(fullMsg, false, res.status || 502, false)
+  }
+
+  const candidateGetUrl =
+    typeof json?.urls?.get === 'string' && json.urls.get.trim()
+      ? validateExternalImageUrl(json.urls.get.trim())
+      : null
+  const pollUrl = candidateGetUrl ? candidateGetUrl.toString() : `${v1}/task/${encodeURIComponent(taskId)}`
+
+  const pollStartedAt = Date.now()
+  const maxPollDurationMs = 150_000
+  let consecutivePollErrors = 0
+  let pollIdx = 0
+
+  while (Date.now() - pollStartedAt < maxPollDurationMs) {
+    const waitMs = Math.min(4000, 2000 + pollIdx * 500)
+    await new Promise((resolve) => setTimeout(resolve, waitMs))
+    pollIdx += 1
+
+    await onStage?.('generating', '正在绘制中…')
+
+    let pollRes: Response
+    let pollJson: any
+    try {
+      const fetched = await fetchUpstream(
+        pollUrl,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${apiKey}` },
+        },
+        env,
+        25_000
+      )
+      pollRes = fetched.res
+      pollJson = fetched.json
+    } catch (err) {
+      consecutivePollErrors += 1
+      if (consecutivePollErrors <= 4) {
+        continue
+      }
+      const msg = err instanceof Error ? err.message : 'MoArk 异步任务轮询超时'
+      const fullMsg = `[${PROVIDER_META[provider].shortName}] ${msg}`
+      emitPendingFailure(fullMsg, false, false)
+      throw new UpstreamError(fullMsg, false, 504, false)
+    }
+
+    if (!pollRes.ok) {
+      const errMsg = summarizeUpstreamError(pollJson, pollRes.status)
+      if (isRetryableStatus(pollRes.status) && consecutivePollErrors < 4) {
+        consecutivePollErrors += 1
+        continue
+      }
+      const safety = isSafetyOrPolicyError(errMsg)
+      const fullMsg = `[${PROVIDER_META[provider].shortName}] ${errMsg}`
+      if (attemptState.current) {
+        attemptState.current.response = {
+          status: pollRes.status,
+          ok: false,
+          requestId: taskId,
+          body: sanitizeValueForAudit(pollJson),
+          outputSummary: null,
+        }
+      }
+      emitPendingFailure(fullMsg, false, safety)
+      throw new UpstreamError(fullMsg, false, pollRes.status, safety)
+    }
+
+    consecutivePollErrors = 0
+    const pollStatus = typeof pollJson?.status === 'string' ? pollJson.status.toLowerCase() : ''
+
+    if (pollStatus === 'success' || pollStatus === 'succeeded' || pollStatus === 'completed') {
+      if (attemptState.current) {
+        attemptState.current.response = {
+          status: pollRes.status,
+          ok: true,
+          requestId: taskId,
+          body: sanitizeValueForAudit(pollJson),
+          outputSummary: null,
+        }
+      }
+      return { res: pollRes, json: pollJson, outputRef: extractMoarkAsyncOutput(pollJson) }
+    }
+
+    if (
+      pollStatus === 'failure' ||
+      pollStatus === 'failed' ||
+      pollStatus === 'cancelled' ||
+      pollStatus === 'timeout'
+    ) {
+      const errMsg =
+        (typeof pollJson?.output?.error === 'string' && pollJson.output.error.trim()) ||
+        (typeof pollJson?.output?.message === 'string' && pollJson.output.message.trim()) ||
+        summarizeUpstreamError(pollJson, 400)
+      const safety = isSafetyOrPolicyError(errMsg)
+      const fullMsg = `[${PROVIDER_META[provider].shortName}] ${errMsg}`
+      if (attemptState.current) {
+        attemptState.current.response = {
+          status: pollRes.status,
+          ok: false,
+          requestId: taskId,
+          body: sanitizeValueForAudit(pollJson),
+          outputSummary: null,
+        }
+      }
+      emitPendingFailure(fullMsg, false, safety)
+      throw new UpstreamError(fullMsg, false, 400, safety)
+    }
+  }
+
+  const timeoutMsg = `[${PROVIDER_META[provider].shortName}] MoArk 异步生成任务轮询超时 (task: ${taskId})`
+  emitPendingFailure(timeoutMsg, false, false)
+  throw new UpstreamError(timeoutMsg, false, 504, false)
+}
+
 export async function runServerGeneration(params: {
   env: Env
   channel: RunnableChannel
@@ -2424,6 +3163,7 @@ export async function runServerGeneration(params: {
             : seedreamCfg.endpointMode
 
   const usesMultipart =
+    (endpointMode === 'moark' && allSources.length > 0) ||
     (provider === 'gpt' && gptCfg.endpointMode === 'images_edits') ||
     (provider === 'gemini' && geminiCfg.endpointMode === 'openai_edits') ||
     (provider === 'grok' && grokCfg.endpointMode === 'openai_edits') ||
@@ -2431,6 +3171,7 @@ export async function runServerGeneration(params: {
     (provider === 'seedream' && seedreamCfg.endpointMode === 'openai_edits')
 
   const forceBytes =
+    (endpointMode === 'moark' && allSources.length > 0) ||
     (provider === 'gemini' && (geminiCfg.endpointMode === 'native' || geminiCfg.endpointMode === 'openai_edits')) ||
     (provider === 'gpt' && gptCfg.endpointMode === 'images_edits') ||
     (provider === 'grok' && grokCfg.endpointMode === 'openai_edits') ||
@@ -2674,6 +3415,31 @@ export async function runServerGeneration(params: {
     res = dreaminaResult.res
     json = dreaminaResult.json
     waveSpeedOutputRef = dreaminaResult.outputRef
+  }
+
+  // ===========================================================================
+  // 0c. MoArk（模力方舟 Serverless API）统一文生图 / 图生图 / 异步轮询通道
+  // ===========================================================================
+  else if (endpointMode === 'moark') {
+    const moarkResult = await runMoarkGeneration({
+      env,
+      provider,
+      baseUrl,
+      apiKey,
+      rawModel: model,
+      prompt,
+      aspectRatio,
+      resolution,
+      resolvedAll,
+      moarkOpts: rawParams as MoarkChannelOptions,
+      trackedFetch,
+      attemptState,
+      emitPendingFailure,
+      onStage: traceContext?.onStage,
+    })
+    res = moarkResult.res
+    json = moarkResult.json
+    waveSpeedOutputRef = moarkResult.outputRef
   }
 
   // ===========================================================================
@@ -3711,7 +4477,9 @@ export async function describeLoadedImageViaVision(args: {
   }
 
   let lastErr: unknown = null
+  const geoBlockedSuppliers = new Set<string>()
   for (const target of targets) {
+    if (geoBlockedSuppliers.has(target.supplierId)) continue
     try {
       // 不显式传递 temperature，兼容仅支持默认温度的 GPT/推理模型与 Gemini 思考模型
       if (target.endpointMode === 'gemini_native') {
@@ -3853,10 +4621,224 @@ export async function describeLoadedImageViaVision(args: {
       }
     } catch (err) {
       lastErr = err
+      const errMsg = err instanceof Error ? err.message : String(err || '')
+      if (isGeoBlockedMessage(errMsg)) {
+        geoBlockedSuppliers.add(target.supplierId)
+        markSupplierRecentlyGeoBlocked(target.supplierId)
+      }
     }
   }
 
   throw lastErr instanceof Error ? lastErr : new Error('图转文视觉转译失败')
+}
+
+/**
+ * 复用「图转文视觉模型（visionFallback）」的多模态通道，执行带 0~N 张编号图片的结构化文本/JSON 推理。
+ * 支持 gemini_native、oauth_openai_codex、openai_chat 与 oauth_xai。
+ */
+const GEO_BLOCKED_SUPPLIER_TTL_MS = 10 * 60 * 1000
+const geoBlockedSupplierUntil = new Map<string, number>()
+
+function isSupplierRecentlyGeoBlocked(supplierId: string): boolean {
+  const until = geoBlockedSupplierUntil.get(supplierId)
+  if (!until) return false
+  if (Date.now() >= until) {
+    geoBlockedSupplierUntil.delete(supplierId)
+    return false
+  }
+  return true
+}
+
+function markSupplierRecentlyGeoBlocked(supplierId: string): void {
+  geoBlockedSupplierUntil.set(supplierId, Date.now() + GEO_BLOCKED_SUPPLIER_TTL_MS)
+}
+
+export async function runMultiImageVisionPrompt(args: {
+  env: Env
+  targets: VisionFallbackTarget[]
+  systemInstruction: string
+  userPrompt: string
+  images: Array<{ mime: string; base64: string; label?: string }>
+  timeoutMs?: number
+  responseJson?: boolean
+}): Promise<{ text: string; visionModel: string; visionSupplierName: string }> {
+  const { env, targets, systemInstruction, userPrompt, images } = args
+  const timeoutMs = args.timeoutMs ?? 55_000
+  if (targets.length === 0) {
+    throw new Error('未找到可用的多模态解析模型（请先在管理后台「图转文视觉模型」中配置可用模型）')
+  }
+
+  let lastErr: unknown = null
+  const geoBlockedSuppliers = new Set<string>()
+  const hasNonGeoBlockedTarget = targets.some((t) => !isSupplierRecentlyGeoBlocked(t.supplierId))
+  for (const target of targets) {
+    if (geoBlockedSuppliers.has(target.supplierId)) continue
+    if (hasNonGeoBlockedTarget && isSupplierRecentlyGeoBlocked(target.supplierId)) continue
+    try {
+      if (target.endpointMode === 'gemini_native') {
+        const { url, headers } = buildGeminiNativeAuthRequest(
+          target.baseUrl,
+          target.model,
+          target.apiKey,
+          target.authMode
+        )
+        const parts: Array<Record<string, unknown>> = []
+        for (const img of images) {
+          if (img.label) parts.push({ text: img.label })
+          parts.push({
+            inlineData: {
+              mimeType: img.mime || 'image/jpeg',
+              data: img.base64,
+            },
+          })
+        }
+        parts.push({ text: userPrompt })
+
+        const generationConfig: Record<string, unknown> = {}
+        if (args.responseJson) {
+          generationConfig.responseMimeType = 'application/json'
+        }
+        // Gemini 2.5 Flash 默认开启思考链会额外消耗 10~20s；结构化解析关闭思考可提速 4~6 倍
+        if (/gemini-2\.5-flash/i.test(target.model)) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 }
+        }
+
+        const { res, json } = await fetchUpstream(
+          url,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemInstruction }] },
+              contents: [{ role: 'user', parts }],
+              ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+            }),
+          },
+          env,
+          timeoutMs
+        )
+        if (!res.ok) {
+          throw new Error(summarizeUpstreamError(json, res.status))
+        }
+        const text = extractVisionTextFromResponse(json, 'gemini_native')
+        if (!text) {
+          throw new Error('多模态解析模型未返回有效内容')
+        }
+        return {
+          text,
+          visionModel: target.model,
+          visionSupplierName: target.supplierName,
+        }
+      }
+
+      const isCodexOAuth =
+        target.supplierAuthMode === 'oauth_openai_codex' ||
+        /chatgpt\.com\/backend-api\/codex/i.test(target.baseUrl)
+      if (isCodexOAuth) {
+        const codexUrl = buildCodexResponsesUrl(target.baseUrl)
+        const codexHeaders = buildCodexRequestHeaders(target.apiKey, target.oauthAccountId, {
+          contentType: 'application/json',
+        })
+        const content: Array<Record<string, unknown>> = []
+        for (const img of images) {
+          if (img.label) content.push({ type: 'input_text', text: img.label })
+          content.push({
+            type: 'input_image',
+            image_url: `data:${img.mime || 'image/jpeg'};base64,${img.base64}`,
+          })
+        }
+        content.push({ type: 'input_text', text: userPrompt })
+
+        const { res, json } = await fetchUpstream(
+          codexUrl,
+          {
+            method: 'POST',
+            headers: codexHeaders,
+            body: JSON.stringify({
+              model: target.model,
+              instructions: systemInstruction,
+              input: [{ role: 'user', content }],
+              store: false,
+              stream: true,
+            }),
+          },
+          env,
+          timeoutMs,
+          { parseSse: true }
+        )
+        if (!res.ok) {
+          throw new Error(summarizeUpstreamError(json, res.status))
+        }
+        const text = extractTextFromResponsesOutput(json)
+        if (!text) {
+          throw new Error('Codex 多模态解析模型未返回有效内容')
+        }
+        return {
+          text,
+          visionModel: target.model,
+          visionSupplierName: target.supplierName,
+        }
+      }
+
+      const isXaiOAuth =
+        target.supplierAuthMode === 'oauth_xai' ||
+        /cli-chat-proxy\.grok\.com/i.test(target.baseUrl)
+      const v1 = normalizeV1Base(target.baseUrl)
+      const chatHeaders = isXaiOAuth
+        ? buildXaiOAuthRequestHeaders(target.apiKey, { contentType: 'application/json' })
+        : {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${target.apiKey}`,
+          }
+      const userContent: Array<Record<string, unknown>> = []
+      for (const img of images) {
+        if (img.label) userContent.push({ type: 'text', text: img.label })
+        userContent.push({
+          type: 'image_url',
+          image_url: { url: `data:${img.mime || 'image/jpeg'};base64,${img.base64}` },
+        })
+      }
+      userContent.push({ type: 'text', text: userPrompt })
+
+      const { res, json } = await fetchUpstream(
+        `${v1}/chat/completions`,
+        {
+          method: 'POST',
+          headers: chatHeaders,
+          body: JSON.stringify({
+            model: target.model,
+            messages: [
+              { role: 'system', content: systemInstruction },
+              { role: 'user', content: userContent },
+            ],
+          }),
+        },
+        env,
+        timeoutMs
+      )
+      if (!res.ok) {
+        throw new Error(summarizeUpstreamError(json, res.status))
+      }
+      const text = extractVisionTextFromResponse(json, 'openai_chat')
+      if (!text) {
+        throw new Error('多模态解析模型未返回有效内容')
+      }
+      return {
+        text,
+        visionModel: target.model,
+        visionSupplierName: target.supplierName,
+      }
+    } catch (err) {
+      lastErr = err
+      const errMsg = err instanceof Error ? err.message : String(err || '')
+      if (isGeoBlockedMessage(errMsg)) {
+        geoBlockedSuppliers.add(target.supplierId)
+        markSupplierRecentlyGeoBlocked(target.supplierId)
+      }
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error('多模态解析请求失败')
 }
 
 async function resolveSourceRefKeyAndPreview(

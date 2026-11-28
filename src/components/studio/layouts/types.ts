@@ -117,6 +117,8 @@ export interface StudioLayoutProps {
   setAspectRatio: (r: StudioAspectRatio) => void
   promptAspectRatioEnabled: boolean
   setPromptAspectRatioEnabled: (v: boolean) => void
+  promptResolutionEnabled: boolean
+  setPromptResolutionEnabled: (v: boolean) => void
   hoveredRatio: StudioAspectRatio | null
   setHoveredRatio: (r: StudioAspectRatio | null) => void
   displayRatio: { id: StudioAspectRatio; label: string; hint: string }
@@ -124,6 +126,10 @@ export interface StudioLayoutProps {
 
   textFallbackFeatureEnabled: boolean
   activeProfileSupportsTextFallback: boolean
+  activeProfileRequiresTextFallback: boolean
+  activeProfileModeCompatible: boolean
+  activeProfileModeTag: '双模' | '仅文生图' | '仅图生图'
+  activeProfileIncompatibleReason: string | null
   effectiveTextToImageMode: boolean
   setTextToImageMode: (v: boolean) => void
 

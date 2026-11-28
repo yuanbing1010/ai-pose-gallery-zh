@@ -94,7 +94,7 @@ export function StudioGeneratePrimaryButton({
     s.showGeneratingState ||
     s.userQueueFull ||
     s.uploadingSlot !== null ||
-    (Boolean(s.user) && !s.activeProviderReady)
+    (Boolean(s.user) && (!s.activeProviderReady || !s.activeProfileModeCompatible))
 
   const actionVerb =
     s.studioMode === 'prompt'
@@ -162,6 +162,15 @@ export function StudioGeneratePrimaryButton({
               <CircleAlertIcon className="size-4 shrink-0" />
               <span className="truncate">{compact ? '画笔暂休' : '这位AI小画家暂休中，换支画笔试试！'}</span>
             </>
+          ) : !s.activeProfileModeCompatible ? (
+            <>
+              <CircleAlertIcon className="size-4 shrink-0" />
+              <span className="truncate">
+                {compact
+                  ? `${s.activeProfileModeTag} · 请换笔`
+                  : `当前画笔${s.activeProfileModeTag}，请切换模式或更换画笔`}
+              </span>
+            </>
           ) : s.insufficientCredits ? (
             <>
               <CoinsIcon className="size-4 shrink-0" />
@@ -185,9 +194,11 @@ export function StudioGeneratePrimaryButton({
               <KineticRollText
                 text={
                   compact
-                    ? `${actionVerb} · ${s.activeCost} 积分`
+                    ? `${s.studioMode === 'prompt' && s.extraImages.length > 0 ? '参考转绘' : actionVerb} · ${s.activeCost} 积分`
                     : s.studioMode === 'prompt'
-                      ? `立即文生图 · 消耗 ${s.activeCost} 积分`
+                      ? s.extraImages.length > 0
+                        ? `立即参考转绘 · 消耗 ${s.activeCost} 积分`
+                        : `立即文生图 · 消耗 ${s.activeCost} 积分`
                       : `立即生成角色图 · 消耗 ${s.activeCost} 积分`
                 }
                 className="truncate"
@@ -490,11 +501,18 @@ export function StudioAspectResolutionControls({
 }) {
   const isAspectCollapsible = s.studioMode === 'prompt'
   const isAspectExpanded = !isAspectCollapsible || s.promptAspectRatioEnabled
+  const isResCollapsible = s.studioMode === 'prompt'
+  const isResExpanded = !isResCollapsible || s.promptResolutionEnabled
 
   const handleToggleAspectEnabled = (next: boolean) => {
     playMechanicalSwitch(next ? 1.06 : 0.94)
     if (!next) s.setHoveredRatio(null)
     s.setPromptAspectRatioEnabled(next)
+  }
+
+  const handleToggleResEnabled = (next: boolean) => {
+    playMechanicalSwitch(next ? 1.06 : 0.94)
+    s.setPromptResolutionEnabled(next)
   }
 
   const ratioButtonsGrid = (
@@ -631,59 +649,106 @@ export function StudioAspectResolutionControls({
       )}
 
       {s.activeProfile && s.activeProfileResolutions.length >= 2 && (
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-foreground">输出清晰度</span>
+        <div className={cn('space-y-1.5', isResCollapsible && 'border-t border-border/60 pt-2.5')}>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span
+                className={cn(
+                  'tracking-tight text-foreground',
+                  isResCollapsible ? 'text-xs font-extrabold sm:text-sm' : 'text-xs font-bold'
+                )}
+              >
+                输出清晰度
+              </span>
+              {isResCollapsible && (
+                <Switch
+                  size="sm"
+                  aria-label="启用自定义输出清晰度"
+                  checked={s.promptResolutionEnabled}
+                  onCheckedChange={handleToggleResEnabled}
+                />
+              )}
+            </div>
+            {isResCollapsible && !s.promptResolutionEnabled ? (
+              <button
+                type="button"
+                aria-expanded={false}
+                onClick={() => handleToggleResEnabled(true)}
+                title="点击启用并展开输出清晰度选择"
+                className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/45 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-foreground/35 hover:text-foreground dark:bg-muted/40"
+              >
+                <span className="truncate">未启用 · 默认清晰度</span>
+                <ChevronDownIcon className="size-3.5 shrink-0 opacity-75" />
+              </button>
+            ) : (
+              isResCollapsible &&
+              s.activeResolution && (
+                <span className="rounded-full border border-border/80 bg-secondary/55 px-2.5 py-0.5 font-mono text-xs font-semibold text-foreground dark:bg-muted/50">
+                  {s.activeResolution} · {STUDIO_RESOLUTION_META[s.activeResolution].hint}
+                </span>
+              )
+            )}
           </div>
           <div
-            role="radiogroup"
-            aria-label="选择分辨率"
-            className={cn(
-              'grid gap-1 rounded-xl border border-border/80 bg-secondary/50 p-1',
-              s.activeProfileResolutions.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
-            )}
+            data-open={isResExpanded ? 'true' : 'false'}
+            aria-hidden={!isResExpanded}
+            className="ks-accordion-grid"
           >
-            {s.activeProfileResolutions.map((resOpt) => {
-              const selected = s.activeResolution === resOpt.resolution
-              const resMeta = STUDIO_RESOLUTION_META[resOpt.resolution]
-              return (
-                <button
-                  key={resOpt.resolution}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  onClick={() => {
-                    playBrassDialTick()
-                    s.setSelectedResolutionForProfile(s.activeProfile!.profileId, resOpt.resolution)
-                  }}
-                  className={cn(
-                    'relative flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 transition-[transform,background-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
-                    selected
-                      ? 'text-white dark:text-[#F5C443]'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {selected && (
-                    <motion.span
-                      layoutId={`${layoutIdPrefix}-res-pill`}
-                      transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                      className="pointer-events-none absolute inset-0 rounded-lg bg-[#151412] shadow-xs dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/45"
-                    />
-                  )}
-                  <span className="relative z-10 font-mono text-xs font-bold leading-none">
-                    {resOpt.resolution}
-                  </span>
-                  <span
-                    className={cn(
-                      'relative z-10 shrink-0 whitespace-nowrap text-xs font-medium leading-none',
-                      selected ? 'text-white/80 dark:text-[#F5C443]/80' : 'text-muted-foreground'
-                    )}
-                  >
-                    {resMeta.hint}
-                  </span>
-                </button>
-              )
-            })}
+            <div className="ks-accordion-inner">
+              <div
+                role="radiogroup"
+                aria-label="选择分辨率"
+                className={cn(
+                  'grid gap-1 rounded-xl border border-border/80 bg-secondary/50 p-1 pt-1',
+                  s.activeProfileResolutions.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
+                )}
+              >
+                {s.activeProfileResolutions.map((resOpt) => {
+                  const selected = s.activeResolution === resOpt.resolution
+                  const resMeta = STUDIO_RESOLUTION_META[resOpt.resolution]
+                  return (
+                    <button
+                      key={resOpt.resolution}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => {
+                        playBrassDialTick()
+                        if (isResCollapsible && !s.promptResolutionEnabled) {
+                          s.setPromptResolutionEnabled(true)
+                        }
+                        s.setSelectedResolutionForProfile(s.activeProfile!.profileId, resOpt.resolution)
+                      }}
+                      className={cn(
+                        'relative flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 transition-[transform,background-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
+                        selected
+                          ? 'text-white dark:text-[#F5C443]'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      {selected && (
+                        <motion.span
+                          layoutId={`${layoutIdPrefix}-res-pill`}
+                          transition={{ type: 'spring', stiffness: 520, damping: 36 }}
+                          className="pointer-events-none absolute inset-0 rounded-lg bg-[#151412] shadow-xs dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/45"
+                        />
+                      )}
+                      <span className="relative z-10 font-mono text-xs font-bold leading-none">
+                        {resOpt.resolution}
+                      </span>
+                      <span
+                        className={cn(
+                          'relative z-10 shrink-0 whitespace-nowrap text-xs font-medium leading-none',
+                          selected ? 'text-white/80 dark:text-[#F5C443]/80' : 'text-muted-foreground'
+                        )}
+                      >
+                        {resMeta.hint}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -742,16 +807,26 @@ export function StudioTextFallbackSwitch({
             type="button"
             role="radio"
             aria-checked={!s.effectiveTextToImageMode}
+            disabled={s.activeProfileRequiresTextFallback}
+            title={
+              s.activeProfileRequiresTextFallback
+                ? '当前画笔仅支持纯文生图，配方模式下自动使用图转文生成'
+                : '直接传递参考原图给模型'
+            }
             onClick={() => {
               playMechanicalSwitch(0.95)
               s.setTextToImageMode(false)
             }}
             className={cn(
-              'relative inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-semibold transition-colors',
-              !s.effectiveTextToImageMode ? 'text-white dark:text-[#F5C443]' : 'text-muted-foreground hover:text-foreground'
+              'relative inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-semibold transition-colors',
+              s.activeProfileRequiresTextFallback
+                ? 'cursor-not-allowed text-muted-foreground/45'
+                : !s.effectiveTextToImageMode
+                  ? 'cursor-pointer text-white dark:text-[#F5C443]'
+                  : 'cursor-pointer text-muted-foreground hover:text-foreground'
             )}
           >
-            {!s.effectiveTextToImageMode && (
+            {!s.effectiveTextToImageMode && !s.activeProfileRequiresTextFallback && (
               <motion.span
                 layoutId={`${layoutIdPrefix}-gen-mode`}
                 transition={{ type: 'spring', stiffness: 520, damping: 36 }}
@@ -797,11 +872,13 @@ export function StudioTextFallbackSwitch({
         </div>
       </div>
       <span className="text-xs text-muted-foreground">
-        {!s.activeProfileSupportsTextFallback
-          ? '当前画笔仅支持带图'
-          : s.effectiveTextToImageMode
-            ? '参考图转文字生成'
-            : '直传参考原图'}
+        {s.activeProfileRequiresTextFallback
+          ? '纯文生图画笔 · 自动转文字生成'
+          : !s.activeProfileSupportsTextFallback
+            ? '当前画笔仅支持带图'
+            : s.effectiveTextToImageMode
+              ? '参考图转文字生成'
+              : '直传参考原图'}
       </span>
     </div>
   )

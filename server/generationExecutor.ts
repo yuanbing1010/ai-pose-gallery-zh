@@ -2,9 +2,11 @@ import {
   JOB_HEARTBEAT_INTERVAL_MS,
   buildRecipePrompt,
   buildTextToImagePrompt,
+  doesChannelSupportImageToImage,
+  doesChannelSupportTextToImage,
   formatUserFacingGenerationError,
   isChannelStitchedSingleMode,
-  isNativeArtistChannel,
+  isChannelTextFallbackCapable,
   mergeGenerationQueueConfig,
   mergeNegativePrompts,
   mergeVisionFallbackConfig,
@@ -1056,22 +1058,50 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
     return
   }
 
-  const textFallbackOnly =
+  let textFallbackOnly =
     generationMode === 'recipe' &&
     (queuePayload.textFallbackOnly === true || snapshot.textFallbackOnly === true)
+  const hasInputRefs = extractedSources.refs.length > 0
   let effectiveChannels = channels
-  if (textFallbackOnly) {
+  if (!hasInputRefs) {
+    const t2iChannels = channels.filter((ch) => doesChannelSupportTextToImage(ch))
+    if (t2iChannels.length === 0) {
+      await refundFailedJob(env.DB, jobId, '当前画笔仅支持图生图，无法执行纯文生图，系统已自动退还积分')
+      return
+    }
+    effectiveChannels = t2iChannels
+  } else if (textFallbackOnly) {
     const visionCfg = mergeVisionFallbackConfig(platform.visionFallback)
     if (!visionCfg.enabled) {
       await refundFailedJob(env.DB, jobId, '图转文纯文生图功能已关闭，系统已自动退还积分')
       return
     }
-    const nativeChannels = channels.filter((ch) => isNativeArtistChannel(ch))
-    if (nativeChannels.length === 0) {
+    const textCapableChannels = channels.filter((ch) => isChannelTextFallbackCapable(ch))
+    if (textCapableChannels.length === 0) {
       await refundFailedJob(env.DB, jobId, '当前画笔暂无可用图转文纯文生图渠道，系统已自动退还积分')
       return
     }
-    effectiveChannels = nativeChannels
+    effectiveChannels = textCapableChannels
+  } else {
+    const i2iChannels = channels.filter((ch) => doesChannelSupportImageToImage(ch))
+    if (i2iChannels.length > 0) {
+      effectiveChannels = i2iChannels
+    } else {
+      const visionCfg = mergeVisionFallbackConfig(platform.visionFallback)
+      const textCapableChannels = channels.filter((ch) => isChannelTextFallbackCapable(ch))
+      if (
+        generationMode === 'recipe' &&
+        visionCfg.enabled &&
+        platform.textFallbackEnabled !== false &&
+        textCapableChannels.length > 0
+      ) {
+        textFallbackOnly = true
+        effectiveChannels = textCapableChannels
+      } else {
+        await refundFailedJob(env.DB, jobId, '当前画笔仅支持纯文生图，无法直接接收参考图，系统已自动退还积分')
+        return
+      }
+    }
   }
 
   const executionPlan = buildExecutionPlan(effectiveChannels)

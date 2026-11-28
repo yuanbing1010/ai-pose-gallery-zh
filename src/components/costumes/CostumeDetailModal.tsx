@@ -25,6 +25,7 @@ export interface CostumeDetailModalProps {
   onOpenChange: (open: boolean) => void
   item: CostumeItem
   picked: boolean
+  pickLabel?: string
   onTogglePick: () => void
   onSelectTag: (tag: string) => void
   selectedViewId: string
@@ -52,6 +53,7 @@ export function CostumeDetailModal({
   onOpenChange,
   item,
   picked,
+  pickLabel,
   onTogglePick,
   onSelectTag,
   selectedViewId,
@@ -124,7 +126,7 @@ export function CostumeDetailModal({
       secondaryTag={styleKind}
       title={item.服装名称}
       picked={picked}
-      pickLabel={picked ? '已在配方中（点击移除）' : '锁入角色配方'}
+      pickLabel={pickLabel ?? (picked ? '已在配方中（点击移除）' : '锁入角色配方')}
       onTogglePick={onTogglePick}
       downloadHref={referenceImageUrl(item.原图)}
       downloadName={downloadFileName(item.id, item.原图, 'webp')}

@@ -21,7 +21,6 @@ import {
   rollAnalogInspirationPrompt,
 } from '@/lib/studioPromptChips'
 import {
-  playBrassDialTick,
   playCameraShutter,
   playDrumRollAndChime,
   playInkStamp,
@@ -571,9 +570,9 @@ export function OpticalSplitCurtain({
   leftSrc,
   rightSrc,
   leftLabel = '3D 深度骨骼',
-  rightLabel = '高清白模原图',
-  title = '光学深度扫描对比',
-  countLabel = '1,439 ORIGINAL POSES',
+  rightLabel = '3D 白模原图',
+  title = '白模与深度骨骼对比',
+  countLabel = '1,439 POSES',
   onShuffle,
   viewportClassName,
   className,
@@ -595,15 +594,9 @@ export function OpticalSplitCurtain({
   const readoutRef = useRef<HTMLSpanElement | null>(null)
   const livePercentRef = useRef(50)
   const draggingRef = useRef(false)
-  const lastBucketRef = useRef(5)
 
   const applyVisualPercent = (clamped: number, commitState = false) => {
     livePercentRef.current = clamped
-    const bucket = Math.floor(clamped / 10)
-    if (bucket !== lastBucketRef.current) {
-      lastBucketRef.current = bucket
-      playBrassDialTick()
-    }
     if (clipLayerRef.current) {
       clipLayerRef.current.style.clipPath = `inset(0 ${100 - clamped}% 0 0)`
     }
@@ -611,7 +604,7 @@ export function OpticalSplitCurtain({
       dividerTrackRef.current.style.transform = `translate3d(${clamped}%, 0, 0)`
     }
     if (readoutRef.current) {
-      readoutRef.current.textContent = `DEPTH ${clamped}%`
+      readoutRef.current.textContent = `${clamped}%`
     }
     if (commitState) {
       setPercent(clamped)
@@ -639,34 +632,30 @@ export function OpticalSplitCurtain({
   return (
     <div
       className={cn(
-        'ks-obsidian-stage dark relative overflow-hidden rounded-[22px] border border-[#E5A918]/28 p-3.5 text-[#F5F1E8]',
+        'relative overflow-hidden rounded-[20px] border border-border/90 bg-card p-3.5 text-foreground shadow-[0_8px_28px_-14px_rgba(20,18,14,0.12)] sm:p-4 dark:shadow-[0_14px_36px_rgba(0,0,0,0.45)]',
         className
       )}
     >
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2 font-mono text-xs">
-          <span className="size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
-          <span className="hidden shrink-0 font-bold tracking-wider text-[#F5C443] sm:inline">DEPTH SCANNER</span>
-          <span className="truncate text-[#EAE4D7] sm:text-[#C8C0B2]">{title}</span>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <span ref={readoutRef} className="font-mono text-xs tabular-nums text-[#E5A918]">
-            DEPTH {percent}%
-          </span>
+      {/* 顶栏：左标题与操作按钮，右所选名称与当前比例（对齐 AGENTS.md 头部左操右态规范） */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-sm font-semibold text-foreground">白模 ⇄ 深度骨骼</span>
           {onShuffle && (
-            <motion.button
+            <button
               type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={() => {
-                playMechanicalSwitch(1.06)
-                onShuffle()
-              }}
-              className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/40 bg-[#E5A918]/12 px-3 font-mono text-xs font-bold text-[#F5C443] transition-[transform,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918] hover:bg-[#E5A918]/22 sm:h-7 sm:px-2.5"
+              onClick={onShuffle}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/65 px-2.5 text-xs font-medium text-foreground transition-[transform,background-color,border-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 hover:bg-secondary active:scale-[0.97]"
             >
               <DicesIcon className="size-3" />
-              <span>换标本</span>
-            </motion.button>
+              <span>换一个</span>
+            </button>
           )}
+        </div>
+        <div className="flex min-w-0 items-center gap-2 font-mono text-xs text-muted-foreground">
+          <span className="max-w-[180px] truncate">{title}</span>
+          <span ref={readoutRef} className="shrink-0 tabular-nums text-[#855B00] dark:text-[#F5C443]">
+            {percent}%
+          </span>
         </div>
       </div>
 
@@ -674,7 +663,7 @@ export function OpticalSplitCurtain({
         ref={containerRef}
         role="slider"
         tabIndex={0}
-        aria-label={`白模与深度图光学对比滑块${title ? `：${title}` : ''}`}
+        aria-label={`白模与深度图对比滑块${title ? `：${title}` : ''}`}
         aria-valuemin={6}
         aria-valuemax={94}
         aria-valuenow={percent}
@@ -715,15 +704,11 @@ export function OpticalSplitCurtain({
           }
         }}
         className={cn(
-          'relative h-[200px] w-full cursor-ew-resize touch-pan-y overflow-hidden rounded-2xl border border-white/10 bg-[#0D0C0B] select-none focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none sm:h-[224px]',
+          'relative h-[220px] w-full cursor-ew-resize touch-pan-y overflow-hidden rounded-[14px] border border-border/70 bg-white select-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:outline-none sm:h-[260px]',
           viewportClassName
         )}
       >
-        {/* 暗房放大台径向聚光灯场 + 底层白模原图（首屏 LCP 主图优先拉取） */}
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(62%_82%_at_50%_50%,rgba(229,169,24,0.12)_0%,rgba(255,248,232,0.04)_44%,transparent_76%)]"
-        />
+        {/* 右侧底层：高清白模原图 */}
         <img
           src={rightSrc}
           alt={rightLabel}
@@ -733,10 +718,10 @@ export function OpticalSplitCurtain({
           className="pointer-events-none absolute inset-0 size-full object-contain p-3"
         />
 
-        {/* 上层：左侧深度骨骼图（拖拽期间由 ref 直写 clipPath，零 React 重渲染） */}
+        {/* 左侧上层：深度骨骼图（拖拽期间由 ref 直写 clipPath，零 React 重渲染） */}
         <div
           ref={clipLayerRef}
-          className="pointer-events-none absolute inset-0 overflow-hidden bg-[#0A0A0C]"
+          className="pointer-events-none absolute inset-0 overflow-hidden bg-[#141311]"
           style={{ clipPath: `inset(0 ${100 - percent}% 0 0)` }}
         >
           <img
@@ -748,31 +733,15 @@ export function OpticalSplitCurtain({
           />
         </div>
 
-        {/* 底部光学游标标尺刻度 */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-6 bottom-2 z-10 flex items-end justify-between opacity-45"
-        >
-          {Array.from({ length: 19 }).map((_, idx) => (
-            <span
-              key={idx}
-              className={cn(
-                'w-px bg-[#E5A918]',
-                idx === 9 ? 'h-2.5 bg-[#F5C443]' : idx % 3 === 0 ? 'h-2 opacity-80' : 'h-1 opacity-45'
-              )}
-            />
-          ))}
-        </div>
-
-        {/* 左右角标 */}
-        <span className="pointer-events-none absolute top-2.5 left-2.5 rounded-full border border-[#E5A918]/40 bg-black/70 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#F5C443] backdrop-blur-md">
+        {/* 左右自适应光学液态玻璃标签（在纯白白模图与深黑深度图上均保持高可读性） */}
+        <span className="ks-liquid-glass-dark pointer-events-none absolute top-2.5 left-2.5 rounded-full px-2.5 py-0.5 text-xs font-medium">
           {leftLabel}
         </span>
-        <span className="pointer-events-none absolute top-2.5 right-2.5 rounded-full border border-white/15 bg-black/70 px-2.5 py-0.5 font-mono text-xs font-semibold text-white backdrop-blur-md">
+        <span className="ks-liquid-glass pointer-events-none absolute top-2.5 right-2.5 rounded-full px-2.5 py-0.5 text-xs font-medium">
           {rightLabel}
         </span>
 
-        {/* 实体黄铜分割线与滚花拖拽手柄（纯合成层 translate3d，无 left 布局属性重排、无彩色暗底光晕） */}
+        {/* 精准分割细线与克制拖拽手柄（纯合成层 translate3d） */}
         <div
           ref={dividerTrackRef}
           aria-hidden="true"
@@ -780,17 +749,17 @@ export function OpticalSplitCurtain({
           className="pointer-events-none absolute inset-0 z-20"
         >
           <div className="relative h-full w-0">
-            <div className="h-full w-[2px] -translate-x-1/2 bg-gradient-to-b from-[#F5C443] via-[#D9381E] to-[#F5C443]" />
-            <div className="absolute top-1/2 left-0 flex h-9 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[#FDE68A]/70 bg-gradient-to-b from-[#2B251B] to-[#151412] font-mono text-xs font-bold text-[#F5C443] shadow-[0_6px_18px_rgba(0,0,0,0.65)]">
+            <div className="h-full w-[1.5px] -translate-x-1/2 bg-[#C42F16] dark:bg-[#E5A918]" />
+            <div className="absolute top-1/2 left-0 flex h-8 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card font-mono text-xs font-bold text-foreground shadow-md">
               ⇄
             </div>
           </div>
         </div>
       </div>
 
-      <div className="mt-2 flex items-center justify-between font-mono text-xs text-[#9C9486]">
-        <span>左右拖动或方向键微调黄铜游标，实时透视人体深度骨架</span>
-        <span>{countLabel}</span>
+      <div className="mt-2.5 flex items-center justify-between text-xs text-muted-foreground">
+        <span>左右拖动滑块或按方向键，实时对照人体白模与深度骨骼</span>
+        <span className="hidden font-mono tabular-nums sm:inline">{countLabel}</span>
       </div>
     </div>
   )
