@@ -23,6 +23,9 @@ import {
   XIcon,
 } from 'lucide-react'
 import collectorScriptTemplate from '../../../../scripts/castdeck-gallery-collector.user.js?raw'
+
+const COLLECTOR_SCRIPT_VERSION =
+  collectorScriptTemplate.match(/@version\s+([^\s]+)/)?.[1] || '1.5.0'
 import { AdminPagination } from '@/components/admin/AdminPrimitives'
 import { SourcePlatformLogo } from '@/components/gallery/SourcePlatformIcon'
 import {
@@ -877,7 +880,9 @@ export function AdminGalleryTab({
       a.click()
       URL.revokeObjectURL(url)
       setIngestKeyConfigured(true)
-      toast.success('已下载油猴脚本 v1.4.0（已自动内置当前站点地址与采集密钥，安装即用）')
+      toast.success(
+        `已下载油猴脚本 v${COLLECTOR_SCRIPT_VERSION}（已自动内置当前站点地址与采集密钥，安装即用）`
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '生成脚本失败')
     }
@@ -888,7 +893,9 @@ export function AdminGalleryTab({
       const { code } = await buildPersonalizedCollectorScript()
       await navigator.clipboard.writeText(code)
       setIngestKeyConfigured(true)
-      toast.success('已复制完整油猴脚本源码（已内置站点地址与采集密钥）')
+      toast.success(
+        `已复制油猴脚本 v${COLLECTOR_SCRIPT_VERSION} 源码（已内置站点地址与采集密钥）`
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '复制脚本失败')
     }
