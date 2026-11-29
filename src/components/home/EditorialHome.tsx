@@ -40,6 +40,7 @@ import {
   MOTION_SPRING_CRISP,
   MOTION_SPRING_TACTILE,
   prefersReducedMotionNow,
+  useOffscreenPauseRef,
 } from '@/lib/motionTokens'
 import { hasPoseDepthMap, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
@@ -139,6 +140,8 @@ export function EditorialHome() {
 
   const stageBgRef = useRef<HTMLDivElement>(null)
   const stageCardsRef = useRef<HTMLDivElement>(null)
+  const heroSectionRef = useOffscreenPauseRef<HTMLElement>()
+  const marqueeWrapRef = useOffscreenPauseRef<HTMLDivElement>()
 
   const previewRes = useQuery(homePreviewQuery)
   const posesRes = useQuery({
@@ -454,7 +457,10 @@ export function EditorialHome() {
       {/* ====================================================================
        * 1. 首屏：左区编辑部宣言 + 3D 标本夹 / 右区「三轨配方 → 成片大片」黑曜石暗房主舞台
        * ==================================================================== */}
-      <section className="relative mx-auto w-full max-w-[1380px] px-4 pt-6 pb-12 sm:px-6 sm:pt-10 sm:pb-16 lg:px-10">
+      <section
+        ref={heroSectionRef}
+        className="relative mx-auto w-full max-w-[1380px] px-4 pt-6 pb-12 sm:px-6 sm:pt-10 sm:pb-16 lg:px-10"
+      >
         {/* 极克制金箔纸面顶部氛围微晕 */}
         <div
           aria-hidden="true"
@@ -757,7 +763,7 @@ export function EditorialHome() {
             </Link>
           </div>
 
-          <div className="ed-marquee-wrap relative overflow-hidden">
+          <div ref={marqueeWrapRef} className="ed-marquee-wrap relative overflow-hidden">
             {/* 左右渐变收边 */}
             <div
               aria-hidden="true"

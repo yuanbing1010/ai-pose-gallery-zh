@@ -654,19 +654,68 @@ export function DarkroomDotMatrixField({
     }
 
     if (prefersReduced) {
+      canvas.dataset.animationActive = 'false'
       drawFrame(start + 1200)
       return () => ro.disconnect()
     }
 
+    let inView = true
+    let disposed = false
+
+    const stopLoop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      canvas.dataset.animationActive = 'false'
+    }
+
     const loop = (now: number) => {
+      rafId = 0
+      if (disposed || !inView || document.visibilityState === 'hidden') {
+        canvas.dataset.animationActive = 'false'
+        return
+      }
       drawFrame(now)
       rafId = requestAnimationFrame(loop)
     }
-    rafId = requestAnimationFrame(loop)
+
+    const syncLoop = () => {
+      if (disposed) return
+      const shouldRun = inView && document.visibilityState !== 'hidden'
+      if (!shouldRun) {
+        stopLoop()
+        return
+      }
+      canvas.dataset.animationActive = 'true'
+      if (!rafId) {
+        rafId = requestAnimationFrame(loop)
+      }
+    }
+
+    let io: IntersectionObserver | null = null
+    if (typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0]
+          if (!entry) return
+          inView = entry.isIntersecting
+          syncLoop()
+        },
+        { threshold: 0.01 }
+      )
+      io.observe(canvas)
+    }
+
+    syncLoop()
+    document.addEventListener('visibilitychange', syncLoop)
 
     return () => {
-      cancelAnimationFrame(rafId)
+      disposed = true
+      stopLoop()
+      io?.disconnect()
       ro.disconnect()
+      document.removeEventListener('visibilitychange', syncLoop)
     }
   }, [active, mode, prefersReduced])
 

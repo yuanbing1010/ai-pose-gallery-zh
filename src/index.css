@@ -916,6 +916,16 @@
   }
 }
 
+/* 离屏或后台页签自动暂停所有无限 CSS 动画（含主按钮伪元素扫光与长廊轨道） */
+.is-offscreen .ed-marquee-track,
+.ed-marquee-wrap.is-offscreen .ed-marquee-track,
+.is-offscreen .ks-cta-glint,
+.ks-cta-glint.is-offscreen,
+.is-offscreen .skin-accent-btn::after,
+.skin-accent-btn.is-offscreen::after {
+  animation-play-state: paused !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ed-marquee-track,
   .ks-cta-glint {

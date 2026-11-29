@@ -14,7 +14,11 @@ import {
   HeartIcon,
   SparklesIcon,
 } from 'lucide-react'
-import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
+import {
+  MOTION_EASE_OUT,
+  prefersReducedMotionNow,
+  useOffscreenPauseRef,
+} from '@/lib/motionTokens'
 import { cn } from '@/lib/utils'
 import type { GalleryItemDTO } from '@/types/gallery'
 
@@ -212,6 +216,7 @@ export function EditorialMarqueeRibbon({
   className?: string
 }) {
   const prefersReduced = useReducedMotion()
+  const marqueeWrapRef = useOffscreenPauseRef<HTMLDivElement>()
   if (items.length === 0) return null
 
   const renderGroup = (prefix: string) =>
@@ -241,6 +246,7 @@ export function EditorialMarqueeRibbon({
 
   return (
     <div
+      ref={marqueeWrapRef}
       className={cn(
         'ed-marquee-wrap relative overflow-hidden border-y border-[#E5A918]/25 bg-[#151412] shadow-[0_6px_20px_rgba(15,13,10,0.14)]',
         className
