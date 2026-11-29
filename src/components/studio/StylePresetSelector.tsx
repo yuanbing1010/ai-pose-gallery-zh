@@ -12,7 +12,7 @@ import { StyleOrbitCarousel } from '@/components/studio/Style3DShowcase'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { getVisualStylePresets } from '@/lib/stylePresets'
-import { playMechanicalSwitch } from '@/lib/tactileFoley'
+import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioShallow } from '@/store/studioStore'
 import { NONE_STYLE_PRESET, resolveStyleInfo } from '../../../shared/studio'
@@ -85,6 +85,7 @@ export const StylePresetSelector = memo(function StylePresetSelector({
     const candidates = visualStyles.map((s) => s.key).filter((k) => k !== effectiveKey)
     const pool = candidates.length > 0 ? candidates : visualStyles.map((s) => s.key)
     if (!pool.length) return
+    playBrassDialTick()
     setDiceSpin((s) => s + 1)
     onChange(pool[Math.floor(Math.random() * pool.length)])
   }
@@ -142,7 +143,10 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                 <>
                   <button
                     type="button"
-                    onClick={() => onChange('none')}
+                    onClick={() => {
+                      playMechanicalSwitch(0.88)
+                      onChange('none')
+                    }}
                     title="清除已选风格，恢复无预设风格"
                     aria-label="清除已选风格，恢复无预设风格"
                     className="inline-flex h-9 items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2.5 text-xs font-medium text-muted-foreground transition-[transform,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/40 hover:text-foreground active:scale-[0.97] sm:h-6.5 sm:px-2 dark:bg-muted/40"
@@ -160,7 +164,10 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                           <button
                             type="button"
                             aria-pressed={faceLocked}
-                            onClick={() => onAllowFaceStyleShiftChange(!allowFaceStyleShift)}
+                            onClick={() => {
+                              playMechanicalSwitch(faceLocked ? 0.92 : 1.08)
+                              onAllowFaceStyleShiftChange(!allowFaceStyleShift)
+                            }}
                             aria-label={
                               faceLocked
                                 ? '已锁定外貌，点击解锁以允许随风格调整'
@@ -193,7 +200,10 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                           <button
                             type="button"
                             aria-pressed={poseLocked}
-                            onClick={() => onAllowPoseStyleShiftChange(!allowPoseStyleShift)}
+                            onClick={() => {
+                              playMechanicalSwitch(poseLocked ? 0.92 : 1.08)
+                              onAllowPoseStyleShiftChange(!allowPoseStyleShift)
+                            }}
                             aria-label={
                               poseLocked
                                 ? '已锁定姿势，点击解锁以允许随风格微调'

@@ -14,6 +14,7 @@ import {
   WandSparklesIcon,
 } from 'lucide-react'
 import type { VisualStyleItem } from '@/lib/stylePresets'
+import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 
 interface OrbitCarouselProps {
@@ -85,6 +86,7 @@ export function StyleOrbitCarousel({
   const lastSnappedValueRef = useRef<string | null>(null)
   const hasInitializedRef = useRef(false)
   const ensureRafRef = useRef<(() => void) | null>(null)
+  const lastDetentTickAtRef = useRef(0)
 
   if (value !== prevValue) {
     setPrevValue(value)
@@ -252,6 +254,14 @@ export function StyleOrbitCarousel({
       if (centerIdxRef.current !== next) {
         centerIdxRef.current = next
         setCenterIdx(next)
+        // 拖拽或惯性滑过卡位时触发节流黄铜棘轮滴答，还原实体滚轮手感
+        if (draggingRef.current || Math.abs(velocityRef.current) > 0.02) {
+          const now = performance.now()
+          if (now - lastDetentTickAtRef.current >= 55) {
+            lastDetentTickAtRef.current = now
+            playBrassDialTick()
+          }
+        }
       }
     }
 
@@ -352,6 +362,7 @@ export function StyleOrbitCarousel({
 
   const stepOrbit = (dir: -1 | 1) => {
     if (count <= 1) return
+    playBrassDialTick()
     velocityRef.current = 0
     lastSnappedValueRef.current = null
     suppressHoverUntilMoveRef.current = true
@@ -544,7 +555,7 @@ export function StyleOrbitCarousel({
             aria-label="向左转动画风轮盘"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => stepOrbit(-1)}
-            className="absolute top-[44%] left-1.5 z-20 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-black/70 text-white transition-[transform,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-2 before:content-[''] hover:bg-white hover:text-black active:scale-90"
+            className="ks-liquid-glass-dark absolute top-[44%] left-1.5 z-20 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/20 transition-[transform,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-2 before:content-[''] hover:bg-white hover:text-black active:scale-90"
           >
             <ChevronLeftIcon className="size-3.5" />
           </button>
@@ -553,7 +564,7 @@ export function StyleOrbitCarousel({
             aria-label="向右转动画风轮盘"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => stepOrbit(1)}
-            className="absolute top-[44%] right-1.5 z-20 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-black/70 text-white transition-[transform,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-2 before:content-[''] hover:bg-white hover:text-black active:scale-90"
+            className="ks-liquid-glass-dark absolute top-[44%] right-1.5 z-20 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/20 transition-[transform,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-2 before:content-[''] hover:bg-white hover:text-black active:scale-90"
           >
             <ChevronRightIcon className="size-3.5" />
           </button>
@@ -623,6 +634,7 @@ export function StyleOrbitCarousel({
                   lastSnappedValueRef.current = item.key
                   velocityRef.current = 0
                   ensureRafRef.current?.()
+                  playInkStamp()
                   onSelect(item.key)
                 }}
                 style={{ backfaceVisibility: 'hidden' }}
