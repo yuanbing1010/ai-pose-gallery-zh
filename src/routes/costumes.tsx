@@ -1,6 +1,6 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
-import { XIcon } from 'lucide-react'
+import { ShirtIcon, XIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { costumesQuery } from '@/api/gallery'
 import { FashionCard } from '@/components/cards/FashionCard'
@@ -16,6 +16,7 @@ import {
   CostumeFilterModal,
   type CostumeSourceFilter,
 } from '@/components/costumes/CostumeFilterModal'
+import { CostumeGarmentRail } from '@/components/costumes/CostumeGarmentRail'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   COSTUME_STYLE_TABS,
@@ -137,6 +138,7 @@ function CostumesPage() {
   const setQuery = (next: string) => updateSearch({ q: next || undefined })
 
   const [desktopCols, setDesktopCols] = useGalleryDesktopCols()
+  const [showRail, setShowRail] = useState(true)
   const [view, setView] = useState({ itemId: '', id: 'front' })
   const [shown, setShown] = useState(60)
   const [filterOpen, setFilterOpen] = useState(false)
@@ -332,7 +334,23 @@ function CostumesPage() {
         filteredCount={filtered.length}
         onResetFilters={resetFilters}
         extraControls={
-          <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
+          <>
+            <button
+              type="button"
+              aria-pressed={showRail}
+              onClick={() => setShowRail((v) => !v)}
+              className={cn(
+                'inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
+                showRail
+                  ? 'border-foreground bg-foreground text-background'
+                  : 'border-border bg-card text-foreground hover:border-foreground/30 hover:bg-secondary/60'
+              )}
+            >
+              <ShirtIcon className="size-3.5" />
+              <span>挂衣杆</span>
+            </button>
+            <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
+          </>
         }
       />
 
@@ -411,6 +429,20 @@ function CostumesPage() {
           })}
         </HorizontalFilterStrip>
       </div>
+
+      {/* 实体拉丝金属挂衣杆陈列台（可一键显隐，下方保留完整筛选瀑布流） */}
+      {showRail && filtered.length >= 3 && (
+        <CostumeGarmentRail
+          items={filtered}
+          isPicked={(item) =>
+            isRedrawPick
+              ? activeRedrawCostumeId === `lib_swap_costume_${item.id}`
+              : recipe.costume?.id === item.id
+          }
+          onTogglePick={handlePickCostume}
+          onOpenViewer={openViewer}
+        />
+      )}
 
       {/* 对齐架构网格：无黑底、无裁切、与姿势库统一的底部色条铭牌 */}
       {filtered.length === 0 ? (

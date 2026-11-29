@@ -13,7 +13,7 @@ import {
   SparklesIcon,
 } from 'lucide-react'
 import { KineticRollText } from '@/components/motion/SignatureBlocks'
-import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
+import { MOTION_EASE_OUT, MOTION_EASE_REVEAL, prefersReducedMotionNow } from '@/lib/motionTokens'
 import {
   INSPIRATION_CAMERA,
   INSPIRATION_LIGHTING,
@@ -21,6 +21,7 @@ import {
   rollAnalogInspirationPrompt,
 } from '@/lib/studioPromptChips'
 import {
+  playBrassDialTick,
   playCameraShutter,
   playDrumRollAndChime,
   playInkStamp,
@@ -762,5 +763,212 @@ export function OpticalSplitCurtain({
         <span className="hidden font-mono tabular-nums sm:inline">{countLabel}</span>
       </div>
     </div>
+  )
+}
+
+/* ============================================================================
+ * 7. MachinedIrisAperture
+ * 灵感源自 tactileui.dev 精密机械光圈（f/22 → f/1.4）：
+ * 9 片单光源阳极氧化金属叶片叠合，成图到达时平滑旋开显影，
+ * 并可展开拉丝滚花光圈环，实时拨动 f/22–f/1.4 物理焦圈与暗角景深。
+ * ============================================================================ */
+
+const IRIS_BLADE_ANGLES = Array.from({ length: 9 }, (_, i) => i * 40)
+const IRIS_F_STOPS = ['f/22', 'f/16', 'f/11', 'f/8', 'f/5.6', 'f/4', 'f/2.8', 'f/2', 'f/1.4'] as const
+
+export function MachinedIrisAperture({
+  revealKey,
+  skipIntro = false,
+  hidden = false,
+  dialOpen = false,
+  onDialOpenChange,
+}: {
+  revealKey: string
+  skipIntro?: boolean
+  hidden?: boolean
+  dialOpen?: boolean
+  onDialOpenChange?: (open: boolean) => void
+}) {
+  const prefersReduced = useReducedMotion()
+  const [fStopIndex, setFStopIndex] = useState(IRIS_F_STOPS.length - 1)
+  const [introRunning, setIntroRunning] = useState(false)
+  const lastRevealKeyRef = useRef<string | null>(null)
+  const lastSoundAtRef = useRef(0)
+
+  // 仅在新作品到达且未跳过开场时自动触发一次 f/22 → f/1.4 光圈旋开显影
+  useEffect(() => {
+    if (hidden || skipIntro || prefersReduced) {
+      lastRevealKeyRef.current = revealKey
+      return
+    }
+    if (lastRevealKeyRef.current === revealKey) return
+    lastRevealKeyRef.current = revealKey
+
+    const startTimer = window.setTimeout(() => setIntroRunning(true), 0)
+    const endTimer = window.setTimeout(() => setIntroRunning(false), 860)
+    return () => {
+      window.clearTimeout(startTimer)
+      window.clearTimeout(endTimer)
+    }
+  }, [revealKey, skipIntro, hidden, prefersReduced])
+
+  const setStopWithTick = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(IRIS_F_STOPS.length - 1, nextIdx))
+    setFStopIndex((prev) => {
+      if (prev === clamped) return prev
+      const now = performance.now()
+      if (now - lastSoundAtRef.current > 55) {
+        lastSoundAtRef.current = now
+        playBrassDialTick()
+      }
+      return clamped
+    })
+  }
+
+  // 归一化开度：0 = f/22（仅剩小孔），1 = f/1.4（完全敞开不遮挡画面）
+  const openness = fStopIndex / (IRIS_F_STOPS.length - 1)
+  const manualClosed = openness < 0.999
+  const showBlades = !hidden && (introRunning || manualClosed)
+
+  // 手动模式叶片偏移：openness=0 时叶片聚拢成针孔，openness=1 时完全退到画幅之外
+  const bladeSlide = manualClosed ? 10 + openness * 112 : 126
+  const bladeTwist = manualClosed ? -8 + openness * 38 : 34
+
+  return (
+    <>
+      {/* 9 叶片精密阳极氧化金属光圈层（覆盖在成图取景窗之上） */}
+      <AnimatePresence>
+        {showBlades && (
+          <motion.div
+            key={introRunning && !manualClosed ? `iris-intro-${revealKey}` : 'iris-manual'}
+            aria-hidden="true"
+            initial={introRunning && !manualClosed ? { opacity: 1 } : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
+            className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center overflow-hidden rounded-[inherit]"
+          >
+            <svg
+              viewBox="-150 -150 300 300"
+              preserveAspectRatio="xMidYMid slice"
+              className="h-full w-full"
+            >
+              <defs>
+                {/* 单点左上主光源阳极氧化深灰金属渐变 */}
+                <linearGradient id="ks-iris-blade-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#2D2B27" />
+                  <stop offset="48%" stopColor="#1A1916" />
+                  <stop offset="100%" stopColor="#0E0D0C" />
+                </linearGradient>
+              </defs>
+
+              {IRIS_BLADE_ANGLES.map((deg) => (
+                <g key={deg} transform={`rotate(${deg})`}>
+                  <motion.path
+                    d="M -6 -2 L 188 -54 L 188 128 L -6 46 Z"
+                    fill="url(#ks-iris-blade-grad)"
+                    stroke="rgba(229, 169, 24, 0.36)"
+                    strokeWidth="0.9"
+                    initial={
+                      introRunning && !manualClosed
+                        ? { x: 8, rotate: -10 }
+                        : false
+                    }
+                    animate={{ x: bladeSlide, rotate: bladeTwist }}
+                    transition={
+                      introRunning && !manualClosed
+                        ? { duration: 0.82, ease: MOTION_EASE_REVEAL }
+                        : { type: 'spring', stiffness: 360, damping: 30 }
+                    }
+                  />
+                </g>
+              ))}
+
+              {/* 精密黄铜内刻度环 */}
+              <circle
+                cx="0"
+                cy="0"
+                r={Math.max(18, Math.min(138, 16 + openness * 124))}
+                fill="none"
+                stroke="rgba(229, 169, 24, 0.48)"
+                strokeWidth="0.9"
+                strokeDasharray="2 5"
+                style={{ opacity: manualClosed ? 0.9 : 0 }}
+              />
+            </svg>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* 可展开拉丝滚花光圈拨盘（停靠在底部液态玻璃操作栏正上方） */}
+      <AnimatePresence>
+        {dialOpen && !hidden && (
+          <motion.div
+            initial={{ opacity: 0, y: 8, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 6, scale: 0.96 }}
+            transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
+            className="ks-liquid-glass-dark absolute bottom-14 z-30 flex max-w-[calc(100%-1.5rem)] flex-col gap-1.5 rounded-2xl border border-[#E5A918]/35 px-3 py-2 shadow-[0_14px_34px_rgba(0,0,0,0.6)]"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-mono text-xs font-semibold tracking-[0.06em] text-[#F5C443] tabular-nums">
+                IRIS {IRIS_F_STOPS[fStopIndex]}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {manualClosed && (
+                  <button
+                    type="button"
+                    onClick={() => setStopWithTick(IRIS_F_STOPS.length - 1)}
+                    className="cursor-pointer rounded-full border border-white/15 bg-white/10 px-2 py-0.5 text-xs text-[#FAF7F0] transition-colors hover:bg-white/18"
+                  >
+                    全开 f/1.4
+                  </button>
+                )}
+                {onDialOpenChange && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStopWithTick(IRIS_F_STOPS.length - 1)
+                      onDialOpenChange(false)
+                    }}
+                    className="cursor-pointer rounded-full px-1.5 py-0.5 text-xs text-[#A6A199] transition-colors hover:text-white"
+                  >
+                    收起
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 实体滚花刻度档位拨盘 */}
+            <div
+              role="radiogroup"
+              aria-label="光圈档位调节"
+              className="flex items-center gap-1"
+            >
+              {IRIS_F_STOPS.map((label, idx) => {
+                const active = idx === fStopIndex
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setStopWithTick(idx)}
+                    className={cn(
+                      'cursor-pointer rounded-md px-1.5 py-1 font-mono text-xs transition-colors tabular-nums',
+                      active
+                        ? 'bg-[#E5A918] font-bold text-[#141311]'
+                        : 'text-[#C8C2B7] hover:bg-white/12 hover:text-white'
+                    )}
+                  >
+                    {label.replace('f/', '')}
+                  </button>
+                )
+              })}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
   )
 }

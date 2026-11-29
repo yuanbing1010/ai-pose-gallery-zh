@@ -81,6 +81,7 @@ import {
   toggleGalleryLikeApi,
   withdrawMyGalleryItemApi,
 } from '@/lib/apiClient'
+import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { playBrassDialTick, playInkStamp, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -794,10 +795,10 @@ export function GalleryExperience() {
         initial={eager ? false : { opacity: 0, y: 10 }}
         whileInView={{ opacity: 1, y: 0 }}
         viewport={{ once: true, amount: 0.05 }}
-        transition={{ duration: 0.24, ease: [0.23, 1, 0.32, 1] }}
+        transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
         className="group/card mb-5 break-inside-avoid"
       >
-        {/* 博物馆装裱画框：静息态零文字干扰，转绘作品左上轻置参考原图小窗支持对比 */}
+        {/* 博物馆装裱画框：指针驱动暖金箔镜面边棱 + 克制 3D 微倾 + 光学液态玻璃浮标 */}
         <div
           role="button"
           tabIndex={0}
@@ -808,8 +809,43 @@ export function GalleryExperience() {
               handleOpenDetail(item)
             }
           }}
-          className="ed-mat relative cursor-pointer overflow-hidden rounded-[12px] p-1.5 transition-[border-color] duration-200 group-hover/card:border-foreground/25 group-hover/card:shadow-[0_14px_30px_rgba(10,10,10,0.08)] dark:group-hover/card:shadow-[0_16px_36px_rgba(0,0,0,0.55)]"
+          onPointerMove={(e) => {
+            if (e.pointerType !== 'mouse' || prefersReducedMotionNow()) return
+            const el = e.currentTarget
+            const rect = el.getBoundingClientRect()
+            if (!rect.width || !rect.height) return
+            const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+            const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
+            el.style.transform = `perspective(920px) rotateX(${((0.5 - ny) * 4.5).toFixed(2)}deg) rotateY(${((nx - 0.5) * 5.2).toFixed(2)}deg)`
+            const rim = el.querySelector<HTMLElement>('[data-kinpaku-rim]')
+            if (rim) {
+              rim.style.setProperty('--lx', `${(nx * 100).toFixed(1)}%`)
+              rim.style.setProperty('--ly', `${(ny * 100).toFixed(1)}%`)
+              rim.style.opacity = '1'
+            }
+          }}
+          onPointerLeave={(e) => {
+            const el = e.currentTarget
+            el.style.transform = 'perspective(920px) rotateX(0deg) rotateY(0deg)'
+            const rim = el.querySelector<HTMLElement>('[data-kinpaku-rim]')
+            if (rim) rim.style.opacity = '0'
+          }}
+          className="ed-mat relative cursor-pointer overflow-hidden rounded-[12px] p-1.5 transition-[transform,border-color,box-shadow] duration-200 ease-[var(--ease-out)] group-hover/card:border-foreground/25 group-hover/card:shadow-[0_14px_30px_rgba(10,10,10,0.10)] dark:group-hover/card:shadow-[0_16px_36px_rgba(0,0,0,0.6)]"
         >
+          {/* 局部作用域暖金箔镜面边棱 */}
+          <span
+            data-kinpaku-rim
+            aria-hidden="true"
+            style={{
+              padding: '1.5px',
+              background:
+                'radial-gradient(160px circle at var(--lx, 50%) var(--ly, 50%), rgba(229, 169, 24, 0.72), rgba(217, 56, 30, 0.24) 46%, transparent 74%)',
+              WebkitMask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
+              WebkitMaskComposite: 'xor',
+              maskComposite: 'exclude',
+            }}
+            className="pointer-events-none absolute inset-0 z-20 rounded-[inherit] opacity-0 transition-opacity duration-200 motion-reduce:hidden"
+          />
           <div
             className="relative overflow-hidden rounded-[8px] bg-muted"
             style={{ aspectRatio: aspectRatioValue }}
@@ -849,7 +885,7 @@ export function GalleryExperience() {
                   playMechanicalSwitch(1.04)
                   setCardPreviewRefIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
                 }}
-                className="absolute top-2 left-2 z-10 flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/40 bg-black/65 p-1 pr-2 text-white shadow-md backdrop-blur-md transition hover:border-[#E5A918]/80 hover:bg-black/80"
+                className="ks-liquid-glass-dark absolute top-2 left-2 z-10 flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/30 p-1 pr-2 transition hover:border-[#E5A918]/80 hover:bg-black/80"
               >
                 <img
                   src={showingRefOnCard ? item.thumbUrl || item.imageUrl : primaryRef.thumbUrl || primaryRef.url}
@@ -866,7 +902,7 @@ export function GalleryExperience() {
 
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/72 via-black/10 to-transparent opacity-100 transition-opacity duration-200 sm:opacity-0 sm:group-hover/card:opacity-100" />
 
-            {/* 悬停浮现磨砂互动条（移动端常显防触屏盲区，桌面端悬停/聚焦披露） */}
+            {/* 悬停浮现光学液态玻璃互动条（移动端常显防触屏盲区，桌面端悬停/聚焦披露） */}
             <div className="absolute inset-x-2.5 bottom-2.5 flex items-center justify-between gap-2 opacity-100 transition-opacity duration-200 sm:opacity-0 sm:group-hover/card:opacity-100 sm:group-focus-within/card:opacity-100">
               <div className="flex items-center gap-1.5">
                 <motion.button
@@ -878,8 +914,8 @@ export function GalleryExperience() {
                     void handleToggleLike(item)
                   }}
                   className={cn(
-                    'relative inline-flex size-10 cursor-pointer items-center justify-center rounded-full backdrop-blur-md transition-[transform,background-color] duration-150 ease-[var(--ease-out)] sm:size-8',
-                    liked ? 'bg-[#C42F16] text-white' : 'bg-black/55 text-white hover:bg-black/75'
+                    'relative inline-flex size-10 cursor-pointer items-center justify-center rounded-full transition-[transform,background-color] duration-150 ease-[var(--ease-out)] sm:size-8',
+                    liked ? 'bg-[#C42F16] text-white' : 'ks-liquid-glass-dark hover:bg-black/80'
                   )}
                 >
                   <SpringBurstRing active={liked} colorClass="border-rose-400" />
@@ -894,10 +930,10 @@ export function GalleryExperience() {
                     void handleToggleBookmark(item)
                   }}
                   className={cn(
-                    'relative inline-flex size-10 cursor-pointer items-center justify-center rounded-full backdrop-blur-md transition-[transform,background-color] duration-150 ease-[var(--ease-out)] sm:size-8',
+                    'relative inline-flex size-10 cursor-pointer items-center justify-center rounded-full transition-[transform,background-color] duration-150 ease-[var(--ease-out)] sm:size-8',
                     bookmarked
                       ? 'bg-[#E5A918] text-zinc-950'
-                      : 'bg-black/55 text-white hover:bg-black/75'
+                      : 'ks-liquid-glass-dark hover:bg-black/80'
                   )}
                 >
                   <SpringBurstRing active={bookmarked} colorClass="border-amber-300" />
@@ -916,7 +952,7 @@ export function GalleryExperience() {
                           e.stopPropagation()
                           handleRemix(item, { includeReferenceImages: true })
                         }}
-                        className="group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-white/25 bg-black/65 pr-2 pl-2.5 text-xs font-semibold text-white shadow-sm backdrop-blur-md transition-[transform,background-color] duration-150 hover:bg-black/85 active:scale-[0.96]"
+                        className="ks-liquid-glass-dark group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-white/25 pr-2 pl-2.5 text-xs font-semibold transition-[transform,background-color] duration-150 hover:bg-black/85 active:scale-[0.96]"
                       >
                         <KineticRollText text="带原图复现" />
                         <ArrowUpRightIcon className="size-3.5 text-white/80 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
@@ -930,7 +966,7 @@ export function GalleryExperience() {
                           e.stopPropagation()
                           handleRemix(item, { includeReferenceImages: false })
                         }}
-                        className="group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-white/95 pr-2 pl-2.5 text-xs font-bold text-zinc-950 shadow-sm backdrop-blur-md transition-[transform,background-color] duration-150 hover:bg-white active:scale-[0.96]"
+                        className="ks-liquid-glass group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full pr-2 pl-2.5 text-xs font-bold transition-[transform,filter] duration-150 hover:brightness-108 active:scale-[0.96]"
                       >
                         <KineticRollText text="换图做同款" />
                         <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
@@ -947,7 +983,7 @@ export function GalleryExperience() {
                           e.stopPropagation()
                           handleRemix(item, { useArtworkAsReference: true })
                         }}
-                        className="group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-white/25 bg-black/65 pr-2 pl-2.5 text-xs font-semibold text-white shadow-sm backdrop-blur-md transition-[transform,background-color] duration-150 hover:bg-black/85 active:scale-[0.96]"
+                        className="ks-liquid-glass-dark group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-white/25 pr-2 pl-2.5 text-xs font-semibold transition-[transform,background-color] duration-150 hover:bg-black/85 active:scale-[0.96]"
                       >
                         <KineticRollText text="转绘" />
                         <ArrowUpRightIcon className="size-3.5 text-white/80 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
@@ -961,7 +997,7 @@ export function GalleryExperience() {
                           e.stopPropagation()
                           handleRemix(item, { includeReferenceImages: false })
                         }}
-                        className="group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-white/95 pr-2 pl-2.5 text-xs font-bold text-zinc-950 shadow-sm backdrop-blur-md transition-[transform,background-color] duration-150 hover:bg-white active:scale-[0.96]"
+                        className="ks-liquid-glass group inline-flex h-8 cursor-pointer items-center gap-1 rounded-full pr-2 pl-2.5 text-xs font-bold transition-[transform,filter] duration-150 hover:brightness-108 active:scale-[0.96]"
                       >
                         <KineticRollText text="做同款" />
                         <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />

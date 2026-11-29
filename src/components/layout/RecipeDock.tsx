@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation } from '@tanstack/react-router'
-import { motion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   ArrowRightIcon,
   ChevronDownIcon,
@@ -30,6 +30,7 @@ import { isContainCostumeSource, selectCostumeView } from '@/lib/costumeSources'
 import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { hasPoseDepthMap, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
+import { playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 
@@ -51,6 +52,33 @@ export function RecipeDock() {
     randomizeRecipe,
   } = useStudioActions()
   const qc = useQueryClient()
+  const prefersReduced = useReducedMotion()
+
+  const slotCardExit = prefersReduced
+    ? { opacity: 0, transition: { duration: 0.08 } }
+    : {
+        opacity: 0,
+        y: -18,
+        scale: 0.84,
+        rotate: -6,
+        filter: 'blur(3px)',
+        transition: { duration: 0.22, ease: MOTION_EASE_OUT },
+      }
+
+  const removePoseCard = () => {
+    playMechanicalSwitch(0.84)
+    setPose(null)
+  }
+
+  const removeCostumeCard = () => {
+    playMechanicalSwitch(0.84)
+    setCostume(null)
+  }
+
+  const removePortraitCard = () => {
+    playMechanicalSwitch(0.84)
+    setPortrait(null)
+  }
 
   const [randomizing, setRandomizing] = useState(false)
   const extraImages = recipe.extraImages || []
@@ -206,14 +234,16 @@ export function RecipeDock() {
           <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-muted/70 p-1 sm:gap-2 sm:rounded-2xl sm:p-1.5">
             {/* Slot 1: Pose */}
             <div data-dock-slot="pose" className="group/slot relative shrink-0">
-              {recipe.pose ? (
-                <motion.div
-                  key={`${recipe.pose.id}-${Boolean(recipe.pose.useDepth)}`}
-                  initial={{ opacity: 0.5, scale: 0.92 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
-                  className="relative"
-                >
+              <AnimatePresence mode="popLayout" initial={false}>
+                {recipe.pose ? (
+                  <motion.div
+                    key={`${recipe.pose.id}-${Boolean(recipe.pose.useDepth)}`}
+                    initial={{ opacity: 0.5, scale: 0.92 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={slotCardExit}
+                    transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
+                    className="relative"
+                  >
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
@@ -276,7 +306,7 @@ export function RecipeDock() {
                           </Link>
                           <button
                             type="button"
-                            onClick={() => setPose(null)}
+                            onClick={removePoseCard}
                             className="inline-flex items-center justify-center gap-1 rounded-xl border border-border px-2.5 py-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
                           >
                             <Trash2Icon className="size-3" />
@@ -307,33 +337,43 @@ export function RecipeDock() {
                     type="button"
                     title="清除姿势参考图"
                     aria-label="清除姿势参考图"
-                    onClick={() => setPose(null)}
+                    onClick={removePoseCard}
                     className="absolute -top-1.5 -right-1.5 z-10 hidden size-5 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-sm transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-destructive/40 hover:bg-destructive hover:text-white sm:flex"
                   >
                     <XIcon className="size-3" />
                   </button>
                 </motion.div>
               ) : (
-                <Link
-                  to="/poses"
-                  title="选择姿势参考图"
-                  aria-label="选择姿势参考图"
-                  className="group/empty relative flex h-[58px] w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border/90 bg-card/55 text-muted-foreground transition-colors duration-150 hover:border-[#D9381E]/75 hover:bg-card hover:text-foreground sm:h-[92px] sm:w-[70px] sm:gap-1 sm:rounded-xl"
+                <motion.div
+                  key="pose-empty"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
                 >
-                  <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1.5 hidden font-mono text-xs text-[#9C9486] sm:inline">01</span>
-                  <PersonStandingIcon className="size-4 text-[#D9381E] transition-transform group-hover/empty:scale-110 sm:size-5" />
-                  <span className="text-xs font-medium leading-none">姿势</span>
-                </Link>
+                  <Link
+                    to="/poses"
+                    title="选择姿势参考图"
+                    aria-label="选择姿势参考图"
+                    className="group/empty relative flex h-[58px] w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border/90 bg-card/55 text-muted-foreground transition-colors duration-150 hover:border-[#D9381E]/75 hover:bg-card hover:text-foreground sm:h-[92px] sm:w-[70px] sm:gap-1 sm:rounded-xl"
+                  >
+                    <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1.5 hidden font-mono text-xs text-[#9C9486] sm:inline">01</span>
+                    <PersonStandingIcon className="size-4 text-[#D9381E] transition-transform group-hover/empty:scale-110 sm:size-5" />
+                    <span className="text-xs font-medium leading-none">姿势</span>
+                  </Link>
+                </motion.div>
               )}
+              </AnimatePresence>
             </div>
 
             {/* Slot 2: Costume */}
             <div data-dock-slot="costume" className="group/slot relative shrink-0">
+              <AnimatePresence mode="popLayout" initial={false}>
               {recipe.costume ? (
                 <motion.div
                   key={`${recipe.costume.id}-${recipe.costume.selectedView || 'front'}`}
                   initial={{ opacity: 0.5, scale: 0.92 }}
                   animate={{ opacity: 1, scale: 1 }}
+                  exit={slotCardExit}
                   transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
                   className="relative"
                 >
@@ -430,7 +470,7 @@ export function RecipeDock() {
                         </Link>
                         <button
                           type="button"
-                          onClick={() => setCostume(null)}
+                          onClick={removeCostumeCard}
                           className="inline-flex items-center justify-center gap-1 rounded-xl border border-border px-2.5 py-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
                         >
                           <Trash2Icon className="size-3" />
@@ -444,33 +484,43 @@ export function RecipeDock() {
                     type="button"
                     title="清除服装参考图"
                     aria-label="清除服装参考图"
-                    onClick={() => setCostume(null)}
+                    onClick={removeCostumeCard}
                     className="absolute -top-1.5 -right-1.5 z-10 hidden size-5 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-sm transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-destructive/40 hover:bg-destructive hover:text-white sm:flex"
                   >
                     <XIcon className="size-3" />
                   </button>
                 </motion.div>
               ) : (
-                <Link
-                  to="/costumes"
-                  title="选择穿搭参考图"
-                  aria-label="选择穿搭参考图"
-                  className="group/empty relative flex h-[58px] w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border/90 bg-card/55 text-muted-foreground transition-colors duration-150 hover:border-[#19857B]/75 hover:bg-card hover:text-foreground sm:h-[92px] sm:w-[70px] sm:gap-1 sm:rounded-xl"
+                <motion.div
+                  key="costume-empty"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
                 >
-                  <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1.5 hidden font-mono text-xs text-[#9C9486] sm:inline">02</span>
-                  <ShirtIcon className="size-4 text-[#19857B] transition-transform group-hover/empty:scale-110 sm:size-5" />
-                  <span className="text-xs font-medium leading-none">穿搭</span>
-                </Link>
+                  <Link
+                    to="/costumes"
+                    title="选择穿搭参考图"
+                    aria-label="选择穿搭参考图"
+                    className="group/empty relative flex h-[58px] w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border/90 bg-card/55 text-muted-foreground transition-colors duration-150 hover:border-[#19857B]/75 hover:bg-card hover:text-foreground sm:h-[92px] sm:w-[70px] sm:gap-1 sm:rounded-xl"
+                  >
+                    <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1.5 hidden font-mono text-xs text-[#9C9486] sm:inline">02</span>
+                    <ShirtIcon className="size-4 text-[#19857B] transition-transform group-hover/empty:scale-110 sm:size-5" />
+                    <span className="text-xs font-medium leading-none">穿搭</span>
+                  </Link>
+                </motion.div>
               )}
+              </AnimatePresence>
             </div>
 
             {/* Slot 3: Portrait */}
             <div data-dock-slot="portrait" className="group/slot relative shrink-0">
+              <AnimatePresence mode="popLayout" initial={false}>
               {recipe.portrait ? (
                 <motion.div
                   key={recipe.portrait.id}
                   initial={{ opacity: 0.5, scale: 0.92 }}
                   animate={{ opacity: 1, scale: 1 }}
+                  exit={slotCardExit}
                   transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
                   className="relative"
                 >
@@ -517,7 +567,7 @@ export function RecipeDock() {
                         </Link>
                         <button
                           type="button"
-                          onClick={() => setPortrait(null)}
+                          onClick={removePortraitCard}
                           className="inline-flex items-center justify-center gap-1 rounded-xl border border-border px-2.5 py-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
                         >
                           <Trash2Icon className="size-3" />
@@ -531,24 +581,32 @@ export function RecipeDock() {
                     type="button"
                     title="清除人像参考图"
                     aria-label="清除人像参考图"
-                    onClick={() => setPortrait(null)}
+                    onClick={removePortraitCard}
                     className="absolute -top-1.5 -right-1.5 z-10 hidden size-5 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-sm transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-destructive/40 hover:bg-destructive hover:text-white sm:flex"
                   >
                     <XIcon className="size-3" />
                   </button>
                 </motion.div>
               ) : (
-                <Link
-                  to="/portraits"
-                  title="选择人像参考图"
-                  aria-label="选择人像参考图"
-                  className="group/empty relative flex h-[58px] w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border/90 bg-card/55 text-muted-foreground transition-colors duration-150 hover:border-[#E5A918]/75 hover:bg-card hover:text-foreground sm:h-[92px] sm:w-[70px] sm:gap-1 sm:rounded-xl"
+                <motion.div
+                  key="portrait-empty"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
                 >
-                  <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1.5 hidden font-mono text-xs text-[#9C9486] sm:inline">03</span>
-                  <UserRoundIcon className="size-4 text-[#E5A918] transition-transform group-hover/empty:scale-110 sm:size-5" />
-                  <span className="text-xs font-medium leading-none">人像</span>
-                </Link>
+                  <Link
+                    to="/portraits"
+                    title="选择人像参考图"
+                    aria-label="选择人像参考图"
+                    className="group/empty relative flex h-[58px] w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border/90 bg-card/55 text-muted-foreground transition-colors duration-150 hover:border-[#E5A918]/75 hover:bg-card hover:text-foreground sm:h-[92px] sm:w-[70px] sm:gap-1 sm:rounded-xl"
+                  >
+                    <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1.5 hidden font-mono text-xs text-[#9C9486] sm:inline">03</span>
+                    <UserRoundIcon className="size-4 text-[#E5A918] transition-transform group-hover/empty:scale-110 sm:size-5" />
+                    <span className="text-xs font-medium leading-none">人像</span>
+                  </Link>
+                </motion.div>
               )}
+              </AnimatePresence>
             </div>
 
             {extraCount > 0 && (

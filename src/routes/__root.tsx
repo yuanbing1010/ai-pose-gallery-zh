@@ -5,6 +5,7 @@ import { MotionConfig } from 'motion/react'
 import { AppShell } from '@/components/layout/AppShell'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { HOVER_INTENT_RESET_MS, HOVER_INTENT_WARMUP_MS } from '@/lib/motionTokens'
 import { useStudioShallow } from '@/store/studioStore'
 
 const CommandPalette = lazy(() =>
@@ -31,7 +32,10 @@ function RootLayout() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <TooltipProvider delayDuration={300} skipDelayDuration={300}>
+      <TooltipProvider
+        delayDuration={HOVER_INTENT_WARMUP_MS}
+        skipDelayDuration={HOVER_INTENT_RESET_MS}
+      >
         {isAdmin ? (
           <Outlet />
         ) : (

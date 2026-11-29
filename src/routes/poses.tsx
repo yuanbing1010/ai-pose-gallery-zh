@@ -8,6 +8,7 @@ import {
   ChevronRightIcon,
   Columns2Icon,
   LayersIcon,
+  Rotate3dIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
@@ -26,6 +27,7 @@ import { OpticalSplitCurtain } from '@/components/motion/SkeuomorphicInstruments
 import { GlowCard3D } from '@/components/costumes/GlowCard3D'
 import { GalleryHoloCard } from '@/components/cards/GalleryHoloCard'
 import { PoseFilterModal, type PoseSourceFilter } from '@/components/poses/PoseFilterModal'
+import { PoseTurntableStage } from '@/components/poses/PoseTurntableStage'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getPoseAccent } from '@/lib/cardAccents'
 import { type GalleryDesktopCols, galleryGridClassName, useGalleryDesktopCols } from '@/lib/galleryDensity'
@@ -157,6 +159,7 @@ function PosesPage() {
   const setQuery = (next: string) => updateSearch({ q: next || undefined })
 
   const [desktopCols, setDesktopCols] = useGalleryDesktopCols()
+  const [showTurntable, setShowTurntable] = useState(true)
   const [shown, setShown] = useState(60)
   const [filterOpen, setFilterOpen] = useState(false)
   const [flippedIds, setFlippedIds] = useState<Record<string, boolean>>({})
@@ -444,6 +447,20 @@ function PosesPage() {
                 <span className="relative z-10">深度</span>
               </button>
             </div>
+            <button
+              type="button"
+              aria-pressed={showTurntable}
+              onClick={() => setShowTurntable((v) => !v)}
+              className={cn(
+                'inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
+                showTurntable
+                  ? 'border-foreground bg-foreground text-background'
+                  : 'border-border bg-card text-foreground hover:border-foreground/30 hover:bg-secondary/60'
+              )}
+            >
+              <Rotate3dIcon className="size-3.5" />
+              <span>雕塑转台</span>
+            </button>
             <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
           </>
         }
@@ -522,6 +539,24 @@ function PosesPage() {
           })}
         </HorizontalFilterStrip>
       </div>
+
+      {/* 360° 雕塑转台与骨骼透视扫描台（可一键显隐，下方保留完整错落瀑布流） */}
+      {showTurntable && filteredGroups.length > 0 && (
+        <PoseTurntableStage
+          groups={filteredGroups}
+          defaultDepthMode={poseDepthMode}
+          isPicked={(item) =>
+            isRedrawPick
+              ? activeRedrawPoseId === `lib_swap_pose_${item.id}` ||
+                activeRedrawPoseId === `lib_swap_pose_${item.id}_depth`
+              : recipe.pose?.id === item.id
+          }
+          onPickPose={handlePickPose}
+          onOpenViewer={(groupIndex, item, useDepth) =>
+            openViewer({ groupIndex, item, depth: useDepth })
+          }
+        />
+      )}
 
       {/* 真实姿势高度驱动的错落自由手牌瀑布流 */}
       {totalCount === 0 ? (

@@ -1870,14 +1870,14 @@ export function InfiniteCanvasWorkbench() {
             </span>
           </button>
 
-          <div className="inline-flex items-center rounded-full border border-white/12 bg-black/35 p-0.5">
+          <div className="ks-recess inline-flex items-center gap-0.5 rounded-full p-0.5">
             <button
               type="button"
               disabled={!canUndo}
               onClick={handleUndo}
               aria-label="撤销 (⌘Z)"
               title="撤销 (⌘Z)"
-              className="flex size-7 cursor-pointer items-center justify-center rounded-full text-[#EAE4D7] transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white/10 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+              className="ks-keycap flex size-7 cursor-pointer items-center justify-center rounded-full text-[#EAE4D7] disabled:cursor-not-allowed disabled:opacity-35"
             >
               <Undo2Icon className="size-3.5" />
             </button>
@@ -1887,7 +1887,7 @@ export function InfiniteCanvasWorkbench() {
               onClick={handleRedo}
               aria-label="重做 (⌘⇧Z)"
               title="重做 (⌘⇧Z)"
-              className="flex size-7 cursor-pointer items-center justify-center rounded-full text-[#EAE4D7] transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white/10 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+              className="ks-keycap flex size-7 cursor-pointer items-center justify-center rounded-full text-[#EAE4D7] disabled:cursor-not-allowed disabled:opacity-35"
             >
               <Redo2Icon className="size-3.5" />
             </button>
@@ -1905,7 +1905,7 @@ export function InfiniteCanvasWorkbench() {
           )}
         </div>
 
-        {/* 中区：核心节点快速创建坞 */}
+        {/* 中区：核心节点快速创建坞（实体 5 层拟物暗房键帽） */}
         <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:flex-wrap">
           <motion.button
             type="button"
@@ -1914,7 +1914,7 @@ export function InfiniteCanvasWorkbench() {
               const c = getViewportWorldCenter()
               spawnNodeAt(createTextNode(c.x - 140, c.y - 90, 'prompt'))
             }}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/14 bg-white/[0.06] px-2.5 text-xs font-semibold whitespace-nowrap text-white transition-[transform,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#D9381E]/70 hover:bg-[#D9381E]/20"
+            className="ks-keycap inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-white hover:border-[#D9381E]/70"
           >
             <PlusIcon className="size-3.5 text-[#D9381E]" />
             <span>提示词</span>
@@ -1927,7 +1927,7 @@ export function InfiniteCanvasWorkbench() {
               const c = getViewportWorldCenter()
               spawnNodeAt(createTextNode(c.x - 140, c.y - 40, 'optics'))
             }}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/14 bg-white/[0.06] px-2.5 text-xs font-semibold whitespace-nowrap text-white transition-[transform,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/70 hover:bg-[#E5A918]/20"
+            className="ks-keycap inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-white hover:border-[#E5A918]/70"
           >
             <ApertureIcon className="size-3.5 text-[#E5A918]" />
             <span>光影</span>
@@ -1949,7 +1949,7 @@ export function InfiniteCanvasWorkbench() {
                 })
               )
             }}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/55 bg-[#E5A918]/18 px-3 text-xs font-bold whitespace-nowrap text-[#F5C443] transition-[transform,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#F5C443] hover:bg-[#E5A918]/28"
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/55 bg-[#E5A918]/18 px-3 text-xs font-bold whitespace-nowrap text-[#F5C443] shadow-[inset_0_1px_0_rgba(245,196,67,0.35),0_2px_6px_rgba(0,0,0,0.4)] transition-[transform,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#F5C443] hover:bg-[#E5A918]/28"
           >
             <SparklesIcon className="size-3.5" />
             <span>生图节点</span>
@@ -1962,10 +1962,10 @@ export function InfiniteCanvasWorkbench() {
               setDrawerOpen((o) => !o)
             }}
             className={cn(
-              'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-bold whitespace-nowrap transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.96]',
+              'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-bold whitespace-nowrap transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.96]',
               drawerOpen
-                ? 'border-[#2DD4BF]/70 bg-[#19857B]/30 text-[#99F6E4]'
-                : 'border-white/14 bg-white/[0.06] text-white hover:border-[#2DD4BF]/60'
+                ? 'border border-[#2DD4BF]/70 bg-[#19857B]/30 text-[#99F6E4]'
+                : 'ks-keycap text-white hover:border-[#2DD4BF]/60'
             )}
           >
             <ImagesIcon className="size-3.5 text-[#4FD1C5]" />
@@ -1977,14 +1977,14 @@ export function InfiniteCanvasWorkbench() {
             type="button"
             onClick={() => fileUploadInputRef.current?.click()}
             title="上传本地参考图到画布"
-            className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/12 bg-black/35 px-2.5 text-xs font-medium whitespace-nowrap text-[#D8D0C2] transition-[transform,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-white/30 hover:text-white active:scale-[0.96] sm:inline-flex"
+            className="ks-keycap hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-[#D8D0C2] hover:text-white sm:inline-flex"
           >
             <ImagePlusIcon className="size-3.5" />
             <span>本地图</span>
           </button>
         </div>
 
-        {/* 右区：底纹切换 + 自适应居中 + 齐整排版 + 黄铜缩放旋钮 */}
+        {/* 右区：底纹切换 + 自适应居中 + 齐整排版 + 黄铜缩放凹槽拨盘 */}
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
@@ -1995,7 +1995,7 @@ export function InfiniteCanvasWorkbench() {
               const next = BG_CYCLE[(currIdx + 1) % BG_CYCLE.length]
               updateActiveProject((p) => ({ ...p, bgPattern: next.id }))
             }}
-            className="hidden h-8 cursor-pointer items-center gap-1 rounded-full border border-white/12 bg-black/35 px-2.5 font-mono text-xs text-[#D6CEC0] hover:border-white/30 hover:text-white md:inline-flex"
+            className="ks-keycap hidden h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 font-mono text-xs text-[#D6CEC0] hover:text-white md:inline-flex"
           >
             <GridIcon className="size-3.5 text-[#E5A918]" />
             <span>{BG_CYCLE.find((b) => b.id === activeProject.bgPattern)?.label}</span>
@@ -2005,7 +2005,7 @@ export function InfiniteCanvasWorkbench() {
             type="button"
             title="自适应居中全部节点"
             onClick={handleFitView}
-            className="flex size-8 cursor-pointer items-center justify-center rounded-full border border-white/12 bg-black/35 text-[#D6CEC0] hover:border-white/30 hover:text-white"
+            className="ks-keycap flex size-8 cursor-pointer items-center justify-center rounded-full text-[#D6CEC0] hover:text-white"
           >
             <Maximize2Icon className="size-3.5" />
           </button>
@@ -2014,24 +2014,30 @@ export function InfiniteCanvasWorkbench() {
             type="button"
             title="按 DAG 连线拓扑智能自动排版"
             onClick={handleAutoArrange}
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-white/12 bg-black/35 px-2.5 text-xs font-medium text-[#D6CEC0] transition hover:border-[#E5A918]/50 hover:text-white"
+            className="ks-keycap inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium text-[#D6CEC0] hover:border-[#E5A918]/50 hover:text-white"
           >
             <NetworkIcon className="size-3.5 text-[#E5A918]" />
             <span className="hidden lg:inline">智能排版</span>
           </button>
 
-          <div className="inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-black/45 p-0.5 font-mono text-xs">
+          <div className="ks-recess inline-flex items-center gap-0.5 rounded-full p-0.5 font-mono text-xs">
             <button
               type="button"
               aria-label="缩小"
-              onClick={() => adjustZoomCenter(-0.1)}
-              className="flex size-7 cursor-pointer items-center justify-center rounded-full text-[#EAE4D7] hover:bg-white/10"
+              onClick={() => {
+                playBrassDialTick()
+                adjustZoomCenter(-0.1)
+              }}
+              className="ks-keycap flex size-7 cursor-pointer items-center justify-center rounded-full text-[#EAE4D7]"
             >
               <MinusIcon className="size-3.5" />
             </button>
             <button
               type="button"
-              onClick={handleFitView}
+              onClick={() => {
+                playBrassDialTick()
+                handleFitView()
+              }}
               className="cursor-pointer px-1.5 font-bold tabular-nums text-[#F5C443]"
               title="点击自适应全部节点"
             >
@@ -2040,8 +2046,11 @@ export function InfiniteCanvasWorkbench() {
             <button
               type="button"
               aria-label="放大"
-              onClick={() => adjustZoomCenter(0.1)}
-              className="flex size-7 cursor-pointer items-center justify-center rounded-full text-[#EAE4D7] hover:bg-white/10"
+              onClick={() => {
+                playBrassDialTick()
+                adjustZoomCenter(0.1)
+              }}
+              className="ks-keycap flex size-7 cursor-pointer items-center justify-center rounded-full text-[#EAE4D7]"
             >
               <PlusIcon className="size-3.5" />
             </button>
@@ -2306,8 +2315,8 @@ export function InfiniteCanvasWorkbench() {
           </div>
         )}
 
-        {/* 左下角操控提示条 */}
-        <div className="pointer-events-none absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-20 hidden items-center gap-2 rounded-full border border-border/80 bg-card/88 px-3 py-1 font-mono text-xs text-muted-foreground shadow-sm backdrop-blur-md lg:flex">
+        {/* 左下角光学液态玻璃操控提示条 */}
+        <div className="ks-liquid-glass pointer-events-none absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-20 hidden items-center gap-2 rounded-full px-3 py-1 font-mono text-xs lg:flex">
           <span className="size-1.5 rounded-full bg-[#D9381E]" />
           <span>
             拖右端口自由连线 · 右键原地建节点 · Shift 框选 + ⌘G 编组 · 滚轮缩放 · 拖本地图入画布

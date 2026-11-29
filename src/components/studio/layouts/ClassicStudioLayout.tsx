@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { motion } from 'motion/react'
 import {
   AccessibilityIcon,
+  ApertureIcon,
   ArrowRightIcon,
   ArrowUpRightIcon,
   CheckCircle2Icon,
@@ -40,6 +41,7 @@ import {
   TactileHoldButton,
 } from '@/components/motion/SignatureBlocks'
 import {
+  MachinedIrisAperture,
   MechanicalCameraShutter,
   MechanicalRockerSwitch,
 } from '@/components/motion/SkeuomorphicInstruments'
@@ -106,6 +108,7 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
   const lastInspirationIndicesRef = useRef<[number, number, number] | undefined>(undefined)
   const inspirationSpinTimerRef = useRef<number | null>(null)
   const [inspirationSpinning, setInspirationSpinning] = useState(false)
+  const [irisDialOpen, setIrisDialOpen] = useState(false)
 
   useEffect(() => {
     return () => {
@@ -697,6 +700,15 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
                       />
                     </div>
 
+                    {/* 9 叶片精密铝合金光圈显影（f/22 → f/1.4 自动旋开 + 可展开手动滚花拨盘） */}
+                    <MachinedIrisAperture
+                      revealKey={s.previewUrl}
+                      skipIntro={s.skipResultIntro}
+                      hidden={s.showDeliveryScene}
+                      dialOpen={irisDialOpen}
+                      onDialOpenChange={setIrisDialOpen}
+                    />
+
                     {/* 黑金液态光学玻璃悬浮操作胶囊 */}
                     <motion.div
                       initial={{ opacity: 0, y: 10 }}
@@ -740,6 +752,23 @@ export function ClassicStudioLayout({ s }: { s: StudioLayoutProps }) {
                           </button>
                         </>
                       )}
+                      <button
+                        type="button"
+                        aria-pressed={irisDialOpen}
+                        onClick={() => {
+                          playBrassDialTick()
+                          setIrisDialOpen((v) => !v)
+                        }}
+                        className={cn(
+                          'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors',
+                          irisDialOpen
+                            ? 'bg-[#E5A918]/25 text-[#F5C443]'
+                            : 'text-[#EAE4D7] hover:bg-white/12 hover:text-white'
+                        )}
+                      >
+                        <ApertureIcon className="size-3.5" />
+                        <span>光圈</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => s.setZoomImageUrl(s.previewUrl)}

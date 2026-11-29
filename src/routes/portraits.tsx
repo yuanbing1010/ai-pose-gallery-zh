@@ -5,6 +5,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   FlameIcon,
+  PaperclipIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
@@ -22,6 +23,7 @@ import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
 import { GlowCard3D } from '@/components/costumes/GlowCard3D'
 import { PortraitFilterModal } from '@/components/portraits/PortraitFilterModal'
+import { PortraitHangingRail } from '@/components/portraits/PortraitHangingRail'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getPortraitAccent } from '@/lib/cardAccents'
 import { galleryGridClassName, useGalleryDesktopCols } from '@/lib/galleryDensity'
@@ -123,6 +125,7 @@ function PortraitsPage() {
   const setQuery = (next: string) => updateSearch({ q: next || undefined })
 
   const [desktopCols, setDesktopCols] = useGalleryDesktopCols()
+  const [showHangingRail, setShowHangingRail] = useState(true)
   const [shown, setShown] = useState(60)
   const [filterOpen, setFilterOpen] = useState(false)
   const [viewerNav, setViewerNav] = useState<{ index: number | null; dir: 1 | -1 }>({
@@ -312,6 +315,20 @@ function PortraitsPage() {
               <FlameIcon className="size-3.5" />
               <span>人气</span>
             </button>
+            <button
+              type="button"
+              aria-pressed={showHangingRail}
+              onClick={() => setShowHangingRail((v) => !v)}
+              className={cn(
+                'inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
+                showHangingRail
+                  ? 'border-foreground bg-foreground text-background'
+                  : 'border-border bg-card text-foreground hover:border-foreground/30 hover:bg-secondary/60'
+              )}
+            >
+              <PaperclipIcon className="size-3.5" />
+              <span>悬绳展示</span>
+            </button>
             <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
           </>
         }
@@ -414,6 +431,20 @@ function PortraitsPage() {
           )}
         </HorizontalFilterStrip>
       </div>
+
+      {/* 细绳悬挂摆动人像精选带（可一键显隐，下方保留完整 4:5 画廊网格） */}
+      {showHangingRail && filtered.length >= 3 && (
+        <PortraitHangingRail
+          items={filtered}
+          isPicked={(item) =>
+            isRedrawPick
+              ? activeRedrawPortraitId === `lib_swap_portrait_${item.id}`
+              : recipe.portrait?.id === item.id
+          }
+          onTogglePick={handlePickPortrait}
+          onOpenViewer={openViewer}
+        />
+      )}
 
       {/* 与服装库完全对齐的 4:5 架构画廊网格 */}
       {filtered.length === 0 ? (

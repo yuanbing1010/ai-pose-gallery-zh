@@ -3,6 +3,7 @@ import { motion } from 'motion/react'
 import { CheckIcon, ImageOffIcon, LayersIcon, PlusIcon } from 'lucide-react'
 import { getCostumeAccent } from '@/lib/cardAccents'
 import { isContainCostumeSource } from '@/lib/costumeSources'
+import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import { playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -28,6 +29,7 @@ export function FashionCard({
   onOpenViewer,
 }: FashionCardProps) {
   const cardRef = useRef<HTMLDivElement>(null)
+  const rimRef = useRef<HTMLSpanElement>(null)
   const foilRef = useRef<HTMLDivElement>(null)
   const rectRef = useRef<DOMRect | null>(null)
   const [imgError, setImgError] = useState(false)
@@ -54,18 +56,22 @@ export function FashionCard({
 
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const el = cardRef.current
-    if (!el || e.pointerType !== 'mouse') return
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    if (!el || e.pointerType !== 'mouse' || prefersReducedMotionNow()) return
     const rect = rectRef.current ?? el.getBoundingClientRect()
     rectRef.current = rect
-    const nx = (e.clientX - rect.left) / Math.max(1, rect.width)
-    const ny = (e.clientY - rect.top) / Math.max(1, rect.height)
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)))
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)))
     const rx = (0.5 - ny) * 8
     const ry = (nx - 0.5) * 9.5
     el.style.transitionDuration = '75ms'
     el.style.transform = `perspective(900px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`
     if (foilRef.current) {
       foilRef.current.style.transform = `translate3d(${((nx - 0.5) * 44).toFixed(1)}%, 0, 0)`
+    }
+    if (rimRef.current) {
+      rimRef.current.style.setProperty('--lx', `${(nx * 100).toFixed(1)}%`)
+      rimRef.current.style.setProperty('--ly', `${(ny * 100).toFixed(1)}%`)
+      rimRef.current.style.opacity = '1'
     }
   }
 
@@ -77,6 +83,9 @@ export function FashionCard({
     el.style.transform = 'perspective(900px) rotateX(0deg) rotateY(0deg)'
     if (foilRef.current) {
       foilRef.current.style.transform = 'translate3d(0%, 0, 0)'
+    }
+    if (rimRef.current) {
+      rimRef.current.style.opacity = '0'
     }
   }
 
@@ -97,6 +106,21 @@ export function FashionCard({
             : 'border-border/90 group-hover:border-foreground/30'
         )}
       >
+        {/* 指针驱动暖金箔镜面边棱（对齐 GalleryHoloCard，零父级样式重算） */}
+        <span
+          ref={rimRef}
+          aria-hidden="true"
+          style={{
+            padding: '1.5px',
+            background:
+              'radial-gradient(150px circle at var(--lx, 50%) var(--ly, 50%), rgba(229, 169, 24, 0.72), rgba(217, 56, 30, 0.24) 46%, transparent 74%)',
+            WebkitMask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
+            WebkitMaskComposite: 'xor',
+            maskComposite: 'exclude',
+          }}
+          className="pointer-events-none absolute inset-0 z-20 rounded-[inherit] opacity-0 transition-opacity duration-200 motion-reduce:hidden"
+        />
+
         <div
           className={cn(
             'relative w-full overflow-hidden',
@@ -150,7 +174,7 @@ export function FashionCard({
 
           {viewCount > 1 && (
             <div className="pointer-events-none absolute bottom-2 left-2 z-[4] opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-              <span className="md-pill inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-xs font-medium">
+              <span className="ks-liquid-glass-dark inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-xs font-medium">
                 <LayersIcon className="size-3" />
                 <span>{viewCount}</span>
               </span>
@@ -175,14 +199,14 @@ export function FashionCard({
                 'flex size-8 items-center justify-center rounded-full shadow-sm transition-colors sm:size-7.5',
                 picked
                   ? 'bg-[#C42F16] text-white ring-2 ring-background'
-                  : 'md-pill hover:bg-primary hover:text-primary-foreground'
+                  : 'ks-liquid-glass-dark hover:bg-[#C42F16]'
               )}
             >
               <motion.span
                 key={picked ? 'checked' : 'plus'}
                 initial={false}
                 animate={picked ? { scale: [0.65, 1.22, 1] } : { scale: 1 }}
-                transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
+                transition={{ duration: 0.22, ease: MOTION_EASE_OUT }}
                 className="inline-flex items-center justify-center"
               >
                 {picked ? <CheckIcon className="size-3.5 stroke-[2.5]" /> : <PlusIcon className="size-3.5" />}
