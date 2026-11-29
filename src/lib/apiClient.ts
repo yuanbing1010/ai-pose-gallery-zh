@@ -1270,10 +1270,23 @@ export function inferAdminGalleryPromptApi(
   })
 }
 
+export interface AdminGalleryBatchEditPatch {
+  title?: string
+  status?: GalleryItemStatus
+  creationKind?: Exclude<GalleryCreationKind, 'recipe'>
+  category?: string
+  aspectRatio?: StudioAspectRatio
+  profileName?: string | null
+  promptText?: string
+  isFeatured?: boolean
+  reviewNote?: string
+}
+
 export function batchAdminGalleryItemsApi(payload: {
   ids: string[]
-  action: 'publish' | 'hide' | 'reject' | 'feature' | 'unfeature' | 'delete'
+  action: 'publish' | 'hide' | 'reject' | 'feature' | 'unfeature' | 'delete' | 'edit'
   reviewNote?: string
+  patch?: AdminGalleryBatchEditPatch
 }): Promise<{ ok: boolean; affected: number }> {
   return requestJson('/api/admin/gallery/batch', {
     method: 'POST',

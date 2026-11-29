@@ -77,6 +77,7 @@ import {
   syncAdminStaticGallerySiteApi,
   updateAdminGalleryItemApi,
   updateAdminXSyncSourceApi,
+  type AdminGalleryBatchEditPatch,
 } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
@@ -178,8 +179,26 @@ export function AdminGalleryTab({
   const [ingestKeyConfigured, setIngestKeyConfigured] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [selectedItemsById, setSelectedItemsById] = useState<Record<string, GalleryItemDTO>>({})
   const [batchBusy, setBatchBusy] = useState(false)
   const moderationTopRef = useRef<HTMLDivElement | null>(null)
+
+  // 批量编辑弹窗
+  const [batchEditOpen, setBatchEditOpen] = useState(false)
+  const [batchEditSaving, setBatchEditSaving] = useState(false)
+  const [batchStatus, setBatchStatus] = useState<'__keep__' | GalleryItemStatus>('__keep__')
+  const [batchCategory, setBatchCategory] = useState<string>('__keep__')
+  const [batchAspectRatio, setBatchAspectRatio] = useState<'__keep__' | StudioAspectRatio>('__keep__')
+  const [batchCreationKind, setBatchCreationKind] = useState<'__keep__' | 't2i' | 'i2i_redraw'>('__keep__')
+  const [batchFeatured, setBatchFeatured] = useState<'__keep__' | 'true' | 'false'>('__keep__')
+  const [batchEditTitleEnabled, setBatchEditTitleEnabled] = useState(false)
+  const [batchTitle, setBatchTitle] = useState('')
+  const [batchEditProfileEnabled, setBatchEditProfileEnabled] = useState(false)
+  const [batchProfileName, setBatchProfileName] = useState('')
+  const [batchEditPromptEnabled, setBatchEditPromptEnabled] = useState(false)
+  const [batchPromptText, setBatchPromptText] = useState('')
+  const [batchEditReviewNoteEnabled, setBatchEditReviewNoteEnabled] = useState(false)
+  const [batchReviewNote, setBatchReviewNote] = useState('')
 
   // 驳回弹窗
   const [rejectTarget, setRejectTarget] = useState<GalleryItemDTO | null>(null)
@@ -304,7 +323,18 @@ export function AdminGalleryTab({
           setTotal(res.total)
           setStats(res.stats)
           setIngestKeyConfigured(res.ingestKeyConfigured)
-          setSelectedIds((prev) => prev.filter((id) => res.items.some((it) => it.id === id)))
+          setSelectedItemsById((prev) => {
+            if (Object.keys(prev).length === 0) return prev
+            let changed = false
+            const next = { ...prev }
+            for (const it of res.items) {
+              if (next[it.id]) {
+                next[it.id] = it
+                changed = true
+              }
+            }
+            return changed ? next : prev
+          })
         })
         .catch((err) => {
           if (!active) return
@@ -380,6 +410,11 @@ export function AdminGalleryTab({
   const loadGallery = triggerRefreshGallery
   const loadXSources = triggerRefreshXSources
 
+  const clearSelection = useCallback(() => {
+    setSelectedIds([])
+    setSelectedItemsById({})
+  }, [])
+
   const handleBatchAction = async (
     action: 'publish' | 'hide' | 'reject' | 'feature' | 'unfeature' | 'delete',
     successMsg: string
@@ -389,7 +424,7 @@ export function AdminGalleryTab({
     try {
       const res = await batchAdminGalleryItemsApi({ ids: selectedIds, action })
       toast.success(`${successMsg}（共 ${res.affected} 条）`)
-      setSelectedIds([])
+      clearSelection()
       await loadGallery()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '批量操作失败')
@@ -400,17 +435,126 @@ export function AdminGalleryTab({
 
   const allVisibleSelected = items.length > 0 && items.every((it) => selectedIds.includes(it.id))
   const toggleSelectAllVisible = () => {
+    const visibleIds = items.map((it) => it.id)
     if (allVisibleSelected) {
-      setSelectedIds([])
+      const visibleSet = new Set(visibleIds)
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)))
+      setSelectedItemsById((prev) => {
+        const next = { ...prev }
+        for (const id of visibleIds) delete next[id]
+        return next
+      })
     } else {
-      setSelectedIds(items.map((it) => it.id))
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])))
+      setSelectedItemsById((prev) => {
+        const next = { ...prev }
+        for (const it of items) next[it.id] = it
+        return next
+      })
     }
   }
 
-  const toggleSelectOne = (id: string) => {
+  const toggleSelectOne = (item: GalleryItemDTO) => {
     setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id]
     )
+    setSelectedItemsById((prev) => {
+      if (prev[item.id]) {
+        const next = { ...prev }
+        delete next[item.id]
+        return next
+      }
+      return { ...prev, [item.id]: item }
+    })
+  }
+
+  const openBatchEditDialog = () => {
+    if (selectedIds.length === 0 || batchBusy) return
+    setBatchStatus('__keep__')
+    setBatchCategory('__keep__')
+    setBatchAspectRatio('__keep__')
+    setBatchCreationKind('__keep__')
+    setBatchFeatured('__keep__')
+    setBatchEditTitleEnabled(false)
+    setBatchTitle('')
+    setBatchEditProfileEnabled(false)
+    setBatchProfileName('')
+    setBatchEditPromptEnabled(false)
+    setBatchPromptText('')
+    setBatchEditReviewNoteEnabled(false)
+    setBatchReviewNote('')
+    setBatchEditOpen(true)
+  }
+
+  const selectedItems = selectedIds
+    .map((id) => selectedItemsById[id])
+    .filter((it): it is GalleryItemDTO => Boolean(it))
+  const selectedRecipeCount = selectedItems.filter((it) => it.sourceType === 'user_recipe').length
+  const firstPromptItem = selectedItems.find(
+    (it) => it.sourceType !== 'user_recipe' && Boolean(it.promptText?.trim())
+  )
+  const batchChangedFieldCount =
+    Number(batchStatus !== '__keep__') +
+    Number(batchCategory !== '__keep__') +
+    Number(batchAspectRatio !== '__keep__') +
+    Number(batchCreationKind !== '__keep__') +
+    Number(batchFeatured !== '__keep__') +
+    Number(batchEditTitleEnabled) +
+    Number(batchEditProfileEnabled) +
+    Number(batchEditPromptEnabled) +
+    Number(batchEditReviewNoteEnabled)
+
+  const handleSaveBatchEdit = async () => {
+    if (selectedIds.length === 0 || batchEditSaving) return
+
+    const patch: AdminGalleryBatchEditPatch = {}
+    if (batchEditTitleEnabled) {
+      if (!batchTitle.trim()) {
+        toast.error('已勾选修改「作品标题」，请填写标题内容或取消勾选')
+        return
+      }
+      patch.title = batchTitle.trim()
+    }
+    if (batchStatus !== '__keep__') patch.status = batchStatus
+    if (batchCategory !== '__keep__') patch.category = batchCategory
+    if (batchAspectRatio !== '__keep__') patch.aspectRatio = batchAspectRatio
+    if (batchCreationKind !== '__keep__') patch.creationKind = batchCreationKind
+    if (batchFeatured !== '__keep__') patch.isFeatured = batchFeatured === 'true'
+    if (batchEditProfileEnabled) {
+      patch.profileName = batchProfileName.trim() || null
+    }
+    if (batchEditPromptEnabled) {
+      if (!batchPromptText.trim()) {
+        toast.error('已勾选修改「提示词」，请填写提示词内容或取消勾选')
+        return
+      }
+      patch.promptText = batchPromptText.trim()
+    }
+    if (batchEditReviewNoteEnabled) {
+      patch.reviewNote = batchReviewNote.trim()
+    }
+
+    if (Object.keys(patch).length === 0) {
+      toast.error('请至少选择一项要批量修改的字段')
+      return
+    }
+
+    setBatchEditSaving(true)
+    try {
+      const res = await batchAdminGalleryItemsApi({
+        ids: selectedIds,
+        action: 'edit',
+        patch,
+      })
+      toast.success(`已批量编辑并保存 ${res.affected} 条画廊作品`)
+      setBatchEditOpen(false)
+      clearSelection()
+      await loadGallery()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '批量编辑保存失败')
+    } finally {
+      setBatchEditSaving(false)
+    }
   }
 
   const handleQuickPatch = async (
@@ -1192,6 +1336,7 @@ export function AdminGalleryTab({
                   onClick={() => {
                     setStatusFilter(val)
                     setOffset(0)
+                    clearSelection()
                   }}
                 >
                   {label}
@@ -1205,6 +1350,7 @@ export function AdminGalleryTab({
                 onValueChange={(v) => {
                   setSourceFilter(v as 'all' | GalleryItemSourceType)
                   setOffset(0)
+                  clearSelection()
                 }}
               >
                 <SelectTrigger className={cn(ADMIN_SELECT_CLS, 'w-32')}>
@@ -1234,6 +1380,7 @@ export function AdminGalleryTab({
                 onValueChange={(v) => {
                   setKindFilter(v as 'all' | GalleryCreationKind)
                   setOffset(0)
+                  clearSelection()
                 }}
               >
                 <SelectTrigger className={cn(ADMIN_SELECT_CLS, 'w-32')}>
@@ -1260,6 +1407,7 @@ export function AdminGalleryTab({
                   e.preventDefault()
                   setSearchQuery(searchInput.trim())
                   setOffset(0)
+                  clearSelection()
                 }}
                 className="flex items-center gap-1"
               >
@@ -1279,9 +1427,9 @@ export function AdminGalleryTab({
             </div>
           </div>
 
-          {items.length > 0 && (
+          {(items.length > 0 || selectedIds.length > 0) && (
             <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-muted/30 px-3 py-2 text-xs">
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <label className="flex cursor-pointer items-center gap-2 font-semibold">
                   <input
                     type="checkbox"
@@ -1294,14 +1442,33 @@ export function AdminGalleryTab({
                   </span>
                 </label>
                 {selectedIds.length > 0 && (
-                  <span className="font-mono text-muted-foreground">
-                    已选 {selectedIds.length} 条
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-foreground">
+                      已选 {selectedIds.length} 条
+                    </span>
+                    <button
+                      type="button"
+                      onClick={clearSelection}
+                      className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                    >
+                      清空已选
+                    </button>
+                  </div>
                 )}
               </div>
 
               {selectedIds.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={batchBusy}
+                    className={ADMIN_BTN_SM_CLS}
+                    onClick={openBatchEditDialog}
+                  >
+                    <PencilIcon className="size-3.5" />
+                    <span>批量编辑</span>
+                  </Button>
                   <Button
                     type="button"
                     size="sm"
@@ -1382,7 +1549,7 @@ export function AdminGalleryTab({
                         type="checkbox"
                         aria-label={`选择作品 ${item.title || item.id}`}
                         checked={checked}
-                        onChange={() => toggleSelectOne(item.id)}
+                        onChange={() => toggleSelectOne(item)}
                         className="mt-1 size-4 cursor-pointer accent-zinc-950 dark:accent-white"
                       />
                       <a
@@ -1601,6 +1768,13 @@ export function AdminGalleryTab({
                               destructive: true,
                               run: async () => {
                                 await deleteAdminGalleryItemApi(item.id)
+                                setSelectedIds((prev) => prev.filter((id) => id !== item.id))
+                                setSelectedItemsById((prev) => {
+                                  if (!prev[item.id]) return prev
+                                  const next = { ...prev }
+                                  delete next[item.id]
+                                  return next
+                                })
                                 toast.success('已删除画廊作品')
                                 await loadGallery()
                               },
@@ -2960,6 +3134,339 @@ export function AdminGalleryTab({
               {editSaving ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : null}
               <span>保存修改</span>
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 批量编辑作品弹窗 */}
+      <Dialog
+        open={batchEditOpen}
+        onOpenChange={(open) => {
+          if (!open && !batchEditSaving) setBatchEditOpen(false)
+        }}
+      >
+        <DialogContent className={cn(ADMIN_DIALOG_CLS, 'max-h-[90dvh] max-w-2xl overflow-y-auto')}>
+          <DialogHeader>
+            <DialogTitle className="text-sm font-bold">
+              批量编辑画廊作品（已选 {selectedIds.length} 条）
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              仅写入已选择或已勾选的字段；未勾选或「保持原样」的字段将保留各作品原有内容。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            {/* 已选作品缩略图预览条 */}
+            {selectedItems.length > 0 && (
+              <div className="space-y-2 border border-border bg-muted/25 p-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {selectedItems.slice(0, 10).map((it) => (
+                    <img
+                      key={it.id}
+                      src={it.thumbUrl || it.imageUrl}
+                      alt={it.title || it.id}
+                      title={it.title || it.id}
+                      className="h-11 w-9 border border-border object-cover"
+                    />
+                  ))}
+                  {selectedIds.length > 10 && (
+                    <span className="flex h-11 min-w-9 items-center justify-center border border-border bg-background px-1.5 font-mono text-xs font-semibold text-muted-foreground">
+                      +{selectedIds.length - 10}
+                    </span>
+                  )}
+                </div>
+                {selectedRecipeCount > 0 && (
+                  <p className="text-xs text-amber-700 dark:text-amber-400">
+                    已选作品包含 {selectedRecipeCount} 条站内配方作品：批量修改「提示词」或「创作范式」时将自动跳过配方作品。
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* 下拉选择类字段 */}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">审核状态</Label>
+                <Select
+                  value={batchStatus}
+                  onValueChange={(v) => setBatchStatus(v as '__keep__' | GalleryItemStatus)}
+                >
+                  <SelectTrigger className={ADMIN_SELECT_CLS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-none">
+                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                      保持原样
+                    </SelectItem>
+                    {(['pending', 'published', 'rejected', 'hidden'] as const).map((st) => (
+                      <SelectItem key={st} value={st} className="text-xs">
+                        {STATUS_LABELS[st]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">分类</Label>
+                <Select value={batchCategory} onValueChange={setBatchCategory}>
+                  <SelectTrigger className={ADMIN_SELECT_CLS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-none">
+                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                      保持原样
+                    </SelectItem>
+                    {GALLERY_CATEGORIES.map((cat) => (
+                      <SelectItem key={cat} value={cat} className="text-xs">
+                        {cat}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">比例</Label>
+                <Select
+                  value={batchAspectRatio}
+                  onValueChange={(v) => setBatchAspectRatio(v as '__keep__' | StudioAspectRatio)}
+                >
+                  <SelectTrigger className={ADMIN_SELECT_CLS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-none">
+                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                      保持原样
+                    </SelectItem>
+                    {(['3:4', '9:16', '1:1', '4:3', '16:9'] as const).map((r) => (
+                      <SelectItem key={r} value={r} className="font-mono text-xs">
+                        {r}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">创作范式</Label>
+                <Select
+                  value={batchCreationKind}
+                  onValueChange={(v) =>
+                    setBatchCreationKind(v as '__keep__' | 't2i' | 'i2i_redraw')
+                  }
+                >
+                  <SelectTrigger className={ADMIN_SELECT_CLS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-none">
+                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                      保持原样
+                    </SelectItem>
+                    <SelectItem value="t2i" className="text-xs">
+                      {KIND_LABELS.t2i}
+                    </SelectItem>
+                    <SelectItem value="i2i_redraw" className="text-xs">
+                      {KIND_LABELS.i2i_redraw}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">精选推荐</Label>
+                <Select
+                  value={batchFeatured}
+                  onValueChange={(v) => setBatchFeatured(v as '__keep__' | 'true' | 'false')}
+                >
+                  <SelectTrigger className={ADMIN_SELECT_CLS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-none">
+                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                      保持原样
+                    </SelectItem>
+                    <SelectItem value="true" className="text-xs">
+                      设为精选推荐
+                    </SelectItem>
+                    <SelectItem value="false" className="text-xs">
+                      取消精选
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {/* 勾选覆写类文本字段 */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold select-none">
+                    <input
+                      type="checkbox"
+                      checked={batchEditTitleEnabled}
+                      onChange={(e) => setBatchEditTitleEnabled(e.target.checked)}
+                      className="size-3.5 accent-zinc-950 dark:accent-white"
+                    />
+                    <span>作品标题</span>
+                  </label>
+                  <span className="text-xs text-muted-foreground">
+                    {batchEditTitleEnabled ? '将统一覆盖' : '保持原样'}
+                  </span>
+                </div>
+                <Input
+                  value={batchTitle}
+                  onChange={(e) => {
+                    setBatchTitle(e.target.value)
+                    if (!batchEditTitleEnabled) setBatchEditTitleEnabled(true)
+                  }}
+                  placeholder={
+                    batchEditTitleEnabled
+                      ? '输入新的统一标题'
+                      : '保持各作品原样（勾选或直接输入以覆盖）'
+                  }
+                  className={cn(ADMIN_TEXT_INPUT_CLS, !batchEditTitleEnabled && 'opacity-70')}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold select-none">
+                    <input
+                      type="checkbox"
+                      checked={batchEditProfileEnabled}
+                      onChange={(e) => setBatchEditProfileEnabled(e.target.checked)}
+                      className="size-3.5 accent-zinc-950 dark:accent-white"
+                    />
+                    <span>来源生图模型</span>
+                  </label>
+                  <span className="text-xs text-muted-foreground">
+                    {batchEditProfileEnabled ? '留空将清空' : '保持原样'}
+                  </span>
+                </div>
+                <Input
+                  value={batchProfileName}
+                  onChange={(e) => {
+                    setBatchProfileName(e.target.value)
+                    if (!batchEditProfileEnabled) setBatchEditProfileEnabled(true)
+                  }}
+                  placeholder={
+                    batchEditProfileEnabled
+                      ? '例如 GPT Image / Grok Imagine（留空则清空）'
+                      : '保持各作品原样（勾选或直接输入以覆盖）'
+                  }
+                  className={cn(ADMIN_TEXT_INPUT_CLS, !batchEditProfileEnabled && 'opacity-70')}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold select-none">
+                    <input
+                      type="checkbox"
+                      checked={batchEditPromptEnabled}
+                      onChange={(e) => setBatchEditPromptEnabled(e.target.checked)}
+                      className="size-3.5 accent-zinc-950 dark:accent-white"
+                    />
+                    <span>提示词</span>
+                  </label>
+                  {firstPromptItem && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className={ADMIN_BTN_SM_CLS}
+                      onClick={() => {
+                        setBatchPromptText(firstPromptItem.promptText)
+                        setBatchEditPromptEnabled(true)
+                      }}
+                    >
+                      载入首条提示词
+                    </Button>
+                  )}
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  {batchEditPromptEnabled ? '将统一覆盖所选非配方作品' : '保持原样'}
+                </span>
+              </div>
+              <Textarea
+                rows={5}
+                value={batchPromptText}
+                onChange={(e) => {
+                  setBatchPromptText(e.target.value)
+                  if (!batchEditPromptEnabled) setBatchEditPromptEnabled(true)
+                }}
+                placeholder={
+                  batchEditPromptEnabled
+                    ? '输入要同步应用到所选成品图的提示词…'
+                    : '保持各作品原提示词（勾选或直接输入以批量覆盖）'
+                }
+                className={cn(
+                  'rounded-none font-mono text-xs',
+                  !batchEditPromptEnabled && 'opacity-70'
+                )}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold select-none">
+                  <input
+                    type="checkbox"
+                    checked={batchEditReviewNoteEnabled}
+                    onChange={(e) => setBatchEditReviewNoteEnabled(e.target.checked)}
+                    className="size-3.5 accent-zinc-950 dark:accent-white"
+                  />
+                  <span>审核备注</span>
+                </label>
+                <span className="text-xs text-muted-foreground">
+                  {batchEditReviewNoteEnabled ? '留空将清空' : '保持原样'}
+                </span>
+              </div>
+              <Input
+                value={batchReviewNote}
+                onChange={(e) => {
+                  setBatchReviewNote(e.target.value)
+                  if (!batchEditReviewNoteEnabled) setBatchEditReviewNoteEnabled(true)
+                }}
+                placeholder={
+                  batchEditReviewNoteEnabled
+                    ? '输入审核备注（留空则清空原备注）'
+                    : '保持各作品原样（勾选或直接输入以覆盖）'
+                }
+                className={cn(ADMIN_TEXT_INPUT_CLS, !batchEditReviewNoteEnabled && 'opacity-70')}
+              />
+            </div>
+          </div>
+
+          <DialogFooter className="flex-wrap items-center justify-between gap-2 sm:justify-between">
+            <div className="font-mono text-xs text-muted-foreground">
+              {batchChangedFieldCount > 0
+                ? `将修改 ${batchChangedFieldCount} 项字段 · 应用于 ${selectedIds.length} 条作品`
+                : '请至少选择或勾选 1 项要修改的字段'}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={batchEditSaving}
+                className={ADMIN_BTN_CLS}
+                onClick={() => setBatchEditOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                disabled={batchEditSaving || batchChangedFieldCount === 0}
+                className={ADMIN_BTN_CLS}
+                onClick={() => void handleSaveBatchEdit()}
+              >
+                {batchEditSaving ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : null}
+                <span>确认批量保存</span>
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -356,7 +356,19 @@ adminGalleryRoutes.delete('/:id', async (c) => {
   return c.json({ ok: true })
 })
 
-/** 批量审核与批量管理（通过上架 / 下架 / 驳回 / 精选 / 取消精选 / 删除） */
+const BATCH_MAX_IDS = 500
+// D1 单条语句最多 100 个绑定参数，按 50 分片保证含多字段 UPDATE 也不会超限
+const BATCH_SQL_CHUNK_SIZE = 50
+
+function chunkIds(ids: string[], size = BATCH_SQL_CHUNK_SIZE): string[][] {
+  const chunks: string[][] = []
+  for (let i = 0; i < ids.length; i += size) {
+    chunks.push(ids.slice(i, i + size))
+  }
+  return chunks
+}
+
+/** 批量审核与批量管理（通过上架 / 下架 / 驳回 / 精选 / 取消精选 / 删除 / 批量编辑） */
 adminGalleryRoutes.post('/batch', async (c) => {
   const admin = c.get('adminUser') || c.get('user')!
   let body: Record<string, unknown>
@@ -370,78 +382,199 @@ adminGalleryRoutes.post('/batch', async (c) => {
     ? body.ids
         .map((x) => String(x || '').trim())
         .filter(Boolean)
-        .slice(0, 100)
     : []
   const ids = Array.from(new Set(rawIds))
   if (ids.length === 0) {
     return c.json({ error: { message: '请至少勾选 1 条画廊作品' } }, 400)
   }
+  if (ids.length > BATCH_MAX_IDS) {
+    return c.json({ error: { message: `单次批量操作最多支持 ${BATCH_MAX_IDS} 条作品` } }, 400)
+  }
 
   const action = typeof body.action === 'string' ? body.action.trim() : ''
-  if (!['publish', 'hide', 'reject', 'feature', 'unfeature', 'delete'].includes(action)) {
+  if (!['publish', 'hide', 'reject', 'feature', 'unfeature', 'delete', 'edit'].includes(action)) {
     return c.json({ error: { message: '不支持的批量操作类型' } }, 400)
   }
 
   const now = Date.now()
+  const chunks = chunkIds(ids)
+
+  if (action === 'edit') {
+    const rawPatch = body.patch
+    if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+      return c.json({ error: { message: '请提供有效的批量编辑字段 patch' } }, 400)
+    }
+    const patch = rawPatch as Record<string, unknown>
+    const setClauses: string[] = []
+    const setBinds: unknown[] = []
+
+    if (patch.title !== undefined) {
+      if (typeof patch.title !== 'string' || !patch.title.trim()) {
+        return c.json({ error: { message: '批量修改的作品标题不能为空' } }, 400)
+      }
+      setClauses.push('title = ?')
+      setBinds.push(patch.title.trim().slice(0, 80))
+    }
+
+    if (patch.status !== undefined) {
+      if (typeof patch.status !== 'string' || !VALID_STATUSES.has(patch.status as GalleryItemStatus)) {
+        return c.json({ error: { message: '无效的审核状态' } }, 400)
+      }
+      setClauses.push('status = ?', 'reviewed_by = ?', 'reviewed_at = ?')
+      setBinds.push(patch.status, admin.id, now)
+      if (patch.status === 'published') {
+        setClauses.push('published_at = COALESCE(published_at, ?)')
+        setBinds.push(now)
+      }
+    }
+
+    if (patch.category !== undefined) {
+      if (typeof patch.category !== 'string') {
+        return c.json({ error: { message: '无效的作品分类' } }, 400)
+      }
+      setClauses.push('category = ?')
+      setBinds.push(normalizeGalleryCategory(patch.category))
+    }
+
+    if (patch.aspectRatio !== undefined) {
+      if (typeof patch.aspectRatio !== 'string') {
+        return c.json({ error: { message: '无效的画面比例' } }, 400)
+      }
+      setClauses.push('aspect_ratio = ?')
+      setBinds.push(normalizeGalleryAspectRatio(patch.aspectRatio))
+    }
+
+    if (patch.creationKind !== undefined) {
+      if (patch.creationKind !== 't2i' && patch.creationKind !== 'i2i_redraw') {
+        return c.json({ error: { message: '创作范式仅支持文生图或参考图转绘' } }, 400)
+      }
+      setClauses.push(
+        `creation_kind = CASE WHEN source_type != 'user_recipe' THEN ? ELSE creation_kind END`
+      )
+      setBinds.push(patch.creationKind)
+    }
+
+    if (patch.profileName !== undefined) {
+      if (patch.profileName !== null && typeof patch.profileName !== 'string') {
+        return c.json({ error: { message: '无效的来源生图模型' } }, 400)
+      }
+      const cleanProfile =
+        typeof patch.profileName === 'string' && patch.profileName.trim()
+          ? patch.profileName.trim().slice(0, 60)
+          : null
+      setClauses.push('profile_name = ?')
+      setBinds.push(cleanProfile)
+    }
+
+    if (patch.promptText !== undefined) {
+      if (typeof patch.promptText !== 'string' || !patch.promptText.trim()) {
+        return c.json({ error: { message: '批量修改的提示词不能为空，如无需修改请取消勾选提示词' } }, 400)
+      }
+      setClauses.push(
+        `prompt_text = CASE WHEN source_type != 'user_recipe' THEN ? ELSE prompt_text END`
+      )
+      setBinds.push(patch.promptText.trim().slice(0, 8000))
+    }
+
+    if (patch.isFeatured !== undefined) {
+      if (typeof patch.isFeatured !== 'boolean') {
+        return c.json({ error: { message: '无效的精选状态' } }, 400)
+      }
+      setClauses.push('is_featured = ?')
+      setBinds.push(patch.isFeatured ? 1 : 0)
+    }
+
+    if (patch.reviewNote !== undefined) {
+      if (typeof patch.reviewNote !== 'string') {
+        return c.json({ error: { message: '无效的审核备注' } }, 400)
+      }
+      setClauses.push('review_note = ?')
+      setBinds.push(patch.reviewNote.trim().slice(0, 300))
+    }
+
+    if (setClauses.length === 0) {
+      return c.json({ error: { message: '请至少选择一项要批量修改的字段' } }, 400)
+    }
+
+    setClauses.push('updated_at = ?')
+    setBinds.push(now)
+
+    const setSql = setClauses.join(', ')
+    const stmts = chunks.map((chunk) => {
+      const placeholders = chunk.map(() => '?').join(', ')
+      return c.env.DB.prepare(
+        `UPDATE gallery_items SET ${setSql} WHERE id IN (${placeholders})`
+      ).bind(...setBinds, ...chunk)
+    })
+    const results = await c.env.DB.batch(stmts)
+    const affected = results.reduce((sum, r) => sum + Number(r.meta?.changes ?? 0), 0)
+    return c.json({ ok: true, affected })
+  }
+
   const reviewNote =
     typeof body.reviewNote === 'string' ? body.reviewNote.trim().slice(0, 300) : ''
 
   if (action === 'delete') {
-    const placeholders = ids.map(() => '?').join(', ')
-    const rowsRes = await c.env.DB.prepare(
-      `SELECT id, image_r2_key, thumb_r2_key, reference_images_json FROM gallery_items WHERE id IN (${placeholders})`
-    )
-      .bind(...ids)
-      .all<Pick<GalleryItemRow, 'id' | 'image_r2_key' | 'thumb_r2_key' | 'reference_images_json'>>()
+    let deletedCount = 0
+    for (const chunk of chunks) {
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rowsRes = await c.env.DB.prepare(
+        `SELECT id, image_r2_key, thumb_r2_key, reference_images_json FROM gallery_items WHERE id IN (${placeholders})`
+      )
+        .bind(...chunk)
+        .all<Pick<GalleryItemRow, 'id' | 'image_r2_key' | 'thumb_r2_key' | 'reference_images_json'>>()
 
-    for (const row of rowsRes.results || []) {
-      if (row.image_r2_key) await c.env.BUCKET.delete(row.image_r2_key).catch(() => {})
-      if (row.thumb_r2_key && row.thumb_r2_key !== row.image_r2_key) {
-        await c.env.BUCKET.delete(row.thumb_r2_key).catch(() => {})
+      for (const row of rowsRes.results || []) {
+        if (row.image_r2_key) await c.env.BUCKET.delete(row.image_r2_key).catch(() => {})
+        if (row.thumb_r2_key && row.thumb_r2_key !== row.image_r2_key) {
+          await c.env.BUCKET.delete(row.thumb_r2_key).catch(() => {})
+        }
+        await deleteGalleryReferenceImagesFromR2(row.reference_images_json, c.env.BUCKET)
       }
-      await deleteGalleryReferenceImagesFromR2(row.reference_images_json, c.env.BUCKET)
+      deletedCount += (rowsRes.results || []).length
     }
-    await c.env.DB.prepare(`DELETE FROM gallery_items WHERE id IN (${placeholders})`)
-      .bind(...ids)
-      .run()
-    return c.json({ ok: true, affected: (rowsRes.results || []).length })
+    const delStmts = chunks.map((chunk) => {
+      const placeholders = chunk.map(() => '?').join(', ')
+      return c.env.DB.prepare(`DELETE FROM gallery_items WHERE id IN (${placeholders})`).bind(
+        ...chunk
+      )
+    })
+    await c.env.DB.batch(delStmts)
+    return c.json({ ok: true, affected: deletedCount })
   }
 
-  const placeholders = ids.map(() => '?').join(', ')
-  if (action === 'publish') {
-    await c.env.DB.prepare(
-      `UPDATE gallery_items SET
-        status = 'published',
-        review_note = '',
-        reviewed_by = ?,
-        reviewed_at = ?,
-        published_at = COALESCE(published_at, ?),
-        updated_at = ?
-      WHERE id IN (${placeholders})`
-    )
-      .bind(admin.id, now, now, now, ...ids)
-      .run()
-  } else if (action === 'hide') {
-    await c.env.DB.prepare(
-      `UPDATE gallery_items SET status = 'hidden', reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id IN (${placeholders})`
-    )
-      .bind(admin.id, now, now, ...ids)
-      .run()
-  } else if (action === 'reject') {
-    await c.env.DB.prepare(
-      `UPDATE gallery_items SET status = 'rejected', review_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id IN (${placeholders})`
-    )
-      .bind(reviewNote || '批量驳回', admin.id, now, now, ...ids)
-      .run()
-  } else if (action === 'feature' || action === 'unfeature') {
-    await c.env.DB.prepare(
+  const stmts = chunks.map((chunk) => {
+    const placeholders = chunk.map(() => '?').join(', ')
+    if (action === 'publish') {
+      return c.env.DB.prepare(
+        `UPDATE gallery_items SET
+          status = 'published',
+          review_note = '',
+          reviewed_by = ?,
+          reviewed_at = ?,
+          published_at = COALESCE(published_at, ?),
+          updated_at = ?
+        WHERE id IN (${placeholders})`
+      ).bind(admin.id, now, now, now, ...chunk)
+    }
+    if (action === 'hide') {
+      return c.env.DB.prepare(
+        `UPDATE gallery_items SET status = 'hidden', reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id IN (${placeholders})`
+      ).bind(admin.id, now, now, ...chunk)
+    }
+    if (action === 'reject') {
+      return c.env.DB.prepare(
+        `UPDATE gallery_items SET status = 'rejected', review_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id IN (${placeholders})`
+      ).bind(reviewNote || '批量驳回', admin.id, now, now, ...chunk)
+    }
+    return c.env.DB.prepare(
       `UPDATE gallery_items SET is_featured = ?, updated_at = ? WHERE id IN (${placeholders})`
-    )
-      .bind(action === 'feature' ? 1 : 0, now, ...ids)
-      .run()
-  }
+    ).bind(action === 'feature' ? 1 : 0, now, ...chunk)
+  })
 
-  return c.json({ ok: true, affected: ids.length })
+  const results = await c.env.DB.batch(stmts)
+  const affected = results.reduce((sum, r) => sum + Number(r.meta?.changes ?? 0), 0)
+  return c.json({ ok: true, affected })
 })
 
 /** 统一预览解析 X 推文或 Linux.do 帖子 */
