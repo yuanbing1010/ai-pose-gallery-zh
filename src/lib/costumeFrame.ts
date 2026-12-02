@@ -3,7 +3,7 @@ import type { CostumeItem } from '@/types/gallery'
 export type CostumeStyleTab = 'all' | 'realistic' | 'anime' | 'historical'
 
 export const COSTUME_STYLE_TABS = [
-  { id: 'all' as const, label: '全部穿搭', count: '3.3K' },
+  { id: 'all' as const, label: '全部服装', count: '3.3K' },
   { id: 'realistic' as const, label: '现实写真', count: '1.5K' },
   { id: 'anime' as const, label: '动漫次元', count: '1.8K' },
   { id: 'historical' as const, label: '中国历代', count: '57' },
@@ -22,7 +22,13 @@ export function matchCostumeStyle(item: CostumeItem, tab: CostumeStyleTab): bool
     return item.source === 'charadb' || item.source === 'gia-anime' || item.一级分类 === '二次元'
   }
   if (tab === 'realistic') {
-    return (!item.source || item.source === 'mio' || item.source === 'outfit-db') && item.一级分类 !== '二次元'
+    return (
+      (!item.source ||
+        item.source === 'mio' ||
+        item.source === 'outfit-db' ||
+        item.source === 'x-community') &&
+      item.一级分类 !== '二次元'
+    )
   }
   return true
 }

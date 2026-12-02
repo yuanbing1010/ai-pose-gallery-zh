@@ -194,31 +194,32 @@ export function ShowcaseDialog({
             </div>
 
             <div className="sticky bottom-0 z-20 -mx-4 flex items-center gap-2 border-t border-border bg-card/95 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-md md:static md:mx-0 md:border-t-0 md:bg-transparent md:p-0 md:pt-2 md:backdrop-blur-none">
-              <motion.button
+              <button
                 type="button"
-                whileTap={{ scale: 0.96 }}
                 onClick={handleTogglePick}
                 className={cn(
-                  'group flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-full text-sm font-bold transition-[transform,background-color,border-color,color,opacity] duration-150',
+                  'group flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-full text-sm font-bold transition-[transform,background-color,border-color,color,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
                   picked
                     ? 'bg-[#19857B] text-white hover:bg-[#146f66]'
                     : 'skin-accent-btn'
                 )}
               >
-                <AnimatePresence mode="wait" initial={false}>
-                  <motion.span
-                    key={picked ? 'picked' : 'unpicked'}
-                    initial={{ opacity: 0, scale: 0.88 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.88 }}
-                    transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
-                    className="inline-flex items-center"
-                  >
-                    {picked ? <CheckIcon className="size-4" /> : <PlusIcon className="size-4" />}
-                  </motion.span>
-                </AnimatePresence>
+                <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
+                  <AnimatePresence mode="popLayout" initial={false}>
+                    <motion.span
+                      key={picked ? 'picked' : 'unpicked'}
+                      initial={{ opacity: 0, scale: 0.9 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.9 }}
+                      transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
+                      className="inline-flex items-center justify-center"
+                    >
+                      {picked ? <CheckIcon className="size-4" /> : <PlusIcon className="size-4" />}
+                    </motion.span>
+                  </AnimatePresence>
+                </span>
                 <KineticRollText text={pickLabel} />
-              </motion.button>
+              </button>
 
               <Button
                 variant="outline"

@@ -72,11 +72,9 @@ interface SupplierFormState {
   authMode: SupplierAuthMode
   baseUrl: string
   apiKey: string
+  apiKeyLabel: string
   rawKeysText: string
   keyEntryMode: 'single' | 'batch'
-  hasExistingKey: boolean
-  apiKeyHint: string
-  keyCount: number
   selectedModels: string[]
   enabled: boolean
   note: string
@@ -574,6 +572,254 @@ function OAuthAuthorizePanel({
   )
 }
 
+interface SupplierKeysTableProps {
+  supplier: SupplierDTO
+  nowTs: number
+  editingKeyId: string | null
+  editingKeyLabel: string
+  testingKeyId: string | null
+  refreshingKeyId: string | null
+  keyTestResults: Record<string, SupplierKeyTestResult>
+  onStartEditLabel: (k: SupplierKeyDTO) => void
+  onChangeEditLabel: (val: string) => void
+  onCancelEditLabel: () => void
+  onSaveLabel: (supplier: SupplierDTO, k: SupplierKeyDTO) => void
+  onToggleKey: (supplier: SupplierDTO, k: SupplierKeyDTO) => void
+  onClearCooldown: (supplier: SupplierDTO, k: SupplierKeyDTO) => void
+  onTestKey: (supplier: SupplierDTO, k: SupplierKeyDTO) => void
+  onRefreshOAuthKey: (supplier: SupplierDTO, k: SupplierKeyDTO) => void
+  onDeleteKey: (supplier: SupplierDTO, k: SupplierKeyDTO) => void
+  emptyText?: string
+}
+
+function SupplierKeysTable({
+  supplier,
+  nowTs,
+  editingKeyId,
+  editingKeyLabel,
+  testingKeyId,
+  refreshingKeyId,
+  keyTestResults,
+  onStartEditLabel,
+  onChangeEditLabel,
+  onCancelEditLabel,
+  onSaveLabel,
+  onToggleKey,
+  onClearCooldown,
+  onTestKey,
+  onRefreshOAuthKey,
+  onDeleteKey,
+  emptyText,
+}: SupplierKeysTableProps) {
+  const isOAuthSupplier = supplier.authMode !== 'api_key'
+  return (
+    <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+      <table className="w-full text-left text-xs">
+        <thead className="border-b border-zinc-200 bg-zinc-50 font-mono text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
+          <tr>
+            <th className="px-3 py-2 whitespace-nowrap">备注名</th>
+            <th className="px-3 py-2 whitespace-nowrap">
+              {isOAuthSupplier ? '账号标识' : '脱敏密钥'}
+            </th>
+            <th className="px-3 py-2 whitespace-nowrap">健康状态</th>
+            <th className="px-3 py-2 whitespace-nowrap">启用</th>
+            <th className="px-3 py-2 text-right whitespace-nowrap">操作</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+          {supplier.keys.length === 0 ? (
+            <tr>
+              <td colSpan={5} className="px-3 py-6 text-center text-zinc-500">
+                {emptyText ||
+                  (isOAuthSupplier
+                    ? '尚未绑定 OAuth 订阅账号，请通过下方设备码、PKCE 或导入 auth.json 添加。'
+                    : '该供应商暂无密钥，请在下方添加或批量导入。')}
+              </td>
+            </tr>
+          ) : (
+            supplier.keys.map((k) => {
+              const isCooling = k.cooldownUntil > nowTs
+              const probe = keyTestResults[k.id]
+              const isOAuthCred = k.credentialType === 'oauth_token'
+              const expiryBadge = isOAuthCred
+                ? formatTokenExpiryBadge(k.oauthExpiresAt, nowTs)
+                : null
+              const rowDimCls = k.enabled ? '' : 'opacity-60'
+              return (
+                <tr key={k.id} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-900/50">
+                  <td className={`max-w-[190px] px-3 py-2.5 ${rowDimCls}`}>
+                    {editingKeyId === k.id ? (
+                      <div className="flex items-center gap-1">
+                        <Input
+                          autoFocus
+                          value={editingKeyLabel}
+                          onChange={(e) => onChangeEditLabel(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              onSaveLabel(supplier, k)
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault()
+                              onCancelEditLabel()
+                            }
+                          }}
+                          placeholder="输入名称"
+                          className={`h-7 w-28 ${ADMIN_TEXT_INPUT_CLS}`}
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          title="保存名称"
+                          className={ADMIN_BTN_SM_CLS}
+                          onClick={() => onSaveLabel(supplier, k)}
+                        >
+                          <CheckIcon className="size-3" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          title="取消"
+                          className={ADMIN_BTN_SM_CLS}
+                          onClick={onCancelEditLabel}
+                        >
+                          <XIcon className="size-3" />
+                        </Button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onStartEditLabel(k)}
+                        title={`${k.label || (isOAuthCred ? 'OAuth 账号' : '未命名密钥')}（点击修改备注名）`}
+                        className="inline-flex max-w-full items-center gap-1 font-semibold hover:underline"
+                      >
+                        <span className="truncate">
+                          {k.label || (isOAuthCred ? 'OAuth 账号' : '未命名密钥')}
+                        </span>
+                        <PencilIcon className="size-2.5 shrink-0 text-zinc-400" />
+                      </button>
+                    )}
+                  </td>
+                  <td
+                    className={`max-w-[190px] px-3 py-2.5 font-mono text-zinc-600 dark:text-zinc-400 ${rowDimCls}`}
+                  >
+                    <div className="truncate" title={k.apiKeyHint}>
+                      {k.apiKeyHint || '—'}
+                    </div>
+                    {k.oauthAccountId && (
+                      <div
+                        className="truncate text-xs text-zinc-400"
+                        title={k.oauthAccountId}
+                      >
+                        ID: {k.oauthAccountId}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5 whitespace-nowrap">
+                    <div className="space-y-1">
+                      {probe ? (
+                        <AdminBadge
+                          tone={probe.ok ? 'success' : 'danger'}
+                          className="max-w-[220px] whitespace-normal text-left"
+                        >
+                          {probe.message} ({probe.latencyMs}ms)
+                        </AdminBadge>
+                      ) : isCooling ? (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <AdminBadge tone="warning">
+                            冷却中 ({Math.ceil((k.cooldownUntil - nowTs) / 1000)}s)
+                          </AdminBadge>
+                          <button
+                            type="button"
+                            onClick={() => onClearCooldown(supplier, k)}
+                            className="inline-flex items-center gap-0.5 border border-zinc-300 px-1.5 py-0.5 text-xs hover:border-zinc-950 dark:border-zinc-700"
+                            title="手动解除冷却"
+                          >
+                            <RefreshCwIcon className="size-2.5" />
+                            重置
+                          </button>
+                        </div>
+                      ) : expiryBadge ? (
+                        <AdminBadge tone={expiryBadge.tone}>{expiryBadge.text}</AdminBadge>
+                      ) : k.enabled ? (
+                        <AdminBadge tone="success">可用</AdminBadge>
+                      ) : (
+                        <AdminBadge tone="neutral">已停用</AdminBadge>
+                      )}
+                      {k.lastError && (
+                        <div
+                          className="max-w-[220px] truncate font-mono text-xs text-red-600 dark:text-red-400"
+                          title={k.lastError}
+                        >
+                          {k.lastError}
+                        </div>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 whitespace-nowrap">
+                    <Switch
+                      className="rounded-none"
+                      checked={k.enabled}
+                      onCheckedChange={() => onToggleKey(supplier, k)}
+                    />
+                  </td>
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1">
+                      {isOAuthCred && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={ADMIN_BTN_SM_CLS}
+                          disabled={refreshingKeyId === k.id}
+                          title="立即用 refresh_token 换取最新 access_token"
+                          onClick={() => onRefreshOAuthKey(supplier, k)}
+                        >
+                          {refreshingKeyId === k.id ? (
+                            <LoaderCircleIcon className="size-3 animate-spin" />
+                          ) : (
+                            <RefreshCwIcon className="size-3" />
+                          )}
+                          刷新
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className={ADMIN_BTN_SM_CLS}
+                        disabled={testingKeyId === k.id}
+                        onClick={() => onTestKey(supplier, k)}
+                      >
+                        {testingKeyId === k.id ? (
+                          <LoaderCircleIcon className="size-3 animate-spin" />
+                        ) : (
+                          <WifiIcon className="size-3" />
+                        )}
+                        测活
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        title="删除该密钥"
+                        className={`${ADMIN_BTN_SM_CLS} text-red-600 hover:bg-red-500/10`}
+                        onClick={() => onDeleteKey(supplier, k)}
+                      >
+                        <Trash2Icon className="size-3" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              )
+            })
+          )}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 export function AdminSuppliersTab({
   reloadTick,
   onLoadingChange,
@@ -588,11 +834,9 @@ export function AdminSuppliersTab({
     authMode: 'api_key',
     baseUrl: 'https://',
     apiKey: '',
+    apiKeyLabel: '',
     rawKeysText: '',
     keyEntryMode: 'single',
-    hasExistingKey: false,
-    apiKeyHint: '',
-    keyCount: 0,
     selectedModels: [],
     enabled: true,
     note: '',
@@ -652,17 +896,17 @@ export function AdminSuppliersTab({
   const openNewSupplier = () => {
     setShowSupplierKey(false)
     setModelQuery(INITIAL_MODEL_QUERY_STATE)
+    setEditingKeyId(null)
+    setEditingKeyLabel('')
     resetOAuthDialogState()
     setSupplierForm({
       name: '',
       authMode: 'api_key',
       baseUrl: 'https://',
       apiKey: '',
+      apiKeyLabel: '',
       rawKeysText: '',
       keyEntryMode: 'single',
-      hasExistingKey: false,
-      apiKeyHint: '',
-      keyCount: 0,
       selectedModels: [],
       enabled: true,
       note: '',
@@ -673,17 +917,17 @@ export function AdminSuppliersTab({
   const openCloneSupplier = (s: SupplierDTO) => {
     setShowSupplierKey(false)
     setModelQuery(INITIAL_MODEL_QUERY_STATE)
+    setEditingKeyId(null)
+    setEditingKeyLabel('')
     resetOAuthDialogState()
     setSupplierForm({
       name: `${s.name} 副本`,
       authMode: s.authMode || 'api_key',
       baseUrl: s.baseUrl,
       apiKey: '',
+      apiKeyLabel: '',
       rawKeysText: '',
       keyEntryMode: 'batch',
-      hasExistingKey: false,
-      apiKeyHint: '',
-      keyCount: 0,
       selectedModels: [...(s.models || [])],
       enabled: true,
       note: s.note,
@@ -694,6 +938,9 @@ export function AdminSuppliersTab({
   const openEditSupplier = (s: SupplierDTO) => {
     setShowSupplierKey(false)
     setModelQuery(INITIAL_MODEL_QUERY_STATE)
+    setEditingKeyId(null)
+    setEditingKeyLabel('')
+    setKeyTestResults({})
     resetOAuthDialogState()
     setSupplierForm({
       id: s.id,
@@ -701,11 +948,9 @@ export function AdminSuppliersTab({
       authMode: s.authMode || 'api_key',
       baseUrl: s.baseUrl,
       apiKey: '',
+      apiKeyLabel: '',
       rawKeysText: '',
       keyEntryMode: 'single',
-      hasExistingKey: s.hasApiKey,
-      apiKeyHint: s.apiKeyHint,
-      keyCount: s.keyCount,
       selectedModels: [...(s.models || [])],
       enabled: s.enabled,
       note: s.note,
@@ -862,14 +1107,16 @@ export function AdminSuppliersTab({
     try {
       const isOAuth = supplierForm.authMode !== 'api_key'
       if (supplierForm.id) {
+        const pendingSingleKey =
+          !isOAuth && supplierForm.keyEntryMode === 'single' ? supplierForm.apiKey.trim() : ''
         const res = await updateAdminSupplierApi(supplierForm.id, {
           name: supplierForm.name.trim(),
           authMode: supplierForm.authMode,
           baseUrl: supplierForm.baseUrl.trim(),
-          apiKey:
-            !isOAuth && supplierForm.keyEntryMode === 'single'
-              ? supplierForm.apiKey.trim() || undefined
-              : undefined,
+          // 走 keys 数组追加并保留备注名，避免仅剩 1 个密钥时覆盖原密钥
+          keys: pendingSingleKey
+            ? [{ label: supplierForm.apiKeyLabel.trim() || undefined, apiKey: pendingSingleKey }]
+            : undefined,
           rawKeysText:
             !isOAuth && supplierForm.keyEntryMode === 'batch'
               ? supplierForm.rawKeysText.trim() || undefined
@@ -890,6 +1137,10 @@ export function AdminSuppliersTab({
           apiKey:
             !isOAuth && supplierForm.keyEntryMode === 'single'
               ? supplierForm.apiKey.trim() || undefined
+              : undefined,
+          keyLabel:
+            !isOAuth && supplierForm.keyEntryMode === 'single'
+              ? supplierForm.apiKeyLabel.trim() || undefined
               : undefined,
           rawKeysText:
             !isOAuth && supplierForm.keyEntryMode === 'batch'
@@ -940,14 +1191,12 @@ export function AdminSuppliersTab({
         setSavingSupplier(true)
         try {
           const res = await updateAdminSupplierApi(targetId, { clearApiKey: true })
-          setSuppliers(res.suppliers)
+          syncSuppliersState(res.suppliers)
           setSupplierForm((prev) => ({
             ...prev,
             apiKey: '',
+            apiKeyLabel: '',
             rawKeysText: '',
-            hasExistingKey: false,
-            apiKeyHint: '',
-            keyCount: 0,
           }))
           await onRefreshBootstrap()
           toast.success('已清空该供应商的全部 API 密钥')
@@ -956,6 +1205,45 @@ export function AdminSuppliersTab({
         }
       },
     })
+  }
+
+  const handleAddFormKeys = async () => {
+    if (!activeFormSupplier) return
+    const isSingle = supplierForm.keyEntryMode === 'single'
+    const singleKey = supplierForm.apiKey.trim()
+    const batchText = supplierForm.rawKeysText.trim()
+    if (isSingle ? !singleKey : !batchText) {
+      toast.error(isSingle ? '请输入要添加的 API 密钥' : '请填写或粘贴至少 1 个 API 密钥')
+      return
+    }
+    setImportingKeys(true)
+    try {
+      const res = await addAdminSupplierKeysApi(
+        activeFormSupplier.id,
+        isSingle
+          ? { apiKey: singleKey, label: supplierForm.apiKeyLabel.trim() || undefined }
+          : { rawKeysText: batchText }
+      )
+      syncSuppliersState(res.suppliers)
+      setSupplierForm((prev) => ({
+        ...prev,
+        apiKey: isSingle ? '' : prev.apiKey,
+        apiKeyLabel: isSingle ? '' : prev.apiKeyLabel,
+        rawKeysText: isSingle ? prev.rawKeysText : '',
+      }))
+      await onRefreshBootstrap()
+      if (res.addedCount > 0 && res.skippedCount > 0) {
+        toast.success(`已添加 ${res.addedCount} 个密钥，跳过 ${res.skippedCount} 个重复密钥`)
+      } else if (res.addedCount > 0) {
+        toast.success(res.addedCount > 1 ? `已添加 ${res.addedCount} 个密钥` : '已添加密钥')
+      } else {
+        toast.info(`未新增密钥（跳过 ${res.skippedCount} 个已存在的重复密钥）`)
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '添加密钥失败')
+    } finally {
+      setImportingKeys(false)
+    }
   }
 
   const handleToggleSupplierEnabled = async (s: SupplierDTO) => {
@@ -1031,7 +1319,7 @@ export function AdminSuppliersTab({
       const res = await addAdminSupplierKeysApi(activePoolSupplier.id, {
         rawKeysText: batchImportText,
       })
-      setSuppliers(res.suppliers)
+      syncSuppliersState(res.suppliers)
       setBatchImportText('')
       await onRefreshBootstrap()
       if (res.addedCount > 0 && res.skippedCount > 0) {
@@ -1051,7 +1339,7 @@ export function AdminSuppliersTab({
   const handleToggleSingleKey = async (s: SupplierDTO, k: SupplierKeyDTO) => {
     try {
       const res = await updateAdminSupplierKeyApi(s.id, k.id, { enabled: !k.enabled })
-      setSuppliers(res.suppliers)
+      syncSuppliersState(res.suppliers)
       await onRefreshBootstrap()
       toast.success(!k.enabled ? `已启用密钥 ${k.label || k.apiKeyHint}` : `已停用密钥 ${k.label || k.apiKeyHint}`)
     } catch (err) {
@@ -1062,7 +1350,7 @@ export function AdminSuppliersTab({
   const handleSaveKeyLabel = async (s: SupplierDTO, k: SupplierKeyDTO) => {
     try {
       const res = await updateAdminSupplierKeyApi(s.id, k.id, { label: editingKeyLabel.trim() })
-      setSuppliers(res.suppliers)
+      syncSuppliersState(res.suppliers)
       setEditingKeyId(null)
       toast.success('密钥备注已更新')
     } catch (err) {
@@ -1073,7 +1361,7 @@ export function AdminSuppliersTab({
   const handleClearKeyCooldown = async (s: SupplierDTO, k: SupplierKeyDTO) => {
     try {
       const res = await updateAdminSupplierKeyApi(s.id, k.id, { clearCooldown: true })
-      setSuppliers(res.suppliers)
+      syncSuppliersState(res.suppliers)
       toast.success('已清除冷却标记')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '清除冷却失败')
@@ -1349,9 +1637,18 @@ export function AdminSuppliersTab({
       </div>
 
       {/* 新建/编辑供应商弹窗 */}
-      <Dialog open={supplierDialogOpen} onOpenChange={setSupplierDialogOpen}>
+      <Dialog
+        open={supplierDialogOpen}
+        onOpenChange={(open) => {
+          setSupplierDialogOpen(open)
+          if (!open) {
+            setEditingKeyId(null)
+            setEditingKeyLabel('')
+          }
+        }}
+      >
         <DialogContent
-          className={`max-h-[90dvh] w-[95vw] max-w-3xl overflow-y-auto sm:max-w-3xl ${ADMIN_DIALOG_CLS}`}
+          className={`max-h-[90dvh] w-[95vw] max-w-4xl overflow-y-auto sm:max-w-4xl ${ADMIN_DIALOG_CLS}`}
         >
           <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
@@ -1486,31 +1783,53 @@ export function AdminSuppliersTab({
                     </div>
                   )
                 ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border border-zinc-200 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900/40">
-                    <span className="font-bold">
-                      已绑定订阅账号 ({activeFormSupplier?.keyCount ?? supplierForm.keyCount})
-                      {activeFormSupplier?.apiKeyHint && (
-                        <span className="ml-2 font-mono font-normal text-zinc-500">
-                          {activeFormSupplier.apiKeyHint}
+                  activeFormSupplier && (
+                    <div className="min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border border-zinc-200 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900/40">
+                        <span className="font-bold">
+                          已绑定订阅账号 ({activeFormSupplier.activeKeyCount}/{activeFormSupplier.keyCount} 启用)
                         </span>
-                      )}
-                    </span>
-                    {activeFormSupplier && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className={ADMIN_BTN_SM_CLS}
-                        onClick={() => {
-                          setSupplierDialogOpen(false)
-                          openKeyPoolModal(activeFormSupplier)
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={ADMIN_BTN_SM_CLS}
+                          disabled={
+                            !activeFormSupplier.hasApiKey || testingSupplierId === activeFormSupplier.id
+                          }
+                          onClick={() => void handleTestSupplier(activeFormSupplier)}
+                        >
+                          {testingSupplierId === activeFormSupplier.id ? (
+                            <LoaderCircleIcon className="size-3 animate-spin" />
+                          ) : (
+                            <WifiIcon className="size-3" />
+                          )}
+                          全部测活
+                        </Button>
+                      </div>
+                      <SupplierKeysTable
+                        supplier={activeFormSupplier}
+                        nowTs={nowTs}
+                        editingKeyId={editingKeyId}
+                        editingKeyLabel={editingKeyLabel}
+                        testingKeyId={testingKeyId}
+                        refreshingKeyId={refreshingKeyId}
+                        keyTestResults={keyTestResults}
+                        onStartEditLabel={(k) => {
+                          setEditingKeyId(k.id)
+                          setEditingKeyLabel(k.label)
                         }}
-                      >
-                        <ShieldCheckIcon className="size-3" />
-                        管理全部账号 / 测活
-                      </Button>
-                    )}
-                  </div>
+                        onChangeEditLabel={setEditingKeyLabel}
+                        onCancelEditLabel={() => setEditingKeyId(null)}
+                        onSaveLabel={(s, k) => void handleSaveKeyLabel(s, k)}
+                        onToggleKey={(s, k) => void handleToggleSingleKey(s, k)}
+                        onClearCooldown={(s, k) => void handleClearKeyCooldown(s, k)}
+                        onTestKey={(s, k) => void handleTestSingleKey(s, k)}
+                        onRefreshOAuthKey={(s, k) => void handleRefreshOAuthKey(s, k)}
+                        onDeleteKey={handleDeleteSingleKey}
+                      />
+                    </div>
+                  )
                 )}
 
                 <OAuthAuthorizePanel
@@ -1519,15 +1838,6 @@ export function AdminSuppliersTab({
                   supplierId={supplierForm.id}
                   onAuthorizedExisting={async (nextSuppliers) => {
                     syncSuppliersState(nextSuppliers)
-                    const updated = nextSuppliers.find((item) => item.id === supplierForm.id)
-                    if (updated) {
-                      setSupplierForm((prev) => ({
-                        ...prev,
-                        hasExistingKey: updated.hasApiKey,
-                        apiKeyHint: updated.apiKeyHint,
-                        keyCount: updated.keyCount,
-                      }))
-                    }
                     await onRefreshBootstrap()
                   }}
                   onAuthorizedDraft={(draft) => {
@@ -1540,110 +1850,203 @@ export function AdminSuppliersTab({
                 />
               </div>
             ) : (
-              <AdminField
-                label={
-                  <div className="flex w-full items-center justify-between gap-2">
-                    <span>
-                      {supplierForm.id
-                        ? supplierForm.keyCount > 1
-                          ? `追加新密钥（当前密钥池共 ${supplierForm.keyCount} 个）`
-                          : '访问密钥'
-                        : '访问密钥（支持批量导入多 Key）'}
-                      {supplierForm.hasExistingKey && supplierForm.keyCount <= 1 && (
-                        <span className="ml-1 font-mono font-normal text-zinc-500">
-                          （当前：{supplierForm.apiKeyHint}）
+              <div className="min-w-0 space-y-3">
+                {activeFormSupplier && (
+                  <AdminField
+                    label={
+                      <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <span>
+                            API 密钥池 ({activeFormSupplier.activeKeyCount}/{activeFormSupplier.keyCount} 启用)
+                          </span>
+                          {activeFormSupplier.keyCount > 0 && activeFormSupplier.activeKeyCount === 0 && (
+                            <AdminBadge tone="warning">全部已停用</AdminBadge>
+                          )}
                         </span>
-                      )}
-                    </span>
-                    <div className="inline-flex border border-zinc-200 dark:border-zinc-800">
-                      <button
-                        type="button"
-                        onClick={() => setSupplierForm((p) => ({ ...p, keyEntryMode: 'single' }))}
-                        className={`px-2 py-0.5 text-xs ${
-                          supplierForm.keyEntryMode === 'single'
-                            ? 'bg-zinc-950 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                            : 'text-zinc-500 hover:text-zinc-950 dark:hover:text-zinc-100'
-                        }`}
-                      >
-                        单条
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSupplierForm((p) => ({ ...p, keyEntryMode: 'batch' }))}
-                        className={`px-2 py-0.5 text-xs ${
-                          supplierForm.keyEntryMode === 'batch'
-                            ? 'bg-zinc-950 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                            : 'text-zinc-500 hover:text-zinc-950 dark:hover:text-zinc-100'
-                        }`}
-                      >
-                        批量多行
-                      </button>
-                    </div>
-                  </div>
-                }
-              >
-                {supplierForm.keyEntryMode === 'single' ? (
-                  <div className="flex gap-1.5">
-                    <div className="relative flex-1">
-                      <Input
-                        type={showSupplierKey ? 'text' : 'password'}
-                        value={supplierForm.apiKey}
-                        onChange={(e) => setSupplierForm((p) => ({ ...p, apiKey: e.target.value }))}
-                        placeholder={
-                          supplierForm.id
-                            ? supplierForm.keyCount > 1
-                              ? '输入新密钥将追加到密钥池（管理已有密钥请点击表格「密钥池」）'
-                              : supplierForm.hasExistingKey
-                                ? '留空表示保持原有密钥不变'
-                                : '输入访问密钥'
-                            : '输入访问密钥'
-                        }
-                        className={`${ADMIN_INPUT_CLS} pr-9`}
-                      />
-                      <button
-                        type="button"
-                        aria-label={showSupplierKey ? '隐藏密钥' : '显示密钥'}
-                        onClick={() => setShowSupplierKey((v) => !v)}
-                        className="absolute top-1/2 right-2.5 -translate-y-1/2 text-zinc-500"
-                      >
-                        {showSupplierKey ? (
-                          <EyeOffIcon className="size-4" />
-                        ) : (
-                          <EyeIcon className="size-4" />
-                        )}
-                      </button>
-                    </div>
-                    {supplierForm.id && supplierForm.keyCount > 0 && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        title="清空全部已保存的 API 密钥"
-                        className={ADMIN_BTN_CLS}
-                        disabled={savingSupplier}
-                        onClick={handleClearSupplierKey}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    <Textarea
-                      rows={4}
-                      value={supplierForm.rawKeysText}
-                      onChange={(e) =>
-                        setSupplierForm((p) => ({ ...p, rawKeysText: e.target.value }))
-                      }
-                      placeholder={'每行一个密钥，自动去重；可选「备注|密钥」格式，例如：\n主力Key|sk-xxxx1\nsk-xxxx2'}
-                      className="rounded-none font-mono text-xs"
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className={ADMIN_BTN_SM_CLS}
+                            disabled={
+                              !activeFormSupplier.hasApiKey ||
+                              testingSupplierId === activeFormSupplier.id
+                            }
+                            onClick={() => void handleTestSupplier(activeFormSupplier)}
+                          >
+                            {testingSupplierId === activeFormSupplier.id ? (
+                              <LoaderCircleIcon className="size-3 animate-spin" />
+                            ) : (
+                              <WifiIcon className="size-3" />
+                            )}
+                            全部测活
+                          </Button>
+                          {activeFormSupplier.keyCount > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              title="清空全部已保存的 API 密钥"
+                              className={`${ADMIN_BTN_SM_CLS} text-red-600 hover:bg-red-500/10`}
+                              disabled={savingSupplier}
+                              onClick={handleClearSupplierKey}
+                            >
+                              <Trash2Icon className="size-3" />
+                              清空全部
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    }
+                  >
+                    <SupplierKeysTable
+                      supplier={activeFormSupplier}
+                      nowTs={nowTs}
+                      editingKeyId={editingKeyId}
+                      editingKeyLabel={editingKeyLabel}
+                      testingKeyId={testingKeyId}
+                      refreshingKeyId={refreshingKeyId}
+                      keyTestResults={keyTestResults}
+                      onStartEditLabel={(k) => {
+                        setEditingKeyId(k.id)
+                        setEditingKeyLabel(k.label)
+                      }}
+                      onChangeEditLabel={setEditingKeyLabel}
+                      onCancelEditLabel={() => setEditingKeyId(null)}
+                      onSaveLabel={(s, k) => void handleSaveKeyLabel(s, k)}
+                      onToggleKey={(s, k) => void handleToggleSingleKey(s, k)}
+                      onClearCooldown={(s, k) => void handleClearKeyCooldown(s, k)}
+                      onTestKey={(s, k) => void handleTestSingleKey(s, k)}
+                      onRefreshOAuthKey={(s, k) => void handleRefreshOAuthKey(s, k)}
+                      onDeleteKey={handleDeleteSingleKey}
                     />
-                    <div className="text-xs text-zinc-500">
-                      已识别 {countBatchLines(supplierForm.rawKeysText)} 行待导入密钥
-                    </div>
-                  </div>
+                  </AdminField>
                 )}
-              </AdminField>
+
+                <AdminField
+                  label={
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span>
+                        {activeFormSupplier
+                          ? '添加新密钥（支持命名与批量导入，自动去重）'
+                          : '访问密钥（支持命名与批量导入多 Key）'}
+                      </span>
+                      <div className="inline-flex border border-zinc-200 dark:border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() => setSupplierForm((p) => ({ ...p, keyEntryMode: 'single' }))}
+                          className={`px-2 py-0.5 text-xs ${
+                            supplierForm.keyEntryMode === 'single'
+                              ? 'bg-zinc-950 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                              : 'text-zinc-500 hover:text-zinc-950 dark:hover:text-zinc-100'
+                          }`}
+                        >
+                          单条
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSupplierForm((p) => ({ ...p, keyEntryMode: 'batch' }))}
+                          className={`px-2 py-0.5 text-xs ${
+                            supplierForm.keyEntryMode === 'batch'
+                              ? 'bg-zinc-950 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                              : 'text-zinc-500 hover:text-zinc-950 dark:hover:text-zinc-100'
+                          }`}
+                        >
+                          批量多行
+                        </button>
+                      </div>
+                    </div>
+                  }
+                >
+                  {supplierForm.keyEntryMode === 'single' ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      <Input
+                        value={supplierForm.apiKeyLabel}
+                        onChange={(e) =>
+                          setSupplierForm((p) => ({ ...p, apiKeyLabel: e.target.value }))
+                        }
+                        placeholder="备注名（可选，如：主力Key）"
+                        className={`w-full sm:w-44 ${ADMIN_TEXT_INPUT_CLS}`}
+                      />
+                      <div className="relative min-w-[200px] flex-1">
+                        <Input
+                          type={showSupplierKey ? 'text' : 'password'}
+                          value={supplierForm.apiKey}
+                          onChange={(e) => setSupplierForm((p) => ({ ...p, apiKey: e.target.value }))}
+                          placeholder={
+                            activeFormSupplier
+                              ? '输入新的 API 密钥（点击右侧「添加」或保存时自动追加）'
+                              : '输入访问密钥'
+                          }
+                          className={`${ADMIN_INPUT_CLS} pr-9`}
+                        />
+                        <button
+                          type="button"
+                          aria-label={showSupplierKey ? '隐藏密钥' : '显示密钥'}
+                          onClick={() => setShowSupplierKey((v) => !v)}
+                          className="absolute top-1/2 right-2.5 -translate-y-1/2 text-zinc-500"
+                        >
+                          {showSupplierKey ? (
+                            <EyeOffIcon className="size-4" />
+                          ) : (
+                            <EyeIcon className="size-4" />
+                          )}
+                        </button>
+                      </div>
+                      {activeFormSupplier && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={`${ADMIN_BTN_CLS} shrink-0`}
+                          disabled={importingKeys || !supplierForm.apiKey.trim()}
+                          onClick={() => void handleAddFormKeys()}
+                        >
+                          {importingKeys ? (
+                            <LoaderCircleIcon className="size-3.5 animate-spin" />
+                          ) : (
+                            <PlusIcon className="size-3.5" />
+                          )}
+                          添加
+                        </Button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <Textarea
+                        rows={4}
+                        value={supplierForm.rawKeysText}
+                        onChange={(e) =>
+                          setSupplierForm((p) => ({ ...p, rawKeysText: e.target.value }))
+                        }
+                        placeholder={'每行一个密钥，自动去重；可选「备注|密钥」格式，例如：\n主力Key|sk-xxxx1\nsk-xxxx2'}
+                        className="rounded-none font-mono text-xs"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
+                        <span>已识别 {countBatchLines(supplierForm.rawKeysText)} 行待导入密钥</span>
+                        {activeFormSupplier && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className={ADMIN_BTN_SM_CLS}
+                            disabled={importingKeys || !supplierForm.rawKeysText.trim()}
+                            onClick={() => void handleAddFormKeys()}
+                          >
+                            {importingKeys ? (
+                              <LoaderCircleIcon className="size-3 animate-spin" />
+                            ) : (
+                              <PlusIcon className="size-3" />
+                            )}
+                            立即导入
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </AdminField>
+              </div>
             )}
 
             <AdminField
@@ -1669,6 +2072,13 @@ export function AdminSuppliersTab({
               }
             >
               <div className="space-y-2.5 border border-zinc-200 bg-zinc-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-900/40">
+                {supplierForm.authMode === 'oauth_openai_codex' && (
+                  <div className="border border-amber-300/80 bg-amber-50/70 px-2.5 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                    Codex OAuth 的 <span className="font-mono">/codex/models</span> 目录仅返回当前订阅可用的对话与编程主模型（不含独立{' '}
+                    <span className="font-mono">gpt-image-*</span> 生图模型）：该供应商可直接用于图转文 / 提示词解析；用于 GPT 渠道生图时需勾选对话主模型并通过{' '}
+                    <span className="font-mono">image_generation</span> 工具调用（视账号权限而定，稳定生图建议使用 API Key 供应商）。
+                  </div>
+                )}
                 {supplierForm.selectedModels.length > 0 && (
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -1979,179 +2389,32 @@ export function AdminSuppliersTab({
               )}
 
               {/* 密钥 / 账号池列表 */}
-              <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-zinc-200 bg-zinc-50 font-mono text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
-                    <tr>
-                      <th className="px-3 py-2 whitespace-nowrap">备注名</th>
-                      <th className="px-3 py-2 whitespace-nowrap">
-                        {activePoolSupplier.authMode !== 'api_key' ? '账号标识' : '脱敏密钥'}
-                      </th>
-                      <th className="px-3 py-2 whitespace-nowrap">健康状态</th>
-                      <th className="px-3 py-2 whitespace-nowrap">启用</th>
-                      <th className="px-3 py-2 text-right whitespace-nowrap">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                    {activePoolSupplier.keys.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="px-3 py-8 text-center text-zinc-500">
-                          {activePoolSupplier.authMode !== 'api_key'
-                            ? '尚未绑定 OAuth 订阅账号，请在上方通过设备码、PKCE 或导入 auth.json 添加。'
-                            : '该供应商暂无密钥，请在上方粘贴并导入。'}
-                        </td>
-                      </tr>
-                    ) : (
-                      activePoolSupplier.keys.map((k) => {
-                        const isCooling = k.cooldownUntil > nowTs
-                        const probe = keyTestResults[k.id]
-                        const isOAuthCred = k.credentialType === 'oauth_token'
-                        const expiryBadge = isOAuthCred
-                          ? formatTokenExpiryBadge(k.oauthExpiresAt, nowTs)
-                          : null
-                        return (
-                          <tr key={k.id} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-900/50">
-                            <td className="max-w-[180px] px-3 py-2.5">
-                              {editingKeyId === k.id ? (
-                                <div className="flex items-center gap-1">
-                                  <Input
-                                    value={editingKeyLabel}
-                                    onChange={(e) => setEditingKeyLabel(e.target.value)}
-                                    className={`h-7 w-32 ${ADMIN_TEXT_INPUT_CLS}`}
-                                  />
-                                  <Button
-                                    size="sm"
-                                    className={ADMIN_BTN_SM_CLS}
-                                    onClick={() => void handleSaveKeyLabel(activePoolSupplier, k)}
-                                  >
-                                    <CheckIcon className="size-3" />
-                                  </Button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingKeyId(k.id)
-                                    setEditingKeyLabel(k.label)
-                                  }}
-                                  title={`${k.label || (isOAuthCred ? 'OAuth 账号' : '未命名密钥')}（点击修改备注名）`}
-                                  className="inline-flex max-w-full items-center gap-1 font-semibold hover:underline"
-                                >
-                                  <span className="truncate">
-                                    {k.label || (isOAuthCred ? 'OAuth 账号' : '未命名密钥')}
-                                  </span>
-                                  <PencilIcon className="size-2.5 shrink-0 text-zinc-400" />
-                                </button>
-                              )}
-                            </td>
-                            <td className="max-w-[190px] px-3 py-2.5 font-mono text-zinc-600 dark:text-zinc-400">
-                              <div className="truncate" title={k.apiKeyHint}>
-                                {k.apiKeyHint || '—'}
-                              </div>
-                              {k.oauthAccountId && (
-                                <div
-                                  className="truncate text-xs text-zinc-400"
-                                  title={k.oauthAccountId}
-                                >
-                                  ID: {k.oauthAccountId}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-3 py-2.5 whitespace-nowrap">
-                              <div className="space-y-1">
-                                {probe ? (
-                                  <AdminBadge
-                                    tone={probe.ok ? 'success' : 'danger'}
-                                    className="max-w-[220px] whitespace-normal text-left"
-                                  >
-                                    {probe.message} ({probe.latencyMs}ms)
-                                  </AdminBadge>
-                                ) : isCooling ? (
-                                  <div className="flex flex-wrap items-center gap-1">
-                                    <AdminBadge tone="warning">
-                                      冷却中 ({Math.ceil((k.cooldownUntil - nowTs) / 1000)}s)
-                                    </AdminBadge>
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleClearKeyCooldown(activePoolSupplier, k)}
-                                      className="inline-flex items-center gap-0.5 border border-zinc-300 px-1.5 py-0.5 text-xs hover:border-zinc-950 dark:border-zinc-700"
-                                      title="手动解除冷却"
-                                    >
-                                      <RefreshCwIcon className="size-2.5" />
-                                      重置
-                                    </button>
-                                  </div>
-                                ) : expiryBadge ? (
-                                  <AdminBadge tone={expiryBadge.tone}>{expiryBadge.text}</AdminBadge>
-                                ) : k.enabled ? (
-                                  <AdminBadge tone="success">可用</AdminBadge>
-                                ) : (
-                                  <AdminBadge tone="neutral">已停用</AdminBadge>
-                                )}
-                                {k.lastError && (
-                                  <div className="max-w-[220px] truncate font-mono text-xs text-red-600 dark:text-red-400" title={k.lastError}>
-                                    {k.lastError}
-                                  </div>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-3 py-2.5 whitespace-nowrap">
-                              <Switch
-                                className="rounded-none"
-                                checked={k.enabled}
-                                onCheckedChange={() => void handleToggleSingleKey(activePoolSupplier, k)}
-                              />
-                            </td>
-                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1">
-                                {isOAuthCred && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className={ADMIN_BTN_SM_CLS}
-                                    disabled={refreshingKeyId === k.id}
-                                    title="立即用 refresh_token 换取最新 access_token"
-                                    onClick={() => void handleRefreshOAuthKey(activePoolSupplier, k)}
-                                  >
-                                    {refreshingKeyId === k.id ? (
-                                      <LoaderCircleIcon className="size-3 animate-spin" />
-                                    ) : (
-                                      <RefreshCwIcon className="size-3" />
-                                    )}
-                                    刷新
-                                  </Button>
-                                )}
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className={ADMIN_BTN_SM_CLS}
-                                  disabled={testingKeyId === k.id}
-                                  onClick={() => void handleTestSingleKey(activePoolSupplier, k)}
-                                >
-                                  {testingKeyId === k.id ? (
-                                    <LoaderCircleIcon className="size-3 animate-spin" />
-                                  ) : (
-                                    <WifiIcon className="size-3" />
-                                  )}
-                                  测活
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className={`${ADMIN_BTN_SM_CLS} text-red-600 hover:bg-red-500/10`}
-                                  onClick={() => handleDeleteSingleKey(activePoolSupplier, k)}
-                                >
-                                  <Trash2Icon className="size-3" />
-                                </Button>
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
+              <SupplierKeysTable
+                supplier={activePoolSupplier}
+                nowTs={nowTs}
+                editingKeyId={editingKeyId}
+                editingKeyLabel={editingKeyLabel}
+                testingKeyId={testingKeyId}
+                refreshingKeyId={refreshingKeyId}
+                keyTestResults={keyTestResults}
+                onStartEditLabel={(k) => {
+                  setEditingKeyId(k.id)
+                  setEditingKeyLabel(k.label)
+                }}
+                onChangeEditLabel={setEditingKeyLabel}
+                onCancelEditLabel={() => setEditingKeyId(null)}
+                onSaveLabel={(s, k) => void handleSaveKeyLabel(s, k)}
+                onToggleKey={(s, k) => void handleToggleSingleKey(s, k)}
+                onClearCooldown={(s, k) => void handleClearKeyCooldown(s, k)}
+                onTestKey={(s, k) => void handleTestSingleKey(s, k)}
+                onRefreshOAuthKey={(s, k) => void handleRefreshOAuthKey(s, k)}
+                onDeleteKey={handleDeleteSingleKey}
+                emptyText={
+                  activePoolSupplier.authMode !== 'api_key'
+                    ? '尚未绑定 OAuth 订阅账号，请在上方通过设备码、PKCE 或导入 auth.json 添加。'
+                    : '该供应商暂无密钥，请在上方粘贴并导入。'
+                }
+              />
             </div>
           )}
         </DialogContent>

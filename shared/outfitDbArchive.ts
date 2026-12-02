@@ -6,7 +6,7 @@ export const OUTFIT_DB_REPO_URL = 'https://github.com/sleepy-zone/outfit-db-cn'
 export const OUTFIT_DB_AUTHOR_NAME = 'ChiHAL'
 export const OUTFIT_DB_AUTHOR_HANDLE = '@chihal_ai0509'
 export const OUTFIT_DB_AUTHOR_URL = 'https://x.com/chihal_ai0509'
-export const OUTFIT_DB_SOURCE_LABEL = 'ChiHAL · 服装档案'
+export const OUTFIT_DB_SOURCE_LABEL = 'X · ChiHAL'
 export const OUTFIT_DB_COPYRIGHT_NOTICE =
   '设计与图片版权归原作者 ChiHAL（@chihal_ai0509）所有，中文检索整理源自 sleepyzone.online/outfit-db-cn；缩略图与预览图由原站在线加载，原图请前往原作者 X 主页或原站点获取，仅限学习与艺术创作参考，请勿二次分发图片本体或用于商业再发布。'
 

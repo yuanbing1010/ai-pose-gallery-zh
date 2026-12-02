@@ -1,5 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
-import { MIO_POSE_SYSTEM } from '../../shared/mioArchive'
+import { MIO_POSE_SYSTEM, MIO_SOURCE_LABEL } from '../../shared/mioArchive'
+import { OUTFIT_DB_SOURCE_LABEL } from '../../shared/outfitDbArchive'
 import type {
   CostumeItem,
   MioGalleryPayload,
@@ -101,6 +102,11 @@ function createOverlayLoader<T extends { synced?: boolean }>(endpoint: string): 
 
 const mioOverlay = createOverlayLoader<MioGalleryPayload>('/api/gallery/mio')
 const outfitDbOverlay = createOverlayLoader<OutfitDbGalleryPayload>('/api/gallery/outfit-db')
+const materialCardsOverlay = createOverlayLoader<{
+  synced?: boolean
+  poses: PoseItem[]
+  costumes: CostumeItem[]
+}>('/api/gallery/material-cards')
 
 export function invalidateMioGalleryCache(): void {
   mioOverlay.invalidate()
@@ -113,6 +119,7 @@ export function invalidateOutfitDbGalleryCache(): void {
 export function invalidateExternalGalleryCaches(): void {
   mioOverlay.invalidate()
   outfitDbOverlay.invalidate()
+  materialCardsOverlay.invalidate()
 }
 
 async function fetchStaticJson<T>(url: string, fallback?: T): Promise<T> {
@@ -171,11 +178,12 @@ export const posesQuery = queryOptions({
   queryKey: ['gallery', 'poses', GALLERY_DATA_VERSION],
   staleTime: Infinity,
   queryFn: async () => {
-    const [giaPoses, mioStaticPoses, mioSourceMeta, overlay] = await Promise.all([
+    const [giaPoses, mioStaticPoses, mioSourceMeta, overlay, materialCards] = await Promise.all([
       fetchStaticJson<PoseItem[]>('/data/pose-zh.json'),
       fetchStaticJson<PoseItem[]>('/data/pose-mio-zh.json', []),
       fetchStaticJson<{ generated?: string }>('/data/mio/source.json', {}),
       mioOverlay.fetch(),
+      materialCardsOverlay.fetch(),
     ])
     const effectiveMio = resolveEffectiveExternalList(
       mioStaticPoses,
@@ -183,8 +191,13 @@ export const posesQuery = queryOptions({
       overlay?.poses,
       overlay?.generated,
       overlay?.synced
-    )
-    return buildPoseGroups([...giaPoses, ...effectiveMio])
+    ).map((item) => ({
+      ...item,
+      体系: MIO_POSE_SYSTEM,
+      来源: MIO_SOURCE_LABEL,
+    }))
+    const communityPoses = Array.isArray(materialCards?.poses) ? materialCards.poses : []
+    return buildPoseGroups([...giaPoses, ...effectiveMio, ...communityPoses])
   },
 })
 
@@ -203,6 +216,7 @@ export const costumesQuery = queryOptions({
       outfitDbStaticCostumes,
       outfitDbSourceMeta,
       outfitDbSyncOverlay,
+      materialCards,
     ] = await Promise.all([
       fetchStaticJson<CostumeItem[]>('/data/costume-zh.json'),
       fetchStaticJson<CostumeItem[]>('/data/costume-anime-zh.json'),
@@ -214,6 +228,7 @@ export const costumesQuery = queryOptions({
       fetchStaticJson<CostumeItem[]>('/data/costume-outfit-db-zh.json', []),
       fetchStaticJson<{ updated?: string }>('/data/outfit-db/source.json', {}),
       outfitDbOverlay.fetch(),
+      materialCardsOverlay.fetch(),
     ])
     const effectiveMio = resolveEffectiveExternalList(
       mioStaticCostumes,
@@ -221,15 +236,30 @@ export const costumesQuery = queryOptions({
       mioSyncOverlay?.costumes,
       mioSyncOverlay?.generated,
       mioSyncOverlay?.synced
-    )
+    ).map((item) => ({
+      ...item,
+      来源: MIO_SOURCE_LABEL,
+    }))
     const effectiveOutfitDb = resolveEffectiveExternalList(
       outfitDbStaticCostumes,
       outfitDbSourceMeta.updated || null,
       outfitDbSyncOverlay?.costumes,
       outfitDbSyncOverlay?.updated,
       outfitDbSyncOverlay?.synced
-    )
-    return [...giaReal, ...charadb, ...giaAnime, ...shisei, ...effectiveMio, ...effectiveOutfitDb]
+    ).map((item) => ({
+      ...item,
+      来源: OUTFIT_DB_SOURCE_LABEL,
+    }))
+    const communityCostumes = Array.isArray(materialCards?.costumes) ? materialCards.costumes : []
+    return [
+      ...giaReal,
+      ...charadb,
+      ...giaAnime,
+      ...shisei,
+      ...effectiveMio,
+      ...effectiveOutfitDb,
+      ...communityCostumes,
+    ]
   },
 })
 

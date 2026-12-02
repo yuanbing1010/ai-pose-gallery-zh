@@ -18,6 +18,10 @@ const buttonVariants = cva(
         destructive:
           "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
         link: "text-primary underline-offset-4 hover:underline",
+        viewfinder:
+          "ed-viewfinder-clip rounded-full bg-[#c42f16] text-white shadow-[inset_0_1px_0_rgba(255,238,220,0.34),0_10px_22px_-10px_rgba(196,47,22,0.5)] hover:bg-[#d9381e] dark:bg-[#c42f16] dark:hover:bg-[#d9381e]",
+        editorial:
+          "ed-underline-stamp rounded-none border-0 bg-transparent px-2 text-foreground",
       },
       size: {
         default:

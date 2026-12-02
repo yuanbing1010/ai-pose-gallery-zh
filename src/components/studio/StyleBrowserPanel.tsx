@@ -10,6 +10,7 @@ import {
   WandSparklesIcon,
   XIcon,
 } from 'lucide-react'
+import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import {
   getStyleTaxonomyTree,
   getVisualStylePresets,
@@ -262,9 +263,8 @@ export function StyleBrowserPanel({
             title={hasActiveFilter ? '在当前筛选结果中随机挑选' : '随机挑选一种画风'}
           >
             <motion.span
-              key={diceSpin}
-              animate={{ rotate: diceSpin ? 360 : 0 }}
-              transition={{ duration: 0.28, ease: [0.23, 1, 0.32, 1] }}
+              animate={{ rotate: diceSpin * 360 }}
+              transition={{ duration: 0.26, ease: MOTION_EASE_OUT }}
               className="inline-flex items-center"
             >
               <DicesIcon className="size-3.5 text-[#E5A918]" />

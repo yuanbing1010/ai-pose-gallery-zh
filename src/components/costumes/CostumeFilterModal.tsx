@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { COSTUME_STYLE_TABS, type CostumeStyleTab } from '@/lib/costumeFrame'
 import { cn } from '@/lib/utils'
 
-export type CostumeSourceFilter = 'all' | 'gia' | 'gia-anime' | 'charadb' | 'shisei' | 'mio' | 'outfit-db'
+export type CostumeSourceFilter = string
 
 type SectionKey = 'all' | 'style' | 'category' | 'tag' | 'source'
 
@@ -36,8 +36,8 @@ export interface CostumeFilterModalProps {
 
 const RAIL_ITEMS: Array<{ id: SectionKey; label: string; icon: typeof LayersIcon }> = [
   { id: 'all', label: '全部维度', icon: SparklesIcon },
-  { id: 'style', label: '风格板块', icon: LayersIcon },
-  { id: 'category', label: '穿搭分类', icon: TagIcon },
+  { id: 'style', label: '服装板块', icon: LayersIcon },
+  { id: 'category', label: '服装分类', icon: TagIcon },
   { id: 'tag', label: '单品标签', icon: TagIcon },
   { id: 'source', label: '素材来源', icon: GlobeIcon },
 ]
@@ -100,7 +100,7 @@ export function CostumeFilterModal({
             type="text"
             value={filterSearch}
             onChange={(e) => setFilterSearch(e.target.value)}
-            placeholder="搜索风格、穿搭分类、来源或单品标签…"
+            placeholder="搜索服装板块、分类、来源或单品标签…"
             className="h-6 w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
           <button
@@ -147,7 +147,7 @@ export function CostumeFilterModal({
             {showStyle && (
               <section className="space-y-1.5">
                 <div className="px-2 text-xs font-medium tracking-wider text-muted-foreground uppercase">
-                  风格板块
+                  服装板块
                 </div>
                 <div className="space-y-0.5" role="radiogroup" aria-label="风格板块">
                   {COSTUME_STYLE_TABS.filter((t) => !q || t.label.toLowerCase().includes(q)).map((t) => {
@@ -189,7 +189,7 @@ export function CostumeFilterModal({
             {showCategory && (
               <section className="space-y-1.5">
                 <div className="px-2 text-xs font-medium tracking-wider text-muted-foreground uppercase">
-                  穿搭分类
+                  服装分类
                 </div>
                 <div className="space-y-0.5" role="radiogroup" aria-label="穿搭分类">
                   {!q && (

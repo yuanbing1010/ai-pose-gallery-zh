@@ -5,21 +5,25 @@ import {
   ArrowRightIcon,
   ChevronDownIcon,
   ChevronUpIcon,
-  DicesIcon,
   ExternalLinkIcon,
   LayersIcon,
   LoaderCircleIcon,
   PaperclipIcon,
   PersonStandingIcon,
   ShirtIcon,
-  SparklesIcon,
   Trash2Icon,
   UserRoundIcon,
   XIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
+import {
+  AnimatedDicesIcon,
+  AnimatedSparklesIcon,
+  type AnimatedIconHandle,
+} from '@/components/motion/AnimatedLucideIcons'
 import { TactileHoldButton } from '@/components/motion/SignatureBlocks'
+import { FlingableRecipeSlot, MagneticControl } from '@/components/motion/TactileMotion'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,12 +31,45 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { isContainCostumeSource, selectCostumeView } from '@/lib/costumeSources'
-import { MOTION_EASE_OUT } from '@/lib/motionTokens'
+import { MOTION_EASE_OUT, MOTION_SPRING_TACTILE } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { hasPoseDepthMap, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
+
+type CoreSlot = 'portrait' | 'costume' | 'pose'
+
+const SLOT_SPARK_ANGLES = [-55, -22, 12, 46, 130, 215]
+const SLOT_SPARK_COLORS: Record<CoreSlot, string> = {
+  portrait: '#E5A918',
+  costume: '#19857B',
+  pose: '#D9381E',
+}
+
+function SlotSparkBurst({ slot, burstKey }: { slot: CoreSlot; burstKey: number }) {
+  if (!burstKey) return null
+  const color = SLOT_SPARK_COLORS[slot]
+  return (
+    <span
+      key={burstKey}
+      aria-hidden="true"
+      className="pointer-events-none absolute top-1/2 left-1/2 z-20 size-0"
+    >
+      {SLOT_SPARK_ANGLES.map((deg, idx) => (
+        <span
+          key={deg}
+          className="hp-spark-dot absolute top-0 left-0 size-1.5 rounded-full"
+          style={{
+            backgroundColor: idx % 2 === 0 ? color : '#FFFFFF',
+            boxShadow: `0 0 6px ${color}`,
+            ['--spark-a' as string]: `${deg}deg`,
+          }}
+        />
+      ))}
+    </span>
+  )
+}
 
 export function RecipeDock() {
   const { pathname } = useLocation()
@@ -81,17 +118,34 @@ export function RecipeDock() {
   }
 
   const [randomizing, setRandomizing] = useState(false)
+  const diceIconRef = useRef<AnimatedIconHandle | null>(null)
+  const miniDiceIconRef = useRef<AnimatedIconHandle | null>(null)
+  const sparklesIconRef = useRef<AnimatedIconHandle | null>(null)
+  const dockGlassRef = useRef<HTMLDivElement | null>(null)
+  const ctaLinkRef = useRef<HTMLAnchorElement | null>(null)
+  const impactTimerRef = useRef<number | null>(null)
+  const igniteTimerRef = useRef<number | null>(null)
+  const [sparkKeys, setSparkKeys] = useState<Record<CoreSlot, number>>({
+    portrait: 0,
+    costume: 0,
+    pose: 0,
+  })
+  const [ctaIgniteKey, setCtaIgniteKey] = useState(0)
+
   const extraImages = recipe.extraImages || []
   const extraCount = extraImages.length
   const coreSlotsFilled = [recipe.portrait, recipe.costume, recipe.pose].filter(Boolean).length
   const hasAnyItem = coreSlotsFilled > 0 || extraCount > 0
   const isFullReady = coreSlotsFilled === 3
+  const prevReadyRef = useRef(isFullReady)
   const isHome = pathname === '/blindbox'
-  const isPortalHome = pathname === '/'
-  const isGallery = pathname.startsWith('/gallery')
+  const isReferenceLibrary =
+    pathname.startsWith('/poses') ||
+    pathname.startsWith('/costumes') ||
+    pathname.startsWith('/portraits')
 
-  // 三库空态（0/3）默认折叠为迷你胶囊不遮挡参考图，首次选入参考卡时自动展开
-  const [minimized, setMinimized] = useState(() => !hasAnyItem)
+  // 三大参考库进入时默认折叠为迷你胶囊不遮挡参考图，首次选入或点击时再展开；盲盒页始终展开作为落槽台
+  const [minimized, setMinimized] = useState(true)
   const prevHasAnyRef = useRef(hasAnyItem)
 
   useEffect(() => {
@@ -101,13 +155,78 @@ export function RecipeDock() {
     prevHasAnyRef.current = hasAnyItem
   }, [hasAnyItem])
 
-  if (
-    pathname.startsWith('/studio') ||
-    pathname.startsWith('/canvas') ||
-    pathname.startsWith('/settings') ||
-    pathname.startsWith('/admin') ||
-    ((isPortalHome || isGallery) && !hasAnyItem)
-  ) {
+  // 监听盲盒单卡或整包落槽撞击：槽位 Q 弹 + 星芒迸发 + 整条配方坞按落点左/中/右微倾抖动 + 三槽满员点燃主按钮
+  useEffect(() => {
+    const onImpact = (e: Event) => {
+      const detail = (e as CustomEvent<{ slot?: CoreSlot; index?: number; isFinal?: boolean }>).detail
+      const slot = detail?.slot
+      if (!slot) return
+
+      const slotEl = document.querySelector<HTMLElement>(`[data-dock-slot="${slot}"]`)
+      if (slotEl) {
+        slotEl.classList.remove('hp-slot-pop')
+        void slotEl.offsetWidth
+        slotEl.classList.add('hp-slot-pop')
+        window.setTimeout(() => slotEl.classList.remove('hp-slot-pop'), 480)
+      }
+      setSparkKeys((prev) => ({ ...prev, [slot]: prev[slot] + 1 }))
+
+      const glass = dockGlassRef.current
+      if (glass) {
+        // 槽位物理顺序：左 pose、中 costume、右 portrait
+        const cls =
+          slot === 'pose'
+            ? 'dock-impact-left'
+            : slot === 'costume'
+              ? 'dock-impact-center'
+              : 'dock-impact-right'
+        glass.classList.remove('dock-impact-left', 'dock-impact-center', 'dock-impact-right')
+        void glass.offsetWidth
+        glass.classList.add(cls)
+        if (impactTimerRef.current) window.clearTimeout(impactTimerRef.current)
+        impactTimerRef.current = window.setTimeout(() => {
+          glass.classList.remove('dock-impact-left', 'dock-impact-center', 'dock-impact-right')
+        }, 300)
+      }
+
+      if (detail?.isFinal) {
+        setCtaIgniteKey((k) => k + 1)
+      }
+    }
+
+    window.addEventListener('recipe-dock-impact', onImpact)
+    return () => {
+      window.removeEventListener('recipe-dock-impact', onImpact)
+      if (impactTimerRef.current) window.clearTimeout(impactTimerRef.current)
+    }
+  }, [])
+
+  // 任意方式补齐第 3 个槽位时，点燃「立即合成」按钮唤醒波纹
+  useEffect(() => {
+    if (!prevReadyRef.current && isFullReady) {
+      setCtaIgniteKey((k) => k + 1)
+    }
+    prevReadyRef.current = isFullReady
+  }, [isFullReady])
+
+  useEffect(() => {
+    if (!ctaIgniteKey) return
+    const btn = ctaLinkRef.current
+    if (!btn) return
+    btn.classList.remove('cta-ignite')
+    void btn.offsetWidth
+    btn.classList.add('cta-ignite')
+    if (igniteTimerRef.current) window.clearTimeout(igniteTimerRef.current)
+    igniteTimerRef.current = window.setTimeout(() => {
+      btn.classList.remove('cta-ignite')
+    }, 560)
+    return () => {
+      if (igniteTimerRef.current) window.clearTimeout(igniteTimerRef.current)
+    }
+  }, [ctaIgniteKey])
+
+  // 严格白名单：仅在三大参考库与盲盒抽卡页出现，防止泄露到首页、画廊、创作台或未来新页面
+  if (!isHome && !isReferenceLibrary) {
     return null
   }
 
@@ -132,63 +251,89 @@ export function RecipeDock() {
     }
   }
 
+  const toggleMinimized = (next: boolean) => {
+    playMechanicalSwitch(next ? 0.92 : 1.06)
+    setMinimized(next)
+  }
+
   if (!isHome && minimized) {
     return (
-      <div className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto mt-2 w-fit max-w-[calc(100vw-1rem)] px-2 sm:max-w-[calc(100vw-1.5rem)]">
+      <motion.div
+        key="dock-mini"
+        layout="position"
+        initial={prefersReduced ? false : { opacity: 0, y: 10, scale: 0.95 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={MOTION_SPRING_TACTILE}
+        className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto mt-2 w-fit max-w-[calc(100vw-1rem)] px-2 sm:max-w-[calc(100vw-1.5rem)]"
+      >
         <div
           data-frosted-surface
           className="flex items-center gap-1.5 rounded-full border border-border/90 bg-card/95 px-1.5 py-1 text-foreground shadow-[0_12px_32px_-10px_rgba(20,18,14,0.16)] backdrop-blur-md sm:px-2 sm:py-1.5 dark:bg-[#191815]/95 dark:shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
         >
-          <button
-            type="button"
-            onClick={() => setMinimized(false)}
-            aria-label="展开底部配方栏"
-            title="展开底部配方栏"
-            className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full bg-secondary/75 px-3.5 text-xs font-semibold text-foreground transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-secondary active:scale-[0.97] sm:h-8 sm:px-3"
-          >
-            <span className="flex items-center gap-1" aria-hidden="true">
-              <span className={cn('size-2 rounded-full', recipe.pose ? 'bg-[#D9381E]' : 'bg-foreground/20')} />
-              <span className={cn('size-2 rounded-full', recipe.costume ? 'bg-[#19857B]' : 'bg-foreground/20')} />
-              <span className={cn('size-2 rounded-full', recipe.portrait ? 'bg-[#E5A918]' : 'bg-foreground/20')} />
-            </span>
-            <span className="whitespace-nowrap">
-              配方 {coreSlotsFilled}/3{extraCount > 0 ? ` +${extraCount}` : ''}
-            </span>
-            <ChevronUpIcon className="size-3.5 text-muted-foreground" />
-          </button>
+          <MagneticControl maxOffset={3}>
+            <button
+              type="button"
+              onClick={() => toggleMinimized(false)}
+              aria-label="展开底部配方栏"
+              title="展开底部配方栏"
+              className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full bg-secondary/75 px-3.5 text-xs font-semibold text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-secondary sm:h-8 sm:px-3"
+            >
+              <span className="flex items-center gap-1" aria-hidden="true">
+                <span className={cn('size-2 rounded-full', recipe.pose ? 'bg-[#D9381E]' : 'bg-foreground/20')} />
+                <span className={cn('size-2 rounded-full', recipe.costume ? 'bg-[#19857B]' : 'bg-foreground/20')} />
+                <span className={cn('size-2 rounded-full', recipe.portrait ? 'bg-[#E5A918]' : 'bg-foreground/20')} />
+              </span>
+              <span className="whitespace-nowrap">
+                配方 {coreSlotsFilled}/3{extraCount > 0 ? ` +${extraCount}` : ''}
+              </span>
+              <ChevronUpIcon className="size-3.5 text-muted-foreground" />
+            </button>
+          </MagneticControl>
 
-          <button
-            type="button"
-            disabled={randomizing}
-            onClick={handleRandom}
-            aria-label="随机抽一套配方"
-            title="随机抽一套配方"
-            className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-wait disabled:opacity-50 sm:size-8"
-          >
-            <DicesIcon className={cn('size-4 text-[#855B00] sm:size-3.5 dark:text-[#E5A918]', randomizing && 'animate-spin')} />
-          </button>
+          <MagneticControl foley="tick" maxOffset={3}>
+            <button
+              type="button"
+              disabled={randomizing}
+              onClick={handleRandom}
+              onPointerEnter={() => miniDiceIconRef.current?.startAnimation()}
+              onPointerLeave={() => miniDiceIconRef.current?.stopAnimation()}
+              aria-label="随机抽一套配方"
+              title="随机抽一套配方"
+              className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-muted disabled:cursor-wait disabled:opacity-50 sm:size-8"
+            >
+              <AnimatedDicesIcon
+                ref={miniDiceIconRef}
+                className={cn('size-4 text-[#855B00] sm:size-3.5 dark:text-[#E5A918]', randomizing && 'animate-spin')}
+                size={15}
+              />
+            </button>
+          </MagneticControl>
 
-          <Link
-            to="/studio"
-            data-dock-cta
-            className={cn(
-              'inline-flex h-11 items-center gap-1 rounded-full px-4 text-xs font-semibold whitespace-nowrap transition-[transform,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-8 sm:px-3',
-              isFullReady ? 'skin-accent-btn' : 'bg-foreground text-background hover:opacity-90'
-            )}
-          >
-            <span>{hasRunningJob ? '绘制中…' : '去合成'}</span>
-            <ArrowRightIcon className="size-3" />
-          </Link>
+          <MagneticControl foley="switch" maxOffset={3.5}>
+            <Link
+              to="/studio"
+              data-dock-cta
+              className={cn(
+                'inline-flex h-11 items-center gap-1 rounded-full px-4 text-xs font-semibold whitespace-nowrap transition-opacity duration-150 ease-[var(--ease-out)] sm:h-8 sm:px-3',
+                isFullReady ? 'skin-accent-btn' : 'bg-foreground text-background hover:opacity-90'
+              )}
+            >
+              <span>{hasRunningJob ? '绘制中…' : '去合成'}</span>
+              <ArrowRightIcon className="size-3" />
+            </Link>
+          </MagneticControl>
         </div>
-      </div>
+      </motion.div>
     )
   }
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.2, ease: MOTION_EASE_OUT }}
+      key="dock-expanded"
+      layout="position"
+      initial={prefersReduced ? false : { opacity: 0, y: 12, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={MOTION_SPRING_TACTILE}
       className={cn(
         isHome
           ? 'z-30 mx-auto w-fit max-w-[calc(100vw-0.75rem)] shrink-0 px-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:max-w-[calc(100vw-1.5rem)] sm:px-2'
@@ -196,6 +341,7 @@ export function RecipeDock() {
       )}
     >
       <div
+        ref={dockGlassRef}
         data-frosted-surface
         data-impeccable-ignore="nested-cards"
         className={cn(
@@ -206,7 +352,7 @@ export function RecipeDock() {
         {!isHome && (
           <button
             type="button"
-            onClick={() => setMinimized(true)}
+            onClick={() => toggleMinimized(true)}
             aria-label="收起底部配方栏"
             title="收起底部配方栏"
             className="absolute -top-5 right-1 z-20 inline-flex size-11 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.96] sm:-top-3 sm:right-2.5 sm:size-7"
@@ -234,6 +380,7 @@ export function RecipeDock() {
           <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-muted/70 p-1 sm:gap-2 sm:rounded-2xl sm:p-1.5">
             {/* Slot 1: Pose */}
             <div data-dock-slot="pose" className="group/slot relative shrink-0">
+              <SlotSparkBurst slot="pose" burstKey={sparkKeys.pose} />
               <AnimatePresence mode="popLayout" initial={false}>
                 {recipe.pose ? (
                   <motion.div
@@ -241,14 +388,15 @@ export function RecipeDock() {
                     initial={{ opacity: 0.5, scale: 0.92 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={slotCardExit}
-                    transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
+                    transition={MOTION_SPRING_TACTILE}
                     className="relative"
                   >
+                  <FlingableRecipeSlot onFlingRemove={removePoseCard}>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        title={`${recipe.pose.姿势名称}${recipe.pose.角度 ? ` · ${recipe.pose.角度}` : ''}（点击检查或调整）`}
+                        title={`${recipe.pose.姿势名称}${recipe.pose.角度 ? ` · ${recipe.pose.角度}` : ''}（点击检查，向上轻甩移除）`}
                         aria-label={`检查姿势参考：${recipe.pose.姿势名称}`}
                         className={cn(
                           'block h-[58px] w-[44px] cursor-pointer overflow-hidden rounded-lg border border-[#D9381E]/55 shadow-xs ring-1 ring-[#D9381E]/30 transition-transform duration-180 ease-[var(--ease-out)] hover:scale-[1.03] hover:ring-[#D9381E]/75 sm:h-[92px] sm:w-[70px] sm:rounded-xl',
@@ -342,6 +490,7 @@ export function RecipeDock() {
                   >
                     <XIcon className="size-3" />
                   </button>
+                  </FlingableRecipeSlot>
                 </motion.div>
               ) : (
                 <motion.div
@@ -367,6 +516,7 @@ export function RecipeDock() {
 
             {/* Slot 2: Costume */}
             <div data-dock-slot="costume" className="group/slot relative shrink-0">
+              <SlotSparkBurst slot="costume" burstKey={sparkKeys.costume} />
               <AnimatePresence mode="popLayout" initial={false}>
               {recipe.costume ? (
                 <motion.div
@@ -374,14 +524,15 @@ export function RecipeDock() {
                   initial={{ opacity: 0.5, scale: 0.92 }}
                   animate={{ opacity: 1, scale: 1 }}
                   exit={slotCardExit}
-                  transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
+                  transition={MOTION_SPRING_TACTILE}
                   className="relative"
                 >
+                  <FlingableRecipeSlot onFlingRemove={removeCostumeCard}>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        title={`${recipe.costume.服装名称}（点击检查或切换视角）`}
+                        title={`${recipe.costume.服装名称}（点击检查，向上轻甩移除）`}
                         aria-label={`检查服装参考：${recipe.costume.服装名称}`}
                         className="block h-[58px] w-[44px] cursor-pointer overflow-hidden rounded-lg border border-[#19857B]/55 bg-card shadow-xs ring-1 ring-[#19857B]/30 transition-transform duration-180 ease-[var(--ease-out)] hover:scale-[1.03] hover:ring-[#19857B]/75 sm:h-[92px] sm:w-[70px] sm:rounded-xl"
                       >
@@ -489,6 +640,7 @@ export function RecipeDock() {
                   >
                     <XIcon className="size-3" />
                   </button>
+                  </FlingableRecipeSlot>
                 </motion.div>
               ) : (
                 <motion.div
@@ -499,13 +651,13 @@ export function RecipeDock() {
                 >
                   <Link
                     to="/costumes"
-                    title="选择穿搭参考图"
-                    aria-label="选择穿搭参考图"
+                    title="选择服装参考图"
+                    aria-label="选择服装参考图"
                     className="group/empty relative flex h-[58px] w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border/90 bg-card/55 text-muted-foreground transition-colors duration-150 hover:border-[#19857B]/75 hover:bg-card hover:text-foreground sm:h-[92px] sm:w-[70px] sm:gap-1 sm:rounded-xl"
                   >
                     <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1.5 hidden font-mono text-xs text-[#9C9486] sm:inline">02</span>
                     <ShirtIcon className="size-4 text-[#19857B] transition-transform group-hover/empty:scale-110 sm:size-5" />
-                    <span className="text-xs font-medium leading-none">穿搭</span>
+                    <span className="text-xs font-medium leading-none">服装</span>
                   </Link>
                 </motion.div>
               )}
@@ -514,6 +666,7 @@ export function RecipeDock() {
 
             {/* Slot 3: Portrait */}
             <div data-dock-slot="portrait" className="group/slot relative shrink-0">
+              <SlotSparkBurst slot="portrait" burstKey={sparkKeys.portrait} />
               <AnimatePresence mode="popLayout" initial={false}>
               {recipe.portrait ? (
                 <motion.div
@@ -521,14 +674,15 @@ export function RecipeDock() {
                   initial={{ opacity: 0.5, scale: 0.92 }}
                   animate={{ opacity: 1, scale: 1 }}
                   exit={slotCardExit}
-                  transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
+                  transition={MOTION_SPRING_TACTILE}
                   className="relative"
                 >
+                  <FlingableRecipeSlot onFlingRemove={removePortraitCard}>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        title={`${recipe.portrait.发型名称 || recipe.portrait.标题}（点击检查）`}
+                        title={`${recipe.portrait.发型名称 || recipe.portrait.标题}（点击检查，向上轻甩移除）`}
                         aria-label={`检查人像参考：${recipe.portrait.发型名称}`}
                         className="block h-[58px] w-[44px] cursor-pointer overflow-hidden rounded-lg border border-[#E5A918]/55 bg-card shadow-xs ring-1 ring-[#E5A918]/30 transition-transform duration-180 ease-[var(--ease-out)] hover:scale-[1.03] hover:ring-[#E5A918]/75 sm:h-[92px] sm:w-[70px] sm:rounded-xl"
                       >
@@ -586,6 +740,7 @@ export function RecipeDock() {
                   >
                     <XIcon className="size-3" />
                   </button>
+                  </FlingableRecipeSlot>
                 </motion.div>
               ) : (
                 <motion.div
@@ -656,18 +811,26 @@ export function RecipeDock() {
             )}
           </div>
 
-          {/* 右侧上下两行操作区：上排整理配方（随机 + 清空），下排主 CTA（立即合成），移动端保证 44px 触控高度 */}
+          {/* 右侧上下两行操作区：上排整理配方（磁吸随机 + 长按清空），下排磁吸主 CTA（立即合成） */}
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 sm:min-w-[208px] sm:gap-2">
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={randomizing}
-                onClick={handleRandom}
-                className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-wait disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3.5"
-              >
-                <DicesIcon className={cn('size-3.5 text-[#855B00] dark:text-[#E5A918]', randomizing && 'animate-spin')} />
-                <span>随机</span>
-              </button>
+              <MagneticControl foley="tick" maxOffset={3} className="flex-1">
+                <button
+                  type="button"
+                  disabled={randomizing}
+                  onClick={handleRandom}
+                  onPointerEnter={() => diceIconRef.current?.startAnimation()}
+                  onPointerLeave={() => diceIconRef.current?.stopAnimation()}
+                  className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-[background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:bg-muted disabled:cursor-wait disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3.5"
+                >
+                  <AnimatedDicesIcon
+                    ref={diceIconRef}
+                    className={cn('size-3.5 text-[#855B00] dark:text-[#E5A918]', randomizing && 'animate-spin')}
+                    size={14}
+                  />
+                  <span>随机</span>
+                </button>
+              </MagneticControl>
 
               {hasAnyItem && (
                 <TactileHoldButton
@@ -680,35 +843,57 @@ export function RecipeDock() {
               )}
             </div>
 
-            {/* 立即合成主按钮 */}
-            <Link
-              to="/studio"
-              data-dock-cta
-              className={cn(
-                'group inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold whitespace-nowrap transition-[transform,background-color,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.98] sm:h-10 sm:px-5 sm:text-sm',
-                isFullReady
-                  ? 'skin-accent-btn'
-                  : 'bg-foreground text-background hover:opacity-90'
+            {/* 立即合成主按钮（三槽就位触发冲击波纹 + 周期性高光流光） */}
+            <MagneticControl foley="switch" maxOffset={4} className="relative w-full">
+              {ctaIgniteKey > 0 && isFullReady && (
+                <span
+                  key={ctaIgniteKey}
+                  aria-hidden="true"
+                  className="cta-ripple-ring pointer-events-none absolute inset-0 rounded-full border-2 border-[#D9381E]/75 dark:border-[#E5A918]/80"
+                />
               )}
-            >
-              {hasRunningJob ? (
-                <>
-                  <LoaderCircleIcon className="size-3.5 animate-spin sm:size-4" />
-                  <span>绘制中…</span>
-                </>
-              ) : (
-                <>
-                  <SparklesIcon className="size-3.5 shrink-0 sm:size-4" />
-                  <span className="sm:hidden">
-                    {`去合成 (${coreSlotsFilled}/3${extraCount > 0 ? `+${extraCount}` : ''})`}
-                  </span>
-                  <span className="hidden sm:inline">
-                    {`立即合成 (${coreSlotsFilled}/3${extraCount > 0 ? ` +${extraCount}` : ''})`}
-                  </span>
-                  <ArrowRightIcon className="size-3.5 shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-hover:translate-x-0.5" />
-                </>
-              )}
-            </Link>
+              <Link
+                ref={ctaLinkRef}
+                to="/studio"
+                data-dock-cta
+                onPointerEnter={() => sparklesIconRef.current?.startAnimation()}
+                onPointerLeave={() => sparklesIconRef.current?.stopAnimation()}
+                className={cn(
+                  'group relative inline-flex h-11 w-full items-center justify-center gap-1.5 overflow-hidden rounded-full px-3 text-xs font-semibold whitespace-nowrap transition-[background-color,opacity] duration-150 ease-[var(--ease-out)] sm:h-10 sm:px-5 sm:text-sm',
+                  isFullReady
+                    ? 'skin-accent-btn'
+                    : 'bg-foreground text-background hover:opacity-90'
+                )}
+              >
+                {isFullReady && !hasRunningJob && (
+                  <span
+                    aria-hidden="true"
+                    className="cta-sheen-bar pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent"
+                  />
+                )}
+                {hasRunningJob ? (
+                  <>
+                    <LoaderCircleIcon className="relative z-10 size-3.5 animate-spin sm:size-4" />
+                    <span className="relative z-10">绘制中…</span>
+                  </>
+                ) : (
+                  <>
+                    <AnimatedSparklesIcon
+                      ref={sparklesIconRef}
+                      className="relative z-10 size-3.5 shrink-0 sm:size-4"
+                      size={16}
+                    />
+                    <span className="relative z-10 sm:hidden">
+                      {`去合成 (${coreSlotsFilled}/3${extraCount > 0 ? `+${extraCount}` : ''})`}
+                    </span>
+                    <span className="relative z-10 hidden sm:inline">
+                      {`立即合成 (${coreSlotsFilled}/3${extraCount > 0 ? ` +${extraCount}` : ''})`}
+                    </span>
+                    <ArrowRightIcon className="relative z-10 size-3.5 shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-hover:translate-x-0.5" />
+                  </>
+                )}
+              </Link>
+            </MagneticControl>
           </div>
         </div>
       </div>

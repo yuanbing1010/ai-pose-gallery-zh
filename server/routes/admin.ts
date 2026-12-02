@@ -118,6 +118,7 @@ import {
   reconcileQueueViaCoordinator,
 } from '../generationQueue'
 import {
+  CODEX_CLIENT_VERSION,
   buildCodexRequestHeaders,
   buildXaiOAuthRequestHeaders,
   claimDraftOAuthSessionsForSupplier,
@@ -192,6 +193,7 @@ const ALLOWED_CHANNEL_PARAM_KEYS: Record<ImageProviderId, ReadonlySet<string>> =
   ]),
   grok: new Set([
     'endpointMode',
+    'editModel',
     'aspectRatio',
     'resolution',
     'quality',
@@ -530,7 +532,9 @@ adminRoutes.get('/overview', async (c) => {
               SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
               SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
               SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END) AS processing,
-              SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued
+              SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
+              SUM(CASE WHEN result_r2_key IS NOT NULL THEN 1 ELSE 0 END) AS result_files,
+              COALESCE(SUM(result_bytes), 0) AS result_bytes
        FROM generation_jobs`
     ).first<{
       total: number
@@ -538,15 +542,15 @@ adminRoutes.get('/overview', async (c) => {
       failed: number | null
       processing: number | null
       queued: number | null
+      result_files: number | null
+      result_bytes: number | null
     }>(),
     c.env.DB.prepare(`SELECT COUNT(*) AS total FROM redeem_codes`).first<{ total: number }>(),
     c.env.DB.prepare(`SELECT COUNT(*) AS total FROM suppliers`).first<{ total: number }>(),
     c.env.DB.prepare(`SELECT COUNT(*) AS total FROM model_profiles`).first<{ total: number }>(),
     c.env.DB.prepare(`SELECT COUNT(*) AS total FROM provider_channels`).first<{ total: number }>(),
     c.env.DB.prepare(
-      `SELECT
-         (SELECT COUNT(*) FROM uploaded_assets) + (SELECT COUNT(*) FROM generation_jobs WHERE result_r2_key IS NOT NULL) AS total_files,
-         COALESCE((SELECT SUM(bytes) FROM uploaded_assets), 0) + COALESCE((SELECT SUM(result_bytes) FROM generation_jobs), 0) AS total_bytes`
+      `SELECT COUNT(*) AS total_files, COALESCE(SUM(bytes), 0) AS total_bytes FROM uploaded_assets`
     ).first<{ total_files: number; total_bytes: number }>(),
     getPlatformConfig(c.env.DB),
     c.env.DB.prepare(
@@ -618,8 +622,8 @@ adminRoutes.get('/overview', async (c) => {
     suppliersTotal: supplierStats?.total ?? 0,
     profilesTotal: profileStats?.total ?? 0,
     channelsTotal: channelStats?.total ?? 0,
-    r2AssetsTotal: assetsStats?.total_files ?? 0,
-    r2TotalBytes: assetsStats?.total_bytes ?? 0,
+    r2AssetsTotal: (assetsStats?.total_files ?? 0) + (jobsStats?.result_files ?? 0),
+    r2TotalBytes: (assetsStats?.total_bytes ?? 0) + (jobsStats?.result_bytes ?? 0),
     encryptionConfigured: Boolean(c.env.APP_ENCRYPTION_KEY?.trim()),
     allowRegistration: platformCfg.allowRegistration,
     trend7d,
@@ -916,8 +920,8 @@ async function probeSupplierApiKey(
   let probeUrl: string
   if (authMode === 'oauth_openai_codex' || /chatgpt\.com\/backend-api\/codex/i.test(cleanBase)) {
     probeUrl = /\/models$/i.test(cleanBase)
-      ? `${cleanBase}?client_version=0.162.1`
-      : `${cleanBase}/models?client_version=0.162.1`
+      ? `${cleanBase}?client_version=${CODEX_CLIENT_VERSION}`
+      : `${cleanBase}/models?client_version=${CODEX_CLIENT_VERSION}`
     headers = buildCodexRequestHeaders(apiKey, options?.accountId, { accept: 'application/json' })
   } else if (authMode === 'oauth_xai' || host.includes('cli-chat-proxy.grok.com')) {
     probeUrl = /\/v\d+(beta\d*)?$/i.test(cleanBase)
@@ -1000,7 +1004,9 @@ function buildModelsQueryCandidates(
 
   if (authMode === 'oauth_openai_codex' || /chatgpt\.com$/i.test(host)) {
     const modelsPath = /\/models$/i.test(pathname) ? baseNoQuery : `${baseNoQuery}/models`
-    const qs = search ? `${search}&client_version=0.162.1` : '?client_version=0.162.1'
+    const qs = search
+      ? `${search}&client_version=${CODEX_CLIENT_VERSION}`
+      : `?client_version=${CODEX_CLIENT_VERSION}`
     return [{ url: `${modelsPath}${qs}`, style: 'codex' }]
   }
 
@@ -1320,8 +1326,8 @@ adminRoutes.post('/suppliers/query-models', async (c) => {
   if (!apiKey && existingSupplier) {
     const keyRows = await c.env.DB.prepare(
       `SELECT id, credential_type, api_key_encrypted, oauth_account_id FROM supplier_keys
-       WHERE supplier_id = ?
-       ORDER BY enabled DESC, created_at ASC
+       WHERE supplier_id = ? AND enabled = 1
+       ORDER BY created_at ASC
        LIMIT 3`
     )
       .bind(existingSupplier.id)
@@ -2989,6 +2995,10 @@ adminRoutes.put('/settings', async (c) => {
     styleCategories: nextStyleCategories,
     styleSubcategories: nextStyleSubcategories,
     stylePresets: nextStylePresets,
+    stylePreviewBaseImageUrl:
+      typeof body.stylePreviewBaseImageUrl === 'string'
+        ? body.stylePreviewBaseImageUrl.trim().slice(0, 300)
+        : current.stylePreviewBaseImageUrl ?? '',
     imagePassMode:
       body.imagePassMode === 'url' || body.imagePassMode === 'base64'
         ? body.imagePassMode
@@ -3009,7 +3019,10 @@ adminRoutes.put('/settings', async (c) => {
 
   // 自动清理已从画风预设中删除或替换掉的 R2 示意图孤儿对象
   const nextStyleKeys = new Set(
-    nextStylePresets.map((p) => extractStyleAssetKey(p.previewUrl)).filter((k): k is string => Boolean(k))
+    [
+      ...nextStylePresets.map((p) => extractStyleAssetKey(p.previewUrl)),
+      extractStyleAssetKey(next.stylePreviewBaseImageUrl),
+    ].filter((k): k is string => Boolean(k))
   )
   const obsoleteKeys = new Set<string>()
   for (const prevPreset of current.stylePresets) {
@@ -3017,6 +3030,10 @@ adminRoutes.put('/settings', async (c) => {
     if (key && !nextStyleKeys.has(key)) {
       obsoleteKeys.add(key)
     }
+  }
+  const prevBaseKey = extractStyleAssetKey(current.stylePreviewBaseImageUrl)
+  if (prevBaseKey && !nextStyleKeys.has(prevBaseKey)) {
+    obsoleteKeys.add(prevBaseKey)
   }
   if (obsoleteKeys.size > 0) {
     await Promise.allSettled(Array.from(obsoleteKeys, (key) => c.env.BUCKET.delete(key)))
@@ -3045,9 +3062,10 @@ adminRoutes.get('/r2-cleanup', async (c) => {
   ])
 
   const activeStyleKeys = new Set(
-    platform.stylePresets
-      .map((p: StylePresetItem) => extractStyleAssetKey(p.previewUrl))
-      .filter((k): k is string => Boolean(k))
+    [
+      ...platform.stylePresets.map((p: StylePresetItem) => extractStyleAssetKey(p.previewUrl)),
+      extractStyleAssetKey(platform.stylePreviewBaseImageUrl),
+    ].filter((k): k is string => Boolean(k))
   )
 
   let orphanStyleKeysCount = 0
@@ -3086,9 +3104,10 @@ adminRoutes.post('/r2-cleanup', async (c) => {
   ])
 
   const activeStyleKeys = new Set(
-    platform.stylePresets
-      .map((p: StylePresetItem) => extractStyleAssetKey(p.previewUrl))
-      .filter((k): k is string => Boolean(k))
+    [
+      ...platform.stylePresets.map((p: StylePresetItem) => extractStyleAssetKey(p.previewUrl)),
+      extractStyleAssetKey(platform.stylePreviewBaseImageUrl),
+    ].filter((k): k is string => Boolean(k))
   )
 
   const orphanStyleObjs = styleObjects.filter((obj) => !activeStyleKeys.has(obj.key))
@@ -3194,27 +3213,41 @@ adminRoutes.get('/users', async (c) => {
 
   const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
 
-  const listStmt = c.env.DB.prepare(
-    `SELECT u.*,
-            MAX(oa.openid) AS wechat_openid,
-            MAX(oa.nickname) AS wechat_nickname,
-            MAX(oa.avatar_url) AS wechat_avatar_url,
-            COUNT(j.id) AS jobs_count
-     FROM users u
-     LEFT JOIN oauth_accounts oa ON oa.user_id = u.id AND oa.provider = 'wechat_open'
-     LEFT JOIN generation_jobs j ON j.user_id = u.id
-     ${whereClause}
-     GROUP BY u.id
-     ORDER BY u.created_at DESC
-     LIMIT ? OFFSET ?`
-  ).bind(...bindings, limit, offset)
+  // 用相关子查询仅对当前页命中的用户统计 jobs_count，避免 LIMIT 前全表 JOIN generation_jobs + GROUP BY
+  const listStmt = q
+    ? c.env.DB.prepare(
+        `SELECT u.*,
+                MAX(oa.openid) AS wechat_openid,
+                MAX(oa.nickname) AS wechat_nickname,
+                MAX(oa.avatar_url) AS wechat_avatar_url,
+                (SELECT COUNT(*) FROM generation_jobs j WHERE j.user_id = u.id) AS jobs_count
+         FROM users u
+         LEFT JOIN oauth_accounts oa ON oa.user_id = u.id AND oa.provider = 'wechat_open'
+         ${whereClause}
+         GROUP BY u.id
+         ORDER BY u.created_at DESC
+         LIMIT ? OFFSET ?`
+      ).bind(...bindings, limit, offset)
+    : c.env.DB.prepare(
+        `SELECT u.*,
+                (SELECT oa.openid FROM oauth_accounts oa WHERE oa.user_id = u.id AND oa.provider = 'wechat_open' LIMIT 1) AS wechat_openid,
+                (SELECT oa.nickname FROM oauth_accounts oa WHERE oa.user_id = u.id AND oa.provider = 'wechat_open' LIMIT 1) AS wechat_nickname,
+                (SELECT oa.avatar_url FROM oauth_accounts oa WHERE oa.user_id = u.id AND oa.provider = 'wechat_open' LIMIT 1) AS wechat_avatar_url,
+                (SELECT COUNT(*) FROM generation_jobs j WHERE j.user_id = u.id) AS jobs_count
+         FROM users u
+         ${whereClause}
+         ORDER BY u.created_at DESC
+         LIMIT ? OFFSET ?`
+      ).bind(...bindings, limit, offset)
 
-  const countStmt = c.env.DB.prepare(
-    `SELECT COUNT(DISTINCT u.id) AS total
-     FROM users u
-     LEFT JOIN oauth_accounts oa ON oa.user_id = u.id AND oa.provider = 'wechat_open'
-     ${whereClause}`
-  ).bind(...bindings)
+  const countStmt = q
+    ? c.env.DB.prepare(
+        `SELECT COUNT(DISTINCT u.id) AS total
+         FROM users u
+         LEFT JOIN oauth_accounts oa ON oa.user_id = u.id AND oa.provider = 'wechat_open'
+         ${whereClause}`
+      ).bind(...bindings)
+    : c.env.DB.prepare(`SELECT COUNT(*) AS total FROM users u ${whereClause}`).bind(...bindings)
 
   const [listRes, countRes] = await Promise.all([
     listStmt.all<UserRow & { jobs_count: number }>(),
@@ -3540,15 +3573,18 @@ adminRoutes.get('/redeem-codes', async (c) => {
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
 
+  const canReuseRedeemSummary = !q
   const [res, countRes, summaryRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT * FROM redeem_codes ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`
     )
       .bind(...bindings, limit, offset)
       .all<any>(),
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM redeem_codes ${where}`)
-      .bind(...bindings)
-      .first<{ total: number }>(),
+    canReuseRedeemSummary
+      ? Promise.resolve(null)
+      : c.env.DB.prepare(`SELECT COUNT(*) AS total FROM redeem_codes ${where}`)
+          .bind(...bindings)
+          .first<{ total: number }>(),
     c.env.DB.prepare(
       `SELECT
          COUNT(*) AS all_count,
@@ -3568,6 +3604,25 @@ adminRoutes.get('/redeem-codes', async (c) => {
       }>(),
   ])
 
+  const counts = {
+    all: summaryRes?.all_count ?? 0,
+    active: summaryRes?.active_count ?? 0,
+    exhausted: summaryRes?.exhausted_count ?? 0,
+    disabled: summaryRes?.disabled_count ?? 0,
+    expired: summaryRes?.expired_count ?? 0,
+  }
+  const resolvedTotal = canReuseRedeemSummary
+    ? filter === 'active'
+      ? counts.active
+      : filter === 'exhausted'
+        ? counts.exhausted
+        : filter === 'disabled'
+          ? counts.disabled
+          : filter === 'expired'
+            ? counts.expired
+            : counts.all
+    : countRes?.total ?? 0
+
   c.header('Cache-Control', 'no-store')
   return c.json({
     codes: (res.results || []).map((r) => ({
@@ -3582,14 +3637,8 @@ adminRoutes.get('/redeem-codes', async (c) => {
       createdBy: r.created_by,
       createdAt: r.created_at,
     })),
-    total: countRes?.total ?? 0,
-    counts: {
-      all: summaryRes?.all_count ?? 0,
-      active: summaryRes?.active_count ?? 0,
-      exhausted: summaryRes?.exhausted_count ?? 0,
-      disabled: summaryRes?.disabled_count ?? 0,
-      expired: summaryRes?.expired_count ?? 0,
-    },
+    total: resolvedTotal,
+    counts,
   })
 })
 

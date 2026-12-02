@@ -1,0 +1,166 @@
+import type { CostumeItem, PortraitItem, PoseItem } from '@/types/gallery'
+
+export interface CuratedFormulaCase {
+  id: string
+  indexLabel: string
+  title: string
+  focal: string
+  gestureCurveD: string
+  resultImage: string
+  pose: PoseItem
+  costume: CostumeItem
+  portrait: PortraitItem
+}
+
+// 3 组严格一一对应的真实「素材原图 → 实拍成品」案例（完全基于真实生成结果，彻底禁用深度图）
+export const CURATED_FORMULA_CASES: readonly CuratedFormulaCase[] = [
+  {
+    id: 'winter-tweed',
+    indexLabel: '01',
+    title: '冬日格纹',
+    focal: '85mm · f/1.4',
+    // 双臂上举伸展 + 微扭腰身的优雅竖向 S 动势曲线
+    gestureCurveD: 'M 340 124 C 310 218, 412 318, 344 438 C 304 512, 356 582, 392 634',
+    resultImage: '/img/home-showcase/formula-01.jpg',
+    pose: {
+      id: 'full_sexy_P011_front',
+      useDepth: false,
+      体系: '全身单人・性感系',
+      姿势编号: 'P011',
+      分类: '站姿',
+      姿势名称: '双臂上举伸展・扭转腰身',
+      角度: '正面',
+      缩略图: 'thumbs/full_sexy_P011_front.jpg',
+      原图: 'img/full_sexy_P011_front.png',
+      检索: 'full_sexy_P011_front 全身单人・性感系站姿双臂上举伸展・扭转腰身正面',
+    },
+    costume: {
+      id: 'WIN-0137',
+      分类: '冬季穿搭',
+      服装名称: '银色灰色迷你连衣裙・棕色连裤袜・麂皮靴子・包・羊毛',
+      标签: ['银色', '灰色', '迷你', '连衣裙', '棕色', '连裤袜', '麂皮', '靴子', '包', '羊毛'],
+      关键词: 'silver grey mini dress brown tights suede boots bag wool',
+      缩略图: 'thumbs/costume/WIN-0137.webp',
+      预览图: 'img/costume/WIN-0137.webp',
+      原图: 'img/costume/WIN-0137.webp',
+      检索: 'WIN-0137 冬季穿搭 银色灰色迷你连衣裙・棕色连裤袜・麂皮靴子・包・羊毛',
+    },
+    portrait: {
+      id: 'fd247b01f7b',
+      分区: '造型氛围',
+      发长: '短发',
+      发型名称: '标准基础款',
+      标题: '短发・标准款',
+      宽: 1597,
+      高: 2000,
+      字节数: 4969969,
+      精选: false,
+      热门: false,
+      缩略图: 'thumbs/portrait/fd247b01f7b.webp',
+      原图: 'img/portrait/fd247b01f7b.webp',
+      检索: 'fd247b01f7b 造型氛围 短发 标准基础款',
+    },
+  },
+  {
+    id: 'caramel-satin',
+    indexLabel: '02',
+    title: '焦糖丝缎',
+    focal: '50mm · f/1.8',
+    // 坐姿斜伸双腿的折角舒展曲线
+    gestureCurveD: 'M 294 148 C 306 286, 304 388, 326 456 C 406 474, 488 518, 526 624',
+    resultImage: '/img/home-showcase/formula-02.jpg',
+    pose: {
+      id: 'full_single_P006_front',
+      useDepth: false,
+      体系: '全身单人・标准系',
+      姿势编号: 'P006',
+      分类: '坐姿',
+      姿势名称: '双腿斜伸・手扶腰',
+      角度: '正面',
+      缩略图: 'thumbs/full_single_P006_front.jpg',
+      原图: 'img/full_single_P006_front.png',
+      检索: 'full_single_P006_front 全身单人・标准系坐姿双腿斜伸・手扶腰正面',
+    },
+    costume: {
+      id: 'gia-anime-AUT-0125',
+      source: 'gia-anime',
+      一级分类: '二次元',
+      分类: '秋季穿搭',
+      服装名称: '蕾丝丝绒迷你连衣裙・米色大衣・短袜・蝴蝶结・包・金色饰品',
+      标签: ['蕾丝', '丝绒', '迷你', '连衣裙', '米色', '大衣', '短袜', '蝴蝶结', '包', '金色'],
+      关键词: 'lace velvet mini dress beige coat socks ribbon bag gold',
+      缩略图: 'https://ai-costume-anime-gallery.pages.dev/thumbs/AUT-0125.webp',
+      预览图: 'https://ai-costume-anime-gallery.pages.dev/img/AUT-0125.webp',
+      原图: 'https://ai-costume-anime-gallery.pages.dev/png/AUT-0125.png',
+      来源: 'ギア · 动漫服装',
+      来源地址: 'https://ai-costume-anime-gallery.pages.dev/',
+      检索: 'AUT-0125 秋季穿搭 蕾丝丝绒迷你连衣裙・米色大衣・短袜・蝴蝶结・包・金色饰品',
+    },
+    portrait: {
+      id: 'fa7262f412a',
+      分区: '正脸参考',
+      发长: '短发',
+      发型名称: '自然微卷迷你波波头',
+      标题: '短发・自然微卷迷你波波头',
+      宽: 1122,
+      高: 1402,
+      字节数: 2278840,
+      精选: false,
+      热门: false,
+      缩略图: 'thumbs/portrait/fa7262f412a.webp',
+      原图: 'img/portrait/fa7262f412a.webp',
+      检索: 'fa7262f412a 正脸参考 短发 自然微卷迷你波波头',
+    },
+  },
+  {
+    id: 'modern-slate',
+    indexLabel: '03',
+    title: '摩登灰黑',
+    focal: '35mm · f/2.0',
+    // 对立式平衡手扶腰的舒展斜立曲线
+    gestureCurveD: 'M 412 138 C 336 254, 428 362, 356 492 C 336 552, 396 598, 434 632',
+    resultImage: '/img/home-showcase/formula-03.jpg',
+    pose: {
+      id: 'full_single_P015_front',
+      useDepth: false,
+      体系: '全身单人・标准系',
+      姿势编号: 'P015',
+      分类: '站姿',
+      姿势名称: '站立・对立式平衡・手扶腰',
+      角度: '正面',
+      缩略图: 'thumbs/full_single_P015_front.jpg',
+      原图: 'img/full_single_P015_front.png',
+      检索: 'full_single_P015_front 全身单人・标准系站姿站立・对立式平衡・手扶腰正面',
+    },
+    costume: {
+      id: 'gia-anime-AUT-0182',
+      source: 'gia-anime',
+      一级分类: '二次元',
+      分类: '秋季穿搭',
+      服装名称: '灰色黑色托特包・银色项链',
+      标签: ['灰色', '黑色', '托特包', '银色', '项链'],
+      关键词: 'grey black tote silver necklace',
+      缩略图: 'https://ai-costume-anime-gallery.pages.dev/thumbs/AUT-0182.webp',
+      预览图: 'https://ai-costume-anime-gallery.pages.dev/img/AUT-0182.webp',
+      原图: 'https://ai-costume-anime-gallery.pages.dev/png/AUT-0182.png',
+      来源: 'ギア · 动漫服装',
+      来源地址: 'https://ai-costume-anime-gallery.pages.dev/',
+      检索: 'AUT-0182 秋季穿搭 灰色黑色托特包・银色项链',
+    },
+    portrait: {
+      id: 'fbce8d67ec9',
+      分区: '造型氛围',
+      发长: '中发',
+      发型名称: '标准基础款',
+      标题: '中发・标准款',
+      宽: 1597,
+      高: 2000,
+      字节数: 4776204,
+      精选: false,
+      热门: false,
+      缩略图: 'thumbs/portrait/fbce8d67ec9.webp',
+      原图: 'img/portrait/fbce8d67ec9.webp',
+      检索: 'fbce8d67ec9 造型氛围 中发 标准基础款',
+    },
+  },
+]

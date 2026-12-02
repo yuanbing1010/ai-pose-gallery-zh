@@ -568,17 +568,16 @@ export async function ensurePlatformSeeded(env: Env): Promise<void> {
 
   if (statements.length > 0) {
     await env.DB.batch(statements)
+    // 仅在首次/新增种子初始化时兜底回填历史上无 profile_id 的渠道记录，避免每次冷启动都扫表写库
+    await env.DB.prepare(
+      `UPDATE provider_channels
+       SET profile_id = COALESCE(
+         (SELECT id FROM model_profiles mp WHERE mp.provider_id = provider_channels.provider_id ORDER BY mp.is_default DESC, mp.sort_order ASC LIMIT 1),
+         'prof_' || provider_id || '_default'
+       )
+       WHERE profile_id IS NULL OR profile_id = ''`
+    ).run()
   }
-
-  // 兜底回填历史上无 profile_id 的渠道记录
-  await env.DB.prepare(
-    `UPDATE provider_channels
-     SET profile_id = COALESCE(
-       (SELECT id FROM model_profiles mp WHERE mp.provider_id = provider_channels.provider_id ORDER BY mp.is_default DESC, mp.sort_order ASC LIMIT 1),
-       'prof_' || provider_id || '_default'
-     )
-     WHERE profile_id IS NULL OR profile_id = ''`
-  ).run()
 
   // 可选通过环境变量自动初始化首个管理员账号
   const bootUser = (env.BOOTSTRAP_ADMIN_USERNAME || '').trim()
@@ -788,6 +787,7 @@ export async function getPlatformConfig(db: D1Database): Promise<PlatformConfig>
       styleCategories,
       styleSubcategories,
       stylePresets,
+      stylePreviewBaseImageUrl: sanitizeStylePreviewUrl(parsed.stylePreviewBaseImageUrl) || '',
       imagePassMode:
         parsed.imagePassMode === 'base64' || parsed.imagePassMode === 'url'
           ? parsed.imagePassMode
@@ -870,12 +870,13 @@ export async function syncSupplierLegacyKeyMirror(
 
   const rows = keysRes.results || []
   const enabledRows = rows.filter((r) => r.enabled === 1)
-  const primary = enabledRows[0] || rows[0] || null
+  // 仅从启用中的密钥回填旧版镜像字段，避免全部禁用后仍被旧逻辑兜底调用
+  const primary = enabledRows[0] || null
   const hint =
     rows.length === 0
       ? ''
       : rows.length === 1
-        ? primary?.api_key_hint || ''
+        ? rows[0]?.api_key_hint || ''
         : `${enabledRows.length}/${rows.length} 个密钥`
 
   await db
@@ -943,7 +944,7 @@ export async function getSuppliers(env: Env): Promise<SupplierDTO[]> {
     ).all<SupplierRow>(),
     env.DB.prepare(
       `SELECT * FROM supplier_keys
-       ORDER BY enabled DESC, created_at ASC`
+       ORDER BY created_at ASC`
     ).all<SupplierKeyRow>(),
     env.DB.prepare(
       `SELECT c.id AS channel_id,
@@ -3233,6 +3234,7 @@ export async function listReferenceDescriptions(
   const limit = Math.min(100, Math.max(1, Number(params.limit || 20)))
   const offset = Math.max(0, Number(params.offset || 0))
 
+  const canReuseDescSummary = !kw
   const [rowsRes, countRow, summaryRow] = await Promise.all([
     db
       .prepare(
@@ -3240,10 +3242,12 @@ export async function listReferenceDescriptions(
       )
       .bind(...bindings, limit, offset)
       .all<ReferenceDescriptionRow>(),
-    db
-      .prepare(`SELECT COUNT(*) AS cnt FROM reference_descriptions ${where}`)
-      .bind(...bindings)
-      .first<{ cnt: number }>(),
+    canReuseDescSummary
+      ? Promise.resolve(null)
+      : db
+          .prepare(`SELECT COUNT(*) AS cnt FROM reference_descriptions ${where}`)
+          .bind(...bindings)
+          .first<{ cnt: number }>(),
     db
       .prepare(
         `SELECT
@@ -3261,13 +3265,29 @@ export async function listReferenceDescriptions(
       }>(),
   ])
 
+  const poseCount = summaryRow?.pose_cnt ?? 0
+  const costumeCount = summaryRow?.costume_cnt ?? 0
+  const portraitCount = summaryRow?.portrait_cnt ?? 0
+  const extraCount = summaryRow?.extra_cnt ?? 0
+  const resolvedTotal = canReuseDescSummary
+    ? params.kind === 'pose'
+      ? poseCount
+      : params.kind === 'costume'
+        ? costumeCount
+        : params.kind === 'portrait'
+          ? portraitCount
+          : params.kind === 'extra'
+            ? extraCount
+            : poseCount + costumeCount + portraitCount + extraCount
+    : countRow?.cnt ?? 0
+
   return {
     items: (rowsRes.results || []).map(mapReferenceDescriptionRow),
-    total: countRow?.cnt ?? 0,
-    poseCount: summaryRow?.pose_cnt ?? 0,
-    costumeCount: summaryRow?.costume_cnt ?? 0,
-    portraitCount: summaryRow?.portrait_cnt ?? 0,
-    extraCount: summaryRow?.extra_cnt ?? 0,
+    total: resolvedTotal,
+    poseCount,
+    costumeCount,
+    portraitCount,
+    extraCount,
   }
 }
 
@@ -3408,16 +3428,89 @@ export async function resolveVisionFallbackTargets(
     }>()
 
     const geminiFallbackModels = ['gemini-4-hydrogen', 'gemini-2.5-flash']
-    let addedFallbackSuppliers = 0
+    const fallbackCandidates: Array<{
+      sup: { id: string; name: string; auth_mode?: string; base_url: string; api_key_encrypted: string }
+      isGeminiNative: boolean
+      isXaiOAuth: boolean
+    }> = []
     for (const sup of fallbackSupRows.results || []) {
-      if (seenPrimarySuppliers.has(sup.id) || addedFallbackSuppliers >= 3) continue
+      if (seenPrimarySuppliers.has(sup.id)) continue
       const lowerUrl = sup.base_url.toLowerCase()
       const isGeminiNative = /googleapis\.com|aiplatform/.test(lowerUrl)
       const isXaiOAuth = normalizeSupplierAuthMode(sup.auth_mode) === 'oauth_xai'
       if (!isGeminiNative && !isXaiOAuth) continue
+      fallbackCandidates.push({ sup, isGeminiNative, isXaiOAuth })
+    }
 
-      const creds = await resolveSupplierPoolRuntimeCredentials(env, sup.id, sup.api_key_encrypted)
-      if (creds.length === 0) continue
+    // 批量查兜底供应商的启用密钥，消除逐供应商 N+1 查询，并仅为每个兜底源解析首把可用密钥
+    const keysBySupplier = new Map<
+      string,
+      Array<{
+        id: string
+        supplier_id: string
+        credential_type?: string
+        api_key_encrypted: string
+        oauth_account_id?: string
+        cooldown_until: number
+        last_used_at: number
+      }>
+    >()
+    if (fallbackCandidates.length > 0) {
+      const supIds = fallbackCandidates.map((c) => c.sup.id)
+      const ph = supIds.map(() => '?').join(', ')
+      const batchKeysRes = await env.DB.prepare(
+        `SELECT id, supplier_id, credential_type, api_key_encrypted, oauth_account_id, cooldown_until, last_used_at
+         FROM supplier_keys
+         WHERE supplier_id IN (${ph}) AND enabled = 1
+         ORDER BY created_at ASC`
+      )
+        .bind(...supIds)
+        .all<{
+          id: string
+          supplier_id: string
+          credential_type?: string
+          api_key_encrypted: string
+          oauth_account_id?: string
+          cooldown_until: number
+          last_used_at: number
+        }>()
+      for (const row of batchKeysRes.results || []) {
+        const list = keysBySupplier.get(row.supplier_id) || []
+        list.push(row)
+        keysBySupplier.set(row.supplier_id, list)
+      }
+    }
+
+    const now = Date.now()
+    let addedFallbackSuppliers = 0
+    for (const { sup, isGeminiNative, isXaiOAuth } of fallbackCandidates) {
+      if (addedFallbackSuppliers >= 3) break
+      const rows = keysBySupplier.get(sup.id) || []
+      let firstCred: { apiKey: string; oauthAccountId?: string } | null = null
+      if (rows.length > 0) {
+        const healthy = sortKeysByLru(
+          rows
+            .filter((r) => (r.cooldown_until || 0) <= now)
+            .map((r) => ({ ...r, lastUsedAt: r.last_used_at || 0 }))
+        )
+        const cooling = rows
+          .filter((r) => (r.cooldown_until || 0) > now)
+          .sort((a, b) => (a.cooldown_until || 0) - (b.cooldown_until || 0))
+        for (const item of [...healthy, ...cooling]) {
+          firstCred = await resolveSupplierKeyRuntimeCredential(env, {
+            id: item.id,
+            credentialType: item.credential_type,
+            apiKeyEncrypted: item.api_key_encrypted,
+            oauthAccountId: item.oauth_account_id,
+          })
+          if (firstCred) break
+        }
+      } else if (sup.api_key_encrypted) {
+        firstCred = await resolveSupplierKeyRuntimeCredential(env, {
+          apiKeyEncrypted: sup.api_key_encrypted,
+        })
+      }
+      if (!firstCred) continue
 
       if (isGeminiNative) {
         for (const fallbackModel of geminiFallbackModels) {
@@ -3425,9 +3518,9 @@ export async function resolveVisionFallbackTargets(
             supplierId: sup.id,
             supplierName: sup.name,
             supplierAuthMode: normalizeSupplierAuthMode(sup.auth_mode),
-            oauthAccountId: creds[0].oauthAccountId,
+            oauthAccountId: firstCred.oauthAccountId,
             baseUrl: sup.base_url.trim(),
-            apiKey: creds[0].apiKey,
+            apiKey: firstCred.apiKey,
             model: fallbackModel,
             endpointMode: 'gemini_native',
             authMode: 'auto',
@@ -3439,9 +3532,9 @@ export async function resolveVisionFallbackTargets(
           supplierId: sup.id,
           supplierName: sup.name,
           supplierAuthMode: 'oauth_xai',
-          oauthAccountId: creds[0].oauthAccountId,
+          oauthAccountId: firstCred.oauthAccountId,
           baseUrl: sup.base_url.trim(),
-          apiKey: creds[0].apiKey,
+          apiKey: firstCred.apiKey,
           model: 'grok-4',
           endpointMode: 'openai_chat',
           authMode: 'auto',

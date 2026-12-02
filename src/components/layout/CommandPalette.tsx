@@ -52,7 +52,7 @@ const GROUP_LABELS: Record<PaletteCommand['group'], string> = {
   nav: '页面导航',
   action: '快捷指令',
   pose: '动作姿势库匹配',
-  costume: '服装穿搭库匹配',
+  costume: '服装库匹配',
   portrait: '人像颜值库匹配',
 }
 
@@ -210,7 +210,7 @@ export function CommandPalette() {
         id: 'action:clear-recipe',
         group: 'action',
         label: '清空当前角色配方',
-        subtitle: '移除已选的姿势、穿搭、人像与附图槽位',
+        subtitle: '移除已选的姿势、服装、人像与附图槽位',
         keywords: 'clear 清空 重置 配方',
         icon: <Trash2Icon className="size-4 text-destructive" />,
         onSelect: () =>
@@ -357,11 +357,11 @@ export function CommandPalette() {
             thumbUrl: referenceImageUrl(c.缩略图),
             thumbContain: isContainCostumeSource(c.source),
             picked,
-            badge: picked ? '已锁入' : '锁入穿搭',
+            badge: picked ? '已锁入' : '锁入服装',
             icon: <ShirtIcon className="size-4 text-[#19857B]" />,
             onSelect: () => {
               toggleCostume(c)
-              toast.success(picked ? `已移出穿搭：${c.服装名称}` : `已锁入穿搭：${c.服装名称}`)
+              toast.success(picked ? `已移出服装：${c.服装名称}` : `已锁入服装：${c.服装名称}`)
               setOpen(false)
             },
           })
@@ -469,7 +469,7 @@ export function CommandPalette() {
             ref={inputRef}
             type="text"
             role="combobox"
-            aria-label="检索页面、指令或姿势/穿搭/人像参考"
+            aria-label="检索页面、指令或姿势/服装/人像参考"
             aria-expanded={open}
             aria-autocomplete="list"
             aria-controls="global-command-listbox"
@@ -500,7 +500,7 @@ export function CommandPalette() {
                 commands[safeActiveIndex]?.onSelect()
               }
             }}
-            placeholder="输入页面、指令，或直接检索姿势 / 穿搭 / 人像（如 站姿、和服、短发）…"
+            placeholder="输入页面、指令，或直接检索姿势 / 服装 / 人像（如 站姿、和服、短发）…"
             className="w-full bg-transparent text-sm text-white placeholder:text-[#9C9486] focus:outline-none"
           />
           {query && (

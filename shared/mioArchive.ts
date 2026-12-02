@@ -5,8 +5,8 @@ export const MIO_DATA_URL = 'https://sleepyzone.online/mio-design-archive/data.j
 export const MIO_AUTHOR_NAME = '霧島澪'
 export const MIO_AUTHOR_HANDLE = '@Mio_2am'
 export const MIO_AUTHOR_URL = 'https://x.com/Mio_2am'
-export const MIO_SOURCE_LABEL = '霧島澪 · 设计档案'
-export const MIO_POSE_SYSTEM = '霧島澪 · 设计档案'
+export const MIO_SOURCE_LABEL = 'X · 霧島澪'
+export const MIO_POSE_SYSTEM = '姿势参考卡'
 export const MIO_COPYRIGHT_NOTICE =
   '设计与图片版权归原网站（sleepyzone.online/mio-design-archive）及原作者 霧島澪（@Mio_2am）所有；图片由原站在线加载，仅限学习与艺术创作参考，请勿二次分发图片本体或用于商业再发布。'
 

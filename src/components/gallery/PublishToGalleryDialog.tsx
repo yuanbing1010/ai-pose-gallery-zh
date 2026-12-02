@@ -203,10 +203,13 @@ export function PublishToGalleryDialog({
   onOpenChange,
   onPublished,
 }: PublishToGalleryDialogProps) {
-  if (!job) return null
+  const [lastJob, setLastJob] = useState<GenerationHistoryItem | null>(null)
+  if (job && job !== lastJob) setLastJob(job)
+  const renderJob = job ?? lastJob
+  if (!renderJob) return null
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open && Boolean(job)} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90dvh] w-[94vw] max-w-[540px] overflow-y-auto rounded-[20px] border border-border bg-card p-5 text-foreground shadow-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base font-bold">
@@ -218,8 +221,8 @@ export function PublishToGalleryDialog({
           </DialogDescription>
         </DialogHeader>
         <PublishFormContent
-          key={`${job.id}-${open ? 'open' : 'closed'}`}
-          job={job}
+          key={`${renderJob.id}-${open ? 'open' : 'closed'}`}
+          job={renderJob}
           onOpenChange={onOpenChange}
           onPublished={onPublished}
         />

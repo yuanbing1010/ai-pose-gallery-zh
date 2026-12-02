@@ -27,6 +27,7 @@ import collectorScriptTemplate from '../../../../scripts/castdeck-gallery-collec
 const COLLECTOR_SCRIPT_VERSION =
   collectorScriptTemplate.match(/@version\s+([^\s]+)/)?.[1] || '1.5.0'
 import { AdminPagination } from '@/components/admin/AdminPrimitives'
+import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import { SourcePlatformLogo } from '@/components/gallery/SourcePlatformIcon'
 import {
   ADMIN_BTN_CLS,
@@ -942,7 +943,7 @@ export function AdminGalleryTab({
       setImportCategory(w.category)
       if (w.aspectRatio) setImportAspectRatio(w.aspectRatio)
 
-      const chosenResult = images[w.resultImageIndex]
+      const chosenResult = w.resultImageIndex !== null ? images[w.resultImageIndex] : undefined
       if (chosenResult) {
         setImportImageUrl(chosenResult.url || '')
         setImportImageBase64(chosenResult.base64 || '')
@@ -1800,7 +1801,10 @@ export function AdminGalleryTab({
             alwaysShowSummary
             onPageChange={(nextOffset) => {
               setOffset(nextOffset)
-              moderationTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              moderationTopRef.current?.scrollIntoView({
+                behavior: prefersReducedMotionNow() ? 'auto' : 'smooth',
+                block: 'start',
+              })
             }}
           />
         </div>
@@ -2932,7 +2936,10 @@ export function AdminGalleryTab({
             alwaysShowSummary
             onPageChange={(nextOffset) => {
               setCommentsOffset(nextOffset)
-              commentsTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              commentsTopRef.current?.scrollIntoView({
+                behavior: prefersReducedMotionNow() ? 'auto' : 'smooth',
+                block: 'start',
+              })
             }}
           />
         </div>

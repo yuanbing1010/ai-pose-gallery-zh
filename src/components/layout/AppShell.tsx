@@ -2,6 +2,7 @@ import { useLocation } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 import { RecipeDock } from '@/components/layout/RecipeDock'
 import { ShowcaseNavbar } from '@/components/layout/ShowcaseNavbar'
+import { StageRouteTransition } from '@/components/motion/TactileMotion'
 import { cn } from '@/lib/utils'
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -10,53 +11,56 @@ export function AppShell({ children }: { children: ReactNode }) {
   const isStudio = pathname.startsWith('/studio')
   const isCanvas = pathname.startsWith('/canvas')
   const isHomeBlindbox = pathname === '/blindbox'
+  const isReferenceLibrary =
+    pathname.startsWith('/poses') ||
+    pathname.startsWith('/costumes') ||
+    pathname.startsWith('/portraits')
+  const showRecipeDock = isHomeBlindbox || isReferenceLibrary
 
   return (
     <div
       className={cn(
-        'sk-grid-bg relative flex flex-col bg-background text-foreground',
-        isHomeBlindbox || isCanvas
+        'atelier-ambient-stage relative flex flex-col text-foreground',
+        isHomeBlindbox || isCanvas || isStudio
           ? 'h-dvh overscroll-none overflow-hidden'
-          : isStudio
-            ? 'min-h-dvh md:h-dvh md:overscroll-none md:overflow-hidden'
-            : 'min-h-dvh'
+          : 'min-h-dvh'
       )}
     >
-      {/* 极细微暖和纸纹理层（仅视觉氛围，零交互阻断） */}
-      <div
-        aria-hidden="true"
-        className="ks-paper-grain pointer-events-none fixed inset-0 z-0 opacity-[0.025] dark:opacity-[0.03]"
-      />
-
       <ShowcaseNavbar />
 
       <main
         className={cn(
           '@container/main relative z-10 flex min-w-0 flex-1 flex-col',
-          isHomeBlindbox || isCanvas
+          isHomeBlindbox || isCanvas || isStudio
             ? 'min-h-0 overflow-hidden'
-            : isStudio
-              ? 'md:min-h-0 md:overflow-hidden'
-              : ''
+            : ''
         )}
       >
         <div
           className={cn(
             'mx-auto flex w-full min-w-0 flex-1 flex-col',
-            isCanvas
+            isCanvas || isStudio
               ? 'min-h-0 w-full overflow-hidden'
               : isPortalFullBleed
                 ? 'w-full'
                 : isHomeBlindbox
                   ? 'max-w-[1440px] min-h-0 overflow-hidden'
-                  : isStudio
-                    ? 'max-w-[1440px] md:min-h-0 md:overflow-hidden'
-                    : 'max-w-[1440px] gap-6 px-4 pt-6 pb-28 sm:px-6 lg:px-8'
+                  : isReferenceLibrary
+                    ? 'max-w-[1440px] gap-6 px-4 pt-6 pb-24 sm:px-6 lg:px-8'
+                    : 'max-w-[1440px] gap-6 px-4 pt-6 pb-10 sm:px-6 lg:px-8'
           )}
         >
-          {children}
+          <StageRouteTransition
+            routeKey={pathname}
+            disabled={isHomeBlindbox || isCanvas || isStudio}
+            className={cn(
+              !isCanvas && !isPortalFullBleed && !isHomeBlindbox && !isStudio && 'gap-6'
+            )}
+          >
+            {children}
+          </StageRouteTransition>
         </div>
-        <RecipeDock />
+        {showRecipeDock && <RecipeDock />}
       </main>
     </div>
   )

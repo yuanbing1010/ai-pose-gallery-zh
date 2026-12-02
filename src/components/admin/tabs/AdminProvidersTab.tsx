@@ -109,11 +109,20 @@ interface ChannelFormState {
   params: GptParams | GeminiParams | GrokParams | MuseParams
 }
 
+function isCodexOAuthSupplier(supplier?: Pick<SupplierDTO, 'authMode' | 'baseUrl'> | null): boolean {
+  if (!supplier) return false
+  return (
+    supplier.authMode === 'oauth_openai_codex' ||
+    /chatgpt\.com\/backend-api\/codex/i.test(supplier.baseUrl || '')
+  )
+}
+
 /** 根据供应商地址解析新建渠道时的默认协议模式与推荐模型 */
 function resolveDefaultChannelSetup(
   providerId: ImageProviderId,
-  supplierBaseUrl?: string
+  supplier?: Pick<SupplierDTO, 'authMode' | 'baseUrl' | 'models'> | null
 ): { endpointMode: string; model: string } {
+  const supplierBaseUrl = supplier?.baseUrl
   const defaultEndpoint = DEFAULT_PROVIDER_PARAMS[providerId].endpointMode
   if (supplierBaseUrl && isWaveSpeedBaseUrl(supplierBaseUrl)) {
     const wsOptions = getChannelModelOptions(providerId, 'wavespeed')
@@ -138,10 +147,11 @@ function resolveDefaultChannelSetup(
       model: moarkOptions[0]?.value || PROVIDER_META[providerId].models[0].value,
     }
   }
-  if (providerId === 'gpt' && supplierBaseUrl && /chatgpt\.com\/backend-api\/codex/i.test(supplierBaseUrl)) {
+  if (providerId === 'gpt' && isCodexOAuthSupplier(supplier)) {
+    // codex/responses 需要对话主模型（通过 image_generation 工具出图），不能默认填 gpt-image-*
     return {
       endpointMode: 'responses',
-      model: PROVIDER_META[providerId].models[0].value,
+      model: supplier?.models?.[0] || 'gpt-5',
     }
   }
   return {
@@ -207,6 +217,9 @@ function resolveInitialChannelModel(
   if (profModel) {
     if (supModels.length > 0 && !supModels.includes(profModel)) {
       return { model: supModels[0], customModel: '' }
+    }
+    if (isCodexOAuthSupplier(supplier) && /^(?:gpt|chatgpt)-image/i.test(profModel)) {
+      return { model: supModels[0] || setupModel, customModel: '' }
     }
     return { model: profModel, customModel: '' }
   }
@@ -584,7 +597,7 @@ export function AdminProvidersTab({
       return
     }
     const defaultSup = suppliers.find((s) => s.enabled && s.hasApiKey) || suppliers[0]
-    const setup = resolveDefaultChannelSetup(activePid, defaultSup.baseUrl)
+    const setup = resolveDefaultChannelSetup(activePid, defaultSup)
     const initialModelPair = resolveInitialChannelModel(setup.model, defaultSup, activeProfile)
     setChannelForm({
       providerId: activePid,
@@ -697,7 +710,7 @@ export function AdminProvidersTab({
           suppliers.find((s) => s.id !== channelForm.supplierId && s.enabled && s.hasApiKey) ||
           selectedSup
         const nextSetup = nextUnusedSup
-          ? resolveDefaultChannelSetup(channelForm.providerId, nextUnusedSup.baseUrl)
+          ? resolveDefaultChannelSetup(channelForm.providerId, nextUnusedSup)
           : null
         const nextModelPair = resolveInitialChannelModel(
           nextSetup?.model || channelForm.model,
@@ -1636,7 +1649,7 @@ export function AdminProvidersTab({
                       const supUsable = Boolean(nextSup?.enabled && nextSup?.hasApiKey)
                       const nextSetup =
                         !channelForm.id && nextSup
-                          ? resolveDefaultChannelSetup(channelForm.providerId, nextSup.baseUrl)
+                          ? resolveDefaultChannelSetup(channelForm.providerId, nextSup)
                           : null
                       const targetProf = (
                         slots.find((s) => s.providerId === channelForm.providerId)?.profiles || []
@@ -1894,6 +1907,20 @@ export function AdminProvidersTab({
                           )}
                         </SelectContent>
                       </Select>
+                    )
+                  })()}
+                  {(() => {
+                    const selectedSup = suppliers.find((s) => s.id === channelForm.supplierId)
+                    if (channelForm.providerId !== 'gpt' || !isCodexOAuthSupplier(selectedSup)) {
+                      return null
+                    }
+                    return (
+                      <div className="mt-1.5 border border-amber-300/80 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                        Codex OAuth 走 <span className="font-mono">codex/responses</span> 挂载{' '}
+                        <span className="font-mono">image_generation</span> 工具，上游模型应选 Codex
+                        目录中的对话主模型（如 <span className="font-mono">gpt-5.4</span>），而非{' '}
+                        <span className="font-mono">gpt-image-*</span>。部分订阅账号该端点未开放生图工具，稳定生图建议使用 API Key 供应商。
+                      </div>
                     )
                   })()}
                 </AdminField>
@@ -2182,6 +2209,25 @@ export function AdminProvidersTab({
                           </AdminField>
                           {!isWaveSpeedMode && !isDreaminaMode && !isMoarkMode && (
                             <>
+                              <AdminField
+                                label="图生图专用模型（可选）"
+                                hint="仅在含参考图调用 /v1/images/edits 时覆盖主模型；对接 grok2api（Grok Web）请填 grok-imagine-image-edit（将自动使用 1k 且不传 quality）"
+                              >
+                                <Input
+                                  value={(channelForm.params as GrokParams).editModel || ''}
+                                  onChange={(e) =>
+                                    setChannelForm({
+                                      ...channelForm,
+                                      params: {
+                                        ...channelForm.params,
+                                        editModel: e.target.value,
+                                      } as GrokParams,
+                                    })
+                                  }
+                                  placeholder="留空复用主模型（如 grok-imagine-image-edit）"
+                                  className={`${ADMIN_INPUT_CLS} font-mono`}
+                                />
+                              </AdminField>
                               <AdminField
                                 label="兜底分辨率（前端自选会覆盖）"
                                 hint="当画笔档位启用了分辨率定价时，以前端用户所选分辨率为准"

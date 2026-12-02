@@ -110,7 +110,9 @@ export function AdminStylesTab({
   const [styleForm, setStyleForm] = useState<StyleFormState | null>(null)
   const [savingStyle, setSavingStyle] = useState(false)
   const [uploadingStyleImg, setUploadingStyleImg] = useState(false)
+  const [uploadingBaseAvatar, setUploadingBaseAvatar] = useState(false)
   const styleFileInputRef = useRef<HTMLInputElement | null>(null)
+  const baseAvatarInputRef = useRef<HTMLInputElement | null>(null)
 
   const [categoryDialogOpen, setCategoryDialogOpen] = useState(false)
   const [categoryForm, setCategoryForm] = useState<CategoryFormState | null>(null)
@@ -213,6 +215,7 @@ export function AdminStylesTab({
             styleCategories: nextPlatform.styleCategories,
             styleSubcategories: nextPlatform.styleSubcategories,
             stylePresets: nextPlatform.stylePresets,
+            stylePreviewBaseImageUrl: nextPlatform.stylePreviewBaseImageUrl,
             defaultStylePreset: nextPlatform.defaultStylePreset,
           }
         : nextPlatform
@@ -254,6 +257,46 @@ export function AdminStylesTab({
       toast.error(err instanceof Error ? err.message : '保存画风失败')
     } finally {
       setSavingStyle(false)
+    }
+  }
+
+  const handleUploadStyleBaseAvatar = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    if (!file.type.startsWith('image/')) {
+      toast.error('请上传图片文件')
+      return
+    }
+    setUploadingBaseAvatar(true)
+    try {
+      const uploaded = await uploadAdminStylePreviewApi({ file, filename: file.name })
+      const res = await updateAdminSettingsApi({
+        stylePreviewBaseImageUrl: uploaded.url,
+      })
+      syncSavedTaxonomyState(res.platform)
+      await onRefreshBootstrap()
+      toast.success('已上传并保存标准风格预览基准图')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '上传基准图失败')
+    } finally {
+      setUploadingBaseAvatar(false)
+    }
+  }
+
+  const handleClearStyleBaseAvatar = async () => {
+    setUploadingBaseAvatar(true)
+    try {
+      const res = await updateAdminSettingsApi({
+        stylePreviewBaseImageUrl: '',
+      })
+      syncSavedTaxonomyState(res.platform)
+      await onRefreshBootstrap()
+      toast.success('已清除标准风格预览基准图')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '清除基准图失败')
+    } finally {
+      setUploadingBaseAvatar(false)
     }
   }
 
@@ -686,6 +729,69 @@ export function AdminStylesTab({
               )}
               保存默认画风
             </Button>
+          </div>
+        </div>
+
+        {/* 标准风格预览基准图（用于用户从灵感拆图台提取风格时生成同款围巾头像预览） */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-4 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+          <div className="flex items-center gap-3">
+            <div className="flex size-14 shrink-0 items-center justify-center overflow-hidden border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900">
+              {platformCfg.stylePreviewBaseImageUrl ? (
+                <img
+                  src={platformCfg.stylePreviewBaseImageUrl}
+                  alt="标准风格预览基准图"
+                  className="size-full object-cover"
+                />
+              ) : (
+                <ImageIcon className="size-5 text-zinc-400" />
+              )}
+            </div>
+            <div className="space-y-0.5">
+              <div className="text-xs font-bold text-zinc-950 dark:text-zinc-100">
+                标准风格预览基准图（围巾头像原图）
+              </div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                用户在「灵感拆图」提取个人风格时，系统会用这张基准图套用新风格生成统一预览图，与创作台轮盘完全对齐。
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              ref={baseAvatarInputRef}
+              type="file"
+              accept="image/*"
+              onChange={(e) => void handleUploadStyleBaseAvatar(e)}
+              className="hidden"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={uploadingBaseAvatar}
+              className={ADMIN_BTN_CLS}
+              onClick={() => baseAvatarInputRef.current?.click()}
+            >
+              {uploadingBaseAvatar ? (
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+              ) : (
+                <UploadIcon className="size-3.5" />
+              )}
+              {platformCfg.stylePreviewBaseImageUrl ? '更换基准图' : '上传基准图'}
+            </Button>
+            {platformCfg.stylePreviewBaseImageUrl && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={uploadingBaseAvatar}
+                className={ADMIN_BTN_CLS}
+                onClick={() => void handleClearStyleBaseAvatar()}
+              >
+                <Trash2Icon className="size-3.5" />
+                清除
+              </Button>
+            )}
           </div>
         </div>
       </AdminPanel>

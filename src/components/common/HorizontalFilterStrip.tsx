@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
+import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import { cn } from '@/lib/utils'
 
 interface HorizontalFilterStripProps {
@@ -46,7 +47,7 @@ export function HorizontalFilterStrip({ children, className }: HorizontalFilterS
     const el = scrollerRef.current
     if (!el) return
     const step = Math.max(160, Math.round(el.clientWidth * 0.55))
-    el.scrollBy({ left: dir * step, behavior: 'smooth' })
+    el.scrollBy({ left: dir * step, behavior: prefersReducedMotionNow() ? 'auto' : 'smooth' })
   }
 
   return (

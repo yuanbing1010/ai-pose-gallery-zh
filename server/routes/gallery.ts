@@ -1,11 +1,14 @@
 import { Hono, type Context } from 'hono'
 import type {
+  CostumeItem,
+  GalleryAssetTarget,
   GalleryCommentDTO,
   GalleryCreationKind,
   GalleryItemDTO,
   GalleryItemSourceType,
   GallerySortOrder,
   GenerationSnapshot,
+  PoseItem,
   RawPostBundle,
 } from '../../shared/studio'
 import type { JobRow } from '../db'
@@ -21,6 +24,7 @@ import {
   cleanTweetTextToPrompt,
   deleteGalleryReferenceImagesFromR2,
   fetchXTweetPreview,
+  findGalleryItemByImageSha256,
   inferAspectRatioFromDims,
   mapGalleryItemRow,
   mapXSyncSourceRow,
@@ -30,6 +34,7 @@ import {
   parseXTweetUrl,
   resolveAndCacheAuthorAvatar,
   storeGalleryImageToR2,
+  toGalleryMediaUrl,
   verifyGalleryIngestKey,
   type GalleryItemRow,
   type StoredGalleryReferenceImage,
@@ -85,10 +90,105 @@ galleryRoutes.get('/outfit-db', (c) =>
   respondWithSyncedGalleryStream(c, OUTFIT_DB_R2_KEY, () => emptyOutfitDbGalleryPayload(null))
 )
 
+/** 公共社区/创作者同步的姿势卡与服装卡（路由分流至 /poses 与 /costumes，附来源创作者与原帖链接） */
+galleryRoutes.get('/material-cards', async (c) => {
+  const res = await c.env.DB.prepare(
+    `SELECT * FROM gallery_items
+     WHERE status = 'published'
+       AND asset_target IN ('pose', 'costume')
+       AND image_r2_key != ''
+     ORDER BY published_at DESC, created_at DESC
+     LIMIT 1000`
+  ).all<GalleryItemRow>()
+
+  const poses: PoseItem[] = []
+  const costumes: CostumeItem[] = []
+
+  for (const row of res.results || []) {
+    const mediaUrl = toGalleryMediaUrl(row.image_r2_key)
+    if (!mediaUrl) continue
+    const handle = (row.x_author_handle || '').replace(/^@+/, '').trim()
+    const displayName = (row.x_author_name || row.author_name || '').trim()
+    const authorLabel =
+      row.source_platform === 'linux_do'
+        ? `Linux.do · ${displayName || handle || '创作者'}`
+        : row.source_platform === 'x' || (!row.source_platform && handle)
+          ? handle
+            ? `X · @${handle}`
+            : `X · ${displayName || '创作者'}`
+          : displayName || handle || '公开作品站'
+    const postUrl = row.external_url || row.x_tweet_url || undefined
+    const sourceHomeUrl =
+      row.source_platform === 'x' && handle ? `https://x.com/${handle}` : postUrl
+    const title = (row.title || '').trim()
+
+    if (row.asset_target === 'pose') {
+      const cat = (row.category || '').trim() || '姿势参考'
+      const poseName = title || '姿势参考卡'
+      const system = '姿势参考卡'
+      poses.push({
+        id: `xpose_${row.id}`,
+        source: 'x-community',
+        体系: system,
+        姿势编号: row.id.slice(0, 8),
+        分类: cat,
+        姿势名称: poseName,
+        角度: '正面',
+        缩略图: mediaUrl,
+        原图: mediaUrl,
+        来源: authorLabel,
+        来源地址: sourceHomeUrl,
+        原帖地址: postUrl,
+        描述: (row.prompt_text || '').trim() || undefined,
+        检索: `${poseName} ${cat} ${system} ${authorLabel} ${row.prompt_text || ''}`.toLowerCase(),
+      })
+    } else if (row.asset_target === 'costume') {
+      const cat = (row.category || '').trim() || '穿搭参考'
+      const costumeName = title || '服装参考卡'
+      const isAnime = /动漫|二次元|cos|游戏角色/i.test(`${cat} ${costumeName} ${row.prompt_text || ''}`)
+      costumes.push({
+        id: `xcostume_${row.id}`,
+        source: 'x-community',
+        一级分类: isAnime ? '二次元' : '现实',
+        分类: cat,
+        服装名称: costumeName,
+        标签: [cat, authorLabel].filter(Boolean),
+        关键词: `${costumeName} ${cat} ${authorLabel}`,
+        缩略图: mediaUrl,
+        预览图: mediaUrl,
+        原图: mediaUrl,
+        来源: authorLabel,
+        来源地址: sourceHomeUrl,
+        原帖地址: postUrl,
+        描述: (row.prompt_text || '').trim() || undefined,
+        检索: `${costumeName} ${cat} ${authorLabel} ${row.prompt_text || ''}`.toLowerCase(),
+      })
+    }
+  }
+
+  c.header('Cache-Control', 'public, max-age=120')
+  c.header('X-Content-Type-Options', 'nosniff')
+  return c.json({ synced: true, poses, costumes })
+})
+
 galleryRoutes.get('/media/:filename', async (c) => {
   const filename = c.req.param('filename') || ''
   if (!/^[a-zA-Z0-9._-]+\.(png|jpe?g|webp|gif)$/i.test(filename) || filename.includes('..')) {
     return c.json({ error: { message: '非法的画廊图片路径' } }, 400)
+  }
+
+  // 使用去 Cookie 的规范化键命中 Cloudflare 边缘缓存，避免已登录用户携带会话 Cookie 绕过 CDN 重复读 R2
+  const edgeCache =
+    typeof caches !== 'undefined' ? ((caches as unknown as { default?: Cache }).default ?? null) : null
+  const reqUrl = new URL(c.req.url)
+  const cacheKey = edgeCache ? new Request(`${reqUrl.origin}${reqUrl.pathname}`, { method: 'GET' }) : null
+  if (edgeCache && cacheKey) {
+    try {
+      const hit = await edgeCache.match(cacheKey)
+      if (hit) return hit
+    } catch {
+      // 本地 dev 或非自定义域名环境忽略边缘缓存异常
+    }
   }
 
   const obj = await c.env.BUCKET.get(`gallery/public/${filename}`)
@@ -104,7 +204,15 @@ galleryRoutes.get('/media/:filename', async (c) => {
   headers.set('ETag', obj.httpEtag)
   headers.set('Cache-Control', 'public, max-age=31536000, immutable')
   headers.set('X-Content-Type-Options', 'nosniff')
-  return new Response(obj.body, { headers })
+  const response = new Response(obj.body, { headers })
+  if (edgeCache && cacheKey) {
+    try {
+      c.executionCtx.waitUntil(edgeCache.put(cacheKey, response.clone()).catch(() => {}))
+    } catch {
+      // 忽略无 executionCtx 或缓存写入异常
+    }
+  }
+  return response
 })
 
 /**
@@ -172,13 +280,13 @@ promptGalleryRoutes.get('/items', async (c) => {
   const limit = Math.min(80, Math.max(1, Number(c.req.query('limit') || '36') || 36))
   const offset = Math.max(0, Number(c.req.query('offset') || '0') || 0)
 
-  const where: string[] = [`status = 'published'`]
+  const where: string[] = [`status = 'published'`, `asset_target = 'gallery'`]
   const binds: unknown[] = []
 
   if (source === 'linux_do') {
     where.push(`source_platform = 'linux_do'`)
   } else if (source === 'x_sync') {
-    where.push(`source_type = 'x_sync' AND COALESCE(source_platform, 'x') = 'x'`)
+    where.push(`source_type = 'x_sync' AND source_platform = 'x'`)
   } else if (source === 'user_t2i' || source === 'user_recipe') {
     where.push(`source_type = ?`)
     binds.push(source)
@@ -204,34 +312,86 @@ promptGalleryRoutes.get('/items', async (c) => {
   }
 
   const whereSql = `WHERE ${where.join(' AND ')}`
-  const orderBinds: unknown[] = []
-  let orderSql: string
-  if (sort === 'latest') {
-    orderSql = `ORDER BY COALESCE(published_at, created_at) DESC, created_at DESC`
-  } else if (sort === 'remixes') {
-    orderSql = `ORDER BY remix_count DESC, is_featured DESC, COALESCE(published_at, created_at) DESC`
-  } else if (sort === 'popular') {
-    orderSql = `ORDER BY (like_count * 2 + bookmark_count * 2 + remix_count * 3) DESC, COALESCE(published_at, created_at) DESC`
-  } else if (validSeed > 0) {
-    // 黄金比例奇数乘子 + 种子偏移：同一帖连续 rowid 均匀打散，跨页无重复、不漏项
-    const seedMul = 1327217885 + ((validSeed & 0x03ffffff) << 1)
-    const seedAdd = (Math.imul(validSeed, 2246822519) >>> 0) & 0x7fffffff
-    orderSql = `ORDER BY is_featured DESC, ((rowid * ? + ?) & 2147483647) ASC, id ASC`
-    orderBinds.push(seedMul, seedAdd)
+  const fetchLimit = limit + 1
+  const useIndexedRingShuffle = sort === 'featured' && validSeed > 0 && !q
+
+  let listPromise: Promise<D1Result<GalleryItemRow>>
+  if (useIndexedRingShuffle) {
+    // 使用持久化 shuffle_key 索引按 seed 环形起始分段读取，避免全表扫描与临时排序
+    const ringStart = (Math.imul(validSeed ^ 0x5bd1e995, 2246822519) >>> 0) & 0x7fffffff
+    const branchCap = offset + fetchLimit
+    const ringSql = `
+      SELECT * FROM (
+        SELECT * FROM gallery_items ${whereSql} AND is_featured = 1 AND shuffle_key >= ?
+        ORDER BY shuffle_key ASC, id ASC LIMIT ?
+      )
+      UNION ALL
+      SELECT * FROM (
+        SELECT * FROM gallery_items ${whereSql} AND is_featured = 1 AND shuffle_key < ?
+        ORDER BY shuffle_key ASC, id ASC LIMIT ?
+      )
+      UNION ALL
+      SELECT * FROM (
+        SELECT * FROM gallery_items ${whereSql} AND is_featured = 0 AND shuffle_key >= ?
+        ORDER BY shuffle_key ASC, id ASC LIMIT ?
+      )
+      UNION ALL
+      SELECT * FROM (
+        SELECT * FROM gallery_items ${whereSql} AND is_featured = 0 AND shuffle_key < ?
+        ORDER BY shuffle_key ASC, id ASC LIMIT ?
+      )
+      LIMIT ? OFFSET ?`
+    listPromise = c.env.DB.prepare(ringSql)
+      .bind(
+        ...binds,
+        ringStart,
+        branchCap,
+        ...binds,
+        ringStart,
+        branchCap,
+        ...binds,
+        ringStart,
+        branchCap,
+        ...binds,
+        ringStart,
+        branchCap,
+        fetchLimit,
+        offset
+      )
+      .all<GalleryItemRow>()
   } else {
-    orderSql = `ORDER BY is_featured DESC, COALESCE(published_at, created_at) DESC, created_at DESC`
+    let orderSql: string
+    if (sort === 'latest') {
+      orderSql = `ORDER BY published_at DESC, created_at DESC`
+    } else if (sort === 'remixes') {
+      orderSql = `ORDER BY remix_count DESC, is_featured DESC, published_at DESC`
+    } else if (sort === 'popular') {
+      orderSql = `ORDER BY (like_count * 2 + bookmark_count * 2 + remix_count * 3) DESC, published_at DESC`
+    } else {
+      orderSql = `ORDER BY is_featured DESC, published_at DESC, created_at DESC`
+    }
+    listPromise = c.env.DB.prepare(
+      `SELECT * FROM gallery_items ${whereSql} ${orderSql} LIMIT ? OFFSET ?`
+    )
+      .bind(...binds, fetchLimit, offset)
+      .all<GalleryItemRow>()
   }
 
-  const [listRes, countRes] = await Promise.all([
-    c.env.DB.prepare(`SELECT * FROM gallery_items ${whereSql} ${orderSql} LIMIT ? OFFSET ?`)
-      .bind(...binds, ...orderBinds, limit, offset)
-      .all<GalleryItemRow>(),
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM gallery_items ${whereSql}`)
-      .bind(...binds)
-      .first<{ total: number }>(),
-  ])
+  // 仅首屏（offset === 0）统计总数，无限滚动后续翻页用 limit + 1 判断 hasMore，省去重复全表 COUNT
+  const countPromise =
+    offset === 0
+      ? c.env.DB.prepare(`SELECT COUNT(*) AS total FROM gallery_items ${whereSql}`)
+          .bind(...binds)
+          .first<{ total: number }>()
+      : Promise.resolve(null)
 
-  const rawItems = (listRes.results || []).map((row) =>
+  const [listRes, countRes] = await Promise.all([listPromise, countPromise])
+
+  const fetchedRows = listRes.results || []
+  const hasMore = fetchedRows.length > limit
+  const pageRows = hasMore ? fetchedRows.slice(0, limit) : fetchedRows
+
+  const rawItems = pageRows.map((row) =>
     mapGalleryItemRow(row, { viewerUserId: user?.id, isAdmin })
   )
   const items = await attachViewerInteractions(c.env.DB, rawItems, user?.id)
@@ -239,7 +399,8 @@ promptGalleryRoutes.get('/items', async (c) => {
   c.header('Cache-Control', 'no-store')
   return c.json({
     items,
-    total: countRes?.total ?? 0,
+    total: countRes ? Number(countRes.total ?? 0) : offset + pageRows.length + (hasMore ? 1 : 0),
+    hasMore,
   })
 })
 
@@ -646,7 +807,7 @@ promptGalleryRoutes.get('/sync-sources', async (c) => {
   const clauses = ['enabled = 1']
   const binds: unknown[] = []
   if (validPlatform) {
-    clauses.push(`COALESCE(platform, 'x') = ?`)
+    clauses.push(`platform = ?`)
     binds.push(validPlatform)
   }
   if (handleParam) {
@@ -711,7 +872,7 @@ promptGalleryRoutes.post('/sync-sources/checkpoint', async (c) => {
   }
 
   const existing = await c.env.DB.prepare(
-    `SELECT * FROM x_sync_sources WHERE LOWER(handle) = LOWER(?) AND COALESCE(platform, 'x') = ? LIMIT 1`
+    `SELECT * FROM x_sync_sources WHERE LOWER(handle) = LOWER(?) AND platform = ? LIMIT 1`
   )
     .bind(handle, platform)
     .first<XSyncSourceRow>()
@@ -990,8 +1151,8 @@ promptGalleryRoutes.post('/publish', requireAuth, async (c) => {
         title, prompt_text, prompt_zh, prompt_public, recipe_public_json,
         aspect_ratio, profile_name, style_preset,
         image_r2_key, thumb_r2_key, image_mime, image_bytes,
-        tags_json, category, created_at, updated_at
-      ) VALUES (?, ?, ?, 'community', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        tags_json, category, created_at, updated_at, shuffle_key
+      ) VALUES (?, ?, ?, 'community', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
     )
       .bind(
         itemId,
@@ -1258,7 +1419,7 @@ promptGalleryRoutes.post('/ingest', async (c) => {
 
       const itemId = crypto.randomUUID()
       const uploadedR2Keys: string[] = []
-      let stored: { r2Key: string; mime: string; bytes: number }
+      let stored: { r2Key: string; mime: string; bytes: number; sha256: string }
       const storedRefs: StoredGalleryReferenceImage[] = []
 
       try {
@@ -1272,6 +1433,20 @@ promptGalleryRoutes.post('/ingest', async (c) => {
           { galleryItemId: itemId, platform, externalId }
         )
         uploadedR2Keys.push(stored.r2Key)
+
+        const dupByHash = await findGalleryItemByImageSha256(c.env.DB, stored.sha256)
+        if (dupByHash) {
+          for (const k of uploadedR2Keys) {
+            await c.env.BUCKET.delete(k).catch(() => {})
+          }
+          results.push({
+            tweetId: tweetId || undefined,
+            externalId: externalId || undefined,
+            itemId: dupByHash.id,
+            status: 'skipped_duplicate',
+          })
+          continue
+        }
 
         // 支持 referenceImages 数组（对象含 imageUrl/imageBase64）或简写 referenceImageUrls 字符串数组
         const normalizedRefInputs: Array<{
@@ -1378,9 +1553,9 @@ promptGalleryRoutes.post('/ingest', async (c) => {
           external_id, external_url, reference_images_json,
           title, prompt_text, prompt_zh, prompt_public,
           aspect_ratio, width, height,
-          image_r2_key, thumb_r2_key, image_mime, image_bytes,
-          tags_json, category, is_featured, created_at, updated_at, published_at
-        ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
+          tags_json, category, is_featured, created_at, updated_at, published_at, shuffle_key
+        ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
       )
         .bind(
           itemId,
@@ -1406,6 +1581,7 @@ promptGalleryRoutes.post('/ingest', async (c) => {
           stored.r2Key,
           stored.mime,
           stored.bytes,
+          stored.sha256,
           '[]',
           category,
           rec.isFeatured === true ? 1 : 0,
@@ -1601,10 +1777,14 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
   const hasPerImageExternalIds = rawImages.some((img) => Boolean(img.externalId))
 
   if (!dryRun && baseExternalId && !hasPerImageExternalIds) {
+    // 拆成等值 + 前缀范围 UNION ALL（覆盖 :w0 / :img0 / 作品站 :1-1600.webp），命中 idx_gallery_items_external_id 避免全表扫描
     const dup = await c.env.DB.prepare(
-      `SELECT id FROM gallery_items WHERE external_id = ? OR external_id LIKE ? LIMIT 1`
+      `SELECT id FROM gallery_items WHERE external_id = ?
+       UNION ALL
+       SELECT id FROM gallery_items WHERE external_id IS NOT NULL AND external_id >= ? AND external_id < ?
+       LIMIT 1`
     )
-      .bind(baseExternalId, `${baseExternalId}:w%`)
+      .bind(baseExternalId, `${baseExternalId}:`, `${baseExternalId};`)
       .first<{ id: string }>()
     if (dup) {
       return c.json({
@@ -1701,8 +1881,12 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
     }
   }
 
-  if (rawImages.length === 0) {
-    return c.json({ error: { message: '未检测到可收录的作品图片' } }, 400)
+  const enrichedMainText = enrichedPreview?.rawText?.trim().slice(0, 8000) || ''
+  const resolvedMainText =
+    enrichedMainText.length > incomingMainText.length ? enrichedMainText : incomingMainText
+
+  if (rawImages.length === 0 && !resolvedMainText && (!incomingAuthorReplies || incomingAuthorReplies.length === 0)) {
+    return c.json({ error: { message: '未检测到可收录的作品图片或提示词正文' } }, 400)
   }
 
   const authorHandle = (
@@ -1734,10 +1918,6 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
     avatarUrl: rawAuthorAvatar,
     env: c.env,
   })
-
-  const enrichedMainText = enrichedPreview?.rawText?.trim().slice(0, 8000) || ''
-  const resolvedMainText =
-    enrichedMainText.length > incomingMainText.length ? enrichedMainText : incomingMainText
 
   const bundle: RawPostBundle = {
     platform,
@@ -1783,21 +1963,24 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
     })
   }
 
-  const creatorMeta = await lookupCreatorParserRule(c.env.DB, platform, authorHandle)
-  // 采集器入库默认直接上架免审核（仅当调用方显式传 autoPublish: false 时才进待审核队列）
-  const shouldPublish = body.autoPublish !== false || creatorMeta.autoPublish
+  // 采集器入库默认直接上架免审核（仅当调用方显式传 autoPublish: false 时才回查来源配置，避免重复读 x_sync_sources）
+  const shouldPublish =
+    body.autoPublish !== false ||
+    (await lookupCreatorParserRule(c.env.DB, platform, authorHandle)).autoPublish
   const itemStatus = shouldPublish ? 'published' : 'pending'
   const createdItems: GalleryItemDTO[] = []
   const now = Date.now()
   const canonicalUrl = bundle.postUrl.startsWith('https://') ? bundle.postUrl.slice(0, 400) : null
 
+  const seenBatchSha256 = new Set<string>()
   const workResults = await Promise.all(
     parsed.works.map(async (work, wIdx): Promise<{ item: GalleryItemDTO | null; errorMessage?: string }> => {
-      const resultInput = rawImages[work.resultImageIndex]
-      if (!resultInput) return { item: null }
+      const isTextOnly = work.resultImageIndex === null
+      const resultInput = isTextOnly ? null : rawImages[work.resultImageIndex!]
+      if (!isTextOnly && !resultInput) return { item: null }
 
       const workExternalId =
-        resultInput.externalId ||
+        resultInput?.externalId ||
         (baseExternalId
           ? parsed.works.length > 1
             ? `${baseExternalId}:w${wIdx}`
@@ -1818,57 +2001,85 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
       const itemId = crypto.randomUUID()
       const uploadedKeys: string[] = []
       try {
-        const refJobs = work.referenceImageIndices
-          .map((rawIdx, rIdx) => ({ refIn: rawImages[rawIdx], rIdx }))
-          .filter((x): x is { refIn: NonNullable<RawPostBundle['images'][number]>; rIdx: number } =>
-            Boolean(x.refIn)
-          )
+        let storedMain: { r2Key: string; mime: string; bytes: number; sha256: string } | null = null
+        let storedRefs: StoredGalleryReferenceImage[] = []
 
-        const [storedMain, storedRefs] = await Promise.all([
-          storeGalleryImageToR2(
-            { imageUrl: resultInput.url, imageBase64: resultInput.base64 },
-            itemId,
-            c.env,
-            { galleryItemId: itemId, platform, role: 'result' }
-          ).then((saved) => {
-            uploadedKeys.push(saved.r2Key)
-            return saved
-          }),
-          Promise.all(
-            refJobs.map(async ({ refIn, rIdx }): Promise<StoredGalleryReferenceImage> => {
-              const savedRef = await storeGalleryImageToR2(
-                { imageUrl: refIn.url, imageBase64: refIn.base64 },
-                `${itemId}_ref_${rIdx + 1}`,
-                c.env,
-                { galleryItemId: itemId, platform, role: 'reference' }
-              )
-              uploadedKeys.push(savedRef.r2Key)
-              return {
-                r2Key: savedRef.r2Key,
-                width: refIn.width ?? null,
-                height: refIn.height ?? null,
-                label: rIdx === 0 ? '参考原图' : `参考图 ${rIdx + 1}`,
-              }
-            })
-          ),
-        ])
+        if (resultInput) {
+          const refJobs = work.referenceImageIndices
+            .map((rawIdx, rIdx) => ({ refIn: rawImages[rawIdx], rIdx }))
+            .filter((x): x is { refIn: NonNullable<RawPostBundle['images'][number]>; rIdx: number } =>
+              Boolean(x.refIn)
+            )
 
+          ;[storedMain, storedRefs] = await Promise.all([
+            storeGalleryImageToR2(
+              { imageUrl: resultInput.url, imageBase64: resultInput.base64 },
+              itemId,
+              c.env,
+              { galleryItemId: itemId, platform, role: 'result' }
+            ).then((saved) => {
+              uploadedKeys.push(saved.r2Key)
+              return saved
+            }),
+            Promise.all(
+              refJobs.map(async ({ refIn, rIdx }): Promise<StoredGalleryReferenceImage> => {
+                const savedRef = await storeGalleryImageToR2(
+                  { imageUrl: refIn.url, imageBase64: refIn.base64 },
+                  `${itemId}_ref_${rIdx + 1}`,
+                  c.env,
+                  { galleryItemId: itemId, platform, role: 'reference' }
+                )
+                uploadedKeys.push(savedRef.r2Key)
+                return {
+                  r2Key: savedRef.r2Key,
+                  width: refIn.width ?? null,
+                  height: refIn.height ?? null,
+                  label: rIdx === 0 ? '参考原图' : `参考图 ${rIdx + 1}`,
+                }
+              })
+            ),
+          ])
+
+          const dupInBatch = seenBatchSha256.has(storedMain.sha256)
+          if (!dupInBatch) {
+            seenBatchSha256.add(storedMain.sha256)
+          }
+          const dupInDb = dupInBatch
+            ? null
+            : await findGalleryItemByImageSha256(c.env.DB, storedMain.sha256)
+          if (dupInBatch || dupInDb) {
+            for (const k of uploadedKeys) {
+              await c.env.BUCKET.delete(k).catch(() => {})
+            }
+            return { item: null }
+          }
+        }
+
+        const assetTarget: GalleryAssetTarget =
+          storedMain && (work.assetTarget === 'pose' || work.assetTarget === 'costume')
+            ? work.assetTarget
+            : 'gallery'
+        const effectiveCategory =
+          assetTarget !== 'gallery' && work.materialCategory
+            ? work.materialCategory
+            : work.category
         const aspectRatio =
-          work.aspectRatio || inferAspectRatioFromDims(resultInput.width, resultInput.height)
+          work.aspectRatio || inferAspectRatioFromDims(resultInput?.width, resultInput?.height)
 
         await c.env.DB.prepare(
           `INSERT INTO gallery_items (
-            id, source_type, creation_kind, source_platform, status, author_name,
+            id, asset_target, source_type, creation_kind, source_platform, status, author_name,
             x_tweet_id, x_author_handle, x_author_name, x_author_avatar, x_tweet_url,
             external_id, external_url, reference_images_json,
             title, prompt_text, prompt_zh, prompt_public, prompt_source,
             aspect_ratio, width, height, profile_name,
-            image_r2_key, thumb_r2_key, image_mime, image_bytes,
-            tags_json, category, is_featured, created_at, updated_at, published_at
-          ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
+            tags_json, category, is_featured, created_at, updated_at, published_at, shuffle_key
+          ) VALUES (?, ?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
         )
           .bind(
             itemId,
+            assetTarget,
             storedRefs.length > 0 ? 'i2i_redraw' : work.creationKind,
             platform,
             itemStatus,
@@ -1886,15 +2097,16 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
             work.promptZh,
             work.promptSource === 'ai_inferred' ? 'ai_inferred' : 'original',
             aspectRatio,
-            resultInput.width ?? null,
-            resultInput.height ?? null,
+            resultInput?.width ?? null,
+            resultInput?.height ?? null,
             work.profileName || null,
-            storedMain.r2Key,
-            storedMain.r2Key,
-            storedMain.mime,
-            storedMain.bytes,
+            storedMain?.r2Key ?? '',
+            storedMain?.r2Key ?? '',
+            storedMain?.mime ?? '',
+            storedMain?.bytes ?? 0,
+            storedMain?.sha256 ?? null,
             '[]',
-            work.category,
+            effectiveCategory,
             body.isFeatured === true ? 1 : 0,
             now,
             now,
@@ -1954,7 +2166,7 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
            END,
            last_error = NULL,
            updated_at = ?
-       WHERE LOWER(handle) = LOWER(?) AND COALESCE(platform, 'x') = ?`
+       WHERE LOWER(handle) = LOWER(?) AND platform = ?`
     )
       .bind(
         now,

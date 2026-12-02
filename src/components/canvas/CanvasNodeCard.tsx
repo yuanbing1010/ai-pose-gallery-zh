@@ -26,6 +26,7 @@ import {
   VermilionHankoStamp,
 } from '@/components/motion/SkeuomorphicInstruments'
 import { STUDIO_ASPECT_RATIOS } from '@/lib/artists'
+import { useOffscreenPauseRef } from '@/lib/motionTokens'
 import { downloadFileName, hasPoseDepthMap, poseThumbPath } from '@/lib/recipeImages'
 import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -153,6 +154,7 @@ export function CanvasNodeCard({
   const [shutterTick, setShutterTick] = useState(0)
   const [stampTick, setStampTick] = useState(0)
   const [prevStatus, setPrevStatus] = useState(node.kind === 'image' ? node.status : 'idle')
+  const glintPauseRef = useOffscreenPauseRef<HTMLButtonElement>()
 
   if (node.kind === 'image' && node.status !== prevStatus) {
     setPrevStatus(node.status)
@@ -491,7 +493,7 @@ export function CanvasNodeCard({
         width: dims.width,
       }}
       className={cn(
-        'ks-obsidian-stage dark absolute top-0 left-0 cursor-grab rounded-[22px] border p-3.5 text-[#F5F1E8] shadow-[0_24px_60px_rgba(0,0,0,0.52)] transition-[border-color] duration-150 active:cursor-grabbing',
+        'atelier-glass absolute top-0 left-0 cursor-grab rounded-[22px] border bg-card/95 p-3.5 text-foreground shadow-[0_22px_52px_rgba(20,18,14,0.14)] transition-[border-color] duration-150 active:cursor-grabbing dark:bg-[#1E1E25]/95 dark:shadow-[0_24px_60px_rgba(0,0,0,0.52)]',
         selected
           ? 'z-25 border-[#E5A918] ring-2 ring-[#E5A918]/35'
           : isValidDropTarget && isConnecting
@@ -518,13 +520,13 @@ export function CanvasNodeCard({
       />
 
       {/* 节点顶条 */}
-      <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+      <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border/80 pb-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <ApertureIcon className="size-3.5 shrink-0 text-[#E5A918]" />
+          <ApertureIcon className="size-3.5 shrink-0 text-[#B88300] dark:text-[#E5A918]" />
           <input
             value={imgNode.title}
             onChange={(e) => onUpdateNode(node.id, { title: e.target.value })}
-            className="min-w-0 flex-1 bg-transparent font-mono text-xs font-bold text-white outline-none"
+            className="min-w-0 flex-1 bg-transparent font-mono text-xs font-bold text-foreground outline-none"
           />
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -533,7 +535,7 @@ export function CanvasNodeCard({
             aria-label="复制此生图分支"
             title="复制分支做 A/B 对比"
             onClick={() => onDuplicateNode(node.id)}
-            className="flex size-6 cursor-pointer items-center justify-center rounded-full text-[#C8C0B2] hover:bg-white/10 hover:text-white"
+            className="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
             <CopyIcon className="size-3" />
           </button>
@@ -541,7 +543,7 @@ export function CanvasNodeCard({
             type="button"
             aria-label="删除节点"
             onClick={() => onDeleteNode(node.id)}
-            className="flex size-6 cursor-pointer items-center justify-center rounded-full text-[#C8C0B2] hover:bg-destructive/25 hover:text-rose-300"
+            className="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
           >
             <XIcon className="size-3.5" />
           </button>
@@ -551,7 +553,7 @@ export function CanvasNodeCard({
       {/* 上游接入信号条（实时展示接入了几张图、几段词） */}
       <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
         {resolved.previews.length === 0 ? (
-          <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-xs text-[#9C9486]">
+          <span className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2 py-0.5 font-mono text-xs text-muted-foreground">
             <LayersIcon className="size-3" />
             <span>可拖入左侧连线，或直接在下方写词</span>
           </span>
@@ -569,14 +571,15 @@ export function CanvasNodeCard({
               ) : (
                 <span
                   key={p.nodeId}
-                  className="max-w-[112px] truncate rounded-full border border-white/12 bg-white/[0.06] px-2 py-0.5 font-mono text-xs text-[#E5A918]"
+                  title={p.label}
+                  className="max-w-[144px] truncate rounded-full border border-[#E5A918]/30 bg-[#E5A918]/10 px-2 py-0.5 font-mono text-xs text-[#855B00] dark:text-[#F5C443]"
                 >
                   {p.label}
                 </span>
               )
             )}
             {resolved.previews.length > 5 && (
-              <span className="font-mono text-xs text-[#A9A192]">
+              <span className="font-mono text-xs text-muted-foreground">
                 +{resolved.previews.length - 5}
               </span>
             )}
@@ -584,10 +587,10 @@ export function CanvasNodeCard({
         )}
       </div>
 
-      {/* 核心暗房显影视窗（无边框内陷光学毛玻璃视口，避免嵌套卡片边框叠层） */}
+      {/* 核心暗房显影视窗（双主题适配内陷光学视口） */}
       <div
         data-impeccable-ignore="nested-cards"
-        className="relative overflow-hidden rounded-xl bg-[#0A0908] shadow-[inset_0_1px_4px_rgba(0,0,0,0.68)]"
+        className="relative overflow-hidden rounded-xl bg-[#EAE5DA] shadow-[inset_0_1px_3px_rgba(20,18,14,0.12)] dark:bg-[#131318] dark:shadow-[inset_0_1px_4px_rgba(0,0,0,0.68)]"
       >
         <MechanicalCameraShutter triggerTick={shutterTick} />
         <VermilionHankoStamp
@@ -660,8 +663,8 @@ export function CanvasNodeCard({
           </div>
         ) : (
           <div className="flex min-h-[120px] flex-col items-center justify-center gap-1.5 px-3 py-4 text-center">
-            <ImageIcon className="size-6 text-[#E5A918]/45" />
-            <div className="line-clamp-3 text-xs leading-relaxed text-[#C8C0B2]">
+            <ImageIcon className="size-6 text-[#855B00]/45 dark:text-[#E5A918]/45" />
+            <div className="line-clamp-3 text-xs leading-relaxed text-muted-foreground">
               {resolved.combinedPrompt || '接入上游提示词 / 参考图，或直接在下方输入画面描述后点击出图'}
             </div>
           </div>
@@ -708,8 +711,8 @@ export function CanvasNodeCard({
         aria-label="本节点专属微调词"
         value={imgNode.localPrompt}
         onChange={(e) => onUpdateNode(node.id, { localPrompt: e.target.value })}
-        placeholder="本节点专属微调词（如：换红色晚礼服、特写镜头）…"
-        className="mt-2.5 h-8 w-full rounded-xl border border-white/12 bg-black/45 px-2.5 text-xs text-white placeholder:text-[#8E877A] focus:border-[#E5A918]/65 focus:outline-none"
+        placeholder="节点微调词（如：换红礼服、特写）…"
+        className="mt-2.5 h-8 w-full rounded-xl border border-border/85 bg-secondary/55 px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-[#E5A918]/65 focus:outline-none dark:bg-[#131318]"
       />
 
       {/* 精密参数选择行（画笔名 + 画幅 + 清晰度 + 画风） */}
@@ -732,7 +735,7 @@ export function CanvasNodeCard({
               })
             }
           }}
-          className="h-8 w-full truncate rounded-lg border border-white/14 bg-[#171614] px-2 text-xs whitespace-nowrap text-[#F5F1E8] outline-none focus:border-[#E5A918]"
+          className="h-8 w-full truncate rounded-lg border border-border/85 bg-secondary/65 px-2 text-xs whitespace-nowrap text-foreground outline-none focus:border-[#E5A918] dark:bg-[#15151B]"
         >
           {brushes.length === 0 ? (
             <option value="">暂无可用画笔</option>
@@ -764,7 +767,7 @@ export function CanvasNodeCard({
               playBrassDialTick()
               onUpdateNode(node.id, { aspectRatio: e.target.value as StudioAspectRatio })
             }}
-            className="h-7.5 min-w-0 flex-1 rounded-lg border border-white/14 bg-[#171614] px-1.5 font-mono text-xs text-[#F5F1E8] outline-none focus:border-[#E5A918]"
+            className="h-7.5 min-w-0 flex-1 rounded-lg border border-border/85 bg-secondary/65 px-1.5 font-mono text-xs text-foreground outline-none focus:border-[#E5A918] dark:bg-[#15151B]"
           >
             {STUDIO_ASPECT_RATIOS.map((r) => (
               <option key={r.id} value={r.id}>
@@ -781,7 +784,7 @@ export function CanvasNodeCard({
                 playBrassDialTick()
                 onUpdateNode(node.id, { resolution: e.target.value as StudioResolution })
               }}
-              className="h-7.5 w-[58px] shrink-0 rounded-lg border border-white/14 bg-[#171614] px-1 font-mono text-xs text-[#F5C443] outline-none focus:border-[#E5A918]"
+              className="h-7.5 w-[58px] shrink-0 rounded-lg border border-border/85 bg-secondary/65 px-1 font-mono text-xs text-[#855B00] outline-none focus:border-[#E5A918] dark:bg-[#15151B] dark:text-[#F5C443]"
             >
               {activeBrush.profile.resolutions.map((res) => (
                 <option key={res.resolution} value={res.resolution}>
@@ -801,7 +804,7 @@ export function CanvasNodeCard({
             playBrassDialTick()
             onUpdateNode(node.id, { stylePreset: e.target.value })
           }}
-          className="mt-1.5 h-7.5 w-full rounded-lg border border-white/14 bg-[#171614] px-2 text-xs text-[#D6CEC0] outline-none focus:border-[#E5A918]"
+          className="mt-1.5 h-7.5 w-full rounded-lg border border-border/85 bg-secondary/65 px-2 text-xs text-foreground outline-none focus:border-[#E5A918] dark:bg-[#15151B]"
         >
           <option value="none">画风：默认直出</option>
           {stylePresets.slice(0, 40).map((st) => (
@@ -830,9 +833,9 @@ export function CanvasNodeCard({
       )}
 
       {/* 唯一展示积分费用的主行动生成按钮（严格遵循 AGENTS.md 约定） */}
-      <motion.button
+      <button
+        ref={glintPauseRef}
         type="button"
-        whileTap={{ scale: 0.96 }}
         disabled={isBusy || brushes.length === 0}
         onClick={handleRunClick}
         className="group skin-accent-btn relative mt-3 flex h-9.5 w-full cursor-pointer items-center justify-center gap-1.5 overflow-hidden rounded-full text-xs font-bold disabled:cursor-not-allowed disabled:opacity-45"
@@ -850,7 +853,7 @@ export function CanvasNodeCard({
           {imgNode.resultUrl ? '原地重绘' : '原地生图'}
           {creditCost > 0 ? ` · ${creditCost} 积分` : ''}
         </span>
-      </motion.button>
+      </button>
     </div>
   )
 }

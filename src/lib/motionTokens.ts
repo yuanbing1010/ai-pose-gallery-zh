@@ -30,7 +30,30 @@ export const MOTION_SPRING_TACTILE = {
   mass: 0.85,
 }
 
+/** 指针实时跟手弹簧（3D 倾斜 / 磁吸：高响应、零粘滞） */
+export const MOTION_SPRING_POINTER = {
+  type: 'spring' as const,
+  stiffness: 320,
+  damping: 24,
+  mass: 0.45,
+}
+
+export const MOTION_SPRING_MAGNETIC = {
+  type: 'spring' as const,
+  stiffness: 280,
+  damping: 20,
+  mass: 0.4,
+}
+
 let cachedReducedMotionMql: MediaQueryList | null = null
+
+/** 检测非 Safari 浏览器是否可安全启用 SVG Gooey 融合滤镜 */
+export function supportsGooeySvgFilter(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent
+  const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Android/i.test(ua)
+  return !isSafari
+}
 
 /**
  * 复用单例 MediaQueryList 读取系统减动偏好，避免在 60–120fps pointermove 中重复构造 matchMedia。

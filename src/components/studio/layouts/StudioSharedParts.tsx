@@ -67,7 +67,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { Textarea } from '@/components/ui/textarea'
 import { STUDIO_ASPECT_RATIOS } from '@/lib/artists'
 import { isContainCostumeSource, selectCostumeView } from '@/lib/costumeSources'
-import { MOTION_EASE_OUT } from '@/lib/motionTokens'
+import { MOTION_EASE_OUT, useOffscreenPauseRef } from '@/lib/motionTokens'
 import type { RandomScope, ReferenceSlot } from '@/lib/randomRecipe'
 import { hasPoseDepthMap, poseImagePath, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { STUDIO_PROMPT_CHIP_GROUPS, toggleSceneNoteChip } from '@/lib/studioPromptChips'
@@ -97,14 +97,20 @@ export function StudioGeneratePrimaryButton({
     (Boolean(s.user) && (!s.activeProviderReady || !s.activeProfileModeCompatible))
 
   const actionVerb =
-    s.studioMode === 'prompt'
-      ? '文生图'
-      : s.effectiveTextToImageMode
-        ? '图转文生图'
-        : '立即生成'
+    s.studioMode === 'recipe' && s.effectiveTextToImageMode
+      ? '图转文生图'
+      : s.coreCount > 0
+        ? '立即生成'
+        : s.extraImages.length > 0 && s.userPrompt.trim().length >= 2
+          ? '参考转绘'
+          : s.extraImages.length > 0
+            ? '立即生成'
+            : '文生图'
+
+  const glintPauseRef = useOffscreenPauseRef<HTMLDivElement>()
 
   return (
-    <div className={compact ? 'shrink-0' : 'w-full'}>
+    <div ref={glintPauseRef} className={compact ? 'shrink-0' : 'w-full'}>
       <Button
         type="button"
         onClick={() => s.handleGenerate()}
@@ -194,12 +200,14 @@ export function StudioGeneratePrimaryButton({
               <KineticRollText
                 text={
                   compact
-                    ? `${s.studioMode === 'prompt' && s.extraImages.length > 0 ? '参考转绘' : actionVerb} · ${s.activeCost} 积分`
-                    : s.studioMode === 'prompt'
-                      ? s.extraImages.length > 0
+                    ? `${actionVerb} · ${s.activeCost} 积分`
+                    : s.coreCount > 0
+                      ? `立即生成 · 消耗 ${s.activeCost} 积分`
+                      : s.extraImages.length > 0 && s.userPrompt.trim().length >= 2
                         ? `立即参考转绘 · 消耗 ${s.activeCost} 积分`
-                        : `立即文生图 · 消耗 ${s.activeCost} 积分`
-                      : `立即生成角色图 · 消耗 ${s.activeCost} 积分`
+                        : s.extraImages.length > 0
+                          ? `立即生成 · 消耗 ${s.activeCost} 积分`
+                          : `立即文生图 · 消耗 ${s.activeCost} 积分`
                 }
                 className="truncate"
               />
@@ -499,10 +507,10 @@ export function StudioAspectResolutionControls({
   compactMorph?: boolean
   layoutIdPrefix?: string
 }) {
-  const isAspectCollapsible = s.studioMode === 'prompt'
-  const isAspectExpanded = !isAspectCollapsible || s.promptAspectRatioEnabled
-  const isResCollapsible = s.studioMode === 'prompt'
-  const isResExpanded = !isResCollapsible || s.promptResolutionEnabled
+  const isAspectCollapsible = false
+  const isAspectExpanded = true
+  const isResCollapsible = false
+  const isResExpanded = true
 
   const handleToggleAspectEnabled = (next: boolean) => {
     playMechanicalSwitch(next ? 1.06 : 0.94)
@@ -767,7 +775,7 @@ export function StudioTextFallbackSwitch({
   s: StudioLayoutProps
   layoutIdPrefix?: string
 }) {
-  if (s.studioMode !== 'recipe' || !s.textFallbackFeatureEnabled) return null
+  if (!s.hasAnyRef || s.studioMode !== 'recipe' || !s.textFallbackFeatureEnabled) return null
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1116,9 +1124,8 @@ function SlotQuickSwapBar({
               <LoaderCircleIcon className="size-3 shrink-0 animate-spin" />
             ) : (
               <motion.span
-                key={spinKey}
-                animate={{ rotate: spinKey ? 360 : 0 }}
-                transition={{ duration: 0.28, ease: MOTION_EASE_OUT }}
+                animate={{ rotate: spinKey * 360 }}
+                transition={{ duration: 0.26, ease: MOTION_EASE_OUT }}
                 className="inline-flex shrink-0 items-center"
               >
                 <DicesIcon className={cn('size-3.5', diceColorClass)} />

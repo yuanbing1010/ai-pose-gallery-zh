@@ -55,59 +55,70 @@ export function MechanicalCameraShutter({
     if (triggerTick <= prevTickRef.current) return
     prevTickRef.current = triggerTick
     playCameraShutter()
-    if (prefersReduced) return
 
     const openTimer = window.setTimeout(() => setPhase('closed'), 0)
-    const releaseTimer = window.setTimeout(() => setPhase('idle'), 210)
+    const releaseTimer = window.setTimeout(() => setPhase('idle'), prefersReduced ? 160 : 210)
     return () => {
       window.clearTimeout(openTimer)
       window.clearTimeout(releaseTimer)
     }
   }, [triggerTick, prefersReduced])
 
-  if (prefersReduced) return null
-
   return (
     <AnimatePresence>
-      {phase === 'closed' && (
-        <motion.div
-          key={`shutter-${triggerTick}`}
-          aria-hidden="true"
-          initial={{ opacity: 0.95 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
-          className={cn(
-            'pointer-events-none absolute inset-0 z-40 flex items-center justify-center overflow-hidden rounded-[inherit]',
-            className
-          )}
-        >
-          <svg viewBox="0 0 200 200" className="h-[155%] w-[155%] shrink-0">
-            <g transform="translate(100 100)">
-              {SHUTTER_BLADES.map((angle) => (
-                <motion.path
-                  key={angle}
-                  d="M 0 0 L 125 -22 L 125 65 Z"
-                  fill="#151412"
-                  stroke="rgba(229,169,24,0.42)"
-                  strokeWidth="1.2"
-                  initial={{ rotate: angle - 34, scale: 1.15 }}
-                  animate={{ rotate: angle, scale: 1 }}
-                  exit={{ rotate: angle - 42, scale: 1.25, opacity: 0 }}
-                  transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
-                />
-              ))}
-            </g>
-          </svg>
-          {/* 中心一闪而过的快门闪光 */}
-          <motion.span
-            initial={{ opacity: 0.65, scale: 0.4 }}
-            animate={{ opacity: 0, scale: 1.8 }}
-            transition={{ duration: 0.26, ease: 'easeOut' }}
-            className="absolute size-24 rounded-full bg-[#FFF7E2]"
+      {phase === 'closed' &&
+        (prefersReduced ? (
+          <motion.div
+            key={`shutter-reduced-${triggerTick}`}
+            aria-hidden="true"
+            initial={{ opacity: 0.42 }}
+            animate={{ opacity: 0.42 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
+            className={cn(
+              'pointer-events-none absolute inset-0 z-40 rounded-[inherit] bg-[#FFF7E2]/45',
+              className
+            )}
           />
-        </motion.div>
-      )}
+        ) : (
+          <motion.div
+            key={`shutter-${triggerTick}`}
+            aria-hidden="true"
+            initial={{ opacity: 0.95 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
+            className={cn(
+              'pointer-events-none absolute inset-0 z-40 flex items-center justify-center overflow-hidden rounded-[inherit]',
+              className
+            )}
+          >
+            <svg viewBox="0 0 200 200" className="h-[155%] w-[155%] shrink-0">
+              <g transform="translate(100 100)">
+                {SHUTTER_BLADES.map((angle) => (
+                  <motion.path
+                    key={angle}
+                    d="M 0 0 L 125 -22 L 125 65 Z"
+                    fill="#151412"
+                    stroke="rgba(229,169,24,0.42)"
+                    strokeWidth="1.2"
+                    initial={{ rotate: angle - 34, scale: 1.15 }}
+                    animate={{ rotate: angle, scale: 1 }}
+                    exit={{ rotate: angle - 42, scale: 1.25, opacity: 0 }}
+                    transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
+                  />
+                ))}
+              </g>
+            </svg>
+            {/* 中心一闪而过的快门闪光 */}
+            <motion.span
+              initial={{ opacity: 0.65, scale: 0.4 }}
+              animate={{ opacity: 0, scale: 1.8 }}
+              transition={{ duration: 0.26, ease: MOTION_EASE_OUT }}
+              className="absolute size-24 rounded-full bg-[#FFF7E2]"
+            />
+          </motion.div>
+        ))}
     </AnimatePresence>
   )
 }
@@ -132,11 +143,24 @@ export function AnalogInspirationSlotDrum({
   const [spinTick, setSpinTick] = useState(0)
   const [leverPulled, setLeverPulled] = useState(false)
   const dragTriggeredRef = useRef(false)
+  const leverTimerRef = useRef<number | null>(null)
+  const dragResetTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (leverTimerRef.current !== null) window.clearTimeout(leverTimerRef.current)
+      if (dragResetTimerRef.current !== null) window.clearTimeout(dragResetTimerRef.current)
+    }
+  }, [])
 
   const handlePull = () => {
     playDrumRollAndChime()
     setLeverPulled(true)
-    window.setTimeout(() => setLeverPulled(false), 380)
+    if (leverTimerRef.current !== null) window.clearTimeout(leverTimerRef.current)
+    leverTimerRef.current = window.setTimeout(() => {
+      setLeverPulled(false)
+      leverTimerRef.current = null
+    }, 380)
 
     const next = rollAnalogInspirationPrompt(indices)
     setIndices(next.indices)
@@ -210,11 +234,13 @@ export function AnalogInspirationSlotDrum({
         dragConstraints={{ top: 0, bottom: 18 }}
         dragElastic={0.25}
         onDragEnd={(_, info) => {
-          if (info.offset.y > 8) {
+          if (info.offset.y > 8 || info.velocity.y > 180) {
             dragTriggeredRef.current = true
             handlePull()
-            window.setTimeout(() => {
+            if (dragResetTimerRef.current !== null) window.clearTimeout(dragResetTimerRef.current)
+            dragResetTimerRef.current = window.setTimeout(() => {
               dragTriggeredRef.current = false
+              dragResetTimerRef.current = null
             }, 120)
           }
         }}
@@ -227,7 +253,13 @@ export function AnalogInspirationSlotDrum({
         className="group relative flex shrink-0 cursor-grab touch-none flex-col items-center justify-center gap-1 rounded-xl border border-[#E5A918]/45 bg-gradient-to-b from-[#2B251B] to-[#17140F] px-3 py-2 text-xs font-bold text-[#F5C443] shadow-[inset_0_1px_0_rgba(255,236,180,0.28),0_4px_12px_rgba(0,0,0,0.45)] active:cursor-grabbing"
       >
         <span className="relative flex size-5 items-center justify-center rounded-full bg-gradient-to-br from-[#FDE68A] via-[#E5A918] to-[#9A6700] text-[#151412] shadow-[0_2px_6px_rgba(0,0,0,0.45)]">
-          <DicesIcon className={cn('size-3', leverPulled && 'animate-spin motion-reduce:animate-none')} />
+          <motion.span
+            animate={{ rotate: spinTick * 360 }}
+            transition={{ duration: 0.34, ease: MOTION_EASE_OUT }}
+            className="inline-flex items-center"
+          >
+            <DicesIcon className="size-3" />
+          </motion.span>
         </span>
         <span className="whitespace-nowrap">拉杆摇词</span>
       </motion.button>
@@ -391,7 +423,7 @@ export function PolaroidEjectShowcase({
         {/* 吐出的拍立得实体相纸 */}
         <div className="relative -mt-1.5 flex h-[238px] w-full items-start justify-center overflow-hidden pt-1">
           {current ? (
-            <AnimatePresence mode="wait">
+            <AnimatePresence mode="popLayout">
               <motion.div
                 key={`${current.id}-${ejectCount}`}
                 initial={{ y: -175, opacity: 0.9, rotate: -2 }}
@@ -431,7 +463,7 @@ export function PolaroidEjectShowcase({
                       }
                       transition={{
                         duration: prefersReduced ? 0.16 : 1.0,
-                        ease: [0.23, 1, 0.32, 1],
+                        ease: MOTION_EASE_OUT,
                       }}
                       className="size-full object-cover"
                     />
@@ -572,7 +604,12 @@ export function OpticalSplitCurtain({
   rightSrc,
   leftLabel = '3D 深度骨骼',
   rightLabel = '3D 白模原图',
+  heading = '白模 ⇄ 深度骨骼',
   title = '白模与深度骨骼对比',
+  hintText = '左右拖动滑块或按方向键，实时对照人体白模与深度骨骼',
+  ariaLabel,
+  valueTextPrefix = '左侧画面占比',
+  imageFit = 'contain',
   countLabel = '1,439 POSES',
   onShuffle,
   viewportClassName,
@@ -582,7 +619,12 @@ export function OpticalSplitCurtain({
   rightSrc: string
   leftLabel?: string
   rightLabel?: string
+  heading?: string
   title?: string
+  hintText?: string
+  ariaLabel?: string
+  valueTextPrefix?: string
+  imageFit?: 'contain' | 'cover'
   countLabel?: string
   onShuffle?: () => void
   viewportClassName?: string
@@ -640,7 +682,7 @@ export function OpticalSplitCurtain({
       {/* 顶栏：左标题与操作按钮，右所选名称与当前比例（对齐 AGENTS.md 头部左操右态规范） */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-semibold text-foreground">白模 ⇄ 深度骨骼</span>
+          <span className="text-sm font-semibold text-foreground">{heading}</span>
           {onShuffle && (
             <button
               type="button"
@@ -664,11 +706,11 @@ export function OpticalSplitCurtain({
         ref={containerRef}
         role="slider"
         tabIndex={0}
-        aria-label={`白模与深度图对比滑块${title ? `：${title}` : ''}`}
+        aria-label={ariaLabel ?? `${heading}对比滑块${title ? `：${title}` : ''}`}
         aria-valuemin={6}
         aria-valuemax={94}
         aria-valuenow={percent}
-        aria-valuetext={`深度图占比 ${percent}%`}
+        aria-valuetext={`${valueTextPrefix} ${percent}%`}
         onPointerDown={(e) => {
           if (e.button !== 0 && e.pointerType === 'mouse') return
           if (draggingRef.current) return
@@ -709,17 +751,20 @@ export function OpticalSplitCurtain({
           viewportClassName
         )}
       >
-        {/* 右侧底层：高清白模原图 */}
+        {/* 右侧底层 */}
         <img
           src={rightSrc}
           alt={rightLabel}
           fetchPriority="high"
           decoding="async"
           draggable={false}
-          className="pointer-events-none absolute inset-0 size-full object-contain p-3"
+          className={cn(
+            'pointer-events-none absolute inset-0 size-full',
+            imageFit === 'cover' ? 'object-cover object-top' : 'object-contain p-3'
+          )}
         />
 
-        {/* 左侧上层：深度骨骼图（拖拽期间由 ref 直写 clipPath，零 React 重渲染） */}
+        {/* 左侧上层（拖拽期间由 ref 直写 clipPath，零 React 重渲染） */}
         <div
           ref={clipLayerRef}
           className="pointer-events-none absolute inset-0 overflow-hidden bg-[#141311]"
@@ -730,7 +775,10 @@ export function OpticalSplitCurtain({
             alt={leftLabel}
             decoding="async"
             draggable={false}
-            className="size-full object-contain p-3"
+            className={cn(
+              'size-full',
+              imageFit === 'cover' ? 'object-cover object-top' : 'object-contain p-3'
+            )}
           />
         </div>
 
@@ -759,7 +807,7 @@ export function OpticalSplitCurtain({
       </div>
 
       <div className="mt-2.5 flex items-center justify-between text-xs text-muted-foreground">
-        <span>左右拖动滑块或按方向键，实时对照人体白模与深度骨骼</span>
+        <span>{hintText}</span>
         <span className="hidden font-mono tabular-nums sm:inline">{countLabel}</span>
       </div>
     </div>
@@ -908,7 +956,7 @@ export function MachinedIrisAperture({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 6, scale: 0.96 }}
             transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
-            className="ks-liquid-glass-dark absolute bottom-14 z-30 flex max-w-[calc(100%-1.5rem)] flex-col gap-1.5 rounded-2xl border border-[#E5A918]/35 px-3 py-2 shadow-[0_14px_34px_rgba(0,0,0,0.6)]"
+            className="ks-liquid-glass-dark absolute bottom-14 z-30 flex max-w-[calc(100%-1.5rem)] origin-bottom flex-col gap-1.5 rounded-2xl border border-[#E5A918]/35 px-3 py-2 shadow-[0_14px_34px_rgba(0,0,0,0.6)]"
           >
             <div className="flex items-center justify-between gap-3">
               <span className="font-mono text-xs font-semibold tracking-[0.06em] text-[#F5C443] tabular-nums">

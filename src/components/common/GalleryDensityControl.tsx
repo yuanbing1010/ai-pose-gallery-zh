@@ -34,7 +34,7 @@ export function GalleryDensityControl({
             className={cn(
               'relative h-full cursor-pointer rounded-full px-2.5 font-mono text-xs font-medium transition-colors',
               active
-                ? 'text-background'
+                ? 'text-background dark:text-[#F5C443]'
                 : 'text-muted-foreground hover:text-foreground'
             )}
           >
@@ -42,7 +42,7 @@ export function GalleryDensityControl({
               <motion.span
                 layoutId="gallery-density-pill"
                 transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                className="absolute inset-0 rounded-full bg-foreground"
+                className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
               />
             )}
             <span className="relative z-10">{cols}列</span>

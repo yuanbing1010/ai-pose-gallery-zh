@@ -8,9 +8,9 @@ export interface ThemeTransitionOrigin {
   y: number
 }
 
-const THEME_STORAGE_KEY = 'todaynew-admin:theme'
-const THEME_COLOR_LIGHT = '#f7f6f2'
-const THEME_COLOR_DARK = '#121110'
+const THEME_STORAGE_KEY = 'castdeck:theme:v2'
+const THEME_COLOR_LIGHT = '#f3f0ea'
+const THEME_COLOR_DARK = '#16161a'
 
 function syncDocumentTheme(resolved: 'light' | 'dark') {
   const isDark = resolved === 'dark'
@@ -39,10 +39,10 @@ interface ThemeState {
 const ThemeContext = createContext<ThemeState | null>(null)
 
 function readTheme(): Theme {
-  if (typeof window === 'undefined') return 'light'
+  if (typeof window === 'undefined') return 'dark'
   const v = localStorage.getItem(THEME_STORAGE_KEY)
   if (v === 'light' || v === 'dark' || v === 'system') return v
-  return 'light'
+  return 'dark'
 }
 
 type DocWithViewTransition = Document & {

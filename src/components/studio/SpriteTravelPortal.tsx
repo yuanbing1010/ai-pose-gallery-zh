@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { Mat3, SpritePoseTarget } from '@/components/studio/ArtistMesh3D'
 import { ArtistPaintbrush } from '@/components/studio/ArtistPaintbrush'
 import { ArtistSprite3D } from '@/components/studio/ArtistSprite3D'
+import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import type { ImageProviderId } from '../../../shared/studio'
 
 export interface SpriteTravelTask {
@@ -49,6 +50,10 @@ export function SpriteTravelPortal({
 
   useEffect(() => {
     if (!homeworkTask) return
+    if (prefersReducedMotionNow()) {
+      const rafId = requestAnimationFrame(() => onHomeworkLandRef.current(homeworkTask.id))
+      return () => cancelAnimationFrame(rafId)
+    }
     const outer = paperNodeRef.current
     const card = cardInnerRef.current
     if (!outer || !card) return
@@ -56,6 +61,8 @@ export function SpriteTravelPortal({
     const duration = 740
     const start = performance.now()
     const { fromRect, toRect } = homeworkTask
+    const baseW = Math.max(1, toRect.width)
+    const baseH = Math.max(1, toRect.height)
     const fromCx = fromRect.left + fromRect.width * 0.5
     const fromCy = fromRect.top + fromRect.height * 0.5
     const toCx = toRect.left + toRect.width * 0.5
@@ -87,16 +94,13 @@ export function SpriteTravelPortal({
         : lerp(-14, 0, Math.pow((t - 0.5) / 0.5, 1.5))
       const rotZ = -11 * (1 - easeOutCubic) + Math.sin(t * Math.PI * 1.4) * 7 * (1 - t)
 
-      outer.style.left = `${(curCx - curW * 0.5).toFixed(1)}px`
-      outer.style.top = `${(curCy - curH * 0.5).toFixed(1)}px`
-      outer.style.width = `${curW.toFixed(1)}px`
-      outer.style.height = `${curH.toFixed(1)}px`
-      outer.style.transform = `perspective(1100px) scale(${popScale.toFixed(4)}) rotateZ(${rotZ.toFixed(2)}deg)`
-      card.style.transform = `rotateY(${rotY.toFixed(2)}deg) rotateX(${rotX.toFixed(2)}deg)`
+      const scaleX = (curW / baseW) * popScale
+      const scaleY = (curH / baseH) * popScale
+      const tx = curCx - baseW * 0.5
+      const ty = curCy - baseH * 0.5
 
-      const shadowBlur = 18 + arc * 40 + cameraLunge * 120
-      const shadowY = 12 + arc * 26 + cameraLunge * 80
-      card.style.boxShadow = `0 ${shadowY.toFixed(0)}px ${shadowBlur.toFixed(0)}px -10px rgba(15, 15, 25, ${(0.24 + arc * 0.28).toFixed(2)})`
+      outer.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) perspective(1100px) scale3d(${scaleX.toFixed(4)}, ${scaleY.toFixed(4)}, 1) rotateZ(${rotZ.toFixed(2)}deg)`
+      card.style.transform = `rotateY(${rotY.toFixed(2)}deg) rotateX(${rotX.toFixed(2)}deg)`
 
       if (glareRef.current) {
         const sweep = t > 0.58 ? Math.sin(((t - 0.58) / 0.42) * Math.PI) : 0
@@ -118,29 +122,43 @@ export function SpriteTravelPortal({
   if (spriteTasks.length === 0 && !homeworkTask) return null
   if (typeof document === 'undefined') return null
 
+  const reducedMotion = prefersReducedMotionNow()
+  const hwBaseW = homeworkTask ? Math.max(1, homeworkTask.toRect.width) : 1
+  const hwBaseH = homeworkTask ? Math.max(1, homeworkTask.toRect.height) : 1
+  const hwInitTx = homeworkTask
+    ? homeworkTask.fromRect.left + homeworkTask.fromRect.width * 0.5 - hwBaseW * 0.5
+    : 0
+  const hwInitTy = homeworkTask
+    ? homeworkTask.fromRect.top + homeworkTask.fromRect.height * 0.5 - hwBaseH * 0.5
+    : 0
+  const hwInitSx = homeworkTask ? homeworkTask.fromRect.width / hwBaseW : 1
+  const hwInitSy = homeworkTask ? homeworkTask.fromRect.height / hwBaseH : 1
+
   return createPortal(
     <div className="pointer-events-none fixed inset-0 z-50 overflow-hidden" aria-hidden="true">
-      {homeworkTask && (
+      {homeworkTask && !reducedMotion && (
         <div
           key={`hw-${homeworkTask.id}`}
           ref={paperNodeRef}
           style={{
             position: 'fixed',
-            left: homeworkTask.fromRect.left,
-            top: homeworkTask.fromRect.top,
-            width: homeworkTask.fromRect.width,
-            height: homeworkTask.fromRect.height,
+            left: 0,
+            top: 0,
+            width: hwBaseW,
+            height: hwBaseH,
+            transformOrigin: 'center center',
+            transform: `translate3d(${hwInitTx.toFixed(1)}px, ${hwInitTy.toFixed(1)}px, 0) perspective(1100px) scale3d(${hwInitSx.toFixed(4)}, ${hwInitSy.toFixed(4)}, 1) rotateZ(-11deg)`,
             transformStyle: 'preserve-3d',
-            willChange: 'left, top, width, height, transform',
+            willChange: 'transform',
           }}
         >
           <div
             ref={cardInnerRef}
             data-homework-card
-            className="relative size-full rounded-xl"
+            className="relative size-full rounded-xl shadow-[0_24px_48px_-12px_rgba(15,15,25,0.42)]"
             style={{
               transformStyle: 'preserve-3d',
-              willChange: 'transform, box-shadow',
+              willChange: 'transform',
             }}
           >
             {/* 3D 卡牌正面：成图作品 + 扫光高光 */}
@@ -215,6 +233,10 @@ function SpriteTravelActor({
 
   // 画师小精灵跨栏移动动画（GPT 蹦跳 / Grok 黑洞滚动 / Gemini 闪现 / Muse 就地躺下利用胶囊圆柱面 3D 翻滚）
   useEffect(() => {
+    if (prefersReducedMotionNow()) {
+      const rafId = requestAnimationFrame(() => onArriveRef.current(task.id))
+      return () => cancelAnimationFrame(rafId)
+    }
     const node = spriteNodeRef.current
     if (!node) return
 
@@ -643,6 +665,8 @@ function SpriteTravelActor({
     rafId = requestAnimationFrame(step)
     return () => cancelAnimationFrame(rafId)
   }, [task])
+
+  if (prefersReducedMotionNow()) return null
 
   return (
     <>

@@ -26,7 +26,7 @@ const PROCESS_STAGES = [
     code: '04',
     title: '实体角色图鉴',
     enTitle: 'CHARACTER ARCHIVES',
-    summary: '动作姿势（含原始白模与 3D 深度骨骼）、服装穿搭与人像颜值三卷合璧，精准控图。',
+    summary: '动作姿势、服装穿搭与人像神态三卷合璧，叠加画风与光影精准控图。',
   },
   {
     code: '05',

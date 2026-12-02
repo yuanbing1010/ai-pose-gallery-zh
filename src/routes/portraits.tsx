@@ -17,6 +17,11 @@ import { GalleryDensityControl } from '@/components/common/GalleryDensityControl
 import { HorizontalFilterStrip } from '@/components/common/HorizontalFilterStrip'
 import { InfiniteScrollSentinel } from '@/components/common/InfiniteScrollSentinel'
 import { LibraryPageHeader } from '@/components/common/LibraryPageHeader'
+import {
+  LibraryScopeToggle,
+  PrivateAssetLibraryPanel,
+  type LibraryScope,
+} from '@/components/common/PrivateAssetLibraryPanel'
 import { RedrawPickBanner } from '@/components/common/RedrawPickBanner'
 import { ShowcaseDialog, ShowcaseStageTabs } from '@/components/common/ShowcaseDialog'
 import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
@@ -41,7 +46,7 @@ export interface PortraitsSearchParams {
 }
 
 export const Route = createFileRoute('/portraits')({
-  staticData: { title: '人像颜值库' },
+  staticData: { title: '人像库' },
   validateSearch: (raw: Record<string, unknown>): PortraitsSearchParams => {
     const out: PortraitsSearchParams = {}
     if (raw.section === '正脸参考' || raw.section === '造型氛围') out.section = raw.section
@@ -125,6 +130,7 @@ function PortraitsPage() {
   const setQuery = (next: string) => updateSearch({ q: next || undefined })
 
   const [desktopCols, setDesktopCols] = useGalleryDesktopCols()
+  const [libraryScope, setLibraryScope] = useState<LibraryScope>('public')
   const [showHangingRail, setShowHangingRail] = useState(true)
   const [shown, setShown] = useState(60)
   const [filterOpen, setFilterOpen] = useState(false)
@@ -264,7 +270,7 @@ function PortraitsPage() {
     <div className="space-y-5">
       {isRedrawPick && <RedrawPickBanner kind="portrait" />}
       <LibraryPageHeader
-        title="人像颜值"
+        title="人像库"
         tabsLabel="人像画面分区"
         tabs={(
           [
@@ -298,6 +304,7 @@ function PortraitsPage() {
         onResetFilters={resetFilters}
         extraControls={
           <>
+            <LibraryScopeToggle value={libraryScope} onChange={setLibraryScope} />
             <button
               type="button"
               aria-pressed={onlyHot}
@@ -308,7 +315,7 @@ function PortraitsPage() {
               className={cn(
                 'inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
                 onlyHot
-                  ? 'border-foreground bg-foreground text-background'
+                  ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
                   : 'border-border bg-card text-foreground hover:border-foreground/30 hover:bg-secondary/60'
               )}
             >
@@ -322,7 +329,7 @@ function PortraitsPage() {
               className={cn(
                 'inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
                 showHangingRail
-                  ? 'border-foreground bg-foreground text-background'
+                  ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
                   : 'border-border bg-card text-foreground hover:border-foreground/30 hover:bg-secondary/60'
               )}
             >
@@ -334,6 +341,10 @@ function PortraitsPage() {
         }
       />
 
+      {libraryScope === 'private' ? (
+        <PrivateAssetLibraryPanel dimension="portrait" isRedrawPick={isRedrawPick} />
+      ) : (
+      <>
       <div className="space-y-3">
 
         {/* 单行横向发长 + 细分发型胶囊带 */}
@@ -362,7 +373,7 @@ function PortraitsPage() {
             className={cn(
               'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
               hair === ''
-                ? 'border-primary bg-primary text-primary-foreground'
+                ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                 : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
             )}
           >
@@ -383,7 +394,7 @@ function PortraitsPage() {
                 className={cn(
                   'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
                   isActive
-                    ? 'border-primary bg-primary text-primary-foreground'
+                    ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                     : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
                 )}
               >
@@ -410,7 +421,7 @@ function PortraitsPage() {
                 className={cn(
                   'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
                   isActive
-                    ? 'border-primary bg-primary text-primary-foreground'
+                    ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                     : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
                 )}
               >
@@ -664,6 +675,8 @@ function PortraitsPage() {
           />
         )
       })()}
+      </>
+      )}
       <ScrollToTopButton />
     </div>
   )

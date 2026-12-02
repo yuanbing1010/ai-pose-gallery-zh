@@ -102,6 +102,9 @@ export function maskOAuthAccountLabel(emailOrId: string, fallback = 'OAuth'): st
   return `${clean.slice(0, 4)}***${clean.slice(-4)}`
 }
 
+// 同步较新 Codex CLI 版本号，避免上游 /codex/models 按过旧版本过滤新模型
+export const CODEX_CLIENT_VERSION = '0.172.0'
+
 export function buildCodexRequestHeaders(
   accessToken: string,
   accountId?: string,
@@ -110,7 +113,7 @@ export function buildCodexRequestHeaders(
   const headers: Record<string, string> = {
     Authorization: `Bearer ${accessToken}`,
     originator: 'codex_cli_rs',
-    'User-Agent': 'codex_cli_rs/0.1.0 (Linux; x86_64)',
+    'User-Agent': `codex_cli_rs/${CODEX_CLIENT_VERSION} (Linux; x86_64)`,
     Accept: opts?.accept ?? 'text/event-stream',
   }
   if (opts?.contentType) {
@@ -339,12 +342,12 @@ async function syncSupplierLegacyKeyMirrorLocal(db: D1Database, supplierId: stri
 
   const rows = keysRes.results || []
   const enabledRows = rows.filter((r) => r.enabled === 1)
-  const primary = enabledRows[0] || rows[0] || null
+  const primary = enabledRows[0] || null
   const hint =
     rows.length === 0
       ? ''
       : rows.length === 1
-        ? primary?.api_key_hint || ''
+        ? rows[0]?.api_key_hint || ''
         : `${enabledRows.length}/${rows.length} 个账号`
 
   await db

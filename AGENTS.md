@@ -4,8 +4,9 @@
 
 ## 项目概览
 
-`ai-pose-gallery-zh` 是一个「姿势 + 服装 + 人像」三合一 AI 角色参考库与合成工作台：
+`ai-pose-gallery-zh`（品牌名 **CASTDECK**）是一个**平等、多入口的 AI 视觉暗房与创作平台**（详见 `docs/PRODUCT-VISION-AND-ROADMAP.md`）：
 
+- **产品定位铁律（去三轨化、去配方中心化）**：底层收敛为 `Generate(prompt)`（纯文生图）与 `Edit(images[1..N], prompt)`（参考图转绘与编辑）；上层按创作意图平等承载 **灵感画廊（`/gallery`）**、**AI 创作台（`/studio`：自由文生图 / 参考图转绘编辑 / 角色配方平权）**、**无限画布（`/canvas`）**、**灵感拆图（`/extract`）** 与 **物理素材/盲盒工坊（`/poses`、`/costumes`、`/portraits`、`/blindbox`）**。**严禁在首页、导航或新增交互设计中继续把「三轨角色配方」当作全站重心或必经流程**（`RecipeDock` 仅作为素材库与盲盒的按需工具）。
 - React 19 + TypeScript 7 + Vite 8 单页应用，TanStack Router / TanStack Query、Tailwind CSS 4、shadcn/ui。
 - 图库元数据为静态 JSON + 本地图片（约 12,000 张，仓库约 1.1 GB）；用户体系、积分账本、卡密、模型配置与生成任务保存在 **Cloudflare D1**，上传参考图与生成作品保存在 **Cloudflare R2**。
 - 后端由 `worker.ts` + `server/`（Hono）运行在 **Cloudflare Workers** 上，统一在服务端使用加密存储的厂商 API Key 代调 Google Gemini、OpenAI GPT Image、xAI Grok Imagine（支持官方与中转站，已下线前端直连代理与浏览器本地 ComfyUI 通道）。
@@ -52,7 +53,7 @@ python scripts/import_shisei_costumes.py      # 更新 Shisei 中国历代服装
 | `server/` | Cloudflare Workers 后端（Hono 路由、PBKDF2/AES-GCM 加密、D1 原子积分账本、R2 文件读写、4 家 AI 模型代调） |
 | `migrations/` | Cloudflare D1 SQL 迁移脚本（`0001_init.sql`） |
 | `worker.ts` / `wrangler.jsonc` | Cloudflare Worker 入口与 D1 (`DB`) / R2 (`BUCKET`) / 静态资源 (`ASSETS`) 绑定配置 |
-| `src/routes/` | 页面路由：`index` 总览、`poses`、`costumes`、`portraits`、`studio`、`guide`、`admin.login`、`admin.index`、`admin.jobs.$jobId`；`__root.tsx` 是整体布局 |
+| `src/routes/` | 页面路由：`index` 首页、`gallery` 灵感画廊、`studio` AI 创作台、`canvas` 无限画布、`extract` 灵感拆图、`poses`、`costumes`、`portraits`、`blindbox`、`guide`、`admin.login`、`admin.index`、`admin.jobs.$jobId`；`__root.tsx` 是整体布局 |
 | `src/api/gallery.ts` | React Query 查询、姿势分组与图库筛选辅助 |
 | `src/lib/apiClient.ts` | 前端 `/api/*` 请求与 SSE 生成流解析客户端 |
 | `src/store/studioStore.tsx` | 登录态、积分余额、平台配置、云端作品历史、草稿配方（IndexedDB 草稿 + localStorage 偏好） |
@@ -103,6 +104,10 @@ python scripts/import_shisei_costumes.py      # 更新 Shisei 中国历代服装
   - **工作室画师、提示词与积分展示约定（强约束，勿返工）**：
     - **严禁在任何用户端前端页面、弹窗（含工作台、云端作品集、任务详情、筛选器、进度提示等）及非管理员 API 返回中出现画家/画师名字**（`STUDIO_ARTISTS` 中的 `白匣造物主`、`星舰造像师`、`蕉糖幻想家`、`缪斯织梦师`、`旋梦造境师` / `artist.name`）和**内部生图提示词/编译指令**（`prompt`、`输入内容与提示词`、`查看指令`、`展开完整提示词` 等）。前端仅允许展示管理员配置的画笔名称（`profileName` / `displayName`）、用户自选的配方摘要（`recipeSummary`）与补充细节（`sceneNote`）。
     - `/studio` 画师选择卡片中**禁止在画师头顶显示名称铭牌**；画笔底部快捷槽仅用紧凑色阶宝石胶囊指示，禁止在窄卡内堆叠文字导致溢出；**单次生成积分费用仅在最底部的生成主按钮上展示**，禁止在画师卡片、画笔胶囊、「AI小画家」栏右上角等各处散落显示积分费用。
+  - **用户端文案、门户体验与展示素材约定（强约束，勿返工）**：
+    - **做出来，不要说出来**：用户端界面是给终端用户看的，不是设计稿或开发文档。**严禁在标题、副标题、标签或提示条中赤裸裸解释设计思路、动效手法或写操作说明书**（如「一根金线的变形」「物理碰撞推滑」「试着拖抛样片」「点击任意卡片可自由增减」等）；文案必须言简意赅、惜字如金，让交互本身说话。
+    - **门户质感优先**：用户端门户与展示区块注重留白、节奏与连贯的渐进式动效（如全屏滚动驱动序列），**严禁做成沉闷朴素的后台管理端方框、表单网格或窄盒轮播**。
+    - **真实展示与去深度图宣传**：不再将白模深度图作为首页或核心亮点宣传；凡展示「参考素材 → 成品图」的案例，**必须使用真实一一对应的素材原图与基于该组素材生成的实拍成品**，禁止用无关样图凑数；代表开放创意的留白位（如 `？`）应突出未知与开放感，不可写死为单一固定维度，且整体交互不可偏重三轨配方。
 - **依赖**：项目没有测试框架，也没有 Oxfmt 脚本；严格限制重复依赖，不要引入功能重叠的同类库。升级/新增依赖后用 pnpm 更新 `pnpm-lock.yaml`。
 
 ## 常见任务提示
@@ -130,9 +135,10 @@ pnpm lint
 
 ## 参考文档
 
+- `docs/PRODUCT-VISION-AND-ROADMAP.md`：产品定位升级（去三轨化、去配方中心化，转向平等、多入口的 AI 视觉暗房与创作平台）与功能演进路线图。
 - `README.md`：功能、数据规模、完整目录结构、部署方式。
 - `docs/cloudflare-d1-r2.md`：Cloudflare Workers + D1 + R2 本地联调、数据库迁移与线上部署步骤。
-- `docs/GCP-VPS.md`：GCP 东京 VPS（`muse2api` 所在服务器）的 SSH 连接信息、目录布局与常用运维命令。
+- `docs/GCP-VPS.md`：GCP 东京 VPS（`muse2api` 所在服务器）与腾讯云东京 VPS 的 SSH 连接信息、目录布局与常用运维命令。
 - `docs/SHISEI-COSTUMES.md`、`docs/GIA-ANIME-COSTUMES.md`：两类外部服装数据说明。
 - `skills/`：姿势/服装/人像检索技能包及图片来源限制。
 

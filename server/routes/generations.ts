@@ -74,11 +74,18 @@ generationRoutes.get('/', async (c) => {
 
   const [listRes, countRes, userRes] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT * FROM generation_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?`
+      `SELECT * FROM generation_jobs
+       WHERE user_id = ?
+         AND COALESCE(json_extract(recipe_snapshot_json, '$.sourceKind'), '') != 'extract'
+       ORDER BY created_at DESC LIMIT ? OFFSET ?`
     )
       .bind(user.id, limit, offset)
       .all<JobRow>(),
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM generation_jobs WHERE user_id = ?`)
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total FROM generation_jobs
+       WHERE user_id = ?
+         AND COALESCE(json_extract(recipe_snapshot_json, '$.sourceKind'), '') != 'extract'`
+    )
       .bind(user.id)
       .first<{ total: number }>(),
     c.env.DB.prepare(`SELECT credit_balance FROM users WHERE id = ?`)
@@ -252,6 +259,10 @@ generationRoutes.post('/', async (c) => {
     typeof body.sceneNote === 'string'
       ? body.sceneNote.replace(/\r\n?/g, '\n').trim().slice(0, 500)
       : ''
+  const directorDirectives =
+    typeof body.directorDirectives === 'string'
+      ? body.directorDirectives.replace(/\r\n?/g, '\n').trim().slice(0, 1600)
+      : ''
   const allowFaceStyleShift = body.allowFaceStyleShift === true
   const allowPoseStyleShift =
     typeof body.allowPoseStyleShift === 'boolean'
@@ -402,15 +413,20 @@ generationRoutes.post('/', async (c) => {
     Boolean(extractedSources.stitched) &&
     isChannelStitchedSingleMode(primaryChannel, extractedSources.refs.length)
 
+  const appendDirectorDirectives = (base: string) =>
+    directorDirectives ? `${base}\n\n${directorDirectives}` : base
+
   const { promptBuildOptions, finalPrompt, multiPrompt, stitchedSinglePrompt } =
     generationMode === 'prompt'
       ? (() => {
-          const t2iPrompt = buildTextToImagePrompt(userPrompt, stylePreset, {
-            stylePresets: platform.stylePresets,
-            styleCategories: platform.styleCategories,
-            styleSubcategories: platform.styleSubcategories,
-            hasReferenceImages: extractedSources.refs.length > 0,
-          })
+          const t2iPrompt = appendDirectorDirectives(
+            buildTextToImagePrompt(userPrompt, stylePreset, {
+              stylePresets: platform.stylePresets,
+              styleCategories: platform.styleCategories,
+              styleSubcategories: platform.styleSubcategories,
+              hasReferenceImages: extractedSources.refs.length > 0,
+            })
+          )
           return {
             promptBuildOptions: {
               prefix: '',
@@ -430,32 +446,56 @@ generationRoutes.post('/', async (c) => {
             stitchedSinglePrompt: t2iPrompt,
           }
         })()
-      : buildGenerationPromptVariants({
-          platform,
-          recipe,
-          stylePreset,
-          sceneNote,
-          allowFaceStyleShift,
-          allowPoseStyleShift,
-          primaryUsesStitchedSingle,
-          hasStitchedSheet: Boolean(extractedSources.stitched),
-          refCount: extractedSources.refs.length,
-        })
+      : (() => {
+          const built = buildGenerationPromptVariants({
+            platform,
+            recipe,
+            stylePreset,
+            sceneNote,
+            allowFaceStyleShift,
+            allowPoseStyleShift,
+            primaryUsesStitchedSingle,
+            hasStitchedSheet: Boolean(extractedSources.stitched),
+            refCount: extractedSources.refs.length,
+          })
+          return {
+            promptBuildOptions: built.promptBuildOptions,
+            finalPrompt: appendDirectorDirectives(built.finalPrompt),
+            multiPrompt: appendDirectorDirectives(built.multiPrompt),
+            stitchedSinglePrompt: appendDirectorDirectives(built.stitchedSinglePrompt),
+          }
+        })()
+
+  const sourceKind: 'studio' | 'canvas' | 'extract' | undefined =
+    body.sourceKind === 'extract'
+      ? 'extract'
+      : body.sourceKind === 'canvas'
+        ? 'canvas'
+        : body.sourceKind === 'studio'
+          ? 'studio'
+          : undefined
+  const extractLabel =
+    typeof body.extractLabel === 'string' ? body.extractLabel.trim().slice(0, 48) : ''
 
   const recipeSummary =
-    generationMode === 'prompt'
-      ? `${extractedSources.refs.length > 0 ? '参考转绘' : '文生图'} · ${userPrompt.replace(/\s+/g, ' ').slice(0, 48)}${userPrompt.length > 48 ? '…' : ''}`
-      : [
-          recipe.pose?.姿势名称,
-          recipe.costume?.服装名称,
-          recipe.portrait?.发型名称,
-        ]
-          .filter(Boolean)
-          .join(' + ') || '自定义合成'
+    sourceKind === 'extract'
+      ? extractLabel
+        ? `拆图 · ${extractLabel}`
+        : '拆图资产'
+      : generationMode === 'prompt'
+        ? `${extractedSources.refs.length > 0 ? '参考转绘' : '文生图'} · ${userPrompt.replace(/\s+/g, ' ').slice(0, 48)}${userPrompt.length > 48 ? '…' : ''}`
+        : [
+            recipe.pose?.姿势名称,
+            recipe.costume?.服装名称,
+            recipe.portrait?.发型名称,
+          ]
+            .filter(Boolean)
+            .join(' + ') || '自定义合成'
 
   const snapshot: GenerationSnapshot = {
     generationMode,
-    ...(generationMode === 'prompt' ? { userPrompt } : {}),
+    ...(sourceKind ? { sourceKind } : {}),
+    ...(generationMode === 'prompt' && sourceKind !== 'extract' ? { userPrompt } : {}),
     ...(remixGalleryItemId ? { remixGalleryItemId } : {}),
     recipe,
     prompt: finalPrompt,

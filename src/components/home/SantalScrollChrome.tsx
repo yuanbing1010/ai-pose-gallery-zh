@@ -1,4 +1,5 @@
 import { motion, useScroll, useSpring } from 'motion/react'
+import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 
@@ -21,7 +22,7 @@ export function SantalScrollChrome({ activeChapter }: { activeChapter: string })
   const scrollToSection = (id: string) => {
     playBrassDialTick()
     const el = document.getElementById(id)
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (el) el.scrollIntoView({ behavior: prefersReducedMotionNow() ? 'auto' : 'smooth', block: 'start' })
   }
 
   return (

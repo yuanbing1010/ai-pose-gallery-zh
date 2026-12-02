@@ -310,7 +310,7 @@ export function CanvasAssetDrawer({
                       onClick={() =>
                         onInsert({
                           asset: {
-                            title: `服装参考 · ${costume.分类 || '穿搭'}`,
+                            title: `服装参考 · ${costume.分类 || '服装'}`,
                             sourceKind: 'costume',
                             thumbUrl: thumb,
                             fullUrl: full,

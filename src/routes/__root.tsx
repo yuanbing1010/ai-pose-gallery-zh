@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { createRootRouteWithContext, Outlet, useLocation } from '@tanstack/react-router'
 import { MotionConfig } from 'motion/react'
@@ -29,6 +29,11 @@ function RootLayout() {
     authModalOpen: s.authModalOpen,
     accountModalOpen: s.accountModalOpen,
   }))
+  // 首次打开后保活懒加载全局弹窗，避免关闭瞬间卸载打断 Radix 130ms 退场动效
+  const [authModalMounted, setAuthModalMounted] = useState(false)
+  if (authModalOpen && !authModalMounted) setAuthModalMounted(true)
+  const [accountModalMounted, setAccountModalMounted] = useState(false)
+  if (accountModalOpen && !accountModalMounted) setAccountModalMounted(true)
 
   return (
     <MotionConfig reducedMotion="user">
@@ -45,8 +50,8 @@ function RootLayout() {
             </AppShell>
             <Suspense fallback={null}>
               <CommandPalette />
-              {authModalOpen && <AuthModal />}
-              {accountModalOpen && <AccountModal />}
+              {authModalMounted && <AuthModal />}
+              {accountModalMounted && <AccountModal />}
             </Suspense>
           </>
         )}

@@ -148,6 +148,13 @@ function classifySource(
     const derivedKey = `gallery/public/${publicGalleryMediaMatch[1]}`
     return { kind: 'r2', r2Key: derivedKey, slot: meta.slot, label: meta.label, rawPath: derivedKey }
   }
+  const styleAssetMatch = rawPath.match(
+    /^\/api\/style-assets\/([a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|gif))$/i
+  )
+  if (styleAssetMatch && !styleAssetMatch[1].includes('..')) {
+    const derivedKey = `styles/${styleAssetMatch[1]}`
+    return { kind: 'r2', r2Key: derivedKey, slot: meta.slot, label: meta.label, rawPath: derivedKey }
+  }
   if (/^https:\/\//i.test(rawPath)) {
     const validated = validateExternalImageUrl(rawPath)
     if (!validated) throw new Error('外部参考图链接不合法或存在安全风险')
@@ -3966,9 +3973,14 @@ export async function runServerGeneration(params: {
           ? aspectRatio
           : grokCfg.aspectRatio
 
+    const effectiveGrokModel =
+      refsLimited.length > 0 && grokCfg.editModel?.trim() ? grokCfg.editModel.trim() : model
+    // grok2api Grok Web 的 grok-imagine-image-edit 仅支持 resolution=1k 且拒绝 quality 字段
+    const isGrokWebEditModel = /(?:^|\/)grok-imagine-image-edit$/i.test(effectiveGrokModel)
+
     if (grokCfg.endpointMode === 'xai_edits') {
       const payload: Record<string, unknown> = {
-        model,
+        model: effectiveGrokModel,
         prompt: grokPrompt,
       }
       if (refsLimited.length === 1) {
@@ -3979,9 +3991,14 @@ export async function runServerGeneration(params: {
       if (effectiveGrokRatio) {
         payload.aspect_ratio = effectiveGrokRatio
       }
-      payload.resolution = grokCfg.resolution || '2k'
+      payload.resolution = isGrokWebEditModel ? '1k' : grokCfg.resolution || '2k'
       // 仅 grok-imagine-image-2.0 支持 quality 参数
-      if (model.includes('2.0') && grokCfg.quality && grokCfg.quality !== 'auto') {
+      if (
+        !isGrokWebEditModel &&
+        effectiveGrokModel.includes('2.0') &&
+        grokCfg.quality &&
+        grokCfg.quality !== 'auto'
+      ) {
         payload.quality = grokCfg.quality
       }
       payload.response_format = grokCfg.responseFormat || 'b64_json'
@@ -3994,10 +4011,10 @@ export async function runServerGeneration(params: {
       }))
     } else if (grokCfg.endpointMode === 'openai_edits_json') {
       const payload: Record<string, unknown> = {
-        model,
+        model: effectiveGrokModel,
         prompt: grokPrompt,
         ...(effectiveGrokRatio ? { aspect_ratio: effectiveGrokRatio } : {}),
-        resolution: grokCfg.resolution || '2k',
+        resolution: isGrokWebEditModel ? '1k' : grokCfg.resolution || '2k',
         response_format: grokCfg.responseFormat || 'b64_json',
       }
       if (refsLimited.length > 0) {
@@ -4025,11 +4042,11 @@ export async function runServerGeneration(params: {
       }))
     } else if (grokCfg.endpointMode === 'openai_edits') {
       const fd = new FormData()
-      fd.append('model', model)
+      fd.append('model', effectiveGrokModel)
       fd.append('prompt', grokPrompt)
       const imgSummaries = appendMultipartImages(fd, refsLimited, 'image[]')
       const summary: Record<string, unknown> = {
-        model,
+        model: effectiveGrokModel,
         prompt: grokPrompt,
         'image[]': imgSummaries,
       }
@@ -4465,13 +4482,14 @@ export async function describeLoadedImageViaVision(args: {
   targets: VisionFallbackTarget[]
   loaded: LoadedImage
   describePrompt: string
+  maxChars?: number
 }): Promise<{
   description: string
   visionModel: string
   visionSupplierId: string
   visionSupplierName: string
 }> {
-  const { env, targets, loaded, describePrompt } = args
+  const { env, targets, loaded, describePrompt, maxChars = 1200 } = args
   if (targets.length === 0) {
     throw new Error('未找到可用的视觉转译供应商（请先启用 Gemini 或配置“图转文视觉模型”）')
   }
@@ -4519,7 +4537,7 @@ export async function describeLoadedImageViaVision(args: {
           throw new Error('视觉模型未返回有效的文字描述内容')
         }
         return {
-          description: text.slice(0, 1200),
+          description: text.slice(0, maxChars),
           visionModel: target.model,
           visionSupplierId: target.supplierId,
           visionSupplierName: target.supplierName,
@@ -4568,7 +4586,7 @@ export async function describeLoadedImageViaVision(args: {
           throw new Error('Codex 视觉模型未返回有效的文字描述内容')
         }
         return {
-          description: text.slice(0, 1200),
+          description: text.slice(0, maxChars),
           visionModel: target.model,
           visionSupplierId: target.supplierId,
           visionSupplierName: target.supplierName,
@@ -4614,7 +4632,7 @@ export async function describeLoadedImageViaVision(args: {
         throw new Error('视觉模型未返回有效的文字描述内容')
       }
       return {
-        description: text.slice(0, 1200),
+        description: text.slice(0, maxChars),
         visionModel: target.model,
         visionSupplierId: target.supplierId,
         visionSupplierName: target.supplierName,
@@ -4651,6 +4669,37 @@ function isSupplierRecentlyGeoBlocked(supplierId: string): boolean {
 
 function markSupplierRecentlyGeoBlocked(supplierId: string): void {
   geoBlockedSupplierUntil.set(supplierId, Date.now() + GEO_BLOCKED_SUPPLIER_TTL_MS)
+}
+
+const GEMINI_VISION_SAFETY_SETTINGS = [
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+]
+
+function hasParseableJsonObject(raw: string): boolean {
+  const trimmed = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  const candidate = fenced
+    ? fenced[1].trim()
+    : trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  const firstBrace = candidate.indexOf('{')
+  const lastBrace = candidate.lastIndexOf('}')
+  if (firstBrace === -1 || lastBrace <= firstBrace) return false
+  const slice = candidate.slice(firstBrace, lastBrace + 1)
+  try {
+    const parsed = JSON.parse(slice)
+    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+  } catch {
+    try {
+      const cleaned = slice.replace(/,\s*([}\]])/g, '$1')
+      const parsed = JSON.parse(cleaned)
+      return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+    } catch {
+      return false
+    }
+  }
 }
 
 export async function runMultiImageVisionPrompt(args: {
@@ -4694,7 +4743,9 @@ export async function runMultiImageVisionPrompt(args: {
         }
         parts.push({ text: userPrompt })
 
-        const generationConfig: Record<string, unknown> = {}
+        const generationConfig: Record<string, unknown> = {
+          maxOutputTokens: 8192,
+        }
         if (args.responseJson) {
           generationConfig.responseMimeType = 'application/json'
         }
@@ -4711,7 +4762,8 @@ export async function runMultiImageVisionPrompt(args: {
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: systemInstruction }] },
               contents: [{ role: 'user', parts }],
-              ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+              safetySettings: GEMINI_VISION_SAFETY_SETTINGS,
+              generationConfig,
             }),
           },
           env,
@@ -4722,7 +4774,11 @@ export async function runMultiImageVisionPrompt(args: {
         }
         const text = extractVisionTextFromResponse(json, 'gemini_native')
         if (!text) {
-          throw new Error('多模态解析模型未返回有效内容')
+          throw new Error(`多模态解析模型（${target.model}）未返回有效内容`)
+        }
+        if (args.responseJson && !hasParseableJsonObject(text)) {
+          const snippet = text.replace(/\s+/g, ' ').slice(0, 120)
+          throw new Error(`多模态解析模型（${target.model}）未返回合法 JSON：${snippet}`)
         }
         return {
           text,
@@ -4771,7 +4827,11 @@ export async function runMultiImageVisionPrompt(args: {
         }
         const text = extractTextFromResponsesOutput(json)
         if (!text) {
-          throw new Error('Codex 多模态解析模型未返回有效内容')
+          throw new Error(`Codex 多模态解析模型（${target.model}）未返回有效内容`)
+        }
+        if (args.responseJson && !hasParseableJsonObject(text)) {
+          const snippet = text.replace(/\s+/g, ' ').slice(0, 120)
+          throw new Error(`多模态解析模型（${target.model}）未返回合法 JSON：${snippet}`)
         }
         return {
           text,
@@ -4800,28 +4860,43 @@ export async function runMultiImageVisionPrompt(args: {
       }
       userContent.push({ type: 'text', text: userPrompt })
 
-      const { res, json } = await fetchUpstream(
-        `${v1}/chat/completions`,
-        {
-          method: 'POST',
-          headers: chatHeaders,
-          body: JSON.stringify({
-            model: target.model,
-            messages: [
-              { role: 'system', content: systemInstruction },
-              { role: 'user', content: userContent },
-            ],
-          }),
-        },
-        env,
-        timeoutMs
-      )
+      const useJsonResponseFormat = Boolean(args.responseJson && !isXaiOAuth)
+      const sendChatCompletion = (withJsonFormat: boolean) =>
+        fetchUpstream(
+          `${v1}/chat/completions`,
+          {
+            method: 'POST',
+            headers: chatHeaders,
+            body: JSON.stringify({
+              model: target.model,
+              max_tokens: 8192,
+              ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+              messages: [
+                { role: 'system', content: systemInstruction },
+                { role: 'user', content: userContent },
+              ],
+            }),
+          },
+          env,
+          timeoutMs
+        )
+      let { res, json } = await sendChatCompletion(useJsonResponseFormat)
+      if (!res.ok && useJsonResponseFormat && res.status === 400) {
+        const errPreview = summarizeUpstreamError(json, res.status)
+        if (/response_format|json_object/i.test(errPreview)) {
+          ;({ res, json } = await sendChatCompletion(false))
+        }
+      }
       if (!res.ok) {
         throw new Error(summarizeUpstreamError(json, res.status))
       }
       const text = extractVisionTextFromResponse(json, 'openai_chat')
       if (!text) {
-        throw new Error('多模态解析模型未返回有效内容')
+        throw new Error(`多模态解析模型（${target.model}）未返回有效内容`)
+      }
+      if (args.responseJson && !hasParseableJsonObject(text)) {
+        const snippet = text.replace(/\s+/g, ' ').slice(0, 120)
+        throw new Error(`多模态解析模型（${target.model}）未返回合法 JSON：${snippet}`)
       }
       return {
         text,

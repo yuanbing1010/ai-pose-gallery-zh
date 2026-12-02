@@ -1,6 +1,5 @@
 import { Link, useLocation } from '@tanstack/react-router'
 import {
-  ArrowUpRightIcon,
   ChevronDownIcon,
   CoinsIcon,
   DicesIcon,
@@ -10,19 +9,26 @@ import {
   LayoutGridIcon,
   LogInIcon,
   MenuIcon,
-  MoonIcon,
   PersonStandingIcon,
-  SearchIcon,
+  ScissorsIcon,
   ShirtIcon,
-  SunIcon,
   TerminalSquareIcon,
   UserRoundIcon,
   WandSparklesIcon,
 } from 'lucide-react'
-import { useState, type MouseEvent } from 'react'
-import { motion } from 'motion/react'
+import { useRef, useState, type MouseEvent } from 'react'
+import { motion, useReducedMotion } from 'motion/react'
 import { useTheme } from '@/components/theme/ThemeProvider'
 import { BrandMark } from '@/components/common/BrandMark'
+import {
+  AnimatedArrowUpRightIcon,
+  AnimatedMoonIcon,
+  AnimatedSearchIcon,
+  AnimatedSunIcon,
+  type AnimatedIconHandle,
+} from '@/components/motion/AnimatedLucideIcons'
+import { KineticRollText, ViewfinderCorners } from '@/components/motion/SignatureBlocks'
+import { MagneticControl } from '@/components/motion/TactileMotion'
 import {
   Dialog,
   DialogContent,
@@ -38,56 +44,57 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
+import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { openGlobalCommandPalette } from './nav'
 
-const PRIMARY_LIBRARY_ITEMS = [
-  { to: '/poses' as const, title: '动作姿势', desc: '1,400+ 多角度与深度骨骼参考', icon: PersonStandingIcon },
-  { to: '/costumes' as const, title: '服装穿搭', desc: '写实、二次元与历代服饰图鉴', icon: ShirtIcon },
-  { to: '/portraits' as const, title: '人像颜值', desc: '多风格发型与面部氛围参考', icon: UserRoundIcon },
-]
-
-const EXPLORE_ITEMS = [
-  { to: '/gallery' as const, title: '灵感画廊', desc: '精选公开提示词与一键做同款', icon: ImagesIcon },
-  { to: '/blindbox' as const, title: '盲盒抽卡', desc: '手撕烫金箔袋随机组合三轨配方', icon: DicesIcon },
-  { to: '/canvas' as const, title: '无限画布', desc: '节点式拖线编排与原地 A/B 生图', icon: LayoutGridIcon },
+const REFERENCE_ATLAS_ITEMS = [
+  { to: '/poses' as const, title: '姿势库', desc: '1,600+ 多角度姿势与深度参考', icon: PersonStandingIcon },
+  { to: '/costumes' as const, title: '服装库', desc: '写实、二次元与历代服装参考', icon: ShirtIcon },
+  { to: '/portraits' as const, title: '人像库', desc: '多风格发型与人像光影参考', icon: UserRoundIcon },
+  { to: '/extract' as const, title: '灵感拆图', desc: '从本地、画廊或作品集选图，拆出姿势、服装、人像与场景', icon: ScissorsIcon },
+  { to: '/blindbox' as const, title: '盲盒抽卡', desc: '手撕烫金箔袋随机开出整套参考', icon: DicesIcon },
 ]
 
 export function ShowcaseNavbar() {
   const pathname = useLocation({ select: (l) => l.pathname })
-  const { user, allowRegistration, selectedCount, hasRunningJob, studioMode } = useStudioShallow((s) => ({
+  const { user, allowRegistration, selectedCount, hasRunningJob } = useStudioShallow((s) => ({
     user: s.user,
     allowRegistration: s.platform.allowRegistration,
-    studioMode: s.studioMode,
     selectedCount:
       (s.recipe.portrait ? 1 : 0) + (s.recipe.costume ? 1 : 0) + (s.recipe.pose ? 1 : 0),
     hasRunningJob:
       s.isSubmitting ||
       s.history.some((item) => item.status === 'processing' || item.status === 'queued'),
   }))
-  const { openAuthModal, openAccountModal, setStudioMode } = useStudioActions()
+  const { openAuthModal, openAccountModal } = useStudioActions()
   const { resolvedTheme, setTheme } = useTheme()
+  const prefersReduced = useReducedMotion()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [guideOpen, setGuideOpen] = useState(false)
   const [avatarErrorUrl, setAvatarErrorUrl] = useState<string | null>(null)
+  const searchIconRef = useRef<AnimatedIconHandle | null>(null)
+  const themeIconRef = useRef<AnimatedIconHandle | null>(null)
+  const ctaArrowRef = useRef<AnimatedIconHandle | null>(null)
   const showAvatar = Boolean(user?.avatarUrl && avatarErrorUrl !== user.avatarUrl)
 
   const isStudio = pathname.startsWith('/studio')
-  // 页面本身已有主创作 CTA（首页三轨合图、三大图库配方坞、盲盒、画廊、画布）时，顶栏主按钮降级为次级轮廓胶囊，严守单屏唯一朱砂红铁律
+  const isGallery = pathname.startsWith('/gallery')
+  const isCanvas = pathname.startsWith('/canvas')
+  // 页面本身已有主创作 CTA（首页、三大图库配方坞、盲盒、画廊、画布）时，顶栏主按钮降级为次级轮廓胶囊，严守单屏唯一朱砂红铁律
   const hasPagePrimaryCta =
     pathname === '/' ||
     pathname.startsWith('/poses') ||
     pathname.startsWith('/costumes') ||
     pathname.startsWith('/portraits') ||
-    pathname.startsWith('/gallery') ||
+    isGallery ||
     pathname.startsWith('/blindbox') ||
-    pathname.startsWith('/canvas')
-  const isPromptStudio = isStudio && studioMode === 'prompt'
-  const isRecipeStudio = isStudio && studioMode === 'recipe'
+    pathname.startsWith('/extract') ||
+    isCanvas
   const isDark = resolvedTheme === 'dark'
-  const activeExplore = EXPLORE_ITEMS.find((item) => pathname.startsWith(item.to))
-  const isExploreGroupActive = Boolean(activeExplore)
+  const activeReference = REFERENCE_ATLAS_ITEMS.find((item) => pathname.startsWith(item.to))
+  const isReferenceGroupActive = Boolean(activeReference)
 
   const handleToggleTheme = (e: MouseEvent<HTMLButtonElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -98,11 +105,11 @@ export function ShowcaseNavbar() {
   }
 
   return (
-    <header
-      data-frosted-surface
-      className="sticky top-0 z-40 w-full border-b border-black/[0.07] bg-[#f7f6f2]/88 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-white/[0.08] dark:bg-[#121110]/88"
-    >
-      <div className="mx-auto grid h-14 w-full max-w-[1440px] grid-cols-[auto_1fr] items-center gap-2 px-3 sm:h-15 sm:gap-3 sm:px-6 lg:grid-cols-[1fr_auto_1fr] lg:px-8">
+    <header className="sticky top-0 z-40 w-full px-2.5 pt-[max(0.5rem,env(safe-area-inset-top))] pb-1 sm:px-5 lg:px-7">
+      <div
+        data-frosted-surface
+        className="atelier-nav-pill mx-auto grid h-13 w-full max-w-[1420px] grid-cols-[auto_1fr] items-center gap-2 rounded-full px-3 sm:h-14 sm:gap-3 sm:px-5 lg:grid-cols-[1fr_auto_1fr] lg:px-6"
+      >
         {/* 左区：汉堡抽屉 + 品牌字标（<640px 仅留图标避免 390px 碰撞） */}
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
@@ -124,7 +131,7 @@ export function ShowcaseNavbar() {
                       CASTDECK<span className="text-[#D9381E]">.</span>
                     </span>
                     <span className="text-xs font-medium text-muted-foreground">
-                      姿势 × 服装 × 人像参考工作台
+                      AI 视觉创作与参考工作台
                     </span>
                   </span>
                 </SheetTitle>
@@ -139,42 +146,30 @@ export function ShowcaseNavbar() {
                   )}
                 >
                   <WandSparklesIcon className="size-4" />
-                  <span>图鉴首页</span>
+                  <span>首页</span>
                 </Link>
-                {PRIMARY_LIBRARY_ITEMS.map((item) => {
-                  const Icon = item.icon
-                  const isAct = pathname.startsWith(item.to)
-                  return (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      onClick={() => setMobileOpen(false)}
-                      className={cn(
-                        'flex min-h-11 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors',
-                        isAct ? 'bg-foreground text-background' : 'text-foreground hover:bg-muted/70'
-                      )}
-                    >
-                      <Icon className="size-4" />
-                      <span>{item.title}</span>
-                    </Link>
-                  )
-                })}
-                <div className="my-1.5 border-t border-border/80" />
+                <Link
+                  to="/gallery"
+                  onClick={() => setMobileOpen(false)}
+                  className={cn(
+                    'flex min-h-11 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors',
+                    isGallery ? 'bg-foreground text-background' : 'text-foreground hover:bg-muted/70'
+                  )}
+                >
+                  <ImagesIcon className="size-4" />
+                  <span>灵感画廊</span>
+                </Link>
                 <Link
                   to="/studio"
-                  search={{ mode: 'recipe' }}
-                  onClick={() => {
-                    setStudioMode('recipe')
-                    setMobileOpen(false)
-                  }}
+                  onClick={() => setMobileOpen(false)}
                   className={cn(
                     'flex min-h-11 items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors',
-                    isRecipeStudio ? 'bg-[#C42F16] text-white' : 'text-foreground hover:bg-muted/70'
+                    isStudio ? 'bg-[#C42F16] text-white' : 'text-foreground hover:bg-muted/70'
                   )}
                 >
                   <span className="flex items-center gap-2.5">
                     <LayersIcon className="size-4" />
-                    <span>配方创作台</span>
+                    <span>创作台</span>
                   </span>
                   {selectedCount > 0 && (
                     <span className="rounded-full bg-[#C42F16] px-2 py-0.5 font-mono text-xs font-semibold text-white">
@@ -183,21 +178,21 @@ export function ShowcaseNavbar() {
                   )}
                 </Link>
                 <Link
-                  to="/studio"
-                  search={{ mode: 'prompt' }}
-                  onClick={() => {
-                    setStudioMode('prompt')
-                    setMobileOpen(false)
-                  }}
+                  to="/canvas"
+                  onClick={() => setMobileOpen(false)}
                   className={cn(
-                    'flex min-h-11 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors',
-                    isPromptStudio ? 'bg-foreground text-background' : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                    'flex min-h-11 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors',
+                    isCanvas ? 'bg-foreground text-background' : 'text-foreground hover:bg-muted/70'
                   )}
                 >
-                  <WandSparklesIcon className="size-4" />
-                  <span>自由文生图</span>
+                  <LayoutGridIcon className="size-4" />
+                  <span>无限画布</span>
                 </Link>
-                {EXPLORE_ITEMS.map((item) => {
+                <div className="my-1.5 border-t border-border/80" />
+                <div className="px-3.5 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">
+                  实体参考图鉴
+                </div>
+                {REFERENCE_ATLAS_ITEMS.map((item) => {
                   const Icon = item.icon
                   const isAct = pathname.startsWith(item.to)
                   return (
@@ -287,84 +282,113 @@ export function ShowcaseNavbar() {
           </Link>
         </div>
 
-        {/* 中区：收敛至 5 项主导航——前置三库图鉴 + 配方创作台 + 探索下拉 */}
-        <nav aria-label="主导航" className="hidden items-center justify-center gap-1 lg:flex">
-          {PRIMARY_LIBRARY_ITEMS.map((item) => {
-            const isAct = pathname.startsWith(item.to)
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className={cn(
-                  'relative inline-flex h-9 items-center gap-1.5 px-3 text-sm whitespace-nowrap transition-colors',
-                  isAct ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {isAct && (
-                  <motion.span
-                    layoutId="navbar-active-dot"
-                    transition={MOTION_SPRING_CRISP}
-                    aria-hidden="true"
-                    className="size-1.5 shrink-0 rounded-full bg-[#D9381E]"
-                  />
-                )}
-                <span>{item.title}</span>
-              </Link>
-            )
-          })}
+        {/* 中区：纯粹暗房凹槽导航轨 + 暖白/金箔键帽指示器 */}
+        <nav
+          aria-label="主导航"
+          className="hidden items-center justify-center gap-0.5 rounded-full bg-black/[0.045] p-1 ring-1 ring-black/[0.06] lg:flex dark:bg-white/[0.05] dark:ring-white/[0.08]"
+        >
+          <Link
+            to="/gallery"
+            onClick={() => playBrassDialTick()}
+            className={cn(
+              'relative inline-flex h-8 items-center gap-1.5 rounded-full px-4 text-sm whitespace-nowrap transition-colors',
+              isGallery ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
+            )}
+          >
+            {isGallery && (
+              <motion.span
+                layoutId="navbar-active-keycap"
+                transition={MOTION_SPRING_CRISP}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-full bg-white shadow-xs ring-1 ring-black/[0.06] dark:bg-white/[0.12] dark:ring-[#E5A918]/25"
+              />
+            )}
+            {isGallery && (
+              <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
+            )}
+            <span className="relative z-10">灵感画廊</span>
+          </Link>
 
           <Link
             to="/studio"
-            search={{ mode: 'recipe' }}
-            onClick={() => {
-              setStudioMode('recipe')
-            }}
+            onClick={() => playBrassDialTick()}
             className={cn(
-              'relative inline-flex h-9 items-center gap-1.5 px-3 text-sm whitespace-nowrap transition-colors',
+              'relative inline-flex h-8 items-center gap-1.5 rounded-full px-4 text-sm whitespace-nowrap transition-colors',
               isStudio ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
             )}
           >
             {isStudio && (
               <motion.span
-                layoutId="navbar-active-dot"
+                layoutId="navbar-active-keycap"
                 transition={MOTION_SPRING_CRISP}
                 aria-hidden="true"
-                className="size-1.5 shrink-0 rounded-full bg-[#D9381E]"
+                className="pointer-events-none absolute inset-0 rounded-full bg-white shadow-xs ring-1 ring-black/[0.06] dark:bg-white/[0.12] dark:ring-[#E5A918]/25"
               />
             )}
-            <span>配方创作台</span>
-            {selectedCount > 0 && (
-              <span className="font-mono text-xs font-bold text-[#C42F16] dark:text-[#FF7A63]">({selectedCount})</span>
+            {isStudio && (
+              <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
             )}
+            <span className="relative z-10">创作台</span>
+            {selectedCount > 0 && (
+              <span className="relative z-10 font-mono text-xs font-bold text-[#C42F16] dark:text-[#F5C443]">
+                ({selectedCount})
+              </span>
+            )}
+          </Link>
+
+          <Link
+            to="/canvas"
+            onClick={() => playBrassDialTick()}
+            className={cn(
+              'relative inline-flex h-8 items-center gap-1.5 rounded-full px-4 text-sm whitespace-nowrap transition-colors',
+              isCanvas ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
+            )}
+          >
+            {isCanvas && (
+              <motion.span
+                layoutId="navbar-active-keycap"
+                transition={MOTION_SPRING_CRISP}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-full bg-white shadow-xs ring-1 ring-black/[0.06] dark:bg-white/[0.12] dark:ring-[#E5A918]/25"
+              />
+            )}
+            {isCanvas && (
+              <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
+            )}
+            <span className="relative z-10">无限画布</span>
           </Link>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                onClick={() => playBrassDialTick()}
                 className={cn(
-                  'relative inline-flex h-9 cursor-pointer items-center gap-1 rounded-full px-3 text-sm whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  isExploreGroupActive ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
+                  'relative inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-4 text-sm whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  isReferenceGroupActive ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
                 )}
               >
-                {isExploreGroupActive && (
+                {isReferenceGroupActive && (
                   <motion.span
-                    layoutId="navbar-active-dot"
+                    layoutId="navbar-active-keycap"
                     transition={MOTION_SPRING_CRISP}
                     aria-hidden="true"
-                    className="size-1.5 shrink-0 rounded-full bg-[#D9381E]"
+                    className="pointer-events-none absolute inset-0 rounded-full bg-white shadow-xs ring-1 ring-black/[0.06] dark:bg-white/[0.12] dark:ring-[#E5A918]/25"
                   />
                 )}
-                <span>{activeExplore ? activeExplore.title : '探索'}</span>
-                <ChevronDownIcon className="size-3.5 opacity-60" />
+                {isReferenceGroupActive && (
+                  <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
+                )}
+                <span className="relative z-10">{activeReference ? activeReference.title : '参考图鉴'}</span>
+                <ChevronDownIcon className="relative z-10 size-3.5 opacity-60" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="center"
               sideOffset={8}
-              className="w-60 rounded-2xl border border-border/90 bg-popover/96 p-1.5 shadow-xl backdrop-blur-xl"
+              className="w-64 rounded-2xl border border-border/90 bg-popover/96 p-1.5 shadow-xl backdrop-blur-xl"
             >
-              {EXPLORE_ITEMS.map((item) => {
+              {REFERENCE_ATLAS_ITEMS.map((item) => {
                 const Icon = item.icon
                 const isCurrent = pathname.startsWith(item.to)
                 return (
@@ -390,44 +414,26 @@ export function ShowcaseNavbar() {
                   </DropdownMenuItem>
                 )
               })}
-              <DropdownMenuItem asChild className="cursor-pointer rounded-xl p-0">
-                <Link
-                  to="/studio"
-                  search={{ mode: 'prompt' }}
-                  onClick={() => setStudioMode('prompt')}
-                  className={cn(
-                    'flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 transition-colors',
-                    isPromptStudio ? 'bg-muted text-foreground' : 'text-foreground'
-                  )}
-                >
-                  <WandSparklesIcon
-                    className={cn(
-                      'mt-0.5 size-4 shrink-0',
-                      isPromptStudio ? 'text-[#D9381E]' : 'text-muted-foreground'
-                    )}
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold">自由文生图</div>
-                    <div className="text-xs text-muted-foreground">输入灵感或随机抽词直出大片</div>
-                  </div>
-                </Link>
-              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </nav>
 
-        {/* 右区：快捷搜索 + 昼夜切换 + 账户 + 唯一主行动按钮（身处创作台时隐藏自我跳转） */}
+        {/* 右区：磁吸快捷搜索 + 弹簧昼夜切换 + 账户 + 唯一主行动按钮 */}
         <div className="flex shrink-0 items-center justify-end gap-1 sm:gap-2">
-          <button
-            type="button"
-            onClick={openGlobalCommandPalette}
-            aria-label="全局快捷搜索 (⌘K)"
-            title="全局快捷搜索 (⌘K / Ctrl+K)"
-            className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/75 bg-card/75 text-xs text-foreground/80 transition-[transform,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 hover:text-foreground active:scale-[0.97] sm:h-9 sm:w-auto sm:px-2.5"
-          >
-            <SearchIcon className="size-4 sm:size-3.5" />
-            <kbd className="hidden font-mono text-xs text-foreground/80 xl:inline">⌘K</kbd>
-          </button>
+          <MagneticControl foley="tick" maxOffset={3.5}>
+            <button
+              type="button"
+              onClick={openGlobalCommandPalette}
+              onPointerEnter={() => searchIconRef.current?.startAnimation()}
+              onPointerLeave={() => searchIconRef.current?.stopAnimation()}
+              aria-label="全局快捷搜索 (⌘K)"
+              title="全局快捷搜索 (⌘K / Ctrl+K)"
+              className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/75 bg-card/85 text-xs text-foreground/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] transition-[border-color,color,background-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 hover:text-foreground sm:h-9 sm:w-auto sm:px-2.5 dark:shadow-none"
+            >
+              <AnimatedSearchIcon ref={searchIconRef} className="size-4 sm:size-3.5" size={14} />
+              <kbd className="hidden font-mono text-xs text-foreground/80 xl:inline">⌘K</kbd>
+            </button>
+          </MagneticControl>
 
           <button
             type="button"
@@ -439,15 +445,23 @@ export function ShowcaseNavbar() {
             <HelpCircleIcon className="size-4" />
           </button>
 
-          <button
-            type="button"
-            aria-label={isDark ? '切换到和纸日间模式' : '切换到暖黑暗房模式'}
-            title={isDark ? '切换到和纸日间模式' : '切换到暖黑暗房模式'}
-            onClick={handleToggleTheme}
-            className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-muted-foreground transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-border/75 hover:bg-card/75 hover:text-foreground active:scale-[0.97] sm:size-9"
-          >
-            {isDark ? <SunIcon className="size-4 text-[#E5A918]" /> : <MoonIcon className="size-4" />}
-          </button>
+          <MagneticControl foley="tick" maxOffset={3.5}>
+            <button
+              type="button"
+              aria-label={isDark ? '切换到和纸日间模式' : '切换到暖黑暗房模式'}
+              title={isDark ? '切换到和纸日间模式' : '切换到暖黑暗房模式'}
+              onClick={handleToggleTheme}
+              onPointerEnter={() => themeIconRef.current?.startAnimation()}
+              onPointerLeave={() => themeIconRef.current?.stopAnimation()}
+              className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-muted-foreground transition-[background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-border/75 hover:bg-card/75 hover:text-foreground sm:size-9"
+            >
+              {isDark ? (
+                <AnimatedSunIcon ref={themeIconRef} className="size-4 text-[#E5A918]" size={16} />
+              ) : (
+                <AnimatedMoonIcon ref={themeIconRef} className="size-4" size={16} />
+              )}
+            </button>
+          </MagneticControl>
 
           {user?.role === 'admin' && (
             <Link
@@ -498,45 +512,51 @@ export function ShowcaseNavbar() {
             </button>
           )}
 
-          {/* 主行动按钮：非创作台页面直达合成工作台；页面自身已有主行动按钮或悬浮 RecipeDock 时降级为次级轮廓，避免单屏双朱砂 CTA */}
+          {/* 主行动按钮：暗房取景器精密切角行动键 + 磁吸跟手 + 双层滚字与弹簧箭标 */}
           {!isStudio && (
-            <Link
-              to="/studio"
-              search={{ mode: selectedCount > 0 ? 'recipe' : 'prompt' }}
-              onClick={() => {
-                setStudioMode(selectedCount > 0 ? 'recipe' : 'prompt')
-              }}
-              className={cn(
-                'group relative inline-flex h-10 shrink-0 items-center gap-1.5 overflow-hidden rounded-full py-1 pr-1.5 pl-3 text-xs font-semibold whitespace-nowrap select-none [-webkit-touch-callout:none] transition-[transform,opacity,border-color,background-color] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-9 sm:gap-2 sm:pr-1 sm:pl-4',
-                hasPagePrimaryCta && !hasRunningJob
-                  ? 'border border-foreground/15 bg-card text-foreground hover:border-foreground/35 hover:bg-secondary/60'
-                  : 'skin-accent-btn'
-              )}
-            >
-              {hasRunningJob ? (
-                <>
-                  <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 animate-pulse rounded-full bg-[#FDE68A] motion-reduce:animate-none" />
-                  <span className="relative z-10">绘制中</span>
-                </>
-              ) : (
-                <>
-                  <span className="relative z-10 sm:hidden">去创作</span>
-                  <span className="relative z-10 hidden sm:inline">
-                    {selectedCount > 0 ? `去合成 (${selectedCount})` : '立即创作'}
-                  </span>
-                </>
-              )}
-              <span
-                className={cn(
-                  'relative z-10 flex size-7 shrink-0 items-center justify-center rounded-full transition-transform duration-200 ease-[var(--ease-out)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 motion-reduce:transform-none',
-                  hasPagePrimaryCta && !hasRunningJob
-                    ? 'bg-foreground text-background'
-                    : 'bg-white/20 text-white'
-                )}
+            <MagneticControl foley="switch" maxOffset={4}>
+              <motion.div
+                whileHover={prefersReduced ? undefined : 'hover'}
+                whileTap={prefersReduced ? undefined : 'tap'}
+                initial="rest"
+                className="inline-flex"
               >
-                <ArrowUpRightIcon className="size-3.5" />
-              </span>
-            </Link>
+                <Link
+                  to="/studio"
+                  onPointerEnter={() => ctaArrowRef.current?.startAnimation()}
+                  onPointerLeave={() => ctaArrowRef.current?.stopAnimation()}
+                  className={cn(
+                    'ed-viewfinder-clip group relative inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-semibold whitespace-nowrap select-none [-webkit-touch-callout:none] transition-[opacity,background-color] duration-150 ease-[var(--ease-out)] sm:h-9 sm:gap-2 sm:px-4.5',
+                    hasPagePrimaryCta && !hasRunningJob
+                      ? 'bg-[#efece5] text-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.75),inset_0_0_0_1px_rgba(20,18,14,0.12)] hover:bg-[#e6e1d6] dark:bg-[#22211e] dark:text-[#fafafa] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),inset_0_0_0_1px_rgba(255,255,255,0.14)] dark:hover:bg-[#2c2a26]'
+                      : 'skin-accent-btn'
+                  )}
+                >
+                  <ViewfinderCorners
+                    tone={hasPagePrimaryCta && !hasRunningJob ? 'paper' : 'vermilion'}
+                  />
+                  {hasRunningJob ? (
+                    <>
+                      <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 animate-pulse rounded-full bg-[#FDE68A] motion-reduce:animate-none" />
+                      <span className="relative z-10">绘制中</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="relative z-10 sm:hidden">去创作</span>
+                      <KineticRollText
+                        text={selectedCount > 0 ? `去合成 (${selectedCount})` : '立即创作'}
+                        className="relative z-10 hidden sm:inline-flex"
+                      />
+                    </>
+                  )}
+                  <AnimatedArrowUpRightIcon
+                    ref={ctaArrowRef}
+                    className="relative z-10 size-3.5 shrink-0"
+                    size={14}
+                  />
+                </Link>
+              </motion.div>
+            </MagneticControl>
           )}
         </div>
       </div>
@@ -549,26 +569,26 @@ export function ShowcaseNavbar() {
               <span>CASTDECK 快速使用指南</span>
             </DialogTitle>
             <DialogDescription className="text-xs">
-              3 分钟上手三轨角色参考合成、深度图、画风锁定与积分保障机制。
+              3 分钟上手自由创作、灵感画廊同款、参考控图、无限画布与积分保障机制。
             </DialogDescription>
           </DialogHeader>
           <div className="max-h-[65dvh] space-y-3 overflow-y-auto overscroll-contain pr-1 text-xs leading-relaxed">
             <div className="rounded-xl border border-border/80 bg-secondary/40 p-3">
-              <div className="font-bold text-foreground">1. 三轨配方混搭（姿势 + 服装 + 人像）</div>
+              <div className="font-bold text-foreground">1. 自由创作与参考转绘</div>
               <p className="mt-1 text-muted-foreground">
-                在三大图库点击卡片右上角 <span className="font-mono font-semibold text-foreground">+</span> 即可锁入底部悬浮配方坞，也可上传本地图或去「盲盒抽卡」手撕随机组合。三槽不必全选，任选 1–3 项均可进入工作台生图。
+                进入「创作台」即可直接输入中/英文描述文生图，拖入或 <kbd className="rounded border border-border bg-card px-1 font-mono">Ctrl+V</kbd> 粘贴图片自动切入参考转绘，还可从「灵感画廊」一键复用提示词或带原图做同款。
               </p>
             </div>
             <div className="rounded-xl border border-border/80 bg-secondary/40 p-3">
-              <div className="font-bold text-foreground">2. 3D 白模 vs 深度图（Depth）</div>
+              <div className="font-bold text-foreground">2. 精准控图：实体参考图鉴与参考合图</div>
               <p className="mt-1 text-muted-foreground">
-                姿势卡片支持一键翻面切换「白模」与「深度骨骼图」：白模适合保留光影与体积轮廓，深度图能更严格锁定肢体透视与前后遮挡关系。
+                需要稳定控制肢体、穿搭或人物氛围时，可在「参考图鉴」任选 1–3 张动作（含 3D 白模与深度骨骼图）、服装、人像素材，或去「盲盒抽卡」手撕随机组合，在创作台切至「参考合图」生成。
               </p>
             </div>
             <div className="rounded-xl border border-border/80 bg-secondary/40 p-3">
-              <div className="font-bold text-foreground">3. 画风锁定与「图转文」兜底</div>
+              <div className="font-bold text-foreground">3. 无限画布与画风控制</div>
               <p className="mt-1 text-muted-foreground">
-                选择成图风格后，默认同时「锁定外貌」与「锁定姿势」以忠实还原参考图；解锁后允许长相/动作随新画风自由发挥。若某些敏感构图直传参考图被拦截，开启「图转文」可先将参考图转述为文字后再绘制。
+                在「无限画布」中可自由拖拽参考节点连线编排并同屏对比多组变体；选用画风后可独立控制是否锁定外貌与姿势，遇构图限制可开启「图转文」兜底。
               </p>
             </div>
             <div className="rounded-xl border border-border/80 bg-secondary/40 p-3">
@@ -578,9 +598,9 @@ export function ShowcaseNavbar() {
               </p>
             </div>
             <div className="rounded-xl border border-border/80 bg-secondary/40 p-3">
-              <div className="font-bold text-foreground">5. 快捷键与无限画布</div>
+              <div className="font-bold text-foreground">5. 全站快捷键</div>
               <p className="mt-1 text-muted-foreground">
-                全站按 <kbd className="rounded border border-border bg-card px-1 font-mono">⌘K</kbd>（Windows 为 <kbd className="rounded border border-border bg-card px-1 font-mono">Ctrl+K</kbd>）随时跨库搜图锁槽；图库与画廊页按 <kbd className="rounded border border-border bg-card px-1 font-mono">/</kbd> 聚焦搜索、<kbd className="rounded border border-border bg-card px-1 font-mono">F</kbd> 打开筛选；工作台支持 <kbd className="rounded border border-border bg-card px-1 font-mono">Ctrl+V</kbd> 粘贴参考图。
+                全站按 <kbd className="rounded border border-border bg-card px-1 font-mono">⌘K</kbd>（Windows 为 <kbd className="rounded border border-border bg-card px-1 font-mono">Ctrl+K</kbd>）随时跨库检索跳转；图库与画廊页按 <kbd className="rounded border border-border bg-card px-1 font-mono">/</kbd> 聚焦搜索、<kbd className="rounded border border-border bg-card px-1 font-mono">F</kbd> 打开筛选。
               </p>
             </div>
           </div>

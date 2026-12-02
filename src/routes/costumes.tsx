@@ -9,6 +9,11 @@ import { GalleryDensityControl } from '@/components/common/GalleryDensityControl
 import { HorizontalFilterStrip } from '@/components/common/HorizontalFilterStrip'
 import { InfiniteScrollSentinel } from '@/components/common/InfiniteScrollSentinel'
 import { LibraryPageHeader } from '@/components/common/LibraryPageHeader'
+import {
+  LibraryScopeToggle,
+  PrivateAssetLibraryPanel,
+  type LibraryScope,
+} from '@/components/common/PrivateAssetLibraryPanel'
 import { RedrawPickBanner } from '@/components/common/RedrawPickBanner'
 import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
 import { CostumeDetailModal } from '@/components/costumes/CostumeDetailModal'
@@ -23,12 +28,17 @@ import {
   type CostumeStyleTab,
   matchCostumeStyle,
 } from '@/lib/costumeFrame'
-import { COSTUME_SOURCES, costumeSourceId, selectCostumeView } from '@/lib/costumeSources'
+import {
+  aggregateMaterialSources,
+  costumeSourceId,
+  normalizeMaterialSourceParam,
+  resolveCostumeSource,
+  selectCostumeView,
+} from '@/lib/costumeSources'
 import { galleryGridClassName, useGalleryDesktopCols } from '@/lib/galleryDensity'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
-import { OUTFIT_DB_SOURCE_LABEL } from '../../shared/outfitDbArchive'
 
 export interface CostumesSearchParams {
   style?: CostumeStyleTab
@@ -40,21 +50,15 @@ export interface CostumesSearchParams {
 }
 
 export const Route = createFileRoute('/costumes')({
-  staticData: { title: '服装穿搭库' },
+  staticData: { title: '服装库' },
   validateSearch: (raw: Record<string, unknown>): CostumesSearchParams => {
     const out: CostumesSearchParams = {}
     if (raw.style === 'realistic' || raw.style === 'anime' || raw.style === 'historical') {
       out.style = raw.style
     }
-    if (
-      raw.source === 'gia' ||
-      raw.source === 'gia-anime' ||
-      raw.source === 'charadb' ||
-      raw.source === 'shisei' ||
-      raw.source === 'mio' ||
-      raw.source === 'outfit-db'
-    ) {
-      out.source = raw.source
+    if (typeof raw.source === 'string') {
+      const normalized = normalizeMaterialSourceParam(raw.source)
+      if (normalized) out.source = normalized
     }
     if (typeof raw.category === 'string' && raw.category.trim()) out.category = raw.category.trim()
     if (typeof raw.tag === 'string' && raw.tag.trim() && raw.tag !== 'all') out.tag = raw.tag.trim()
@@ -83,16 +87,6 @@ export const Route = createFileRoute('/costumes')({
   ),
   component: CostumesPage,
 })
-
-const SOURCE_FILTER_LABELS: Array<{ id: CostumeSourceFilter; label: string }> = [
-  { id: 'all', label: '全部来源' },
-  { id: 'gia', label: 'ギア · 写实' },
-  { id: 'gia-anime', label: 'ギア · 动漫' },
-  { id: 'charadb', label: 'たき AI · CharaDB' },
-  { id: 'shisei', label: 'Shisei · 中国历代' },
-  { id: 'mio', label: '霧島澪 · 设计档案' },
-  { id: 'outfit-db', label: OUTFIT_DB_SOURCE_LABEL },
-]
 
 function CostumesPage() {
   const { data: costumes } = useSuspenseQuery(costumesQuery)
@@ -138,6 +132,7 @@ function CostumesPage() {
   const setQuery = (next: string) => updateSearch({ q: next || undefined })
 
   const [desktopCols, setDesktopCols] = useGalleryDesktopCols()
+  const [libraryScope, setLibraryScope] = useState<LibraryScope>('public')
   const [showRail, setShowRail] = useState(true)
   const [view, setView] = useState({ itemId: '', id: 'front' })
   const [shown, setShown] = useState(60)
@@ -202,12 +197,20 @@ function CostumesPage() {
 
   const sourceOptions = useMemo(() => {
     const scoped = costumes.filter((x) => matchCostumeStyle(x, styleTab))
-    return SOURCE_FILTER_LABELS.map((entry) => ({
-      id: entry.id,
-      label: entry.label,
-      count: entry.id === 'all' ? scoped.length : scoped.filter((x) => costumeSourceId(x) === entry.id).length,
-    })).filter((entry) => entry.id === 'all' || entry.count > 0)
+    return aggregateMaterialSources(
+      scoped.map((x) => resolveCostumeSource(x)),
+      scoped.length
+    )
   }, [costumes, styleTab])
+
+  const allCostumeSources = useMemo(
+    () =>
+      aggregateMaterialSources(
+        costumes.map((x) => resolveCostumeSource(x)),
+        costumes.length
+      ).filter((s) => s.id !== 'all'),
+    [costumes]
+  )
 
   const activeTag =
     tag === 'all' || baseCostumes.some((x) => (!activeCategory || x.分类 === activeCategory) && (x.标签 || []).includes(tag))
@@ -305,8 +308,8 @@ function CostumesPage() {
     <div className="space-y-5">
       {isRedrawPick && <RedrawPickBanner kind="costume" />}
       <LibraryPageHeader
-        title="服装穿搭"
-        tabsLabel="穿搭风格板块"
+        title="服装库"
+        tabsLabel="服装分类板块"
         tabs={COSTUME_STYLE_TABS.map((tab) => ({
           id: tab.id,
           label: tab.label,
@@ -335,6 +338,7 @@ function CostumesPage() {
         onResetFilters={resetFilters}
         extraControls={
           <>
+            <LibraryScopeToggle value={libraryScope} onChange={setLibraryScope} />
             <button
               type="button"
               aria-pressed={showRail}
@@ -342,7 +346,7 @@ function CostumesPage() {
               className={cn(
                 'inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
                 showRail
-                  ? 'border-foreground bg-foreground text-background'
+                  ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
                   : 'border-border bg-card text-foreground hover:border-foreground/30 hover:bg-secondary/60'
               )}
             >
@@ -354,6 +358,10 @@ function CostumesPage() {
         }
       />
 
+      {libraryScope === 'private' ? (
+        <PrivateAssetLibraryPanel dimension="costume" isRedrawPick={isRedrawPick} />
+      ) : (
+      <>
       {/* 单行横向轻盈分类胶囊 */}
       <div className="space-y-3">
         <HorizontalFilterStrip>
@@ -366,7 +374,7 @@ function CostumesPage() {
               }}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
             >
-              <span>来源：{SOURCE_FILTER_LABELS.find((s) => s.id === sourceFilter)?.label}</span>
+              <span>来源：{allCostumeSources.find((s) => s.id === sourceFilter)?.label || sourceFilter}</span>
               <XIcon className="size-3" />
             </button>
           )}
@@ -395,7 +403,7 @@ function CostumesPage() {
             className={cn(
               'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
               activeCategory === ''
-                ? 'border-primary bg-primary text-primary-foreground'
+                ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                 : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
             )}
           >
@@ -416,7 +424,7 @@ function CostumesPage() {
                 className={cn(
                   'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
                   isActive
-                    ? 'border-primary bg-primary text-primary-foreground'
+                    ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                     : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
                 )}
               >
@@ -447,7 +455,7 @@ function CostumesPage() {
       {/* 对齐架构网格：无黑底、无裁切、与姿势库统一的底部色条铭牌 */}
       {filtered.length === 0 ? (
         <EmptyState
-          title="没有找到匹配的服装穿搭"
+          title="没有找到匹配的服装"
           description="试试更换搜索词或重置筛选条件"
           action={
             hasActiveFilters ? (
@@ -485,18 +493,27 @@ function CostumesPage() {
       <InfiniteScrollSentinel
         shown={shown}
         total={filtered.length}
-        unitLabel="套穿搭"
+        unitLabel="套服装"
         onLoadMore={() => setShown((s) => s + 60)}
       />
 
-      {/* 底部来源说明 */}
+      {/* 底部来源说明（随当前库中实际来源动态生成，兼容任意 X / Linux.do / 公开站点创作者） */}
       <footer className="space-y-1 rounded-2xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
-        {COSTUME_SOURCES.map((entry) => (
+        {allCostumeSources.map((entry) => (
           <p key={entry.id}>
-            <a href={entry.url} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline hover:opacity-80">
-              {entry.label}
-            </a>
-            ：{entry.notice}
+            {entry.url ? (
+              <a
+                href={entry.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-foreground underline hover:opacity-80"
+              >
+                {entry.label}
+              </a>
+            ) : (
+              <span className="font-medium text-foreground">{entry.label}</span>
+            )}
+            ：{entry.notice || '外部公开服装参考素材。'}
           </p>
         ))}
       </footer>
@@ -568,6 +585,8 @@ function CostumesPage() {
           onPrev={() => setViewerNav({ index: (viewerIndex - 1 + filtered.length) % filtered.length, dir: -1 })}
           onNext={() => setViewerNav({ index: (viewerIndex + 1) % filtered.length, dir: 1 })}
         />
+      )}
+      </>
       )}
       <ScrollToTopButton />
     </div>

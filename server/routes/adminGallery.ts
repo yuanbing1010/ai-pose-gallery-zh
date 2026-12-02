@@ -6,12 +6,11 @@ import type {
   GalleryItemStatus,
   GallerySyncSourcePlatform,
   RawPostBundle,
-  StaticSiteSyncResult,
 } from '../../shared/studio'
 import {
-  fetchStaticSiteGalleryWorks,
   inferPromptFromGalleryImage,
   parseRawPostWithVisionAi,
+  syncStaticSiteGallerySource,
 } from '../galleryAiParser'
 import { bytesToBase64, detectImageFormat } from '../crypto'
 import {
@@ -58,7 +57,7 @@ adminGalleryRoutes.get('/', async (c) => {
   if (source === 'linux_do') {
     where.push(`source_platform = 'linux_do'`)
   } else if (source === 'x_sync') {
-    where.push(`source_type = 'x_sync' AND COALESCE(source_platform, 'x') = 'x'`)
+    where.push(`source_type = 'x_sync' AND source_platform = 'x'`)
   } else if (source === 'user_t2i' || source === 'user_recipe') {
     where.push(`source_type = ?`)
     binds.push(source)
@@ -81,13 +80,33 @@ adminGalleryRoutes.get('/', async (c) => {
       ? `ORDER BY created_at ASC`
       : `ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC`
 
+  const hasStatusFilter = VALID_STATUSES.has(status as GalleryItemStatus)
+  const hasSourceFilter =
+    source === 'linux_do' ||
+    source === 'x_sync' ||
+    source === 'user_t2i' ||
+    source === 'user_recipe'
+  const hasKindFilter = kind === 't2i' || kind === 'i2i_redraw' || kind === 'recipe'
+  const activeFilterCount =
+    (hasStatusFilter ? 1 : 0) +
+    (hasSourceFilter ? 1 : 0) +
+    (hasKindFilter ? 1 : 0) +
+    (q ? 1 : 0)
+  const canReuseStatsTotal =
+    activeFilterCount === 0 ||
+    (activeFilterCount === 1 &&
+      !q &&
+      (hasStatusFilter || hasSourceFilter || kind === 'i2i_redraw'))
+
   const [listRes, countRes, statsRes] = await Promise.all([
     c.env.DB.prepare(`SELECT * FROM gallery_items ${whereSql} ${orderSql} LIMIT ? OFFSET ?`)
       .bind(...binds, limit, offset)
       .all<GalleryItemRow>(),
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM gallery_items ${whereSql}`)
-      .bind(...binds)
-      .first<{ total: number }>(),
+    canReuseStatsTotal
+      ? Promise.resolve(null)
+      : c.env.DB.prepare(`SELECT COUNT(*) AS total FROM gallery_items ${whereSql}`)
+          .bind(...binds)
+          .first<{ total: number }>(),
     c.env.DB.prepare(
       `SELECT
         COUNT(*) AS total,
@@ -95,7 +114,7 @@ adminGalleryRoutes.get('/', async (c) => {
         SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS published,
         SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected,
         SUM(CASE WHEN status = 'hidden' THEN 1 ELSE 0 END) AS hidden,
-        SUM(CASE WHEN source_type = 'x_sync' AND COALESCE(source_platform, 'x') = 'x' THEN 1 ELSE 0 END) AS x_sync,
+        SUM(CASE WHEN source_type = 'x_sync' AND source_platform = 'x' THEN 1 ELSE 0 END) AS x_sync,
         SUM(CASE WHEN source_platform = 'linux_do' THEN 1 ELSE 0 END) AS linux_do,
         SUM(CASE WHEN creation_kind = 'i2i_redraw' THEN 1 ELSE 0 END) AS i2i_redraw,
         SUM(CASE WHEN source_type = 'user_t2i' THEN 1 ELSE 0 END) AS user_t2i,
@@ -128,10 +147,24 @@ adminGalleryRoutes.get('/', async (c) => {
     userRecipe: Number(statsRes?.user_recipe ?? 0),
   }
 
+  let resolvedTotal = Number(countRes?.total ?? 0)
+  if (canReuseStatsTotal) {
+    if (activeFilterCount === 0) resolvedTotal = stats.total
+    else if (status === 'pending') resolvedTotal = stats.pending
+    else if (status === 'published') resolvedTotal = stats.published
+    else if (status === 'rejected') resolvedTotal = stats.rejected
+    else if (status === 'hidden') resolvedTotal = stats.hidden
+    else if (source === 'x_sync') resolvedTotal = stats.xSync
+    else if (source === 'linux_do') resolvedTotal = stats.linuxDo
+    else if (source === 'user_t2i') resolvedTotal = stats.userT2i
+    else if (source === 'user_recipe') resolvedTotal = stats.userRecipe
+    else if (kind === 'i2i_redraw') resolvedTotal = stats.i2iRedraw
+  }
+
   const keyInfo = await getOrCreateGalleryIngestKey(c.env, { createIfMissing: false })
   return c.json({
     items: (listRes.results || []).map((row) => mapGalleryItemRow(row, { isAdmin: true })),
-    total: countRes?.total ?? 0,
+    total: resolvedTotal,
     stats,
     ingestKeyConfigured: Boolean(keyInfo.key),
   })
@@ -746,7 +779,7 @@ adminGalleryRoutes.post('/import-post', async (c) => {
 
   const itemId = crypto.randomUUID()
   const uploadedR2Keys: string[] = []
-  let storedMain: { r2Key: string; mime: string; bytes: number }
+  let storedMain: { r2Key: string; mime: string; bytes: number; sha256: string }
   const storedRefs: StoredGalleryReferenceImage[] = []
 
   try {
@@ -810,10 +843,10 @@ adminGalleryRoutes.post('/import-post', async (c) => {
       external_id, external_url, reference_images_json,
       title, prompt_text, prompt_zh, prompt_public,
       aspect_ratio, width, height,
-      image_r2_key, thumb_r2_key, image_mime, image_bytes,
+      image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
       tags_json, category, is_featured,
-      reviewed_by, reviewed_at, created_at, updated_at, published_at
-    ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      reviewed_by, reviewed_at, created_at, updated_at, published_at, shuffle_key
+    ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
   )
     .bind(
       itemId,
@@ -839,6 +872,7 @@ adminGalleryRoutes.post('/import-post', async (c) => {
       storedMain.r2Key,
       storedMain.mime,
       storedMain.bytes,
+      storedMain.sha256,
       '[]',
       category,
       isFeatured ? 1 : 0,
@@ -982,7 +1016,7 @@ adminGalleryRoutes.post('/import-x', async (c) => {
   const isFeatured = body.isFeatured === true
 
   const itemId = crypto.randomUUID()
-  let stored: { r2Key: string; mime: string; bytes: number }
+  let stored: { r2Key: string; mime: string; bytes: number; sha256: string }
   try {
     stored = await downloadExternalImageToGalleryR2(imageUrl, itemId, c.env)
   } catch (err) {
@@ -1001,10 +1035,10 @@ adminGalleryRoutes.post('/import-x', async (c) => {
       x_tweet_id, x_author_handle, x_author_name, x_author_avatar, x_tweet_url,
       title, prompt_text, prompt_zh, prompt_public,
       aspect_ratio, width, height,
-      image_r2_key, thumb_r2_key, image_mime, image_bytes,
+      image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
       tags_json, category, is_featured,
-      reviewed_by, reviewed_at, created_at, updated_at, published_at
-    ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      reviewed_by, reviewed_at, created_at, updated_at, published_at, shuffle_key
+    ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
   )
     .bind(
       itemId,
@@ -1025,6 +1059,7 @@ adminGalleryRoutes.post('/import-x', async (c) => {
       stored.r2Key,
       stored.mime,
       stored.bytes,
+      stored.sha256,
       '[]',
       category,
       isFeatured ? 1 : 0,
@@ -1098,7 +1133,7 @@ adminGalleryRoutes.post('/ai-parse', async (c) => {
   }
 })
 
-/** 公开作品站增量同步（支持标准 JSON 数据源或含作品数组的静态画廊页） */
+/** 公开作品站增量同步（支持标准 JSON 数据源或含作品数组的静态画廊页，无词作品自动 AI 反推提示词） */
 adminGalleryRoutes.post('/sync-static-site', async (c) => {
   const admin = c.get('adminUser') || c.get('user')!
   let body: Record<string, unknown> = {}
@@ -1113,125 +1148,36 @@ adminGalleryRoutes.post('/sync-static-site', async (c) => {
     return c.json({ error: { message: '请输入公开作品站或 JSON 数据源地址' } }, 400)
   }
   const limit = Math.min(25, Math.max(1, Number(body.limit || 10) || 10))
-  // 静态站同步默认直接上架免审核
+  // 静态站同步默认直接上架免审核，且支持无词作品 AI 反推
   const publishNow = body.publishNow !== false
   const isFeatured = body.isFeatured === true
+  const allowEmptyPrompt = body.allowEmptyPrompt !== false
 
-  let entries
+  const matchedSource = await c.env.DB.prepare(
+    `SELECT id, display_name FROM x_sync_sources WHERE platform = 'static_site' AND source_url = ? LIMIT 1`
+  )
+    .bind(siteUrl)
+    .first<{ id: string; display_name: string }>()
+    .catch(() => null)
+
   try {
-    entries = await fetchStaticSiteGalleryWorks(siteUrl, c.env)
+    const result = await syncStaticSiteGallerySource(c.env, {
+      siteUrl,
+      sourceId: matchedSource?.id || null,
+      limit,
+      publishNow,
+      isFeatured,
+      reviewedBy: admin.id,
+      allowEmptyPrompt,
+      defaultAuthorName: matchedSource?.display_name || undefined,
+    })
+    return c.json({ ok: true, result })
   } catch (err) {
     return c.json(
       { error: { message: err instanceof Error ? err.message : '拉取公开作品站失败' } },
       400
     )
   }
-
-  // 一次性查询已有 external_id，避免逐条查询
-  const existingSet = new Set<string>()
-  const existingRes = await c.env.DB.prepare(
-    `SELECT external_id FROM gallery_items WHERE external_id IS NOT NULL`
-  ).all<{ external_id: string }>()
-  for (const r of existingRes.results || []) {
-    if (r.external_id) existingSet.add(r.external_id)
-  }
-
-  const pendingEntries = entries.filter((e) => !existingSet.has(e.externalId))
-  const alreadyExists = entries.length - pendingEntries.length
-  const batch = pendingEntries.slice(0, limit)
-  const remaining = Math.max(0, pendingEntries.length - batch.length)
-
-  const itemResults: StaticSiteSyncResult['items'] = []
-  let created = 0
-  let failed = 0
-  const now = Date.now()
-  const status: GalleryItemStatus = publishNow ? 'published' : 'pending'
-
-  for (const entry of batch) {
-    const itemId = crypto.randomUUID()
-    try {
-      const stored = await downloadExternalImageToGalleryR2(entry.imageUrl, itemId, c.env)
-      const aspectRatio = inferAspectRatioFromDims(entry.width, entry.height)
-      const normalizedCategory = normalizeGalleryCategory(entry.category)
-      await c.env.DB.prepare(
-        `INSERT INTO gallery_items (
-          id, source_type, creation_kind, source_platform, status, author_name,
-          x_tweet_id, x_author_handle, x_author_name, x_tweet_url,
-          external_id, external_url, reference_images_json,
-          title, prompt_text, prompt_zh, prompt_public,
-          aspect_ratio, width, height,
-          image_r2_key, thumb_r2_key, image_mime, image_bytes,
-          tags_json, category, is_featured,
-          reviewed_by, reviewed_at, created_at, updated_at, published_at
-        ) VALUES (?, 'x_sync', 't2i', ?, ?, ?, NULL, ?, ?, ?, ?, ?, '[]', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-        .bind(
-          itemId,
-          entry.sourcePlatform,
-          status,
-          entry.authorName,
-          entry.authorHandle,
-          entry.authorName,
-          entry.postUrl,
-          entry.externalId,
-          entry.postUrl,
-          entry.title,
-          entry.promptText,
-          entry.promptZh,
-          aspectRatio,
-          entry.width ?? null,
-          entry.height ?? null,
-          stored.r2Key,
-          stored.r2Key,
-          stored.mime,
-          stored.bytes,
-          '[]',
-          normalizedCategory,
-          isFeatured ? 1 : 0,
-          publishNow ? admin.id : null,
-          publishNow ? now : null,
-          now,
-          now,
-          publishNow ? now : null
-        )
-        .run()
-
-      created += 1
-      itemResults.push({
-        externalId: entry.externalId,
-        title: entry.title,
-        status: 'created',
-        itemId,
-      })
-    } catch (err) {
-      failed += 1
-      itemResults.push({
-        externalId: entry.externalId,
-        title: entry.title,
-        status: 'failed',
-        error: err instanceof Error ? err.message : '转存图片失败',
-      })
-    }
-  }
-
-  // 若该站点已登记在来源列表中，顺带更新其同步时间
-  await c.env.DB.prepare(
-    `UPDATE x_sync_sources SET last_synced_at = ?, updated_at = ? WHERE platform = 'static_site' AND source_url = ?`
-  )
-    .bind(now, now, siteUrl)
-    .run()
-    .catch(() => {})
-
-  const result: StaticSiteSyncResult = {
-    siteUrl,
-    totalFound: entries.length,
-    alreadyExists,
-    created,
-    failed,
-    remaining,
-    items: itemResults,
-  }
-  return c.json({ ok: true, result })
 })
 
 /** 创作者与站点白名单管理（含博主专属自然语言 parserRule） */

@@ -125,47 +125,47 @@
 }
 
 .dark {
-    --background: #121110;
-    --foreground: #fafafa;
-    --card: #161513;
-    --card-foreground: #fafafa;
-    --popover: #1A1916;
-    --popover-foreground: #fafafa;
-    --primary: #ffffff;
-    --primary-foreground: #0a0a0a;
-    --secondary: rgba(255, 255, 255, 0.08);
-    --secondary-foreground: #e4e4e7;
-    --muted: #1D1C19;
-    --muted-foreground: #A6A199;
-    --accent: rgba(255, 255, 255, 0.06);
+    --background: #16161a;
+    --foreground: #f6f4f0;
+    --card: #202026;
+    --card-foreground: #f6f4f0;
+    --popover: #24242b;
+    --popover-foreground: #f6f4f0;
+    --primary: #f6f4f0;
+    --primary-foreground: #141418;
+    --secondary: rgba(255, 255, 255, 0.09);
+    --secondary-foreground: #ece9e3;
+    --muted: #26262e;
+    --muted-foreground: #b2aea7;
+    --accent: rgba(255, 255, 255, 0.10);
     --accent-foreground: #ffffff;
     --destructive: oklch(0.68 0.19 25);
-    --border: rgba(255, 255, 255, 0.10);
-    --input: #1E1D1A;
-    --ring: rgba(255, 255, 255, 0.40);
+    --border: rgba(255, 255, 255, 0.13);
+    --input: rgba(34, 34, 42, 0.92);
+    --ring: rgba(229, 169, 24, 0.50);
     --chart-1: oklch(0.64 0.19 35);
     --chart-2: oklch(0.68 0.12 188);
     --chart-3: oklch(0.82 0.16 82);
     --chart-4: oklch(0.65 0.12 245);
     --chart-5: oklch(0.68 0.14 55);
-    --sidebar: #11100F;
+    --sidebar: #1a1a20;
     --sidebar-foreground: #ffffff;
     --sidebar-primary: #ffffff;
-    --sidebar-primary-foreground: #0a0a0a;
-    --sidebar-accent: rgba(255, 255, 255, 0.08);
+    --sidebar-primary-foreground: #141418;
+    --sidebar-accent: rgba(255, 255, 255, 0.10);
     --sidebar-accent-foreground: #ffffff;
-    --sidebar-border: rgba(255, 255, 255, 0.08);
-    --sidebar-ring: rgba(255, 255, 255, 0.4);
-    --ks-instrument: #1E1D1A;
-    --ks-instrument-deep: #151412;
-    --ks-instrument-raised: #262420;
-    --md-tile-frame: #181715;
-    --md-surface-menu: #1A1916;
-    --md-surface-raised: #22211E;
-    --md-ring-media: rgba(255, 255, 255, 0.09);
-    --md-ring-tile: rgba(255, 255, 255, 0.12);
-    --md-fill-control: rgba(255, 255, 255, 0.10);
-    --md-fill-control-hover: rgba(255, 255, 255, 0.16);
+    --sidebar-border: rgba(255, 255, 255, 0.11);
+    --sidebar-ring: rgba(229, 169, 24, 0.50);
+    --ks-instrument: #25252d;
+    --ks-instrument-deep: #1b1b21;
+    --ks-instrument-raised: #2f2f39;
+    --md-tile-frame: #1e1e24;
+    --md-surface-menu: #24242b;
+    --md-surface-raised: #2c2c35;
+    --md-ring-media: rgba(255, 255, 255, 0.11);
+    --md-ring-tile: rgba(255, 255, 255, 0.15);
+    --md-fill-control: rgba(255, 255, 255, 0.11);
+    --md-fill-control-hover: rgba(255, 255, 255, 0.18);
 }
 
 /* 精密实体键帽与仪器凹槽质感 (亮暗双主题适配) */
@@ -511,6 +511,7 @@
     [data-slot="sheet-content"],
     [data-slot="popover-content"],
     [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
     [data-slot="select-content"],
     [data-slot="tooltip-content"] {
         --tw-enter-translate-x: 0px !important;
@@ -536,133 +537,6 @@
 @keyframes md-caret {
     50% {
         opacity: 0;
-    }
-}
-
-
-@keyframes hp-slot-pop {
-    0% {
-        transform: scale(0.95, 1.03) translateY(3px);
-    }
-    24% {
-        transform: scale(0.93, 1.05) translateY(4px);
-    }
-    58% {
-        transform: scale(1.045, 0.975) translateY(-2px);
-    }
-    100% {
-        transform: scale(1) translateY(0);
-    }
-}
-
-.hp-slot-pop {
-    animation: hp-slot-pop 260ms var(--ease-out);
-}
-
-/* 悬浮配方坞受重物撞击时的物理微倾回弹（首帧即瞬时下沉回弹） */
-@keyframes dock-impact-left {
-    0% { transform: translate3d(-1.5px, 4.5px, 0) rotate(-0.85deg) scale(0.994); }
-    24% { transform: translate3d(-2px, 6px, 0) rotate(-1.05deg) scale(0.992); }
-    60% { transform: translate3d(1px, -1.5px, 0) rotate(0.25deg) scale(1.004); }
-    100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
-}
-
-@keyframes dock-impact-center {
-    0% { transform: translate3d(0, 4.5px, 0) scale(0.993, 0.986); }
-    24% { transform: translate3d(0, 6.5px, 0) scale(0.99, 0.98); }
-    60% { transform: translate3d(0, -2px, 0) scale(1.005, 1.006); }
-    100% { transform: translate3d(0, 0, 0) scale(1); }
-}
-
-@keyframes dock-impact-right {
-    0% { transform: translate3d(1.5px, 4.5px, 0) rotate(0.85deg) scale(0.994); }
-    24% { transform: translate3d(2px, 6px, 0) rotate(1.05deg) scale(0.992); }
-    60% { transform: translate3d(-1px, -1.5px, 0) rotate(-0.25deg) scale(1.004); }
-    100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
-}
-
-.dock-impact-left {
-    animation: dock-impact-left 240ms var(--ease-out);
-}
-.dock-impact-center {
-    animation: dock-impact-center 240ms var(--ease-out);
-}
-.dock-impact-right {
-    animation: dock-impact-right 250ms var(--ease-out);
-}
-
-/* 槽位撞击时的星芒粒子扩散 */
-@keyframes hp-spark-burst {
-    0% {
-        opacity: 1;
-        transform: translate(-50%, -50%) rotate(var(--spark-a, 0deg)) translateY(0) scale(1);
-    }
-    100% {
-        opacity: 0;
-        transform: translate(-50%, -50%) rotate(var(--spark-a, 0deg)) translateY(-22px) scale(0.25);
-    }
-}
-
-.hp-spark-dot {
-    animation: hp-spark-burst 480ms var(--ease-out) forwards;
-}
-
-/* 满槽「立即合成」按钮充能觉醒与流光效果 */
-@keyframes cta-ignite {
-    0% { transform: scale(1); }
-    32% { transform: scale(1.1); }
-    64% { transform: scale(0.97); }
-    100% { transform: scale(1); }
-}
-
-@keyframes cta-ripple {
-    0% {
-        opacity: 0.72;
-        transform: scale(0.95);
-    }
-    100% {
-        opacity: 0;
-        transform: scale(1.42, 1.85);
-    }
-}
-
-@keyframes cta-sheen {
-    0%, 58% {
-        transform: translateX(-140%) skewX(-20deg);
-        opacity: 0;
-    }
-    66% {
-        opacity: 0.9;
-    }
-    92%, 100% {
-        transform: translateX(260%) skewX(-20deg);
-        opacity: 0;
-    }
-}
-
-.cta-ignite {
-    animation: cta-ignite 480ms var(--ease-out);
-}
-
-.cta-ripple-ring {
-    animation: cta-ripple 720ms var(--ease-out) forwards;
-}
-
-.cta-sheen-bar {
-    animation: cta-sheen 3.2s var(--ease-in-out) infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .hp-slot-pop,
-    .dark .hp-slot-pop,
-    .dock-impact-left,
-    .dock-impact-center,
-    .dock-impact-right,
-    .hp-spark-dot,
-    .cta-ignite,
-    .cta-ripple-ring,
-    .cta-sheen-bar {
-        animation: none !important;
     }
 }
 
@@ -770,6 +644,92 @@
 
 .font-editorial-serif {
   font-family: var(--font-serif-editorial);
+  font-style: normal;
+}
+
+/* 东方画册宋体展示声部：高对比笔锋、紧字距、严格禁用中文伪斜体 */
+.ed-display-serif {
+  font-family: var(--font-serif-editorial);
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: -0.024em;
+  line-height: 1.14;
+  text-wrap: balance;
+  font-feature-settings: "kern" 1, "liga" 1;
+}
+
+/* 编辑部诗意段落韵律：更充裕行距与字间呼吸，告别板正说明书灰字 */
+.ed-editorial-prose {
+  line-height: 1.8;
+  letter-spacing: 0.014em;
+  text-wrap: pretty;
+}
+
+/* 建筑极细椭圆卷号章（借鉴 Inspora Money in Check / Driftime 展册编号） */
+.ed-oval-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(20, 18, 14, 0.22);
+  padding: 0.125rem 0.625rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  letter-spacing: 0.05em;
+  font-variant-numeric: tabular-nums;
+}
+.dark .ed-oval-stamp {
+  border-color: rgba(245, 196, 67, 0.32);
+}
+
+/* 统一全站圆润胶囊实体行动键轮廓 */
+.ed-viewfinder-clip {
+  border-radius: 9999px;
+  overflow: hidden;
+}
+
+/* 弹簧底线反色印章链接（Fancy Components UnderlineToBackground 韵律） */
+.ed-underline-stamp {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.375rem;
+  z-index: 0;
+  color: var(--foreground);
+  transition: color 220ms var(--ease-out);
+}
+.ed-underline-stamp::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 1.5px;
+  z-index: -1;
+  background-color: #d9381e;
+  border-radius: 2px;
+  transition: height 240ms var(--ease-out), background-color 220ms var(--ease-out);
+}
+.dark .ed-underline-stamp::before {
+  background-color: #f5c443;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ed-underline-stamp:hover {
+    color: #ffffff;
+  }
+  .dark .ed-underline-stamp:hover {
+    color: #121110;
+  }
+  .ed-underline-stamp:hover::before {
+    height: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed-underline-stamp,
+  .ed-underline-stamp::before {
+    transition: none;
+  }
 }
 
 /* 主朱砂印章漆面行动按钮（带细腻顶缘高光与质感深度，压深色阶保障白字 >= 4.6:1 对比度；仅过渡合成层 transform/opacity 避免每帧阴影重绘） */
@@ -831,13 +791,13 @@
   }
 }
 
-/* 黑曜石阳极氧化精密硬件舞台（Stripe Press × Leica 暗房视觉焦段，哑光黑金无霓虹色晕） */
+/* 暗室石墨精密硬件舞台（与全站 Warm Studio Graphite 统一色温） */
 .ks-obsidian-stage {
-  background: linear-gradient(180deg, #1b1916 0%, #131210 58%, #0e0d0c 100%);
-  border: 1px solid rgba(229, 169, 24, 0.22);
+  background: linear-gradient(180deg, #212128 0%, #1a1a20 58%, #16161b 100%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow:
-    inset 0 1px 0 rgba(255, 244, 220, 0.1),
-    0 18px 46px rgba(15, 13, 10, 0.22);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 18px 46px rgba(0, 0, 0, 0.28);
 }
 
 /* 金箔细线高光分割线 */
@@ -861,6 +821,144 @@
 
 .ks-cta-glint {
   animation: ks-cta-glint 4.6s var(--ease-out) infinite;
+}
+
+/* 盲盒落槽撞击：槽位 Q 弹 + 配方坞物理微倾震颤 + 星芒迸发 + 三槽就位主按钮觉醒流光 */
+@keyframes hp-slot-pop {
+  0% {
+    transform: scale(1) translateY(0);
+  }
+  28% {
+    transform: scale(0.92, 1.05) translateY(4px);
+    box-shadow: 0 0 0 2px rgba(229, 169, 24, 0.65);
+  }
+  62% {
+    transform: scale(1.07, 0.96) translateY(-2.5px);
+    box-shadow: 0 0 0 4px rgba(217, 56, 30, 0.24);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    box-shadow: none;
+  }
+}
+
+@keyframes hp-slot-pop-dark {
+  0% {
+    transform: scale(1) translateY(0);
+  }
+  28% {
+    transform: scale(0.92, 1.05) translateY(4px);
+    box-shadow: 0 0 0 2px rgba(245, 196, 67, 0.78);
+  }
+  62% {
+    transform: scale(1.07, 0.96) translateY(-2.5px);
+    box-shadow: 0 0 0 4px rgba(255, 122, 89, 0.3);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    box-shadow: none;
+  }
+}
+
+.hp-slot-pop {
+  border-radius: 0.75rem;
+  animation: hp-slot-pop 460ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+.dark .hp-slot-pop {
+  animation-name: hp-slot-pop-dark;
+}
+
+@keyframes dock-impact-left {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  28% { transform: translate3d(-2px, 6px, 0) rotate(-1.05deg) scale(0.992); }
+  62% { transform: translate3d(1px, -2px, 0) rotate(0.32deg) scale(1.005); }
+  100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+}
+
+@keyframes dock-impact-center {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  28% { transform: translate3d(0, 6.5px, 0) scale(0.99, 0.98); }
+  62% { transform: translate3d(0, -2.5px, 0) scale(1.006, 1.008); }
+  100% { transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes dock-impact-right {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  28% { transform: translate3d(2px, 6px, 0) rotate(1.05deg) scale(0.992); }
+  62% { transform: translate3d(-1px, -2px, 0) rotate(-0.32deg) scale(1.005); }
+  100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+}
+
+.dock-impact-left {
+  animation: dock-impact-left 260ms cubic-bezier(0.22, 1.45, 0.36, 1);
+}
+
+.dock-impact-center {
+  animation: dock-impact-center 260ms cubic-bezier(0.22, 1.45, 0.36, 1);
+}
+
+.dock-impact-right {
+  animation: dock-impact-right 280ms cubic-bezier(0.22, 1.45, 0.36, 1);
+}
+
+@keyframes hp-spark-burst {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(var(--spark-a, 0deg)) translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(var(--spark-a, 0deg)) translateY(-24px) scale(0.25);
+  }
+}
+
+.hp-spark-dot {
+  animation: hp-spark-burst 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes cta-ignite {
+  0% { transform: scale(1); }
+  32% { transform: scale(1.09); }
+  64% { transform: scale(0.97); }
+  100% { transform: scale(1); }
+}
+
+@keyframes cta-ripple {
+  0% {
+    opacity: 0.78;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.36, 1.75);
+  }
+}
+
+@keyframes cta-sheen {
+  0%, 54% {
+    transform: translateX(-140%) skewX(-20deg);
+    opacity: 0;
+  }
+  64% {
+    opacity: 0.92;
+  }
+  92%, 100% {
+    transform: translateX(300%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+.cta-ignite {
+  animation: cta-ignite 540ms cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+.cta-ripple-ring {
+  animation: cta-ripple 720ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.cta-sheen-bar {
+  animation: cta-sheen 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* 编辑部紧凑展示大标（Minimal Gallery / FinalLap 字距张力） */
@@ -893,11 +991,11 @@
     0 4px 14px rgba(20, 18, 14, 0.05);
 }
 .dark .ed-mat {
-  background: linear-gradient(180deg, #1f1e1a 0%, #171613 100%);
+  background: linear-gradient(180deg, #222229 0%, #1b1b21 100%);
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 6px 20px rgba(0, 0, 0, 0.45);
+    0 8px 24px rgba(0, 0, 0, 0.38);
 }
 
 /* Stripe Press 式档案慢速跑马灯（悬停即停 + 遵循降噪偏好） */
@@ -921,6 +1019,8 @@
 .ed-marquee-wrap.is-offscreen .ed-marquee-track,
 .is-offscreen .ks-cta-glint,
 .ks-cta-glint.is-offscreen,
+.is-offscreen .cta-sheen-bar,
+.cta-sheen-bar.is-offscreen,
 .is-offscreen .skin-accent-btn::after,
 .skin-accent-btn.is-offscreen::after {
   animation-play-state: paused !important;
@@ -928,8 +1028,17 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ed-marquee-track,
-  .ks-cta-glint {
-    animation: none;
+  .ks-cta-glint,
+  .hp-slot-pop,
+  .dark .hp-slot-pop,
+  .dock-impact-left,
+  .dock-impact-center,
+  .dock-impact-right,
+  .hp-spark-dot,
+  .cta-ignite,
+  .cta-ripple-ring,
+  .cta-sheen-bar {
+    animation: none !important;
   }
 }
 
@@ -996,4 +1105,62 @@
   .ks-accordion-grid {
     transition: opacity 150ms ease;
   }
+}
+
+/* ============================================================================
+ * Pure Cinema Darkroom Glass — 纯净黑曜石暗房玻璃表面（不抢作品色彩，只托衬质感）
+ * ============================================================================ */
+
+.atelier-glass {
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(15, 14, 12, 0.10);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 14px 36px -18px rgba(15, 14, 12, 0.16);
+}
+
+.dark .atelier-glass {
+  background: rgba(34, 34, 42, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(24px) saturate(155%);
+  -webkit-backdrop-filter: blur(24px) saturate(155%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 20px 54px -16px rgba(0, 0, 0, 0.62);
+}
+
+.atelier-nav-pill {
+  background: rgba(252, 251, 248, 0.86);
+  border: 1px solid rgba(15, 14, 12, 0.09);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    0 10px 30px -14px rgba(15, 14, 12, 0.14);
+}
+
+.dark .atelier-nav-pill {
+  background: rgba(30, 30, 37, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(24px) saturate(155%);
+  -webkit-backdrop-filter: blur(24px) saturate(155%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.17),
+    0 14px 40px -14px rgba(0, 0, 0, 0.56);
+}
+
+.atelier-ambient-stage {
+  background:
+    radial-gradient(72% 46% at 50% 0%, rgba(229, 169, 24, 0.08), transparent 68%),
+    #f3f0ea;
+}
+
+.dark .atelier-ambient-stage {
+  background:
+    radial-gradient(78% 48% at 50% 0%, rgba(255, 236, 198, 0.09), transparent 66%),
+    radial-gradient(52% 38% at 85% 90%, rgba(229, 169, 24, 0.055), transparent 72%),
+    radial-gradient(48% 36% at 15% 88%, rgba(217, 56, 30, 0.04), transparent 72%),
+    #16161a;
 }

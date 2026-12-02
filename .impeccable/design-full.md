@@ -232,7 +232,7 @@ CASTDECK 将日本角色设定画册的温润和纸装裱质感（`Stripe Press`
 
 ### Signature Instruments
 - `OpticalSplitCurtain`（白模 ⇄ 3D 深度图光学拉帘，需做多指 `pointerId` 防护）
-- `RecipeDock`（跨图库悬浮三轨配方坞，收起/展开平滑过渡并带安全区留白）
+- `RecipeDock`（素材库与盲盒链路按需唤起的悬浮参考坞，收起/展开平滑过渡并带安全区留白，不强加为全站中心）
 - `InteractiveRecipeFan` / `VisualAspectMorphCard` / `DarkroomExposureReveal`（高阻尼弹簧交互，避免每帧动画 `width` / `height` 触发布局重排）
 - `PackStage`（3D 手撕盲盒箔包，核心徽章 `.hp-orb` 锁定金箔/古铜/象牙/朱砂金属光泽，禁止 `hue-rotate` 全彩轮转）
 - `GlowCard3D`（WebGL2 3D 服装卡片：采用 `kinpakuFoil` 金箔古铜边缘高光取代 RGB 彩虹着色器，拖拽带单指 `pointerId` + `lostpointercapture` 防护，且在 `prefers-reduced-motion: reduce` 下切换为按需单帧渲染，静止态 GPU 零空转）

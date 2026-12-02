@@ -9,6 +9,8 @@ import {
   EyeIcon,
   ImagePlusIcon,
   InfoIcon,
+  LayersIcon,
+  LayoutGridIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -17,6 +19,8 @@ import {
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
+import { ArchivalPrintStack, type ArchivalPrintItem } from '@/components/motion/TactileMotion'
+import { playMechanicalSwitch } from '@/lib/tactileFoley'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -83,6 +87,7 @@ export function CloudWorksDialog({
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [brushFilter, setBrushFilter] = useState<string>('all')
+  const [viewMode, setViewMode] = useState<'grid' | 'stack'>('grid')
   const [refreshing, setRefreshing] = useState(false)
   const [batchMode, setBatchMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
@@ -145,6 +150,32 @@ export function CloudWorksDialog({
         .filter((item) => item.status !== 'processing' && item.status !== 'queued')
         .map((item) => item.id),
     [filteredItems]
+  )
+
+  const stackableWorks = useMemo(
+    () =>
+      filteredItems
+        .filter((item): item is GenerationHistoryItem & { imageUrl: string } =>
+          item.status === 'succeeded' && Boolean(item.imageUrl)
+        )
+        .map((item) => ({
+          item,
+          print: {
+            id: item.id,
+            imageUrl: item.imageUrl,
+            profileName: item.profileName || '默认画笔',
+            recipeSummary: item.recipeSummary,
+            createdLabel: formatShortTime(item.createdAt),
+            aspectLabel: `${formatAspectRatioLabel(item.aspectRatio)}${item.resolution ? ` · ${item.resolution}` : ''}`,
+            sceneNote: item.snapshot?.sceneNote?.trim() || undefined,
+          } satisfies ArchivalPrintItem,
+        })),
+    [filteredItems]
+  )
+
+  const stackWorkById = useMemo(
+    () => new Map(stackableWorks.map((entry) => [entry.item.id, entry.item])),
+    [stackableWorks]
   )
 
   const hasActiveFilter =
@@ -217,14 +248,66 @@ export function CloudWorksDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[90dvh] w-[96vw] max-w-5xl flex-col gap-3 overflow-hidden rounded-[24px] p-4 sm:max-w-5xl sm:p-5">
-        {/* 顶栏：左标题 + 右侧刷新与批量管理 */}
+        {/* 顶栏：左标题与视图切换 + 右侧刷新与批量管理 */}
         <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 pr-8 text-left">
-          <div className="flex flex-wrap items-baseline gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <DialogTitle className="text-base font-extrabold tracking-tight sm:text-lg">
               云端作品集 ({history.length})
             </DialogTitle>
-            <span className="text-xs text-muted-foreground">
-              点击缩略图查看任务配方与参数详情
+            {history.length > 0 && (
+              <div
+                role="radiogroup"
+                aria-label="作品集浏览视图"
+                className="inline-flex items-center gap-0.5 rounded-full border border-border/90 bg-secondary/70 p-0.5 dark:bg-muted/40"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={viewMode === 'grid'}
+                  onClick={() => {
+                    if (viewMode !== 'grid') {
+                      playMechanicalSwitch(0.96)
+                      setViewMode('grid')
+                    }
+                  }}
+                  className={cn(
+                    'inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors',
+                    viewMode === 'grid'
+                      ? 'bg-[#151412] font-semibold text-white dark:bg-[#f5f2eb] dark:text-[#121110]'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  <LayoutGridIcon className="size-3" />
+                  <span>网格</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={viewMode === 'stack'}
+                  onClick={() => {
+                    if (viewMode !== 'stack') {
+                      playMechanicalSwitch(1.06)
+                      setViewMode('stack')
+                      setBatchMode(false)
+                      setSelectedIds(new Set())
+                    }
+                  }}
+                  className={cn(
+                    'inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors',
+                    viewMode === 'stack'
+                      ? 'bg-[#151412] font-semibold text-white dark:bg-[#f5f2eb] dark:text-[#121110]'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  <LayersIcon className="size-3" />
+                  <span>叠片</span>
+                </button>
+              </div>
+            )}
+            <span className="hidden text-xs text-muted-foreground sm:inline">
+              {viewMode === 'stack'
+                ? '拖拽或点击翻阅暗房叠片'
+                : '点击缩略图查看任务配方与参数详情'}
             </span>
           </div>
 
@@ -240,7 +323,7 @@ export function CloudWorksDialog({
               <RefreshCwIcon className={cn('size-3.5', refreshing && 'animate-spin')} />
               <span>刷新</span>
             </Button>
-            {history.length > 0 && (
+            {history.length > 0 && viewMode === 'grid' && (
               <Button
                 type="button"
                 variant={batchMode ? 'default' : 'outline'}
@@ -405,6 +488,41 @@ export function CloudWorksDialog({
                 清除全部筛选
               </Button>
             </div>
+          ) : viewMode === 'stack' ? (
+            stackableWorks.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2.5 py-14 text-center">
+                <LayersIcon className="size-7 text-muted-foreground/60" />
+                <div className="text-sm font-bold text-foreground">当前筛选下暂无已完成成图</div>
+                <p className="text-xs text-muted-foreground">
+                  叠片模式仅展示已完成生成的作品相片，可切回网格查看进行中或失败记录。
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setViewMode('grid')}
+                  className="rounded-full text-xs"
+                >
+                  切回网格视图
+                </Button>
+              </div>
+            ) : (
+              <ArchivalPrintStack
+                items={stackableWorks.map((entry) => entry.print)}
+                onInspect={(print) => {
+                  const target = stackWorkById.get(print.id)
+                  if (target) onOpenDetail(target)
+                }}
+                onCompare={(print) => {
+                  const target = stackWorkById.get(print.id)
+                  if (target) onCompare(target)
+                }}
+                onApplyRecipe={(print) => {
+                  const target = stackWorkById.get(print.id)
+                  if (target?.snapshot?.recipe) onApplyRecipe(target)
+                }}
+              />
+            )
           ) : (
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {filteredItems.map((h) => {

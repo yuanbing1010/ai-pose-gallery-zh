@@ -366,3 +366,36 @@
         transition: none !important;
     }
 }
+
+/* 离屏或切后台页签时自动暂停画师台所有常驻无限 CSS 动画（由 ArtistStageSelector 的 useOffscreenPauseRef 驱动） */
+.is-offscreen .st-ring-orbit-a,
+.is-offscreen .st-ring-orbit-b,
+.is-offscreen .st-moonlet-orbit,
+.is-offscreen .st-mote-rise,
+.is-offscreen .st-bh-pulse-wave,
+.is-offscreen .st-star-sparkle,
+.is-offscreen .st-gpt-bubble,
+.is-offscreen .st-muse-halo,
+.is-offscreen .st-muse-note,
+.is-offscreen .st-float-0,
+.is-offscreen .st-float-1,
+.is-offscreen .st-float-2,
+.is-offscreen .st-generating-bob,
+.is-offscreen .st-spin-slow,
+.is-offscreen .st-spin-fast,
+.is-offscreen .st-orbit-satellite,
+.is-offscreen .st-twinkle,
+.is-offscreen .st-sweat-drop,
+.is-offscreen .st-wipe-paw,
+.is-offscreen .st-paint-trail,
+.is-offscreen .st-bh-accretion,
+.is-offscreen .st-bh-accretion-fast,
+.is-offscreen .st-gravity-pulse,
+.is-offscreen .st-gem-breathe,
+.is-offscreen .st-held-brush-sway,
+.is-offscreen .st-brush-paint,
+.is-offscreen .st-brush-rest,
+.is-offscreen .st-cheer-jump,
+.is-offscreen .st-away-pulse {
+    animation-play-state: paused !important;
+}

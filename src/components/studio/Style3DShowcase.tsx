@@ -206,12 +206,13 @@ export function StyleOrbitCarousel({
       const cosA = Math.cos(angle)
       const depth = Math.max(0, cosA)
       const isCardHovered = card.dataset.hovered === 'true'
+      const hoverPop = !prefersReducedMotion && isCardHovered
 
       const x = sinA * radius
       const y = (1 - cosA) * -12 + 1
-      const z = cosA * radius + (isCardHovered ? 10 : 0)
+      const z = cosA * radius + (hoverPop ? 10 : 0)
       const rotY = (angle * 180) / Math.PI
-      const scale = 0.78 + depth * 0.06 + (isCardHovered ? 0.05 : 0)
+      const scale = 0.78 + depth * 0.06 + (hoverPop ? 0.05 : 0)
       const opacity = (0.64 + Math.pow(depth, 0.85) * 0.36) * edgeFade
       const nextZ = 10 + Math.round(depth * 90) + (isCardHovered ? 35 : 0)
 
@@ -229,7 +230,7 @@ export function StyleOrbitCarousel({
         shadeEl.style.opacity = sideShade.toFixed(2)
       }
     }
-  }, [count, stageWidth])
+  }, [count, stageWidth, prefersReducedMotion])
 
   useEffect(() => {
     if (count === 0) {
@@ -462,7 +463,12 @@ export function StyleOrbitCarousel({
     if (!draggingRef.current) return
     draggingRef.current = false
     setIsDragging(false)
-    if (Math.abs(velocityRef.current) <= 0.02 && count > 1) {
+    if (prefersReducedMotion && count > 1) {
+      velocityRef.current = 0
+      scrollIdxRef.current = Math.round(scrollIdxRef.current)
+      snapTargetRef.current = null
+      isSnappingRef.current = false
+    } else if (Math.abs(velocityRef.current) <= 0.02 && count > 1) {
       velocityRef.current = 0
       snapTargetRef.current = Math.round(scrollIdxRef.current)
       isSnappingRef.current = true
@@ -486,13 +492,18 @@ export function StyleOrbitCarousel({
         setHoveredKey(null)
         setSnappingKey(null)
         scrollIdxRef.current += e.deltaX / TARGET_CENTER_PITCH_PX
-        velocityRef.current = Math.max(-0.6, Math.min(0.6, e.deltaX * 0.01))
+        if (prefersReducedMotion) {
+          scrollIdxRef.current = Math.round(scrollIdxRef.current)
+          velocityRef.current = 0
+        } else {
+          velocityRef.current = Math.max(-0.6, Math.min(0.6, e.deltaX * 0.01))
+        }
         ensureRafRef.current?.()
       }
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [count])
+  }, [count, prefersReducedMotion])
 
   const hoveredItem = hoveredKey ? items.find((it) => it.key === hoveredKey) ?? null : null
   const snappingItem = snappingKey ? items.find((it) => it.key === snappingKey) ?? null : null

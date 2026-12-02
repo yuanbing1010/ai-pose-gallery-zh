@@ -20,8 +20,9 @@ export function ImageViewer({ open, onOpenChange, title = '图片大图预览', 
   return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay
+        data-slot="dialog-overlay"
         data-frosted-surface="true"
-        className="fixed inset-0 z-[100] bg-black/65 backdrop-blur-[8px] duration-150 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
+        className="fixed inset-0 z-[100] bg-black/65 backdrop-blur-[8px] ease-[var(--ease-out)] data-open:duration-180 data-closed:duration-130 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
       />
       <DialogPrimitive.Content data-slot="dialog-content" aria-describedby={undefined}
         onOpenAutoFocus={() => { returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null }}

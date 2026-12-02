@@ -98,7 +98,7 @@ interface ClientPrefs {
 }
 
 const DEFAULT_PREFS: ClientPrefs = {
-  studioMode: 'recipe',
+  studioMode: 'prompt',
   userPrompt: '',
   selectedProvider: 'gpt',
   selectedProfileByProvider: {},
@@ -169,7 +169,7 @@ const initialPrefs = (): ClientPrefs => {
     if (!raw) return DEFAULT_PREFS
     const parsed = JSON.parse(raw) as Partial<ClientPrefs>
     return {
-      studioMode: parsed.studioMode === 'prompt' ? 'prompt' : 'recipe',
+      studioMode: parsed.studioMode === 'recipe' ? 'recipe' : 'prompt',
       userPrompt: typeof parsed.userPrompt === 'string' ? parsed.userPrompt : DEFAULT_PREFS.userPrompt,
       selectedProvider:
         parsed.selectedProvider && PROVIDER_ORDER.includes(parsed.selectedProvider)
@@ -280,6 +280,24 @@ export interface FailedGenerationMeta {
   profileId: string | null
 }
 
+export interface ActiveCameraCard {
+  id: string
+  title: string
+  tags: string[]
+  focalBadge?: string
+  promptPayload: string
+  source: 'public' | 'private'
+}
+
+export interface ActiveCustomStyleCard {
+  id: string
+  title: string
+  tags: string[]
+  palette: string[]
+  previewUrl?: string | null
+  promptPayload: string
+}
+
 interface StudioZustandStore {
   user: PublicUser | null
   bootstrapLoaded: boolean
@@ -292,6 +310,8 @@ interface StudioZustandStore {
   selectedProfileByProvider: Partial<Record<ImageProviderId, string>>
   selectedResolutionByProfile: Record<string, StudioResolution>
   stylePreset: string
+  activeCustomStyleCard: ActiveCustomStyleCard | null
+  activeCameraCard: ActiveCameraCard | null
   promptStyleEnabled: boolean
   promptStylePreset: string
   allowFaceStyleShift: boolean
@@ -336,6 +356,8 @@ interface StudioZustandStore {
   setSelectedResolutionForProfile: (profileId: string, resolution: StudioResolution) => void
   setSelectedResolutionByProfileState: (val: Record<string, StudioResolution>) => void
   setStylePreset: (val: string) => void
+  setActiveCustomStyleCard: (card: ActiveCustomStyleCard | null) => void
+  setActiveCameraCard: (card: ActiveCameraCard | null) => void
   setPromptStyleEnabled: (enabled: boolean) => void
   setPromptStylePreset: (val: string) => void
   setAllowFaceStyleShift: (updater: Updater<boolean>) => void
@@ -382,6 +404,8 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
     selectedProfileByProvider: prefs.selectedProfileByProvider,
     selectedResolutionByProfile: prefs.selectedResolutionByProfile,
     stylePreset: prefs.stylePreset,
+    activeCustomStyleCard: null,
+    activeCameraCard: null,
     promptStyleEnabled: false,
     promptStylePreset: 'none',
     allowFaceStyleShift: prefs.allowFaceStyleShift,
@@ -445,13 +469,30 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
       set({ selectedResolutionByProfile }),
     setStylePreset: (stylePreset) =>
       set((s) => {
-        if (s.stylePreset === stylePreset) return {}
+        if (s.stylePreset === stylePreset && (stylePreset === 'none' || !s.activeCustomStyleCard)) {
+          return {}
+        }
         return {
           stylePreset,
+          ...(stylePreset !== 'none' ? { activeCustomStyleCard: null } : {}),
           poseAdaptOverride: null,
           allowPoseStyleShift: resolveEffectivePoseAdapt(s.platform, stylePreset, null),
         }
       }),
+    setActiveCustomStyleCard: (activeCustomStyleCard) =>
+      set((s) => ({
+        activeCustomStyleCard,
+        ...(activeCustomStyleCard
+          ? {
+              stylePreset: 'none',
+              poseAdaptOverride: null,
+              allowPoseStyleShift: false,
+            }
+          : {
+              allowPoseStyleShift: resolveEffectivePoseAdapt(s.platform, s.stylePreset, s.poseAdaptOverride),
+            }),
+      })),
+    setActiveCameraCard: (activeCameraCard) => set({ activeCameraCard }),
     setPromptStyleEnabled: (promptStyleEnabled) => set({ promptStyleEnabled }),
     setPromptStylePreset: (promptStylePreset) => set({ promptStylePreset }),
     setAllowFaceStyleShift: (updater) =>
@@ -534,6 +575,8 @@ interface StudioContextValue {
   selectedProfileByProvider: Partial<Record<ImageProviderId, string>>
   selectedResolutionByProfile: Record<string, StudioResolution>
   stylePreset: string
+  activeCustomStyleCard: ActiveCustomStyleCard | null
+  activeCameraCard: ActiveCameraCard | null
   promptStyleEnabled: boolean
   promptStylePreset: string
   allowFaceStyleShift: boolean
@@ -583,6 +626,8 @@ interface StudioContextValue {
   setSelectedProfileForProvider: (providerId: ImageProviderId, profileId: string) => void
   setSelectedResolutionForProfile: (profileId: string, resolution: StudioResolution) => void
   setStylePreset: (preset: string) => void
+  setActiveCustomStyleCard: (card: ActiveCustomStyleCard | null) => void
+  setActiveCameraCard: (card: ActiveCameraCard | null) => void
   setPromptStyleEnabled: (enabled: boolean) => void
   setPromptStylePreset: (preset: string) => void
   setAllowFaceStyleShift: (updater: Updater<boolean>) => void
@@ -651,6 +696,8 @@ export type StudioActionsValue = Pick<
   | 'setSelectedProfileForProvider'
   | 'setSelectedResolutionForProfile'
   | 'setStylePreset'
+  | 'setActiveCustomStyleCard'
+  | 'setActiveCameraCard'
   | 'setPromptStyleEnabled'
   | 'setPromptStylePreset'
   | 'setAllowFaceStyleShift'
@@ -711,6 +758,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     selectedProfileByProvider,
     selectedResolutionByProfile,
     stylePreset,
+    activeCustomStyleCard,
+    activeCameraCard,
     promptStyleEnabled,
     promptStylePreset,
     allowFaceStyleShift,
@@ -755,6 +804,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setSelectedResolutionForProfile,
     setSelectedResolutionByProfileState,
     setStylePreset,
+    setActiveCustomStyleCard,
+    setActiveCameraCard,
     setPromptStyleEnabled,
     setPromptStylePreset,
     setAllowFaceStyleShift,
@@ -1759,6 +1810,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       allowPoseStyleShift: boolean
       aspectRatio: GenerationAspectRatio
       sceneNote: string
+      directorDirectives?: string
       recipe: RecipeState
       providerMeta: ProviderPublicInfo
       mode: 'regular' | 'text_fallback' | 'prompt'
@@ -1897,6 +1949,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             allowPoseStyleShift: params.allowPoseStyleShift,
             aspectRatio: params.aspectRatio,
             sceneNote: params.sceneNote,
+            ...(params.directorDirectives ? { directorDirectives: params.directorDirectives } : {}),
             recipe: uploadedRecipe,
             ...(stitchedR2Key ? { stitchedR2Key } : {}),
             ...(isTextFallback ? { textFallbackOnly: true } : {}),
@@ -2190,20 +2243,27 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      const isPromptMode = live.studioMode === 'prompt'
-      const rawSelectedResolution = resolveActiveProfileResolution(
+      const extraImages = live.recipe.extraImages || []
+      const hasCoreSlots = Boolean(live.recipe.portrait || live.recipe.costume || live.recipe.pose)
+      const hasExtraRefs = extraImages.length > 0
+      const hasAnyRef = hasCoreSlots || hasExtraRefs
+      const cleanPrompt = (live.userPrompt || sceneNoteArg || '').trim()
+
+      // 统一创作台自动路由：
+      // - 未选姿势/服装/人像槽，且有文字（纯文生图或文字+附图转绘）→ prompt 协议
+      // - 选了任意姿势/服装/人像槽，或只放了参考图未写字 → recipe 协议（输入框文字透传为 sceneNote）
+      const isPromptRoute = !hasCoreSlots && (cleanPrompt.length >= 2 || !hasExtraRefs)
+      if (!hasAnyRef && cleanPrompt.length < 2) {
+        toast.error('请输入画面描述，或在下方选择 / 上传至少 1 张参考图')
+        return
+      }
+
+      const activeResolution = resolveActiveProfileResolution(
         activeProfile,
         activeProfile ? live.selectedResolutionByProfile[activeProfile.profileId] : undefined
       )
-      const defaultProfileResolution = activeProfile
-        ? (activeProfile.defaultResolution ?? activeProfile.resolutions[0]?.resolution ?? null)
-        : null
-      const activeResolution =
-        isPromptMode && !live.promptResolutionEnabled ? null : rawSelectedResolution
-      const billingResolution =
-        isPromptMode && !live.promptResolutionEnabled ? defaultProfileResolution : rawSelectedResolution
       const activeCost = activeProfile
-        ? getEffectiveProfileCreditCost(activeProfile, billingResolution)
+        ? getEffectiveProfileCreditCost(activeProfile, activeResolution)
         : providerMeta.creditCost
 
       if (live.user.creditBalance < activeCost) {
@@ -2212,58 +2272,56 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      const promptExtraImages = isPromptMode ? live.recipe.extraImages || [] : []
-      const isPromptRedraw = isPromptMode && promptExtraImages.length > 0
+      const isPromptRedraw = isPromptRoute && hasExtraRefs
       const featureEnabled = live.platform.textFallbackEnabled !== false
       const modeCompat = getProfileModeCompatibility(
         activeProfile,
-        isPromptMode ? (isPromptRedraw ? 'recipe' : 'prompt') : 'recipe',
+        hasAnyRef ? 'recipe' : 'prompt',
         { textFallbackEnabled: isPromptRedraw ? false : featureEnabled }
       )
       if (!modeCompat.compatible) {
         toast.error(
-          modeCompat.incompatibleReason || '当前画笔暂不支持该创作模式，请切换模式或更换画笔'
+          modeCompat.incompatibleReason || '当前画笔暂不支持该创作方式，请更换画笔或调整参考图'
         )
         return
       }
-      if (isPromptMode) {
-        const cleanPrompt = live.userPrompt.trim()
-        if (cleanPrompt.length < 2) {
-          toast.error(
-            isPromptRedraw
-              ? '请输入参考转绘提示词（至少 2 个字符）'
-              : '请输入文生图提示词（至少 2 个字符）'
+      const directorParts: string[] = []
+      if (live.activeCustomStyleCard?.promptPayload) {
+        directorParts.push(
+          `[Visual Style & Rendering Medium]: ${live.activeCustomStyleCard.promptPayload}`
+        )
+      }
+      if (live.activeCameraCard?.promptPayload) {
+        if (hasCoreSlots && live.recipe.pose) {
+          directorParts.push(
+            `[Optical Camera Lens (strictly preserve the reference pose angle and body posture; apply ONLY focal length, depth of field, and subtle framing feel)]: ${live.activeCameraCard.promptPayload}`
           )
-          return
+        } else {
+          directorParts.push(
+            `[Optical Camera & Composition]: ${live.activeCameraCard.promptPayload}`
+          )
         }
-        const effectivePromptStyle = live.promptStyleEnabled ? live.promptStylePreset : 'none'
-        const effectivePromptAspectRatio: GenerationAspectRatio = live.promptAspectRatioEnabled
-          ? live.promptAspectRatio
-          : 'auto'
+      }
+      const directorDirectives = directorParts.join('\n')
+
+      if (isPromptRoute) {
         await runGenerationTask({
           providerId,
           activeProfile,
           activeResolution,
           activeCost,
-          stylePreset: effectivePromptStyle,
+          stylePreset: live.stylePreset,
           allowFaceStyleShift: false,
           allowPoseStyleShift: false,
-          aspectRatio: effectivePromptAspectRatio,
+          aspectRatio: live.aspectRatio,
           sceneNote: '',
-          recipe: { portrait: null, costume: null, pose: null, extraImages: promptExtraImages },
+          directorDirectives,
+          recipe: { portrait: null, costume: null, pose: null, extraImages },
           providerMeta,
           mode: 'prompt',
           userPrompt: cleanPrompt,
           remixGalleryItemId: live.remixGallerySource?.itemId,
         })
-        return
-      }
-
-      const hasAnyRef = Boolean(
-        live.recipe.portrait || live.recipe.costume || live.recipe.pose || (live.recipe.extraImages?.length ?? 0) > 0
-      )
-      if (!hasAnyRef) {
-        toast.error('请先选择或上传至少 1 张参考图')
         return
       }
 
@@ -2292,7 +2350,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         allowFaceStyleShift: live.allowFaceStyleShift,
         allowPoseStyleShift: live.allowPoseStyleShift,
         aspectRatio: live.aspectRatio,
-        sceneNote: sceneNoteArg,
+        sceneNote: cleanPrompt,
+        directorDirectives,
         recipe: live.recipe,
         providerMeta,
         mode: effectiveTextMode ? 'text_fallback' : 'regular',
@@ -2326,28 +2385,24 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         if (item.recipePublic.stylePreset) {
           setStylePreset(item.recipePublic.stylePreset)
         }
-        if (item.recipePublic.sceneNote) {
-          setSceneNote(item.recipePublic.sceneNote)
-        }
-        toast.success('已载入画廊同款配方到工作台')
+        const restoredNote = item.recipePublic.sceneNote || ''
+        setSceneNote(restoredNote)
+        setUserPrompt(restoredNote)
+        toast.success('已载入画廊同款参考组合到工作台')
         return
       }
 
-      const currRecipe = useStudioStore.getState().recipe
       const isRedraw = item.creationKind === 'i2i_redraw' || (item.referenceImages?.length ?? 0) > 0
       const includeRefs = Boolean(options?.includeReferenceImages && item.referenceImages?.length > 0)
 
       setStudioMode('prompt')
-      setPromptAspectRatio(item.aspectRatio)
-      setPromptAspectRatioEnabled(false)
-      setPromptResolutionEnabled(false)
+      setAspectRatio(item.aspectRatio)
       const preferredPrompt = (item.promptText || item.promptZh || '').trim()
       if (preferredPrompt) {
         setUserPrompt(preferredPrompt)
       }
-      const nextPromptStyle = item.stylePreset && item.stylePreset !== 'none' ? item.stylePreset : 'none'
-      setPromptStylePreset(nextPromptStyle)
-      setPromptStyleEnabled(nextPromptStyle !== 'none')
+      const nextStyle = item.stylePreset && item.stylePreset !== 'none' ? item.stylePreset : 'none'
+      setStylePreset(nextStyle)
 
       const matchAndSelectProfile = (rawProfileName?: string | null): string | null => {
         const clean = (rawProfileName || '').trim()
@@ -2395,7 +2450,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         const derivedR2Key = mediaMatch ? `gallery/public/${mediaMatch[1]}` : undefined
         setUserPrompt('')
         applyRecipe({
-          ...currRecipe,
+          portrait: null,
+          costume: null,
+          pose: null,
           extraImages: [
             {
               id: `gallery_art_${item.id}`,
@@ -2411,7 +2468,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           authorName: item.authorName || '创作者',
           mode: 'redraw_with_ref',
         })
-        toast.success(`已将该成品图载入转绘底图位${switchedSuffix}，可选「单维转绘」或直接输入指令出图`)
+        toast.success(`已将该成品图载入参考图位${switchedSuffix}，可直接输入指令或叠加图库参考出图`)
         return
       }
 
@@ -2425,7 +2482,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             }))
           : []
         applyRecipe({
-          ...currRecipe,
+          portrait: null,
+          costume: null,
+          pose: null,
           extraImages: nextExtras,
         })
         setRemixGallerySource({
@@ -2442,28 +2501,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      if ((currRecipe.extraImages?.length ?? 0) > 0) {
-        applyRecipe({
-          ...currRecipe,
-          extraImages: [],
-        })
-      }
+      applyRecipe({
+        portrait: null,
+        costume: null,
+        pose: null,
+        extraImages: [],
+      })
       setRemixGallerySource({
         itemId: item.id,
         title: item.title || '画廊作品',
         authorName: item.authorName || '创作者',
         mode: 't2i',
       })
-      toast.success(`已载入画廊提示词到自由创作台${switchedSuffix}`)
+      toast.success(`已载入画廊提示词到创作工作台${switchedSuffix}`)
     },
     [
       applyRecipe,
       setAspectRatio,
-      setPromptAspectRatio,
-      setPromptAspectRatioEnabled,
-      setPromptResolutionEnabled,
-      setPromptStyleEnabled,
-      setPromptStylePreset,
       setRemixGallerySource,
       setSceneNote,
       setSelectedProfileForProvider,
@@ -2519,6 +2573,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setSelectedProfileForProvider,
       setSelectedResolutionForProfile,
       setStylePreset,
+      setActiveCustomStyleCard,
+      setActiveCameraCard,
       setPromptStyleEnabled,
       setPromptStylePreset,
       setAllowFaceStyleShift,
@@ -2577,6 +2633,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setSelectedProfileForProvider,
       setSelectedResolutionForProfile,
       setStylePreset,
+      setActiveCustomStyleCard,
+      setActiveCameraCard,
       setPromptStyleEnabled,
       setPromptStylePreset,
       setAllowFaceStyleShift,
@@ -2635,6 +2693,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       selectedProfileByProvider,
       selectedResolutionByProfile,
       stylePreset,
+      activeCustomStyleCard,
+      activeCameraCard,
       promptStyleEnabled,
       promptStylePreset,
       allowFaceStyleShift,
@@ -2679,6 +2739,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       selectedProfileByProvider,
       selectedResolutionByProfile,
       stylePreset,
+      activeCustomStyleCard,
+      activeCameraCard,
       promptStyleEnabled,
       promptStylePreset,
       allowFaceStyleShift,

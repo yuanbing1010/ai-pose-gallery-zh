@@ -1,5 +1,6 @@
 import {
   GALLERY_CATEGORIES,
+  type GalleryAssetTarget,
   type GalleryCreationKind,
   type GalleryItemDTO,
   type GalleryItemSourceType,
@@ -28,6 +29,7 @@ export interface StoredGalleryReferenceImage {
 
 export interface GalleryItemRow {
   id: string
+  asset_target?: GalleryAssetTarget | null
   source_type: 'user_t2i' | 'user_recipe' | 'x_sync'
   creation_kind?: GalleryCreationKind | null
   source_platform?: GallerySourcePlatform | null
@@ -325,6 +327,8 @@ export function mapGalleryItemRow(
 
   return {
     id: row.id,
+    assetTarget:
+      row.asset_target === 'pose' || row.asset_target === 'costume' ? row.asset_target : 'gallery',
     sourceType: effectiveSourceType,
     creationKind,
     sourcePlatform,
@@ -634,12 +638,28 @@ export async function fetchXTweetPreview(
   }
 }
 
+async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+export async function findGalleryItemByImageSha256(
+  db: D1Database,
+  sha256: string
+): Promise<{ id: string } | null> {
+  if (!sha256) return null
+  return db
+    .prepare(`SELECT id FROM gallery_items WHERE image_sha256 = ? LIMIT 1`)
+    .bind(sha256)
+    .first<{ id: string }>()
+}
+
 /** 下载公网安全 HTTPS 图片（防 SSRF + 魔数校验）并存入 R2 公共画廊前缀 */
 export async function downloadExternalImageToGalleryR2(
   imageUrl: string,
   itemId: string,
   env: Env
-): Promise<{ r2Key: string; mime: string; bytes: number }> {
+): Promise<{ r2Key: string; mime: string; bytes: number; sha256: string }> {
   const validUrl = validateExternalImageUrl(imageUrl)
   if (!validUrl) {
     throw new Error('图片地址无效，仅允许公网 HTTPS 图片链接')
@@ -673,16 +693,18 @@ export async function downloadExternalImageToGalleryR2(
     throw new Error('下载的文件不是有效的 PNG / JPEG / WebP / GIF 图片')
   }
 
+  const sha256 = await sha256HexBytes(bytes)
   const r2Key = `gallery/public/${itemId}.${detected.ext}`
   await env.BUCKET.put(r2Key, bytes, {
     httpMetadata: { contentType: detected.mime },
-    customMetadata: { galleryItemId: itemId, source: 'external_ingest' },
+    customMetadata: { galleryItemId: itemId, source: 'external_ingest', sha256 },
   })
 
   return {
     r2Key,
     mime: detected.mime,
     bytes: bytes.byteLength,
+    sha256,
   }
 }
 
@@ -692,7 +714,7 @@ export async function storeGalleryImageToR2(
   keyStem: string,
   env: Env,
   meta?: Record<string, string>
-): Promise<{ r2Key: string; mime: string; bytes: number }> {
+): Promise<{ r2Key: string; mime: string; bytes: number; sha256: string }> {
   const b64 = (input.imageBase64 || '').trim()
   if (b64) {
     const cleanB64 = b64.replace(/^data:[^;]+;base64,/, '').trim()
@@ -701,12 +723,13 @@ export async function storeGalleryImageToR2(
     if (!detected || bytes.byteLength === 0 || bytes.byteLength > MAX_INGEST_IMAGE_BYTES) {
       throw new Error('上传图片格式无效或超过 18MB 限制（仅支持 PNG / JPEG / WebP / GIF）')
     }
+    const sha256 = await sha256HexBytes(bytes)
     const r2Key = `gallery/public/${keyStem}.${detected.ext}`
     await env.BUCKET.put(r2Key, bytes, {
       httpMetadata: { contentType: detected.mime },
-      customMetadata: { source: 'gallery_upload_base64', ...meta },
+      customMetadata: { source: 'gallery_upload_base64', sha256, ...meta },
     })
-    return { r2Key, mime: detected.mime, bytes: bytes.byteLength }
+    return { r2Key, mime: detected.mime, bytes: bytes.byteLength, sha256 }
   }
 
   const url = (input.imageUrl || '').trim()
@@ -741,12 +764,14 @@ export async function resolveAndCacheAuthorAvatar(options: {
     .slice(0, 60)
 
   if (handleSlug) {
+    // 使用覆盖索引 idx_gallery_items_author_avatar_lookup 范围定位（ASCII '/'=47 < '0'=48），避免全表扫描
     const cached = await options.env.DB.prepare(
       `SELECT x_author_avatar
        FROM gallery_items
        WHERE LOWER(x_author_handle) = ?
-         AND COALESCE(source_platform, 'x') = ?
-         AND x_author_avatar LIKE '/api/gallery/media/%'
+         AND source_platform = ?
+         AND x_author_avatar >= '/api/gallery/media/'
+         AND x_author_avatar < '/api/gallery/media0'
        LIMIT 1`
     )
       .bind(handleSlug, options.platform)

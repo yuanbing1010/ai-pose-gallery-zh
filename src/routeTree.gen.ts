@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as BlindboxRouteImport } from './routes/blindbox'
 import { Route as CanvasRouteImport } from './routes/canvas'
 import { Route as CostumesRouteImport } from './routes/costumes'
+import { Route as ExtractRouteImport } from './routes/extract'
 import { Route as GalleryRouteImport } from './routes/gallery'
 import { Route as PortraitsRouteImport } from './routes/portraits'
 import { Route as PosesRouteImport } from './routes/poses'
@@ -40,6 +41,11 @@ const CanvasRoute = CanvasRouteImport.update({
 const CostumesRoute = CostumesRouteImport.update({
   id: '/costumes',
   path: '/costumes',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ExtractRoute = ExtractRouteImport.update({
+  id: '/extract',
+  path: '/extract',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GalleryRoute = GalleryRouteImport.update({
@@ -88,6 +94,7 @@ export interface FileRoutesByFullPath {
   '/blindbox': typeof BlindboxRoute
   '/canvas': typeof CanvasRoute
   '/costumes': typeof CostumesRoute
+  '/extract': typeof ExtractRoute
   '/gallery': typeof GalleryRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
@@ -102,6 +109,7 @@ export interface FileRoutesByTo {
   '/blindbox': typeof BlindboxRoute
   '/canvas': typeof CanvasRoute
   '/costumes': typeof CostumesRoute
+  '/extract': typeof ExtractRoute
   '/gallery': typeof GalleryRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
@@ -117,6 +125,7 @@ export interface FileRoutesById {
   '/blindbox': typeof BlindboxRoute
   '/canvas': typeof CanvasRoute
   '/costumes': typeof CostumesRoute
+  '/extract': typeof ExtractRoute
   '/gallery': typeof GalleryRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
@@ -133,6 +142,7 @@ export interface FileRouteTypes {
     | '/blindbox'
     | '/canvas'
     | '/costumes'
+    | '/extract'
     | '/gallery'
     | '/portraits'
     | '/poses'
@@ -147,6 +157,7 @@ export interface FileRouteTypes {
     | '/blindbox'
     | '/canvas'
     | '/costumes'
+    | '/extract'
     | '/gallery'
     | '/portraits'
     | '/poses'
@@ -161,6 +172,7 @@ export interface FileRouteTypes {
     | '/blindbox'
     | '/canvas'
     | '/costumes'
+    | '/extract'
     | '/gallery'
     | '/portraits'
     | '/poses'
@@ -176,6 +188,7 @@ export interface RootRouteChildren {
   BlindboxRoute: typeof BlindboxRoute
   CanvasRoute: typeof CanvasRoute
   CostumesRoute: typeof CostumesRoute
+  ExtractRoute: typeof ExtractRoute
   GalleryRoute: typeof GalleryRoute
   PortraitsRoute: typeof PortraitsRoute
   PosesRoute: typeof PosesRoute
@@ -214,6 +227,13 @@ declare module '@tanstack/react-router' {
       path: '/costumes'
       fullPath: '/costumes'
       preLoaderRoute: typeof CostumesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/extract': {
+      id: '/extract'
+      path: '/extract'
+      fullPath: '/extract'
+      preLoaderRoute: typeof ExtractRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/gallery': {
@@ -280,6 +300,7 @@ const rootRouteChildren: RootRouteChildren = {
   BlindboxRoute: BlindboxRoute,
   CanvasRoute: CanvasRoute,
   CostumesRoute: CostumesRoute,
+  ExtractRoute: ExtractRoute,
   GalleryRoute: GalleryRoute,
   PortraitsRoute: PortraitsRoute,
   PosesRoute: PosesRoute,

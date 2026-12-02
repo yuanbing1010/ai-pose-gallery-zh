@@ -275,6 +275,8 @@ export function PackStage({
   const [phase, setPhase] = useState<'sealed' | 'opened' | 'flying'>('sealed')
   const [flyingClones, setFlyingClones] = useState<FlyingCardClone[]>([])
   const [lockedSlots, setLockedSlots] = useState<Partial<Record<'portrait' | 'costume' | 'pose', boolean>>>({})
+  const lockedSlotsRef = useRef<Partial<Record<'portrait' | 'costume' | 'pose', boolean>>>({})
+  const launchCardsRef = useRef<(indices: number[], announceSingle?: boolean) => void>(() => {})
 
   const stageRef = useRef<HTMLDivElement>(null)
   const sceneRef = useRef<HTMLDivElement>(null)
@@ -356,48 +358,97 @@ export function PackStage({
     )
   }, [drawn, packSeed])
 
-  // 执行：三张卡保留原槽位已有卡，按随机错落顺序蓄力跳起，落地一瞬间逐个撞换并触发底座抖动
-  const handleSynthesizeClick = () => {
+  // 执行：单张或剩余全部未入槽卡牌起飞，立即从舞台移除并落入底部配方槽，触发底座抖动与三槽满员流光
+  const launchCardsToDock = (indices: number[], announceSingle = false) => {
     if (phase !== 'opened') return
     const scene = sceneRef.current
+    const cardEls = scene ? [...scene.querySelectorAll<HTMLDivElement>('.hp-card')] : []
+    const validIndices = indices.filter((idx) => {
+      const spec = cardSpecs[idx]
+      if (!spec || lockedSlotsRef.current[spec.slotKey]) return false
+      const el = cardEls[idx]
+      return !el || el.dataset.docked !== '1'
+    })
+    if (!validIndices.length) return
+
+    const nextLocked: Partial<Record<'portrait' | 'costume' | 'pose', boolean>> = {
+      ...lockedSlotsRef.current,
+    }
+    validIndices.forEach((idx) => {
+      const spec = cardSpecs[idx]
+      if (spec) nextLocked[spec.slotKey] = true
+    })
+    const willCompletePack = Boolean(nextLocked.portrait && nextLocked.costume && nextLocked.pose)
+
+    const hideStageCard = (idx: number) => {
+      const el = cardEls[idx]
+      if (!el) return
+      el.dataset.docked = '1'
+      el.style.opacity = '0'
+      el.style.pointerEvents = 'none'
+    }
+
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
-    if (!scene || reduce || variant !== 'inline') {
-      onSynthesize(drawn)
-      window.dispatchEvent(
-        new CustomEvent('recipe-dock-impact', { detail: { slot: 'pose', index: 2, isFinal: true } })
-      )
+    if (!scene || reduce || variant !== 'inline' || cardEls.length < 3) {
+      validIndices.forEach((idx, rank) => {
+        const spec = cardSpecs[idx]
+        if (!spec) return
+        hideStageCard(idx)
+        if (onSynthesizeSlotRef.current) {
+          onSynthesizeSlotRef.current(spec.slotKey, drawnRef.current)
+        } else if (rank === validIndices.length - 1) {
+          onSynthesizeRef.current(drawnRef.current)
+        }
+        const isFinal = rank === validIndices.length - 1 && willCompletePack
+        window.dispatchEvent(
+          new CustomEvent('recipe-dock-impact', {
+            detail: { slot: spec.slotKey, index: rank, isFinal },
+          })
+        )
+        sfxRef.current?.land(rank)
+      })
+      lockedSlotsRef.current = nextLocked
+      setLockedSlots(nextLocked)
+      if (willCompletePack) {
+        const fullChime = window.setTimeout(() => sfxRef.current?.dockFull(), 80)
+        flyTimersRef.current.push(fullChime)
+      } else if (announceSingle && validIndices.length === 1) {
+        const spec = cardSpecs[validIndices[0]]
+        if (spec) toast.success(`已收入${spec.kindLabel}：${spec.title}`)
+      }
       return
     }
 
-    const cardEls = [...scene.querySelectorAll<HTMLDivElement>('.hp-card')]
     const fromRects = cardEls.map((el) => {
       const r = el.getBoundingClientRect()
       return { left: r.left, top: r.top, width: r.width, height: r.height }
     })
 
-    if (fromRects.length < 3) {
-      onSynthesize(drawn)
-      return
-    }
-
     setPhase('flying')
     pendingPackRef.current = { pack: drawn, written: new Set() }
 
     requestAnimationFrame(() => {
-      const landingOrder = seededShuffle(
-        [0, 1, 2],
-        `launch:${packSeed}:${drawn.portrait.id}:${drawn.pose.id}`
-      )
-      const flightProfiles = [
-        { duration: 420, apexLift: 36, swayX: -24 },
-        { duration: 630, apexLift: 86, swayX: 22 },
-        { duration: 840, apexLift: 140, swayX: 48 },
-      ]
+      const landingOrder =
+        validIndices.length > 1
+          ? seededShuffle(
+              validIndices,
+              `launch:${packSeed}:${drawn.portrait.id}:${drawn.pose.id}`
+            )
+          : validIndices
+      const flightProfiles =
+        landingOrder.length === 1
+          ? [{ duration: 460, apexLift: 58, swayX: 16 }]
+          : [
+              { duration: 420, apexLift: 36, swayX: -24 },
+              { duration: 630, apexLift: 86, swayX: 22 },
+              { duration: 840, apexLift: 140, swayX: 48 },
+            ]
       const clones: FlyingCardClone[] = []
 
       landingOrder.forEach((cardIdx, rank) => {
         const spec = cardSpecs[cardIdx]
-        const profile = flightProfiles[rank] ?? flightProfiles[2]
+        if (!spec) return
+        const profile = flightProfiles[rank] ?? flightProfiles[flightProfiles.length - 1]
         const targetEl = document.querySelector<HTMLElement>(`[data-dock-slot="${spec.slotKey}"]`)
         const from = fromRects[cardIdx]
         if (!targetEl || !from || from.width < 10) return
@@ -416,18 +467,31 @@ export function PackStage({
 
       if (!clones.length) {
         pendingPackRef.current = null
-        onSynthesize(drawn)
+        validIndices.forEach((idx) => {
+          const spec = cardSpecs[idx]
+          if (!spec) return
+          hideStageCard(idx)
+          onSynthesizeSlotRef.current?.(spec.slotKey, drawnRef.current)
+        })
+        if (!onSynthesizeSlotRef.current) onSynthesize(drawn)
+        lockedSlotsRef.current = nextLocked
+        setLockedSlots(nextLocked)
         setPhase('opened')
         return
       }
 
-      // 3 张卡一起同时起飞，舞台静止卡同步交棒给飞行克隆层
-      cardEls.forEach((el) => {
-        el.style.opacity = '0'
-      })
-
+      // 起飞的卡牌立即从舞台交棒并永久隐去，落地后不再重新出现在舞台上
+      validIndices.forEach(hideStageCard)
       setFlyingClones(clones)
     })
+  }
+
+  useEffect(() => {
+    launchCardsRef.current = launchCardsToDock
+  })
+
+  const handleSynthesizeClick = () => {
+    launchCardsToDock([0, 1, 2])
   }
 
   // 与显示器帧率完全同步的 rAF 抛物线引擎：卡牌在槽位落座的同一帧立即触发写入与底座撞击抖动
@@ -453,14 +517,22 @@ export function PackStage({
         if (u >= 1) {
           landed.add(idx)
           el.style.opacity = '0'
-          const isFinal = idx === flyingClones.length - 1
+          const isBatchLast = idx === flyingClones.length - 1
+
+          const updatedLocked = { ...lockedSlotsRef.current, [c.slotKey]: true }
+          lockedSlotsRef.current = updatedLocked
+          setLockedSlots(updatedLocked)
+          const packAllLocked = Boolean(
+            updatedLocked.portrait && updatedLocked.costume && updatedLocked.pose
+          )
+          const isFinal = isBatchLast && packAllLocked
 
           if (pendingPackRef.current) {
             pendingPackRef.current.written.add(c.slotKey)
           }
           if (onSynthesizeSlotRef.current) {
             onSynthesizeSlotRef.current(c.slotKey, packSnapshot)
-          } else if (isFinal) {
+          } else if (isBatchLast) {
             onSynthesizeRef.current(packSnapshot)
           }
 
@@ -471,18 +543,17 @@ export function PackStage({
           )
           sfxRef.current?.land(idx)
 
-          if (isFinal) {
+          if (isBatchLast) {
             pendingPackRef.current = null
-            const fullChime = window.setTimeout(() => sfxRef.current?.dockFull(), 80)
+            if (isFinal) {
+              const fullChime = window.setTimeout(() => sfxRef.current?.dockFull(), 80)
+              flyTimersRef.current.push(fullChime)
+            }
             const doneAt = window.setTimeout(() => {
               setFlyingClones([])
-              setLockedSlots({ portrait: true, costume: true, pose: true })
-              sceneRef.current?.querySelectorAll<HTMLElement>('.hp-card').forEach((node) => {
-                node.style.opacity = '1'
-              })
               setPhase('opened')
-            }, 380)
-            flyTimersRef.current.push(fullChime, doneAt)
+            }, 220)
+            flyTimersRef.current.push(doneAt)
           }
           return
         }
@@ -555,6 +626,7 @@ export function PackStage({
     if (!fxc) return
 
     setPhase('sealed')
+    lockedSlotsRef.current = {}
     setLockedSlots({})
 
     const skin = PACK_SKINS[packSeed % PACK_SKINS.length]
@@ -1209,7 +1281,7 @@ export function PackStage({
       const py = pointer.y - rect.top
       let best: CardObj | null = null
       for (const c of cards) {
-        if (c.phase !== 'spread') continue
+        if (c.phase !== 'spread' || c.el.dataset.docked === '1') continue
         const f = c.f
         const near = 1400 / (1400 - f.z)
         const a = (f.rz * Math.PI) / 180
@@ -1349,19 +1421,7 @@ export function PackStage({
       pointer.y = e.clientY
       const target = aimed()
       if (!target) return
-      const spec = cardSpecs[target.i]
-      if (!spec) return
-      onSynthesizeSlotRef.current?.(spec.slotKey, drawnRef.current)
-      setLockedSlots((prev) => ({ ...prev, [spec.slotKey]: true }))
-      target.p.s.v += 1.4
-      target.p.z.v += 280
-      window.dispatchEvent(
-        new CustomEvent('recipe-dock-impact', {
-          detail: { slot: spec.slotKey, index: 0, isFinal: false },
-        })
-      )
-      sfxRef.current?.land(0)
-      toast.success(`已单独锁入${spec.kindLabel}：${spec.title}`)
+      launchCardsRef.current([target.i], true)
     }
 
     hit.addEventListener('pointerdown', onHitDown)
@@ -1720,21 +1780,15 @@ export function PackStage({
                       animate={{ opacity: 1, scale: 1, y: 0 }}
                       transition={{ duration: 0.22, delay: chipDelay, ease: MOTION_EASE_OUT }}
                       onClick={() => {
-                        onSynthesizeSlotRef.current?.(spec.slotKey, drawnRef.current)
-                        setLockedSlots((prev) => ({ ...prev, [spec.slotKey]: true }))
-                        window.dispatchEvent(
-                          new CustomEvent('recipe-dock-impact', {
-                            detail: { slot: spec.slotKey, index: 0, isFinal: false },
-                          })
-                        )
-                        sfxRef.current?.land(idx)
-                        toast.success(`已单独锁入${spec.kindLabel}：${spec.title}`)
+                        if (isLocked) return
+                        launchCardsToDock([idx], true)
                       }}
+                      disabled={isLocked}
                       className={cn(
-                        'inline-flex max-w-[14rem] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium shadow-2xs backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-95',
+                        'inline-flex max-w-[14rem] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium shadow-2xs backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-95 disabled:cursor-default',
                         isLocked
                           ? 'border-[#151412] bg-[#151412] text-white dark:border-[#E5A918]/50 dark:bg-[#2A2722] dark:text-[#F5C443]'
-                          : 'border-black/10 bg-white/85 text-foreground hover:bg-white dark:border-white/15 dark:bg-white/10 dark:hover:bg-white/20'
+                          : 'cursor-pointer border-black/10 bg-white/85 text-foreground hover:bg-white dark:border-white/15 dark:bg-white/10 dark:hover:bg-white/20'
                       )}
                     >
                       <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: spec.dotColor }} />
@@ -1748,7 +1802,9 @@ export function PackStage({
                 })}
               </div>
               <p className="text-xs text-muted-foreground">
-                轻点单张卡牌或上方标签可单独锁入槽位 · 点击「立即合成」整包入坞
+                {lockedSlots.portrait && lockedSlots.costume && lockedSlots.pose
+                  ? '本包 3 张参考卡已全部收入下方配方槽'
+                  : '轻点单张卡牌或上方标签可单独收入槽位 · 点击「装入配方槽」整包入坞'}
               </p>
             </motion.div>
           )}
@@ -1832,6 +1888,27 @@ export function PackStage({
 
       <canvas ref={fxCanvasRef} className="hp-fx" aria-hidden="true" />
 
+      <AnimatePresence>
+        {phase === 'opened' && lockedSlots.portrait && lockedSlots.costume && lockedSlots.pose && (
+          <motion.div
+            key="all-docked-badge"
+            initial={{ opacity: 0, scale: 0.92, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.94 }}
+            transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
+            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-4"
+          >
+            <div className="flex flex-col items-center gap-2 rounded-3xl border border-black/10 bg-white/78 px-6 py-4 text-center shadow-sm backdrop-blur-md dark:border-white/12 dark:bg-[#1E1D1A]/82">
+              <span className="inline-flex size-10 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                <CheckIcon className="size-5 stroke-[2.5]" />
+              </span>
+              <div className="text-sm font-bold text-foreground">本包 3 张参考卡已全部收入配方槽</div>
+              <p className="text-xs text-muted-foreground">可直接点击下方「立即合成」，或再抽一包换一组灵感</p>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* 底部操作栏：未开包占位防跳动，开包后提供「再抽一包」与「立即合成」 */}
       <div className="relative z-30 flex min-h-11 flex-wrap items-center justify-center gap-3 pb-1">
         <AnimatePresence>
@@ -1865,7 +1942,7 @@ export function PackStage({
                 <button
                   type="button"
                   onClick={handleSynthesizeClick}
-                  className="inline-flex h-10 items-center gap-2 rounded-full bg-foreground px-6 text-xs font-semibold text-background shadow-md transition-[transform,opacity] duration-150 hover:-translate-y-0.5 hover:opacity-90 active:scale-[0.97]"
+                  className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-6 text-xs font-semibold text-background shadow-md transition-[transform,opacity,background-color] duration-150 hover:-translate-y-0.5 hover:opacity-90 active:scale-[0.97] dark:border dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:hover:bg-[#E5A918]/30"
                 >
                   <LayersIcon className="size-3.5" />
                   <span>装入配方槽</span>

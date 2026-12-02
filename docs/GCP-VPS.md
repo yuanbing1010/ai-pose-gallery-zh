@@ -2,7 +2,7 @@
 
 本文档记录项目自建上游服务（`muse2api`）所在 **Google Cloud Platform（GCP）东京 VPS** 的连接方式、服务布局与常用运维命令，方便后续开发会话或 AI 编码代理快速排查与维护。
 
-> 安全约定：本文档会被 Git 跟踪，**严禁在文档中写入 API Key 明文、Cookie 或 SSH 私钥正文**；相关密钥分别保存在本机 `.dev.vars`、Cloudflare Worker Secret（`MUSE_API_KEY`）以及 VPS 上的 `/opt/muse2api/.env`。
+> 安全约定：本文档会被 Git 跟踪，**严禁在文档中写入 API Key 明文、SSH 密码、Cookie 或 SSH 私钥正文**；相关密钥与密码分别保存在本机 `.dev.vars`、本机 `.env.vps`（Git 忽略）、Cloudflare Worker Secret（`MUSE_API_KEY`）以及 VPS 上的 `/opt/muse2api/.env`。
 
 ---
 
@@ -114,4 +114,63 @@ sudo docker compose ps
 sudo docker compose logs --tail=100 -f api worker watchdog
 sudo docker compose restart
 curl -fsS http://127.0.0.1:8788/api/health
+```
+
+---
+
+## 4. 腾讯云东京 VPS
+
+### 4.1 服务器与 SSH 连接信息
+
+| 项目 | 值 |
+| --- | --- |
+| 云厂商 / 地域 | 腾讯云（东京） |
+| 主机名 | `VM-0-13-ubuntu` |
+| 公网 IP | `43.167.192.126` |
+| 操作系统 | `Ubuntu 24.04.4 LTS`（内核 `6.8.0-138-generic x86_64`） |
+| 规格 | 2 vCPU（Intel Xeon Platinum 8255C @ 2.50GHz）/ 1.9 GiB 内存 + 1.9 GiB Swap / 40 GiB 磁盘 |
+| SSH 用户名 | `ubuntu` |
+| 认证方式 | SSH 密码登录（密码保存在本机 Git 忽略文件 `.env.vps` 中的 `TENCENT_TOKYO_VPS_PASSWORD`；建议后续切换为 SSH 公钥登录） |
+| `sudo` 权限 | 支持免密 `sudo` |
+| 基础运行环境 | Docker `29.10.1` + Docker Compose `v5.8.1` + Nginx `1.24.0` + Certbot `2.9.0`（`ufw` 当前为 `inactive`，端口放行由腾讯云防火墙/安全组控制） |
+
+#### 快速连接命令（Windows PowerShell / CMD）
+
+```powershell
+ssh ubuntu@43.167.192.126
+```
+
+### 4.2 已部署服务：`grok2api`
+
+| 项目 | 说明 |
+| --- | --- |
+| 服务名称 | `grok2api`（基于 `chenyme/grok2api`） |
+| 部署目录 | `/opt/grok2api`（`docker-compose.yml` + `docker-compose.override.yml` + `.env` + `config.yaml`） |
+| 持久化数据卷 | Docker 命名卷 `grok2api_grok2api-data`（挂载 `/app/data`，含 SQLite `backend.db` 与媒体目录）、`grok2api_quality_guard_state` 与 `grok2api_warp-data`（**切勿执行 `docker compose down -v`**） |
+| Docker 容器 | `grok2api`（`ghcr.io/chenyme/grok2api:latest`，仅本机监听 `127.0.0.1:8000->8000/tcp`）、`warp`（`caomingjun/warp:latest`，仅本机监听 `127.0.0.1:1080->1080/tcp`，容器内出口代理地址 `socks5://warp:1080`） |
+| 公网域名与 API | `https://grok.geminirun.com`（管理面板与 `/v1/*` 接口同域；健康检查 `/healthz`；`config.yaml` 已开启 `auth.secureCookies: true` 与 `server.trustedProxies`） |
+| DNS 解析 | Cloudflare `A` 记录：`grok.geminirun.com` → `43.167.192.126`（`proxied: false`，TTL `120`，仅 DNS 直连） |
+| 反向代理与证书 | `/etc/nginx/sites-available/grok.geminirun.com`（软链至 `sites-enabled`，已关闭 `proxy_buffering` 以支持 SSE/WebSocket，`client_max_body_size 36m`）+ Let's Encrypt Certbot HTTPS |
+| 密钥与初始管理员 | `jwtSecret`、`credentialEncryptionKey` 与 `bootstrapAdmin` 保存在 VPS `/opt/grok2api/config.yaml`（权限 `600`）；初始管理员凭据同步备份在本机 Git 忽略文件 `.env.vps`（`GROK2API_ADMIN_USER` / `GROK2API_ADMIN_PASSWORD`）。**首次登录后请修改密码，并按官方建议从 `config.yaml` 删除 `bootstrapAdmin`；写入账号后切勿更换 `credentialEncryptionKey`** |
+
+### 4.3 常用运维命令
+
+```bash
+# 1. 查看容器状态与实时日志
+cd /opt/grok2api
+sudo docker compose ps
+sudo docker compose logs --tail=100 -f grok2api
+
+# 2. 健康检查与证书状态
+curl -fsS https://grok.geminirun.com/healthz
+sudo nginx -t && sudo certbot certificates
+
+# 3. 重启服务
+cd /opt/grok2api && sudo docker compose restart
+
+# 4. 拉取最新镜像并升级（保留数据卷）
+cd /opt/grok2api
+git pull
+sudo docker compose pull
+sudo docker compose up -d
 ```

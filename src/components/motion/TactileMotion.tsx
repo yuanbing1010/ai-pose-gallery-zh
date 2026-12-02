@@ -6,15 +6,39 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import {
+  animate,
+  AnimatePresence,
+  motion,
+  useMotionTemplate,
+  useMotionValue,
+  useReducedMotion,
+  useSpring,
+  useTransform,
+  type MotionStyle,
+  type PanInfo,
+} from 'motion/react'
 import {
   CheckCircle2Icon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  EyeIcon,
   PersonStandingIcon,
+  RotateCcwIcon,
   ShirtIcon,
   UserRoundIcon,
   ZoomInIcon,
 } from 'lucide-react'
-import { MOTION_EASE_OUT, MOTION_EASE_REVEAL } from '@/lib/motionTokens'
+import {
+  MOTION_EASE_OUT,
+  MOTION_EASE_REVEAL,
+  MOTION_SPRING_CRISP,
+  MOTION_SPRING_MAGNETIC,
+  MOTION_SPRING_POINTER,
+  MOTION_SPRING_TACTILE,
+  prefersReducedMotionNow,
+} from '@/lib/motionTokens'
+import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import type { StudioAspectRatio } from '@/lib/artists'
 
@@ -50,6 +74,8 @@ export function InteractiveRecipeFan({
   const prefersReduced = useReducedMotion()
   const [hovered, setHovered] = useState(false)
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  const [settledShuffleTick, setSettledShuffleTick] = useState(shuffleTick)
+  const shouldStaggerShuffle = !prefersReduced && shuffleTick > 0 && shuffleTick !== settledShuffleTick
 
   const dims =
     size === 'sm'
@@ -70,6 +96,7 @@ export function InteractiveRecipeFan({
     <div
       onPointerEnter={(e) => {
         if (e.pointerType !== 'mouse') return
+        if (settledShuffleTick !== shuffleTick) setSettledShuffleTick(shuffleTick)
         setHovered(true)
       }}
       onPointerLeave={(e) => {
@@ -140,12 +167,14 @@ export function InteractiveRecipeFan({
               zIndex: isFocused ? 30 : i === 1 ? 15 : 10 + i,
             }}
             whileTap={{ scale: 0.96 }}
+            onAnimationComplete={() => {
+              if (i === cards.length - 1 && settledShuffleTick !== shuffleTick) {
+                setSettledShuffleTick(shuffleTick)
+              }
+            }}
             transition={{
-              type: 'spring',
-              stiffness: 380,
-              damping: 26,
-              mass: 0.85,
-              delay: shuffleTick > 0 ? i * 0.045 : 0,
+              ...MOTION_SPRING_TACTILE,
+              delay: shouldStaggerShuffle ? i * 0.045 : 0,
             }}
             style={{ width: dims.w, height: dims.h }}
             className={cn(
@@ -361,7 +390,7 @@ export function DarkroomExposureReveal({
     const maxRy = variant === 'x-stream' ? 2.8 : 5.0
     el.style.transform = `rotateX(${(-ny * maxRx).toFixed(2)}deg) rotateY(${(nx * maxRy).toFixed(2)}deg)`
     if (glareRef.current) {
-      glareRef.current.style.background = `radial-gradient(circle at ${((nx + 1) * 50).toFixed(1)}% ${((ny + 1) * 50).toFixed(1)}%, rgba(255,255,255,0.16) 0%, transparent 52%)`
+      glareRef.current.style.transform = `translate3d(${(nx * 28).toFixed(1)}%, ${(ny * 28).toFixed(1)}%, 0)`
     }
   }
 
@@ -369,6 +398,9 @@ export function DarkroomExposureReveal({
     const el = frameRef.current
     if (!el) return
     el.style.transform = 'rotateX(0deg) rotateY(0deg)'
+    if (glareRef.current) {
+      glareRef.current.style.transform = 'translate3d(0%, 0%, 0)'
+    }
   }
 
   return (
@@ -402,7 +434,7 @@ export function DarkroomExposureReveal({
         }
         transition={
           prefersReduced
-            ? { duration: 0.16, ease: 'easeOut' }
+            ? { duration: 0.16, ease: MOTION_EASE_OUT }
             : variant === 'darkroom'
               ? { duration: 0.78, ease: MOTION_EASE_REVEAL }
               : { duration: 0.28, ease: MOTION_EASE_OUT }
@@ -439,10 +471,10 @@ export function DarkroomExposureReveal({
         <span
           ref={glareRef}
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 rounded-2xl opacity-0 transition-opacity duration-220 group-hover:opacity-100"
+          className="pointer-events-none absolute -inset-[35%] rounded-2xl opacity-0 transition-opacity duration-220 will-change-transform group-hover:opacity-100"
           style={{
             background:
-              'radial-gradient(circle at 50% 35%, rgba(255,255,255,0.16) 0%, transparent 52%)',
+              'radial-gradient(circle at 50% 50%, rgba(255,255,255,0.16) 0%, transparent 45%)',
           }}
         />
         {!hiddenForDelivery && (
@@ -475,21 +507,21 @@ export function SpotlightSurface({
   const [active, setActive] = useState(false)
 
   const handleMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== 'mouse') return
+    if (e.pointerType !== 'mouse' || prefersReducedMotionNow()) return
     const el = ref.current
     const spot = spotRef.current
     if (!el || !spot) return
     const rect = el.getBoundingClientRect()
     const x = Math.round(e.clientX - rect.left)
     const y = Math.round(e.clientY - rect.top)
-    spot.style.background = `radial-gradient(360px circle at ${x}px ${y}px, rgba(127,127,127,0.08), transparent 65%)`
+    spot.style.transform = `translate3d(${x - 360}px, ${y - 360}px, 0)`
   }
 
   return (
     <div
       ref={ref}
       onPointerEnter={(e) => {
-        if (e.pointerType === 'mouse') setActive(true)
+        if (e.pointerType === 'mouse' && !prefersReducedMotionNow()) setActive(true)
       }}
       onPointerMove={handleMove}
       onPointerLeave={() => setActive(false)}
@@ -500,7 +532,7 @@ export function SpotlightSurface({
         ref={spotRef}
         aria-hidden="true"
         className={cn(
-          'pointer-events-none absolute inset-0 z-0 transition-opacity duration-220',
+          'pointer-events-none absolute top-0 left-0 z-0 size-[720px] transition-opacity duration-220 will-change-transform',
           active ? 'opacity-100' : 'opacity-0'
         )}
         style={{
@@ -730,5 +762,780 @@ export function DarkroomDotMatrixField({
         className
       )}
     />
+  )
+}
+
+/* ============================================================================
+ * 7. ArchivalPrintStack
+ * 暗房宝丽来叠片检视器（借鉴 uselayouts Memory Card Stack）：
+ * 以和纸装裱层叠相片方式快速翻阅云端作品，支持左右拖拽抛切、按钮步进与
+ * tactileFoley 棘轮音效；严守前端不暴露画师名与内部提示词的约束。
+ * ============================================================================ */
+
+export interface ArchivalPrintItem {
+  id: string
+  imageUrl: string
+  profileName: string
+  recipeSummary: string
+  createdLabel: string
+  aspectLabel?: string
+  sceneNote?: string
+}
+
+const ARCHIVAL_STACK_POSES = [
+  { y: 0, scale: 1, rotate: 0, opacity: 1, zIndex: 30 },
+  { y: 12, scale: 0.95, rotate: -2.4, opacity: 0.9, zIndex: 20 },
+  { y: 22, scale: 0.9, rotate: 2.8, opacity: 0.72, zIndex: 10 },
+] as const
+
+export function ArchivalPrintStack({
+  items,
+  onInspect,
+  onCompare,
+  onApplyRecipe,
+  className,
+}: {
+  items: ArchivalPrintItem[]
+  onInspect: (item: ArchivalPrintItem) => void
+  onCompare?: (item: ArchivalPrintItem) => void
+  onApplyRecipe?: (item: ArchivalPrintItem) => void
+  className?: string
+}) {
+  const prefersReduced = useReducedMotion()
+  const [activeIndex, setActiveIndex] = useState(0)
+  const [exitDir, setExitDir] = useState<1 | -1>(1)
+  const draggedRef = useRef(false)
+
+  const total = items.length
+  if (total === 0) return null
+
+  const safeIndex = ((activeIndex % total) + total) % total
+  const activeItem = items[safeIndex]
+
+  const step = (delta: 1 | -1) => {
+    if (total <= 1) return
+    setExitDir(delta)
+    setActiveIndex((prev) => (prev + delta + total) % total)
+    playBrassDialTick()
+  }
+
+  const visibleCards = [0, 1, 2]
+    .filter((offset) => offset < total)
+    .map((offset) => ({
+      offset,
+      item: items[(safeIndex + offset) % total],
+    }))
+    .reverse()
+
+  return (
+    <div
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault()
+          step(1)
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault()
+          step(-1)
+        }
+      }}
+      aria-label="暗房叠片作品检视器，支持左右方向键或拖拽切换"
+      className={cn(
+        'flex flex-col items-center rounded-2xl border border-[#e2ddd2] bg-[#f7f6f2] px-4 py-5 text-[#0a0a0a] outline-none focus-visible:ring-2 focus-visible:ring-[#d9381e]/40 dark:border-[#e5a918]/20 dark:bg-[#121110] dark:text-[#fafafa]',
+        className
+      )}
+    >
+      {/* 顶栏：左侧快捷操作 + 右侧编号与时间 */}
+      <div className="mb-4 flex w-full max-w-[440px] flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              playMechanicalSwitch()
+              onInspect(activeItem)
+            }}
+            className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full bg-[#c42f16] px-3 text-xs font-semibold text-white transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#a82610] active:scale-95"
+          >
+            <EyeIcon className="size-3.5" />
+            <span>检视详情</span>
+          </button>
+          {onCompare && (
+            <button
+              type="button"
+              onClick={() => {
+                playMechanicalSwitch(1.06)
+                onCompare(activeItem)
+              }}
+              className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-[#d6d1c6] bg-[#efece5] px-2.5 text-xs font-medium text-[#0a0a0a] transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#eae7df] active:scale-95 dark:border-[#e5a918]/25 dark:bg-[#1d1c19] dark:text-[#fafafa] dark:hover:bg-[#262420]"
+            >
+              <ZoomInIcon className="size-3.5" />
+              <span>对比</span>
+            </button>
+          )}
+          {onApplyRecipe && (
+            <button
+              type="button"
+              onClick={() => {
+                playMechanicalSwitch(0.94)
+                onApplyRecipe(activeItem)
+              }}
+              className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-[#d6d1c6] bg-[#efece5] px-2.5 text-xs font-medium text-[#0a0a0a] transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#eae7df] active:scale-95 dark:border-[#e5a918]/25 dark:bg-[#1d1c19] dark:text-[#fafafa] dark:hover:bg-[#262420]"
+            >
+              <RotateCcwIcon className="size-3.5" />
+              <span>套用配方</span>
+            </button>
+          )}
+        </div>
+        <span className="font-mono text-xs tabular-nums text-[#52525b] dark:text-[#a6a199]">
+          {String(safeIndex + 1).padStart(2, '0')} / {String(total).padStart(2, '0')} ·{' '}
+          {activeItem.createdLabel}
+        </span>
+      </div>
+
+      {/* 叠片舞台 */}
+      <div className="relative mx-auto h-[356px] w-full max-w-[310px] select-none sm:h-[388px] sm:max-w-[336px]">
+        <AnimatePresence initial={false} mode="popLayout" custom={exitDir}>
+          {visibleCards.map(({ offset, item }) => {
+            const pose = ARCHIVAL_STACK_POSES[offset]
+            const isFront = offset === 0
+            return (
+              <motion.article
+                key={item.id}
+                custom={exitDir}
+                style={{ zIndex: pose.zIndex }}
+                initial={prefersReduced ? { opacity: 0 } : { y: 26, scale: 0.88, opacity: 0 }}
+                animate={
+                  prefersReduced
+                    ? { opacity: pose.opacity }
+                    : {
+                        y: pose.y,
+                        scale: pose.scale,
+                        rotate: pose.rotate,
+                        opacity: pose.opacity,
+                      }
+                }
+                variants={{
+                  exit: (dir: 1 | -1) =>
+                    prefersReduced
+                      ? { opacity: 0 }
+                      : { x: dir > 0 ? -170 : 170, rotate: dir > 0 ? -11 : 11, opacity: 0 },
+                }}
+                exit="exit"
+                transition={prefersReduced ? { duration: 0.16 } : MOTION_SPRING_TACTILE}
+                drag={isFront && total > 1 && !prefersReduced ? 'x' : false}
+                dragConstraints={{ left: 0, right: 0 }}
+                dragElastic={0.55}
+                onDragStart={() => {
+                  draggedRef.current = true
+                }}
+                onDragEnd={(_, info) => {
+                  if (info.offset.x < -72 || info.velocity.x < -360) step(1)
+                  else if (info.offset.x > 72 || info.velocity.x > 360) step(-1)
+                  window.setTimeout(() => {
+                    draggedRef.current = false
+                  }, 60)
+                }}
+                onClick={() => {
+                  if (!isFront || draggedRef.current) return
+                  if (total > 1) step(1)
+                  else onInspect(item)
+                }}
+                className={cn(
+                  'ed-mat absolute inset-0 flex flex-col overflow-hidden rounded-2xl border border-[#d6d1c6] bg-[#efece5] p-2.5 shadow-[0_16px_38px_rgba(15,13,10,0.16)] dark:border-[#e5a918]/25 dark:bg-[#161513] dark:shadow-[0_20px_46px_rgba(0,0,0,0.55)]',
+                  isFront && total > 1 && 'cursor-grab active:cursor-grabbing'
+                )}
+              >
+                <div className="relative flex-1 overflow-hidden rounded-xl bg-[#121110]">
+                  <img
+                    src={item.imageUrl}
+                    alt={item.recipeSummary || item.profileName}
+                    draggable={false}
+                    className="size-full object-cover object-top"
+                  />
+                  {item.aspectLabel && (
+                    <span className="pointer-events-none absolute top-2 left-2 rounded-full border border-white/15 bg-black/60 px-2 py-0.5 font-mono text-xs text-[#f5f1e8] backdrop-blur-sm">
+                      {item.aspectLabel}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2.5 flex items-center justify-between gap-2 px-0.5">
+                  <span className="truncate text-xs font-semibold text-[#0a0a0a] dark:text-[#fafafa]">
+                    {item.recipeSummary || '自定义配方作品'}
+                  </span>
+                  <span className="shrink-0 rounded-full bg-[#e5a918]/18 px-2 py-0.5 font-mono text-xs font-medium text-[#855b00] dark:text-[#f5c443]">
+                    {item.profileName || '默认画笔'}
+                  </span>
+                </div>
+                {item.sceneNote && (
+                  <p className="mt-1 truncate px-0.5 text-xs text-[#52525b] dark:text-[#a6a199]">
+                    {item.sceneNote}
+                  </p>
+                )}
+              </motion.article>
+            )
+          })}
+        </AnimatePresence>
+      </div>
+
+      {/* 底部棘轮翻页控制器 */}
+      <div className="mt-7 flex items-center justify-center gap-3">
+        <button
+          type="button"
+          aria-label="上一张作品"
+          disabled={total <= 1}
+          onClick={() => step(-1)}
+          className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-[#d6d1c6] bg-[#efece5] text-[#0a0a0a] transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#eae7df] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#e5a918]/25 dark:bg-[#1d1c19] dark:text-[#fafafa]"
+        >
+          <ChevronLeftIcon className="size-4" />
+        </button>
+
+        <div className="flex items-center gap-2" aria-hidden="true">
+          {items.slice(0, Math.min(total, 7)).map((it, idx) => {
+            const isActiveDot = idx === safeIndex % Math.min(total, 7)
+            return (
+              <span
+                key={it.id}
+                className={cn(
+                  'h-1.5 w-1.5 origin-center rounded-full transition-[transform,background-color] duration-200 ease-[var(--ease-out)]',
+                  isActiveDot ? 'scale-x-[2.4] bg-[#d9381e]' : 'scale-x-100 bg-[#d6d1c6] dark:bg-[#3a3630]'
+                )}
+              />
+            )
+          })}
+        </div>
+
+        <button
+          type="button"
+          aria-label="下一张作品"
+          disabled={total <= 1}
+          onClick={() => step(1)}
+          className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-[#d6d1c6] bg-[#efece5] text-[#0a0a0a] transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#eae7df] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#e5a918]/25 dark:bg-[#1d1c19] dark:text-[#fafafa]"
+        >
+          <ChevronRightIcon className="size-4" />
+        </button>
+      </div>
+      <p className="mt-2 text-xs text-[#52525b] dark:text-[#a6a199]">
+        左右拖拽或点击顶层相片翻阅，点击「检视详情」查看完整参数
+      </p>
+    </div>
+  )
+}
+
+/* ============================================================================
+ * 8. SpecimenCubeViewer
+ * 纯 CSS preserve-3d 四面标本旋转盒（借鉴 Fancy Components Box Carousel）：
+ * 零 WebGL 开销，支持水平拖拽自由旋转与 90° 弹簧棘轮吸附，配 4 面快捷刻度槽。
+ * ============================================================================ */
+
+export interface SpecimenCubeFace {
+  key: string
+  label: string
+  content: ReactNode
+}
+
+export function SpecimenCubeViewer({
+  faces,
+  className,
+}: {
+  faces: readonly [SpecimenCubeFace, SpecimenCubeFace, SpecimenCubeFace, SpecimenCubeFace]
+  className?: string
+}) {
+  const prefersReduced = useReducedMotion()
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const [cubeSize, setCubeSize] = useState(320)
+  const [stepIndex, setStepIndex] = useState(0)
+  const rotateY = useMotionValue(0)
+  const dragStartXRef = useRef<number | null>(null)
+  const dragStartTimeRef = useRef(0)
+  const draggingRef = useRef(false)
+
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const sync = () => {
+      const next = Math.max(220, Math.min(380, Math.floor(el.clientWidth)))
+      if (next > 0) setCubeSize(next)
+    }
+    sync()
+    const ro = new ResizeObserver(sync)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (prefersReduced) {
+      rotateY.set(-stepIndex * 90)
+      return
+    }
+    const ctrl = animate(rotateY, -stepIndex * 90, MOTION_SPRING_CRISP)
+    return () => ctrl.stop()
+  }, [stepIndex, prefersReduced, rotateY])
+
+  const activeFaceIdx = ((stepIndex % 4) + 4) % 4
+  const depth = cubeSize / 2
+
+  const rotateToStep = (nextStep: number) => {
+    if (nextStep !== stepIndex) {
+      setStepIndex(nextStep)
+      playBrassDialTick()
+    }
+  }
+
+  const jumpToFace = (faceIdx: number) => {
+    const currentMod = activeFaceIdx
+    if (faceIdx === currentMod) return
+    let diff = faceIdx - currentMod
+    if (diff > 2) diff -= 4
+    if (diff < -2) diff += 4
+    rotateToStep(stepIndex + diff)
+  }
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (prefersReduced || e.button !== 0) return
+    // 允许面板内按钮正常点击
+    if ((e.target as HTMLElement).closest('button, a')) return
+    dragStartXRef.current = e.clientX
+    dragStartTimeRef.current = performance.now()
+    draggingRef.current = false
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragStartXRef.current === null) return
+    const dx = e.clientX - dragStartXRef.current
+    if (Math.abs(dx) > 4) draggingRef.current = true
+    rotateY.set(-stepIndex * 90 + (dx / cubeSize) * 110)
+  }
+
+  const finishDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragStartXRef.current === null) return
+    const dx = e.clientX - dragStartXRef.current
+    const elapsedMs = Math.max(1, performance.now() - dragStartTimeRef.current)
+    const velocity = Math.abs(dx) / elapsedMs
+    dragStartXRef.current = null
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+    let stepped = false
+    if (draggingRef.current) {
+      if (dx < -48 || (dx < -16 && velocity > 0.11)) {
+        rotateToStep(stepIndex + 1)
+        stepped = true
+      } else if (dx > 48 || (dx > 16 && velocity > 0.11)) {
+        rotateToStep(stepIndex - 1)
+        stepped = true
+      }
+    }
+    draggingRef.current = false
+    if (!stepped) {
+      animate(rotateY, -stepIndex * 90, MOTION_SPRING_CRISP)
+    }
+  }
+
+  return (
+    <div className={cn('flex w-full flex-col items-center gap-4', className)}>
+      <div
+        ref={stageRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        style={{
+          perspective: prefersReduced ? undefined : `${Math.round(cubeSize * 3.1)}px`,
+          height: `${Math.round(cubeSize * 1.12)}px`,
+        }}
+        className={cn(
+          'relative flex w-full max-w-[360px] select-none items-center justify-center',
+          !prefersReduced && 'cursor-grab touch-pan-y active:cursor-grabbing'
+        )}
+      >
+        {prefersReduced ? (
+          <div className="size-full overflow-hidden rounded-2xl border border-[#d6d1c6] bg-[#efece5] dark:border-[#e5a918]/25 dark:bg-[#161513]">
+            {faces[activeFaceIdx].content}
+          </div>
+        ) : (
+          <motion.div
+            style={{
+              rotateY,
+              width: cubeSize,
+              height: Math.round(cubeSize * 1.12),
+              transformStyle: 'preserve-3d',
+            }}
+            className="relative"
+          >
+            {faces.map((face, idx) => (
+              <div
+                key={face.key}
+                aria-hidden={idx !== activeFaceIdx}
+                style={{
+                  transform: `rotateY(${idx * 90}deg) translateZ(${depth}px)`,
+                  backfaceVisibility: 'hidden',
+                }}
+                className="absolute inset-0 overflow-hidden rounded-2xl border border-[#d6d1c6] bg-[#efece5] shadow-[0_18px_40px_rgba(15,13,10,0.2)] dark:border-[#e5a918]/25 dark:bg-[#161513]"
+              >
+                {face.content}
+              </div>
+            ))}
+          </motion.div>
+        )}
+      </div>
+
+      {/* 四面棘轮切换槽 */}
+      <div className="flex flex-wrap items-center justify-center gap-1.5">
+        <button
+          type="button"
+          aria-label="向左旋转 90 度"
+          onClick={() => rotateToStep(stepIndex - 1)}
+          className="inline-flex size-7.5 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-foreground transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95"
+        >
+          <ChevronLeftIcon className="size-3.5" />
+        </button>
+
+        <div
+          role="tablist"
+          aria-label="标本盒四面视图"
+          className="flex items-center gap-1 rounded-full border border-border bg-background/90 p-0.5 backdrop-blur-md"
+        >
+          {faces.map((face, idx) => {
+            const active = idx === activeFaceIdx
+            return (
+              <button
+                key={face.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => jumpToFace(idx)}
+                className={cn(
+                  'relative h-6.5 cursor-pointer rounded-full px-2.5 text-xs font-medium transition-colors',
+                  active
+                    ? 'bg-[#151412] font-semibold text-white dark:bg-[#f5f2eb] dark:text-[#121110]'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {face.label}
+              </button>
+            )
+          })}
+        </div>
+
+        <button
+          type="button"
+          aria-label="向右旋转 90 度"
+          onClick={() => rotateToStep(stepIndex + 1)}
+          className="inline-flex size-7.5 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-foreground transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95"
+        >
+          <ChevronRightIcon className="size-3.5" />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/* ============================================================================
+ * 9. SpringTiltCard（改编自 Motion Primitives Tilt）
+ * 零 React 重渲染的实时指针弹簧 3D 倾斜外壳 + 暖金箔 1.5px 边棱镜面高光。
+ * 直接替换依赖 CSS transition-transform 造成的卡片粘滞倾斜。
+ * ============================================================================ */
+
+export interface SpringTiltCardProps {
+  children: ReactNode
+  maxTilt?: number
+  disabled?: boolean
+  showFoilRim?: boolean
+  className?: string
+  innerClassName?: string
+  style?: CSSProperties
+}
+
+export function SpringTiltCard({
+  children,
+  maxTilt = 6.5,
+  disabled = false,
+  showFoilRim = true,
+  className,
+  innerClassName,
+  style,
+}: SpringTiltCardProps) {
+  const prefersReduced = useReducedMotion()
+  const active = !disabled && !prefersReduced
+  const containerRef = useRef<HTMLDivElement | null>(null)
+
+  const normX = useMotionValue(0)
+  const normY = useMotionValue(0)
+  const rimX = useMotionValue(50)
+  const rimY = useMotionValue(50)
+  const rimOpacity = useMotionValue(0)
+
+  const smoothX = useSpring(normX, MOTION_SPRING_POINTER)
+  const smoothY = useSpring(normY, MOTION_SPRING_POINTER)
+  const smoothRimOpacity = useSpring(rimOpacity, { stiffness: 260, damping: 28 })
+
+  const rotateX = useTransform(smoothY, [-0.5, 0.5], [maxTilt, -maxTilt])
+  const rotateY = useTransform(smoothX, [-0.5, 0.5], [-maxTilt, maxTilt])
+
+  const foilRimBg = useMotionTemplate`radial-gradient(165px circle at ${rimX}% ${rimY}%, rgba(229, 169, 24, 0.72), rgba(217, 56, 30, 0.24) 48%, transparent 76%)`
+
+  useEffect(() => {
+    if (!active) {
+      normX.set(0)
+      normY.set(0)
+      rimOpacity.set(0)
+    }
+  }, [active, normX, normY, rimOpacity])
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!active || e.pointerType !== 'mouse') return
+    const el = containerRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+
+    const px = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+    const py = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
+    normX.set(px - 0.5)
+    normY.set(py - 0.5)
+    rimX.set(px * 100)
+    rimY.set(py * 100)
+    rimOpacity.set(1)
+  }
+
+  const handlePointerLeave = () => {
+    normX.set(0)
+    normY.set(0)
+    rimOpacity.set(0)
+  }
+
+  const tiltStyle: MotionStyle = active
+    ? { rotateX, rotateY, transformStyle: 'preserve-3d' }
+    : { transformStyle: 'preserve-3d' }
+
+  return (
+    <div
+      ref={containerRef}
+      style={{ ...style, perspective: '960px' }}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
+      className={cn('relative', className)}
+    >
+      <motion.div
+        style={tiltStyle}
+        className={cn(
+          'relative rounded-[14px] will-change-transform',
+          'transition-shadow duration-200 ease-[var(--ease-out)]',
+          'group-hover:shadow-[0_16px_34px_-12px_rgba(18,17,16,0.22)] dark:group-hover:shadow-[0_20px_40px_-10px_rgba(0,0,0,0.68)]',
+          innerClassName
+        )}
+      >
+        {children}
+
+        {showFoilRim && active && (
+          <motion.span
+            aria-hidden="true"
+            style={{
+              opacity: smoothRimOpacity,
+              background: foilRimBg,
+              padding: '1.5px',
+              WebkitMask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
+              WebkitMaskComposite: 'xor',
+              maskComposite: 'exclude',
+              transform: 'translateZ(1px)',
+            }}
+            className="pointer-events-none absolute inset-0 z-20 rounded-[inherit]"
+          />
+        )}
+      </motion.div>
+    </div>
+  )
+}
+
+/* ============================================================================
+ * 10. MagneticControl（改编自 Motion Primitives Magnetic）
+ * 指针磁吸封装：鼠标靠近顶栏主操作钮、筛选键或配方坞胶囊时产生 ±4px 物理吸附。
+ * ============================================================================ */
+
+export interface MagneticControlProps {
+  children: ReactNode
+  strength?: number
+  maxOffset?: number
+  foley?: 'none' | 'switch' | 'tick'
+  className?: string
+}
+
+export function MagneticControl({
+  children,
+  strength = 0.22,
+  maxOffset = 4,
+  foley = 'none',
+  className,
+}: MagneticControlProps) {
+  const prefersReduced = useReducedMotion()
+  const ref = useRef<HTMLDivElement | null>(null)
+  const rawX = useMotionValue(0)
+  const rawY = useMotionValue(0)
+  const x = useSpring(rawX, MOTION_SPRING_MAGNETIC)
+  const y = useSpring(rawY, MOTION_SPRING_MAGNETIC)
+
+  const clamp = (v: number) => Math.max(-maxOffset, Math.min(maxOffset, v))
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (prefersReduced || e.pointerType !== 'mouse') return
+    const el = ref.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const dx = (e.clientX - (rect.left + rect.width / 2)) * strength
+    const dy = (e.clientY - (rect.top + rect.height / 2)) * strength
+    rawX.set(clamp(dx))
+    rawY.set(clamp(dy))
+  }
+
+  const handlePointerLeave = () => {
+    rawX.set(0)
+    rawY.set(0)
+  }
+
+  const handlePointerDown = () => {
+    if (foley === 'switch') playMechanicalSwitch()
+    else if (foley === 'tick') playBrassDialTick()
+  }
+
+  return (
+    <motion.div
+      ref={ref}
+      style={prefersReduced ? undefined : { x, y }}
+      whileTap={prefersReduced ? undefined : { scale: 0.96 }}
+      transition={MOTION_SPRING_TACTILE}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
+      onPointerDown={handlePointerDown}
+      className={cn('inline-flex shrink-0', className)}
+    >
+      {children}
+    </motion.div>
+  )
+}
+
+/* ============================================================================
+ * 11. StageRouteTransition（改编自 Motion Primitives TransitionPanel）
+ * 为常规画册路由提供轻盈纸面落定入场过渡，消除多页硬切管理感（规避 TanStack Outlet 退场双渲染）。
+ * ============================================================================ */
+
+export function StageRouteTransition({
+  routeKey,
+  disabled = false,
+  children,
+  className,
+}: {
+  routeKey: string
+  disabled?: boolean
+  children: ReactNode
+  className?: string
+}) {
+  const prefersReduced = useReducedMotion()
+
+  if (disabled) {
+    return <div className={cn('flex min-h-0 flex-1 flex-col', className)}>{children}</div>
+  }
+
+  return (
+    <motion.div
+      key={routeKey}
+      initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.994 }}
+      animate={prefersReduced ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+      transition={{ duration: prefersReduced ? 0.12 : 0.24, ease: MOTION_EASE_OUT }}
+      className={cn('flex min-h-0 flex-1 flex-col', className)}
+    >
+      {children}
+    </motion.div>
+  )
+}
+
+/* ============================================================================
+ * 12. FlingableRecipeSlot（改编自 Fancy Components DragElements）
+ * 配方坞卡槽向上轻甩移除手势：保持点击检视与键盘无障碍，上拉超阈值即顺滑剥离。
+ * ============================================================================ */
+
+export function FlingableRecipeSlot({
+  onFlingRemove,
+  children,
+  className,
+}: {
+  onFlingRemove: () => void
+  children: ReactNode
+  className?: string
+}) {
+  const prefersReduced = useReducedMotion()
+  const dragY = useMotionValue(0)
+  const dragScale = useTransform(dragY, [-72, 0], [0.92, 1])
+  const dragRotate = useTransform(dragY, [-72, 0], [-4, 0])
+  const hintOpacity = useTransform(dragY, [-48, -14, 0], [1, 0.45, 0])
+  const draggedRef = useRef(false)
+
+  if (prefersReduced) {
+    return <div className={cn('relative', className)}>{children}</div>
+  }
+
+  const handleDragEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
+    if (info.offset.y < -44 || info.velocity.y < -300) {
+      onFlingRemove()
+    }
+    window.setTimeout(() => {
+      draggedRef.current = false
+    }, 60)
+  }
+
+  return (
+    <motion.div
+      drag="y"
+      dragDirectionLock
+      dragSnapToOrigin
+      dragConstraints={{ top: -84, bottom: 4 }}
+      dragElastic={{ top: 0.42, bottom: 0.08 }}
+      dragTransition={{ bounceStiffness: 420, bounceDamping: 28 }}
+      style={{ y: dragY, scale: dragScale, rotate: dragRotate }}
+      onDragStart={() => {
+        draggedRef.current = true
+      }}
+      onDragEnd={handleDragEnd}
+      onClickCapture={(e) => {
+        if (draggedRef.current) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+      }}
+      className={cn('relative touch-pan-x', className)}
+    >
+      <motion.span
+        aria-hidden="true"
+        style={{ opacity: hintOpacity }}
+        className="pointer-events-none absolute -top-6 left-1/2 z-30 -translate-x-1/2 rounded-full bg-[#C42F16] px-2 py-0.5 text-xs font-semibold whitespace-nowrap text-white shadow-sm"
+      >
+        松手移除
+      </motion.span>
+      {children}
+    </motion.div>
+  )
+}
+
+/* ============================================================================
+ * 13. GooeySvgFilter（改编自 Fancy Components GooeySvgFilter）
+ * SVG 暖纸四向圆角融合滤镜，配合 supportsGooeySvgFilter() 在 Safari 与减动模式下锐利降级。
+ * ============================================================================ */
+
+export function GooeySvgFilter({ id, strength = 6 }: { id: string; strength?: number }) {
+  return (
+    <svg aria-hidden="true" className="pointer-events-none absolute size-0 overflow-hidden">
+      <defs>
+        <filter id={id}>
+          <feGaussianBlur in="SourceGraphic" stdDeviation={strength} result="blur" />
+          <feColorMatrix
+            in="blur"
+            type="matrix"
+            values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 19 -9"
+            result="goo"
+          />
+          <feComposite in="SourceGraphic" in2="goo" operator="atop" />
+        </filter>
+      </defs>
+    </svg>
   )
 }

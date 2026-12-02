@@ -13,7 +13,7 @@ import { ANGLES } from '@/api/gallery'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 
-export type PoseSourceFilter = 'all' | 'gia' | 'mio'
+export type PoseSourceFilter = string
 
 type SectionKey = 'all' | 'line' | 'source' | 'category' | 'angle' | 'depth'
 

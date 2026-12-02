@@ -134,8 +134,6 @@ function StudioPage() {
     setStylePreset,
     promptStyleEnabled,
     setPromptStyleEnabled,
-    promptStylePreset,
-    setPromptStylePreset,
     allowFaceStyleShift,
     setAllowFaceStyleShift,
     allowPoseStyleShift,
@@ -144,8 +142,6 @@ function StudioPage() {
     setAspectRatio,
     promptAspectRatioEnabled,
     setPromptAspectRatioEnabled,
-    promptAspectRatio,
-    setPromptAspectRatio,
     promptResolutionEnabled,
     setPromptResolutionEnabled,
     history,
@@ -165,7 +161,6 @@ function StudioPage() {
     failedGenerationMeta,
     textToImageMode,
     setTextToImageMode,
-    studioMode,
     setStudioMode,
     userPrompt,
     setUserPrompt,
@@ -286,6 +281,17 @@ function StudioPage() {
     }
   }
 
+  const extraImages = recipe.extraImages || []
+  const coreCount = [recipe.portrait, recipe.costume, recipe.pose].filter(Boolean).length
+  const hasCoreSlots = coreCount > 0
+  const hasExtraRefs = extraImages.length > 0
+  const hasAnyRef = hasCoreSlots || hasExtraRefs
+  const cleanPrompt = userPrompt.trim()
+  // 统一工作台按内容自动推导底层生成协议：
+  // 选了姿势/服装/人像槽，或只放图未写字 → 'recipe'；纯文字或文字+本地附图 → 'prompt'
+  const effectiveStudioMode: 'prompt' | 'recipe' =
+    hasCoreSlots || (hasExtraRefs && cleanPrompt.length < 2) ? 'recipe' : 'prompt'
+
   const activeProviderInfo =
     providers.find((p) => p.providerId === selectedProvider) ?? {
       providerId: selectedProvider,
@@ -303,22 +309,17 @@ function StudioPage() {
     selectedProfileByProvider[selectedProvider]
   )
   const activeProfileResolutions = activeProfile?.resolutions || []
-  const defaultProfileResolution = resolveActiveProfileResolution(activeProfile, undefined)
   const activeResolution = resolveActiveProfileResolution(
     activeProfile,
     activeProfile ? selectedResolutionByProfile[activeProfile.profileId] : undefined
   )
-  const effectiveResolutionForCost =
-    studioMode === 'prompt' && !promptResolutionEnabled
-      ? defaultProfileResolution
-      : activeResolution
   const activeProviderReady =
     activeProviderInfo.enabled &&
     activeProviderInfo.configured &&
     (activeProviderInfo.models.length === 0 ||
       Boolean(activeProfile && activeProfile.enabled && activeProfile.configured))
   const activeCost = activeProfile
-    ? getEffectiveProfileCreditCost(activeProfile, effectiveResolutionForCost)
+    ? getEffectiveProfileCreditCost(activeProfile, activeResolution)
     : activeProviderInfo.creditCost
   const activeBrushIndex = activeProfile
     ? Math.max(
@@ -332,16 +333,17 @@ function StudioPage() {
     activeProviderInfo.models.length === 0
       ? activeProviderInfo.configured
       : Boolean(activeProfile?.supportsTextFallback)
-  const isPromptWithRefs = studioMode === 'prompt' && (recipe.extraImages?.length ?? 0) > 0
-  const effectiveCompatMode = isPromptWithRefs ? 'recipe' : studioMode
+  const isPromptWithRefs = effectiveStudioMode === 'prompt' && hasExtraRefs
+  const effectiveCompatMode = hasAnyRef ? 'recipe' : 'prompt'
   const activeProfileCompat = getProfileModeCompatibility(activeProfile, effectiveCompatMode, {
     textFallbackEnabled: isPromptWithRefs ? false : textFallbackFeatureEnabled,
   })
   const activeProfileModeCompatible = activeProfileCompat.compatible
   const activeProfileRequiresTextFallback =
-    studioMode === 'recipe' && activeProfileCompat.requiresTextFallback
+    effectiveStudioMode === 'recipe' && activeProfileCompat.requiresTextFallback
   const effectiveTextToImageMode = Boolean(
-    textFallbackFeatureEnabled &&
+    effectiveStudioMode === 'recipe' &&
+      textFallbackFeatureEnabled &&
       activeProfileSupportsTextFallback &&
       (textToImageMode || activeProfileRequiresTextFallback)
   )
@@ -368,35 +370,32 @@ function StudioPage() {
     textFallbackFeatureEnabled,
     visibleModels,
   ])
-  const activeAspectRatio = studioMode === 'prompt' ? promptAspectRatio : aspectRatio
-  const handleAspectRatioChange = useCallback(
-    (nextRatio: StudioAspectRatio) => {
-      if (studioMode === 'prompt') {
-        setPromptAspectRatio(nextRatio)
-        setPromptAspectRatioEnabled(true)
-        return
-      }
-      setAspectRatio(nextRatio)
-    },
-    [setAspectRatio, setPromptAspectRatio, setPromptAspectRatioEnabled, studioMode]
-  )
   const displayRatio =
-    STUDIO_ASPECT_RATIOS.find((r) => r.id === (hoveredRatio ?? activeAspectRatio)) ??
+    STUDIO_ASPECT_RATIOS.find((r) => r.id === (hoveredRatio ?? aspectRatio)) ??
     STUDIO_ASPECT_RATIOS[0]
   const displayRatioDims = getEstimatedOutputDimensions(
     selectedProvider,
     displayRatio.id,
-    effectiveResolutionForCost
+    activeResolution
   )
-
-  const extraImages = recipe.extraImages || []
-  const hasAnyRef = Boolean(recipe.portrait || recipe.costume || recipe.pose || extraImages.length > 0)
-  const coreCount = [recipe.portrait, recipe.costume, recipe.pose].filter(Boolean).length
 
   const [extraUrlInput, setExtraUrlInput] = useState('')
   const [urlModalOpen, setUrlModalOpen] = useState(false)
   const [stitchModalUrl, setStitchModalUrl] = useState<string | null>(null)
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null)
+  // 懒加载弹窗首次打开后保持挂载并缓存上一帧载荷，确保 Radix 130ms 退场动效不被 0ms 卸载打断
+  const [galleryModalMounted, setGalleryModalMounted] = useState(false)
+  if (galleryModalOpen && !galleryModalMounted) setGalleryModalMounted(true)
+  const [localToolsMounted, setLocalToolsMounted] = useState(false)
+  if (localToolsOpen && !localToolsMounted) setLocalToolsMounted(true)
+  const [lastDetailWorkItem, setLastDetailWorkItem] = useState<GenerationHistoryItem | null>(null)
+  if (detailWorkItem && detailWorkItem !== lastDetailWorkItem) setLastDetailWorkItem(detailWorkItem)
+  const [lastShareGalleryJob, setLastShareGalleryJob] = useState<GenerationHistoryItem | null>(null)
+  if (shareGalleryJob && shareGalleryJob !== lastShareGalleryJob) setLastShareGalleryJob(shareGalleryJob)
+  const [lastComparisonResult, setLastComparisonResult] = useState<GenerationHistoryItem | null>(null)
+  if (comparisonResult && comparisonResult !== lastComparisonResult) setLastComparisonResult(comparisonResult)
+  const [lastZoomImageUrl, setLastZoomImageUrl] = useState<string | null>(null)
+  if (zoomImageUrl && zoomImageUrl !== lastZoomImageUrl) setLastZoomImageUrl(zoomImageUrl)
   const [isDragging, setIsDragging] = useState(false)
   const [nowTick, setNowTick] = useState(() => Date.now())
   const [progressHighWater, setProgressHighWater] = useState(0)
@@ -1113,37 +1112,33 @@ function StudioPage() {
       return false
     }
     const snap = item.snapshot
-    applyRecipe(snap.recipe)
     const validStyleIds = new Set(getEffectiveStyleCatalog(platform).map((s) => s.id))
     const validRatioIds = new Set<StudioAspectRatio>(['3:4', '1:1', '4:3', '9:16', '16:9'])
     if (snap.generationMode === 'prompt') {
-      setStudioMode('prompt')
+      applyRecipe({
+        portrait: null,
+        costume: null,
+        pose: null,
+        extraImages: snap.recipe.extraImages || [],
+      })
       setUserPrompt(snap.userPrompt ?? '')
+      setSceneNote('')
       setRemixGallerySource(null)
-      const restoredPromptStyle =
-        snap.stylePreset && snap.stylePreset !== 'none' && validStyleIds.has(snap.stylePreset)
-          ? snap.stylePreset
-          : 'none'
-      setPromptStylePreset(restoredPromptStyle)
-      setPromptStyleEnabled(restoredPromptStyle !== 'none')
-      if (snap.aspectRatio && snap.aspectRatio !== 'auto' && validRatioIds.has(snap.aspectRatio)) {
-        setPromptAspectRatio(snap.aspectRatio)
-        setPromptAspectRatioEnabled(true)
-      } else {
-        setPromptAspectRatioEnabled(false)
-      }
-      setPromptResolutionEnabled(Boolean(snap.resolution))
     } else {
-      setStudioMode('recipe')
-      if (snap.aspectRatio && snap.aspectRatio !== 'auto' && validRatioIds.has(snap.aspectRatio)) {
-        setAspectRatio(snap.aspectRatio)
-      }
-      if (snap.stylePreset && (snap.stylePreset === 'none' || validStyleIds.has(snap.stylePreset))) {
-        setStylePreset(snap.stylePreset)
-      }
+      applyRecipe(snap.recipe)
+      const restoredNote = snap.sceneNote ?? ''
+      setSceneNote(restoredNote)
+      setUserPrompt(restoredNote)
       setAllowFaceStyleShift(Boolean(snap.allowFaceStyleShift))
       setAllowPoseStyleShift(Boolean(snap.allowPoseStyleShift))
-      setSceneNote(snap.sceneNote ?? '')
+    }
+    if (snap.aspectRatio && snap.aspectRatio !== 'auto' && validRatioIds.has(snap.aspectRatio)) {
+      setAspectRatio(snap.aspectRatio)
+    }
+    if (snap.stylePreset && (snap.stylePreset === 'none' || validStyleIds.has(snap.stylePreset))) {
+      setStylePreset(snap.stylePreset)
+    } else if (snap.generationMode === 'prompt') {
+      setStylePreset('none')
     }
     if (typeof snap.textFallbackOnly === 'boolean') {
       setTextToImageMode(snap.textFallbackOnly)
@@ -1211,17 +1206,12 @@ function StudioPage() {
     }
     if (!activeProfileModeCompatible) {
       toast.error(
-        activeProfileCompat.incompatibleReason || '当前画笔暂不支持该创作模式，请换支画笔试试'
+        activeProfileCompat.incompatibleReason || '当前画笔暂不支持该创作方式，请换支画笔试试'
       )
       return
     }
-    if (studioMode === 'prompt') {
-      if (userPrompt.trim().length < 2) {
-        toast.error('请输入文生图提示词（至少 2 个字符）')
-        return
-      }
-    } else if (!hasAnyRef) {
-      toast.error('请先选择或上传至少 1 张参考图')
+    if (!hasAnyRef && cleanPrompt.length < 2) {
+      toast.error('请输入画面描述，或在下方选择 / 上传至少 1 张参考图')
       return
     }
     if (showFailedStage && failedStageArtist?.providerId === selectedProvider) {
@@ -1231,7 +1221,7 @@ function StudioPage() {
       entranceStartedRef.current = true
       setStageResumeTick((n) => n + 1)
       playSpriteSelect(selectedProvider)
-      void startGeneration(sceneNote, opts)
+      void startGeneration(cleanPrompt, opts)
       return
     }
     if (showFailedStage) {
@@ -1239,37 +1229,16 @@ function StudioPage() {
       entranceStartedRef.current = false
     }
     setShutterTick((n) => n + 1)
-    void startGeneration(sceneNote, opts)
+    void startGeneration(cleanPrompt, opts)
   }
 
   const styleCatalog = useMemo(() => getEffectiveStyleCatalog(platform), [platform])
   const isKnownStyle = (key: string | null | undefined) =>
     key === 'none' || Boolean(key && styleCatalog.some((s) => s.id === key))
-  const activeStyleValue = studioMode === 'prompt' ? promptStylePreset : stylePreset
-  const effectiveStylePreset =
-    studioMode === 'prompt'
-      ? promptStyleEnabled
-        ? promptStylePreset
-        : 'none'
-      : stylePreset
-  const activeStyleKey = isKnownStyle(effectiveStylePreset) ? effectiveStylePreset : 'none'
+  const activeStyleKey = isKnownStyle(stylePreset) ? stylePreset : 'none'
   const activeStyleItem = styleCatalog.find((s) => s.id === activeStyleKey) ?? null
   const styleVisual = getStyleVisualMeta(activeStyleKey, activeStyleItem)
   const viewfinderStyleLabel = activeStyleItem?.label || NONE_STYLE_PRESET.label
-
-  const handleStyleChange = useCallback(
-    (nextPreset: string) => {
-      if (studioMode === 'prompt') {
-        setPromptStylePreset(nextPreset)
-        if (nextPreset !== 'none') {
-          setPromptStyleEnabled(true)
-        }
-        return
-      }
-      setStylePreset(nextPreset)
-    },
-    [setPromptStyleEnabled, setPromptStylePreset, setStylePreset, studioMode]
-  )
   const succeededHistory = history.filter((h) => h.status === 'succeeded' && h.imageUrl)
   const recentHistory = succeededHistory.slice(0, 10)
 
@@ -1380,7 +1349,7 @@ function StudioPage() {
     providers,
     hydrated,
     isMobile,
-    studioMode,
+    studioMode: effectiveStudioMode,
     setStudioMode,
     userPrompt,
     setUserPrompt,
@@ -1439,8 +1408,8 @@ function StudioPage() {
     artistReturnTick,
     awayProviderIds,
     frustratedAwayProviderId,
-    stylePreset: activeStyleValue,
-    setStylePreset: handleStyleChange,
+    stylePreset,
+    setStylePreset,
     promptStyleEnabled,
     setPromptStyleEnabled,
     allowFaceStyleShift,
@@ -1450,8 +1419,8 @@ function StudioPage() {
     styleVisual,
     viewfinderStyleLabel,
     openStylePicker,
-    aspectRatio: activeAspectRatio,
-    setAspectRatio: handleAspectRatioChange,
+    aspectRatio,
+    setAspectRatio,
     promptAspectRatioEnabled,
     setPromptAspectRatioEnabled,
     promptResolutionEnabled,
@@ -1554,10 +1523,10 @@ function StudioPage() {
         onChange={handleUploadFiles}
       />
 
-      <ClassicStudioLayout s={layoutProps} />
+      <ClassicStudioLayout s={layoutProps} initialSlotsOpen={routeMode === 'recipe'} />
 
-      {/* 云端作品集（按需懒加载，避免拉大工作台首屏包体积） */}
-      {galleryModalOpen && (
+      {/* 云端作品集（按需懒加载，避免拉大工作台首屏包体积；首次打开后保活以完整播放退场动效） */}
+      {galleryModalMounted && (
         <Suspense fallback={null}>
           <CloudWorksDialog
             open={galleryModalOpen}
@@ -1580,14 +1549,16 @@ function StudioPage() {
       )}
 
       {/* 分栏任务详情灯箱 */}
-      {detailWorkItem !== null && (() => {
-        const detailIdx = history.findIndex((item) => item.id === detailWorkItem.id)
-        const activeDetail = detailIdx >= 0 ? history[detailIdx] : detailWorkItem
+      {(() => {
+        const renderDetailItem = detailWorkItem ?? lastDetailWorkItem
+        if (!renderDetailItem) return null
+        const detailIdx = history.findIndex((item) => item.id === renderDetailItem.id)
+        const activeDetail = detailIdx >= 0 ? history[detailIdx] : renderDetailItem
         return (
           <Suspense fallback={null}>
             <WorkDetailDialog
               item={activeDetail}
-              open
+              open={detailWorkItem !== null}
               onOpenChange={(open) => {
                 if (!open) setDetailWorkItem(null)
               }}
@@ -1616,11 +1587,11 @@ function StudioPage() {
         )
       })()}
 
-      {shareGalleryJob !== null && (
+      {(shareGalleryJob ?? lastShareGalleryJob) !== null && (
         <Suspense fallback={null}>
           <PublishToGalleryDialog
-            job={shareGalleryJob}
-            open
+            job={shareGalleryJob ?? lastShareGalleryJob}
+            open={shareGalleryJob !== null}
             onOpenChange={(open) => {
               if (!open) setShareGalleryJob(null)
             }}
@@ -1628,7 +1599,7 @@ function StudioPage() {
         </Suspense>
       )}
 
-      {localToolsOpen && (
+      {localToolsMounted && (
         <Suspense fallback={null}>
           <LocalImageToolsDialog
             open={localToolsOpen}
@@ -1664,11 +1635,11 @@ function StudioPage() {
         </DialogContent>
       </Dialog>
 
-      {comparisonResult !== null && (
+      {(comparisonResult ?? lastComparisonResult) !== null && (
         <Suspense fallback={null}>
           <ReferenceComparisonDialog
-            result={comparisonResult}
-            open
+            result={comparisonResult ?? lastComparisonResult}
+            open={comparisonResult !== null}
             onOpenChange={(open) => !open && setComparisonResult(null)}
           />
         </Suspense>
@@ -1720,11 +1691,11 @@ function StudioPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {Boolean(zoomImageUrl) && (
+      {Boolean(zoomImageUrl || lastZoomImageUrl) && (
         <Suspense fallback={null}>
           <ImageViewer
-            imageUrl={zoomImageUrl || ''}
-            open
+            imageUrl={zoomImageUrl || lastZoomImageUrl || ''}
+            open={Boolean(zoomImageUrl)}
             onOpenChange={(open) => !open && setZoomImageUrl(null)}
           />
         </Suspense>
@@ -1765,8 +1736,8 @@ function StudioPage() {
               <StyleBrowserPanel
                 key={`${styleModalSeed}-${styleModalInitialCat}`}
                 initialCategoryId={styleModalInitialCat}
-                value={effectiveStylePreset}
-                onChange={handleStyleChange}
+                value={stylePreset}
+                onChange={setStylePreset}
                 onSelectComplete={() => setStyleModalOpen(false)}
                 gridColsClassName="grid-cols-2 sm:grid-cols-3"
                 className="min-h-0 flex-1"

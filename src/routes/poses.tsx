@@ -8,7 +8,7 @@ import {
   ChevronRightIcon,
   Columns2Icon,
   LayersIcon,
-  Rotate3dIcon,
+  PenToolIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
@@ -20,6 +20,11 @@ import { GalleryDensityControl } from '@/components/common/GalleryDensityControl
 import { HorizontalFilterStrip } from '@/components/common/HorizontalFilterStrip'
 import { InfiniteScrollSentinel } from '@/components/common/InfiniteScrollSentinel'
 import { LibraryPageHeader } from '@/components/common/LibraryPageHeader'
+import {
+  LibraryScopeToggle,
+  PrivateAssetLibraryPanel,
+  type LibraryScope,
+} from '@/components/common/PrivateAssetLibraryPanel'
 import { RedrawPickBanner } from '@/components/common/RedrawPickBanner'
 import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
 import { ShowcaseDialog, ShowcaseStageTabs, type ShowcaseStageTabItem } from '@/components/common/ShowcaseDialog'
@@ -27,21 +32,20 @@ import { OpticalSplitCurtain } from '@/components/motion/SkeuomorphicInstruments
 import { GlowCard3D } from '@/components/costumes/GlowCard3D'
 import { GalleryHoloCard } from '@/components/cards/GalleryHoloCard'
 import { PoseFilterModal, type PoseSourceFilter } from '@/components/poses/PoseFilterModal'
-import { PoseTurntableStage } from '@/components/poses/PoseTurntableStage'
+import { PoseGestureStudio } from '@/components/poses/PoseGestureStudio'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getPoseAccent } from '@/lib/cardAccents'
 import { type GalleryDesktopCols, galleryGridClassName, useGalleryDesktopCols } from '@/lib/galleryDensity'
 import { getPoseFrameBounds, POSE_THUMB_HEIGHT, POSE_THUMB_WIDTH } from '@/lib/poseBounds'
+import {
+  aggregateMaterialSources,
+  normalizeMaterialSourceParam,
+  resolvePoseGroupSource,
+} from '@/lib/costumeSources'
 import { hasPoseDepthMap, poseImagePath, poseThumbPath, referenceImageUrl, downloadFileName } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import type { PoseGroup, PoseItem } from '@/types/gallery'
-import {
-  MIO_ARCHIVE_ORIGIN,
-  MIO_COPYRIGHT_NOTICE,
-  MIO_POSE_SYSTEM,
-  MIO_SOURCE_LABEL,
-} from '../../shared/mioArchive'
 
 export interface PosesSearchParams {
   line?: string
@@ -52,18 +56,15 @@ export interface PosesSearchParams {
   pickFor?: 'redraw'
 }
 
-const POSE_SOURCE_LABELS: Array<{ id: PoseSourceFilter; label: string }> = [
-  { id: 'all', label: '全部来源' },
-  { id: 'gia', label: 'ギア · 素体白模与深度图' },
-  { id: 'mio', label: MIO_SOURCE_LABEL },
-]
-
 export const Route = createFileRoute('/poses')({
-  staticData: { title: '动作姿势库' },
+  staticData: { title: '姿势库' },
   validateSearch: (raw: Record<string, unknown>): PosesSearchParams => {
     const out: PosesSearchParams = {}
     if (typeof raw.line === 'string' && raw.line.trim()) out.line = raw.line.trim()
-    if (raw.source === 'gia' || raw.source === 'mio') out.source = raw.source
+    if (typeof raw.source === 'string') {
+      const normalized = normalizeMaterialSourceParam(raw.source)
+      if (normalized) out.source = normalized
+    }
     if (typeof raw.category === 'string' && raw.category.trim() && raw.category !== 'all') {
       out.category = raw.category.trim()
     }
@@ -159,6 +160,7 @@ function PosesPage() {
   const setQuery = (next: string) => updateSearch({ q: next || undefined })
 
   const [desktopCols, setDesktopCols] = useGalleryDesktopCols()
+  const [libraryScope, setLibraryScope] = useState<LibraryScope>('public')
   const [showTurntable, setShowTurntable] = useState(true)
   const [shown, setShown] = useState(60)
   const [filterOpen, setFilterOpen] = useState(false)
@@ -188,26 +190,26 @@ function PosesPage() {
 
   const sourceOptions = useMemo(() => {
     const scoped = activeLine ? baseGroups.filter((g) => g.system === activeLine) : baseGroups
-    return POSE_SOURCE_LABELS.map((entry) => ({
-      id: entry.id,
-      label: entry.label,
-      count:
-        entry.id === 'all'
-          ? scoped.length
-          : scoped.filter((g) => {
-              const isMio = g.items.some((it) => it.source === 'mio')
-              return entry.id === 'mio' ? isMio : !isMio
-            }).length,
-    })).filter((entry) => entry.id === 'all' || entry.count > 0)
+    return aggregateMaterialSources(
+      scoped.map((g) => resolvePoseGroupSource(g)),
+      scoped.length
+    )
   }, [baseGroups, activeLine])
+
+  const allPoseSources = useMemo(
+    () =>
+      aggregateMaterialSources(
+        baseGroups.map((g) => resolvePoseGroupSource(g)),
+        baseGroups.length
+      ).filter((s) => s.id !== 'all'),
+    [baseGroups]
+  )
 
   const categoryOptions = useMemo(() => {
     const map = new Map<string, number>()
     for (const g of baseGroups) {
       if (activeLine && g.system !== activeLine) continue
-      const isMio = g.items.some((it) => it.source === 'mio')
-      if (sourceFilter === 'mio' && !isMio) continue
-      if (sourceFilter === 'gia' && isMio) continue
+      if (sourceFilter !== 'all' && resolvePoseGroupSource(g).id !== sourceFilter) continue
       if (g.category) map.set(g.category, (map.get(g.category) || 0) + 1)
     }
     const foundationPriority = ['立位', '坐位', '坐姿', '步行', '奔跑', '芭蕾', '可爱系', '蹲跪', '跪立', '侧坐', '背向坐位', '侧卧位']
@@ -226,9 +228,7 @@ function PosesPage() {
     for (const a of ANGLES) map[a] = 0
     for (const g of baseGroups) {
       if (activeLine && g.system !== activeLine) continue
-      const isMio = g.items.some((it) => it.source === 'mio')
-      if (sourceFilter === 'mio' && !isMio) continue
-      if (sourceFilter === 'gia' && isMio) continue
+      if (sourceFilter !== 'all' && resolvePoseGroupSource(g).id !== sourceFilter) continue
       if (category !== 'all' && g.category !== category) continue
       for (const a of ANGLES) {
         if (g.angles[a]) map[a] = (map[a] || 0) + 1
@@ -242,9 +242,7 @@ function PosesPage() {
   const filteredGroups = useMemo(() => {
     return baseGroups.filter((g) => {
       if (activeLine && g.system !== activeLine) return false
-      const isMio = g.items.some((it) => it.source === 'mio')
-      if (sourceFilter === 'mio' && !isMio) return false
-      if (sourceFilter === 'gia' && isMio) return false
+      if (sourceFilter !== 'all' && resolvePoseGroupSource(g).id !== sourceFilter) return false
       if (category !== 'all' && g.category !== category) return false
       return g.items.some((it) => {
         if (angle && it.角度 !== angle) return false
@@ -349,7 +347,7 @@ function PosesPage() {
       const group = visible[gIdx]
       const item = angle && group.angles[angle] ? group.angles[angle] : group.order[0]
       const bounds = getPoseFrameBounds(item.id)
-      const ratio = item.source === 'mio' ? 1 + 0.34 : bounds.cropH / POSE_THUMB_WIDTH + 0.34
+      const ratio = !hasPoseDepthMap(item) ? 1 + 0.34 : bounds.cropH / POSE_THUMB_WIDTH + 0.34
       let minCol = 0
       for (let c = 1; c < masonryCols; c++) {
         if (heights[c] < heights[minCol]) minCol = c
@@ -365,13 +363,12 @@ function PosesPage() {
       .replace('全身单人・标准系', '全身标准')
       .replace('全身单人・性感系', '全身性感')
       .replace('上半身单人', '上半身')
-      .replace(MIO_POSE_SYSTEM, '霧島澪')
 
   return (
     <div className="space-y-5">
       {isRedrawPick && <RedrawPickBanner kind="pose" />}
       <LibraryPageHeader
-        title="动作姿势"
+        title="姿势库"
         tabsLabel="姿势体系板块"
         tabs={[
           {
@@ -411,20 +408,21 @@ function PosesPage() {
         onResetFilters={resetFilters}
         extraControls={
           <>
+            <LibraryScopeToggle value={libraryScope} onChange={setLibraryScope} />
             <div className="inline-flex h-10 shrink-0 items-center rounded-full border border-border bg-card p-0.5">
               <button
                 type="button"
                 onClick={() => setPoseDepthMode(false)}
                 className={cn(
                   'relative h-full cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
-                  !poseDepthMode ? 'text-background' : 'text-muted-foreground hover:text-foreground'
+                  !poseDepthMode ? 'text-background dark:text-[#F5C443]' : 'text-muted-foreground hover:text-foreground'
                 )}
               >
                 {!poseDepthMode && (
                   <motion.span
                     layoutId="pose-depth-mode-pill"
                     transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                    className="absolute inset-0 rounded-full bg-foreground"
+                    className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
                   />
                 )}
                 <span className="relative z-10">白模</span>
@@ -434,14 +432,14 @@ function PosesPage() {
                 onClick={() => setPoseDepthMode(true)}
                 className={cn(
                   'relative h-full cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
-                  poseDepthMode ? 'text-background' : 'text-muted-foreground hover:text-foreground'
+                  poseDepthMode ? 'text-background dark:text-[#F5C443]' : 'text-muted-foreground hover:text-foreground'
                 )}
               >
                 {poseDepthMode && (
                   <motion.span
                     layoutId="pose-depth-mode-pill"
                     transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                    className="absolute inset-0 rounded-full bg-foreground"
+                    className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
                   />
                 )}
                 <span className="relative z-10">深度</span>
@@ -454,18 +452,22 @@ function PosesPage() {
               className={cn(
                 'inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
                 showTurntable
-                  ? 'border-foreground bg-foreground text-background'
+                  ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
                   : 'border-border bg-card text-foreground hover:border-foreground/30 hover:bg-secondary/60'
               )}
             >
-              <Rotate3dIcon className="size-3.5" />
-              <span>雕塑转台</span>
+              <PenToolIcon className="size-3.5" />
+              <span>动势寻姿</span>
             </button>
             <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
           </>
         }
       />
 
+      {libraryScope === 'private' ? (
+        <PrivateAssetLibraryPanel dimension="pose" isRedrawPick={isRedrawPick} />
+      ) : (
+      <>
       <div className="space-y-3">
         {/* 单行横向轻盈动作分类胶囊 */}
         <HorizontalFilterStrip>
@@ -478,7 +480,7 @@ function PosesPage() {
               }}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
             >
-              <span>来源：{POSE_SOURCE_LABELS.find((s) => s.id === sourceFilter)?.label}</span>
+              <span>来源：{allPoseSources.find((s) => s.id === sourceFilter)?.label || sourceFilter}</span>
               <XIcon className="size-3" />
             </button>
           )}
@@ -506,7 +508,7 @@ function PosesPage() {
             className={cn(
               'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
               category === 'all'
-                ? 'border-primary bg-primary text-primary-foreground'
+                ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                 : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
             )}
           >
@@ -526,7 +528,7 @@ function PosesPage() {
                 className={cn(
                   'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
                   isActive
-                    ? 'border-primary bg-primary text-primary-foreground'
+                    ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                     : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
                 )}
               >
@@ -540,9 +542,9 @@ function PosesPage() {
         </HorizontalFilterStrip>
       </div>
 
-      {/* 360° 雕塑转台与骨骼透视扫描台（可一键显隐，下方保留完整错落瀑布流） */}
+      {/* 一笔动势速写寻姿台与 2D 机位罗盘（可一键显隐，下方保留完整错落瀑布流） */}
       {showTurntable && filteredGroups.length > 0 && (
-        <PoseTurntableStage
+        <PoseGestureStudio
           groups={filteredGroups}
           defaultDepthMode={poseDepthMode}
           isPicked={(item) =>
@@ -586,7 +588,7 @@ function PosesPage() {
             <div key={colIdx} className="flex flex-col gap-4 sm:gap-5">
               {colItems.map(({ group, gIdx }) => {
                 const item = getActiveGroupItem(group)
-                const isMio = item.source === 'mio'
+                const isMio = item.source === 'mio' || item.source === 'x-community'
                 const hasDepth = hasPoseDepthMap(item)
                 const isFlipped = Boolean(flippedIds[group.key])
                 const activeLayerIsDepth = hasDepth && (isFlipped ? !poseDepthMode : poseDepthMode)
@@ -694,7 +696,8 @@ function PosesPage() {
       {viewer && (() => {
         const grp = filteredGroups[viewer.groupIndex]
         const it = viewer.item
-        const isMio = it.source === 'mio'
+        const isCommunityPose = it.source === 'x-community'
+        const isMio = it.source === 'mio' || isCommunityPose
         const hasDepth = hasPoseDepthMap(it)
         const viewerDepth = hasDepth ? (viewer.depth ?? poseDepthMode) : false
         const picked = isRedrawPick
@@ -751,10 +754,16 @@ function PosesPage() {
             onTogglePick={() => handlePickPose(it, viewerDepth)}
             downloadHref={activeImgUrl}
             downloadName={downloadFileName(it.id, activeImgUrl, isMio ? 'jpg' : viewerDepth ? 'webp' : 'png')}
-            downloadExternal={isMio}
-            downloadLabel={isMio ? '前往来源原图' : '下载高清原图'}
-            externalHref={isMio ? it.来源地址 || activeImgUrl : activeImgUrl}
-            externalLabel={isMio ? '原作者站点' : '新窗口打开'}
+            downloadExternal={it.source === 'mio'}
+            downloadLabel={it.source === 'mio' ? '前往来源原图' : '下载高清原图'}
+            externalHref={
+              isCommunityPose
+                ? it.原帖地址 || it.来源地址 || activeImgUrl
+                : isMio
+                  ? it.来源地址 || activeImgUrl
+                  : activeImgUrl
+            }
+            externalLabel={isCommunityPose ? '查看原帖' : isMio ? '原作者站点' : '新窗口打开'}
             stageTopLeft={
               <ShowcaseStageTabs
                 layoutId="pose-stage-tab"
@@ -1025,7 +1034,7 @@ function PosesPage() {
                     <dd className="text-foreground">{it.角度}</dd>
                     <dt className="text-muted-foreground">底图模式</dt>
                     <dd className="text-foreground">
-                      {isMio ? '素体人偶' : viewerDepth ? '深度图' : '素体白模'}
+                      {!hasDepth ? '姿势参考卡' : viewerDepth ? '深度图' : '素体白模'}
                     </dd>
                     <dt className="text-muted-foreground">可用视角</dt>
                     <dd className="font-mono text-foreground">{stackItems.length} 视角</dd>
@@ -1039,20 +1048,25 @@ function PosesPage() {
         )
       })()}
 
-      {/* 底部来源说明 */}
+      {/* 底部来源说明（随当前库中实际来源动态生成，兼容任意 X / Linux.do / 公开站点创作者） */}
       <footer className="space-y-1 rounded-2xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
-        <p>
-          <a href="https://ai-pose-gallery.pages.dev/" target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline hover:opacity-80">
-            ギア · 素体白模与深度图
-          </a>
-          ：ギア（@giaaibusi）基础人体动态与 5 视角深度图参考，源自原作者公开图集并作中文本地化整理。
-        </p>
-        <p>
-          <a href={MIO_ARCHIVE_ORIGIN} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground underline hover:opacity-80">
-            {MIO_SOURCE_LABEL}
-          </a>
-          ：{MIO_COPYRIGHT_NOTICE}
-        </p>
+        {allPoseSources.map((entry) => (
+          <p key={entry.id}>
+            {entry.url ? (
+              <a
+                href={entry.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-foreground underline hover:opacity-80"
+              >
+                {entry.label}
+              </a>
+            ) : (
+              <span className="font-medium text-foreground">{entry.label}</span>
+            )}
+            ：{entry.notice || '外部公开姿势参考素材。'}
+          </p>
+        ))}
       </footer>
 
       <PoseFilterModal
@@ -1090,6 +1104,8 @@ function PosesPage() {
         resultCount={totalCount}
         onReset={resetFilters}
       />
+      </>
+      )}
       <ScrollToTopButton />
     </div>
   )

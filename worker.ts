@@ -8,9 +8,11 @@ import {
 } from './server/generationQueue'
 import { withSession } from './server/middleware'
 import { syncMioArchive, syncOutfitDbArchive } from './server/externalSync'
+import { syncScheduledStaticSites } from './server/galleryAiParser'
 import { logError } from './server/logger'
 import { accountRoutes } from './server/routes/account'
 import { adminRoutes } from './server/routes/admin'
+import { assetRoutes } from './server/routes/assets'
 import { authRoutes } from './server/routes/auth'
 import { canvasRoutes } from './server/routes/canvas'
 import { galleryRoutes, promptGalleryRoutes } from './server/routes/gallery'
@@ -199,6 +201,7 @@ app.get('/api/health', (c) => {
 
 app.route('/api', authRoutes)
 app.route('/api/account', accountRoutes)
+app.route('/api/assets', assetRoutes)
 app.route('/api/canvas', canvasRoutes)
 app.route('/api/gallery', promptGalleryRoutes)
 app.route('/api', uploadRoutes)
@@ -217,13 +220,24 @@ export { GenerationJobRunner, GenerationQueueCoordinator }
 
 export default {
   fetch: app.fetch,
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    // 高频轻量 cron 仅执行公开作品站增量同步（无新作品时零 AI 消耗，有历史积压时自动分批排空）
+    if (controller.cron === '*/20 * * * *') {
+      ctx.waitUntil(
+        syncScheduledStaticSites(env).catch((err) => {
+          logError('cron.task_failed', { task: 'syncScheduledStaticSites' }, err)
+        })
+      )
+      return
+    }
+
     const taskNames = [
       'reapStaleProcessingJobs',
       'reconcileQueueViaCoordinator',
       'cleanupExpiredSessionsAndOauth',
       'syncMioArchive',
       'syncOutfitDbArchive',
+      'syncScheduledStaticSites',
     ] as const
     ctx.waitUntil(
       Promise.allSettled([
@@ -232,6 +246,7 @@ export default {
         cleanupExpiredSessionsAndOauth(env.DB),
         syncMioArchive(env),
         syncOutfitDbArchive(env),
+        syncScheduledStaticSites(env),
       ]).then((results) => {
         results.forEach((res, idx) => {
           if (res.status === 'rejected') {

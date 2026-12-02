@@ -87,10 +87,10 @@ export function CanvasMiniMap({
   return (
     <div
       data-canvas-interactive="true"
-      className="ks-obsidian-stage dark pointer-events-auto overflow-hidden rounded-2xl border border-[#E5A918]/30 p-1.5 shadow-[0_14px_34px_rgba(0,0,0,0.52)]"
+      className="atelier-glass pointer-events-auto overflow-hidden rounded-2xl border border-[#E5A918]/30 p-1.5 shadow-[0_14px_34px_rgba(20,18,14,0.14)] dark:shadow-[0_14px_34px_rgba(0,0,0,0.52)]"
     >
-      <div className="mb-1 flex items-center justify-between px-1 font-mono text-xs text-[#A9A192]">
-        <span className="text-[#E5A918]">MINIMAP</span>
+      <div className="mb-1 flex items-center justify-between px-1 font-mono text-xs text-muted-foreground">
+        <span className="font-semibold text-[#855B00] dark:text-[#E5A918]">MINIMAP</span>
         <span className="tabular-nums">{nodes.length} NODES</span>
       </div>
       <svg
@@ -110,7 +110,7 @@ export function CanvasMiniMap({
         onPointerUp={() => {
           draggingRef.current = false
         }}
-        className="block cursor-crosshair rounded-xl bg-[#0D0C0B]"
+        className="block cursor-crosshair rounded-xl bg-[#E8E3D9] dark:bg-[#131318]"
       >
         {/* 连线缩略 */}
         {edges.map((edge) => {

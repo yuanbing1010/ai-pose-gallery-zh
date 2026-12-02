@@ -121,6 +121,7 @@ export function AdminQueueTab({
   useEffect(() => {
     if (!autoRefresh) return
     const timer = window.setInterval(() => {
+      if (document.hidden) return
       void loadSnapshot({ syncConfig: false, silent: true })
     }, 5000)
     return () => window.clearInterval(timer)
@@ -566,7 +567,7 @@ export function AdminQueueTab({
             <AdminField
               label="单画笔默认并发上限"
               htmlFor="q-max-model"
-              hint="每个模型档位的默认最大并发（1~20，建议 3）"
+              hint="每个模型档位的默认最大并发（1~20，建议 4）"
             >
               <Input
                 id="q-max-model"
@@ -582,7 +583,7 @@ export function AdminQueueTab({
             <AdminField
               label="单用户最大同时执行"
               htmlFor="q-max-user-run"
-              hint="单个账号同一时刻最多直出绘制几张（1~10，建议 2）"
+              hint="单个账号同一时刻最多直出绘制几张（1~10，建议 4）"
             >
               <Input
                 id="q-max-user-run"
@@ -598,7 +599,7 @@ export function AdminQueueTab({
             <AdminField
               label="单用户最多排队数"
               htmlFor="q-max-user-queue"
-              hint="单个账号最多允许多少个任务排队等待（0~20，建议 4）"
+              hint="单个账号最多允许多少个任务排队等待（0~20，建议 10）"
             >
               <Input
                 id="q-max-user-queue"

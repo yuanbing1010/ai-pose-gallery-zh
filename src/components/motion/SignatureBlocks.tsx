@@ -16,9 +16,16 @@ import {
 } from 'lucide-react'
 import {
   MOTION_EASE_OUT,
+  MOTION_SPRING_CRISP,
   prefersReducedMotionNow,
   useOffscreenPauseRef,
 } from '@/lib/motionTokens'
+import {
+  playBrassDialTick,
+  playCameraShutter,
+  playInkStamp,
+  playMechanicalSwitch,
+} from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import type { GalleryItemDTO } from '@/types/gallery'
 
@@ -128,23 +135,23 @@ export function TactileHoldButton({
         }
       }}
       animate={prefersReduced ? undefined : { scale: holding ? 0.96 : 1 }}
-      transition={{ duration: holding ? 0.16 : 0.14, ease: [0.23, 1, 0.32, 1] }}
+      transition={{ duration: holding ? 0.16 : 0.14, ease: MOTION_EASE_OUT }}
       className={cn(
         'relative inline-flex h-7 cursor-pointer select-none items-center gap-1 overflow-hidden rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-destructive/45 hover:text-destructive disabled:pointer-events-none disabled:opacity-45',
         holding && 'border-destructive text-white',
         className
       )}
     >
-      {/* 纯合成层 scaleX 横扫液面（按住线性推进，中途松手 140ms 非对称快弹收回） */}
+      {/* 纯合成层 scaleX 横扫液面（按住线性推进，中途松手 140ms 非对称快弹收回；减动模式下保留线性进度指示以传达剩余按住时长） */}
       <span
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 origin-left bg-destructive"
         style={{
           transform: holding ? 'scaleX(1)' : 'scaleX(0)',
-          transition: prefersReduced
-            ? 'none'
-            : holding
-              ? `transform ${holdDurationMs}ms linear`
+          transition: holding
+            ? `transform ${holdDurationMs}ms linear`
+            : prefersReduced
+              ? 'none'
               : 'transform 140ms var(--ease-out)',
         }}
       />
@@ -307,6 +314,7 @@ export function EditorialSpotlightCarousel({
   const [direction, setDirection] = useState<1 | -1>(1)
   const cardRef = useRef<HTMLDivElement | null>(null)
   const glareRef = useRef<HTMLSpanElement | null>(null)
+  const sectionRef = useOffscreenPauseRef<HTMLElement>()
 
   if (featured.length < 2) return null
 
@@ -347,15 +355,13 @@ export function EditorialSpotlightCarousel({
   }
 
   return (
-    <section className="ks-obsidian-stage relative overflow-hidden rounded-[24px] p-5 text-[#F6F2EA] sm:p-7">
+    <section ref={sectionRef} className="ks-obsidian-stage relative overflow-hidden rounded-[24px] p-5 text-[#F6F2EA] sm:p-7">
       {/* 顶部微米金箔高光细线 */}
       <span aria-hidden="true" className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px]" />
 
       {/* 柔和径向影棚顶光幕布（零 96px 重模糊滤镜开销） */}
-      <motion.div
+      <div
         aria-hidden="true"
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.45, ease: MOTION_EASE_OUT }}
         style={{
           background: `radial-gradient(ellipse 68% 60% at 35% 0%, ${ambientColor} 0%, transparent 72%)`,
         }}
@@ -555,14 +561,16 @@ export function EditorialSpotlightCarousel({
               </span>
             </div>
 
-            <h2 className="ed-headline-tight line-clamp-2 text-2xl font-bold text-white sm:text-3xl">
+            <h2 className="ed-display-serif line-clamp-2 text-2xl font-semibold text-white sm:text-3xl">
               {current.title || '编辑部精选提示词作品'}
             </h2>
 
             {(current.promptZh || current.promptText) && (
-              <p className="line-clamp-3 rounded-xl border border-white/12 bg-black/40 px-4 py-3 font-mono text-xs leading-relaxed text-[#DDD6C8]">
-                {current.promptZh || current.promptText}
-              </p>
+              <div className="rounded-xl border border-white/12 bg-black/40 px-4 py-3">
+                <p className="line-clamp-3 font-mono text-xs leading-relaxed text-[#DDD6C8]">
+                  {current.promptZh || current.promptText}
+                </p>
+              </div>
             )}
 
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
@@ -609,5 +617,436 @@ export function EditorialSpotlightCarousel({
         </AnimatePresence>
       </div>
     </section>
+  )
+}
+
+/* ============================================================================
+ * 5. ViewfinderButton & ViewfinderCorners
+ * 统一全站圆润胶囊实体按钮：柔和顶缘微高光 + 悬停缎面流光扫过 + 按下微沉压感，
+ * 与整站圆角/胶囊视觉语言完全融合，告别生硬方形切角边框。
+ * ============================================================================ */
+
+export type ViewfinderTone = 'vermilion' | 'obsidian' | 'paper' | 'gold'
+
+const VIEWFINDER_TONE_STYLES: Record<ViewfinderTone, { shell: string; sheen: string; rim: string }> = {
+  vermilion: {
+    shell:
+      'bg-[#c42f16] text-white shadow-[inset_0_1px_0_rgba(255,238,220,0.34),0_10px_24px_-10px_rgba(196,47,22,0.52)] hover:bg-[#d9381e]',
+    sheen: 'via-white/24',
+    rim: 'ring-white/15',
+  },
+  obsidian: {
+    shell:
+      'bg-[#121110] text-[#fafafa] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_10px_24px_-10px_rgba(18,17,16,0.45)] hover:bg-[#1f1e1b] dark:bg-[#f6f4f0] dark:text-[#121110] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_10px_24px_-10px_rgba(0,0,0,0.5)] dark:hover:bg-[#ffffff]',
+    sheen: 'via-white/18 dark:via-[#e5a918]/25',
+    rim: 'ring-white/12 dark:ring-black/10',
+  },
+  paper: {
+    shell:
+      'bg-[#efece5] text-[#0a0a0a] shadow-[inset_0_1px_0_rgba(255,255,255,0.75),inset_0_0_0_1px_rgba(20,18,14,0.12)] hover:bg-[#e6e1d6] dark:bg-[#22211e] dark:text-[#fafafa] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),inset_0_0_0_1px_rgba(255,255,255,0.14)] dark:hover:bg-[#2c2a26]',
+    sheen: 'via-white/55 dark:via-[#f5c443]/16',
+    rim: 'ring-transparent',
+  },
+  gold: {
+    shell:
+      'bg-[#e5a918] text-[#121110] shadow-[inset_0_1px_0_rgba(255,250,232,0.6),0_10px_22px_-10px_rgba(229,169,24,0.48)] hover:bg-[#f5c443]',
+    sheen: 'via-white/35',
+    rim: 'ring-black/10',
+  },
+}
+
+export function ViewfinderCorners({
+  tone = 'vermilion',
+  active = false,
+}: {
+  tone?: ViewfinderTone
+  active?: boolean
+}) {
+  const toneStyle = VIEWFINDER_TONE_STYLES[tone]
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        className={cn(
+          'pointer-events-none absolute inset-0 rounded-full ring-1 ring-inset transition-opacity duration-200',
+          toneStyle.rim,
+          active ? 'opacity-100' : 'opacity-70 group-hover:opacity-100'
+        )}
+      />
+      <motion.span
+        aria-hidden="true"
+        variants={{
+          rest: { x: '-130%', opacity: 0 },
+          hover: { x: '130%', opacity: 1 },
+          tap: { x: '130%', opacity: 0.4 },
+        }}
+        transition={{ duration: 0.56, ease: MOTION_EASE_OUT }}
+        className={cn(
+          'pointer-events-none absolute inset-y-0 -left-1/3 w-2/3 -skew-x-18 bg-gradient-to-r from-transparent to-transparent',
+          toneStyle.sheen
+        )}
+      />
+    </>
+  )
+}
+
+export function ViewfinderButton({
+  children,
+  tone = 'vermilion',
+  size = 'md',
+  foley = 'shutter',
+  className,
+  onClick,
+  onPointerEnter,
+  onPointerLeave,
+  disabled = false,
+  type = 'button',
+  ariaLabel,
+  title,
+}: {
+  children: ReactNode
+  tone?: ViewfinderTone
+  size?: 'sm' | 'md' | 'lg'
+  foley?: 'shutter' | 'switch' | 'stamp' | 'none'
+  className?: string
+  onClick?: () => void
+  onPointerEnter?: () => void
+  onPointerLeave?: () => void
+  disabled?: boolean
+  type?: 'button' | 'submit' | 'reset'
+  ariaLabel?: string
+  title?: string
+}) {
+  const prefersReduced = useReducedMotion()
+  const toneStyle = VIEWFINDER_TONE_STYLES[tone]
+  const sizeCls =
+    size === 'sm'
+      ? 'h-9 px-4 text-xs gap-1.5'
+      : size === 'lg'
+        ? 'h-11 px-6 text-sm gap-2'
+        : 'h-10 px-5 text-xs sm:text-sm gap-2'
+
+  return (
+    <motion.button
+      type={type}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      title={title}
+      onClick={() => {
+        if (foley === 'shutter') playCameraShutter()
+        else if (foley === 'switch') playMechanicalSwitch(1.04)
+        else if (foley === 'stamp') playInkStamp()
+        onClick?.()
+      }}
+      onPointerEnter={(e) => {
+        if (!disabled && e.pointerType === 'mouse') playBrassDialTick()
+        onPointerEnter?.()
+      }}
+      onPointerLeave={onPointerLeave}
+      variants={{
+        rest: { y: 0, scale: 1 },
+        hover: { y: -1, scale: 1 },
+        tap: { y: 0.5, scale: 0.975 },
+      }}
+      transition={MOTION_SPRING_CRISP}
+      whileHover={prefersReduced || disabled ? undefined : 'hover'}
+      whileTap={prefersReduced || disabled ? undefined : 'tap'}
+      initial="rest"
+      className={cn(
+        'ed-viewfinder-clip group relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full font-semibold tracking-[0.015em] whitespace-nowrap select-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50',
+        sizeCls,
+        toneStyle.shell,
+        className
+      )}
+    >
+      <ViewfinderCorners tone={tone} />
+      <span className="relative z-10 inline-flex items-center gap-1.5">{children}</span>
+    </motion.button>
+  )
+}
+
+/* ============================================================================
+ * 6. EditorialInkAnnotation (Magic UI Highlighter × Fancy TextHighlighter)
+ * 编辑部手绘校样批注：为段落与标题关键词注入「暖金箔马克笔扫光」「朱砂/松石手绘波浪底线」
+ * 或「朱砂手绘圈选」，让文字拥有艺术总监亲笔批注的温度与想象力。
+ * ============================================================================ */
+
+export function EditorialInkAnnotation({
+  children,
+  variant = 'kinpaku-mark',
+  className,
+}: {
+  children: ReactNode
+  variant?: 'kinpaku-mark' | 'vermilion-underline' | 'jade-underline' | 'vermilion-circle'
+  className?: string
+}) {
+  const prefersReduced = useReducedMotion()
+
+  if (variant === 'kinpaku-mark') {
+    return (
+      <span className={cn('relative inline-block px-1 text-foreground', className)}>
+        <motion.span
+          aria-hidden="true"
+          initial={prefersReduced ? { scaleX: 1 } : { scaleX: 0 }}
+          whileInView={{ scaleX: 1 }}
+          viewport={{ once: true, amount: 0.6 }}
+          transition={{ duration: 0.6, ease: MOTION_EASE_OUT }}
+          style={{ originX: 0 }}
+          className="pointer-events-none absolute inset-x-0 bottom-[0.08em] -z-10 h-[0.62em] -rotate-[0.8deg] rounded-[3px] bg-[#e5a918]/28 dark:bg-[#f5c443]/24"
+        />
+        {children}
+      </span>
+    )
+  }
+
+  if (variant === 'vermilion-circle') {
+    return (
+      <span className={cn('relative inline-block px-1.5 text-foreground', className)}>
+        <span>{children}</span>
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 120 56"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute -inset-x-2 -inset-y-1.5 h-[calc(100%+12px)] w-[calc(100%+16px)] overflow-visible"
+        >
+          <motion.path
+            d="M 18 10 C 48 2, 106 3, 114 26 C 120 46, 74 54, 30 51 C 4 49, 2 22, 24 12 C 42 5, 76 6, 98 11"
+            fill="none"
+            stroke="#d9381e"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            initial={prefersReduced ? { pathLength: 1 } : { pathLength: 0 }}
+            whileInView={{ pathLength: 1 }}
+            viewport={{ once: true, amount: 0.6 }}
+            transition={{ duration: 0.78, ease: MOTION_EASE_OUT }}
+          />
+        </svg>
+      </span>
+    )
+  }
+
+  const strokeColor = variant === 'jade-underline' ? '#19857b' : '#d9381e'
+  return (
+    <span className={cn('relative inline-block text-foreground', className)}>
+      <span>{children}</span>
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 120 14"
+        preserveAspectRatio="none"
+        className="pointer-events-none absolute -bottom-1.5 left-0 h-3 w-full overflow-visible"
+      >
+        <motion.path
+          d="M 2 9 Q 36 2.5, 64 7.5 T 118 5.2"
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          initial={prefersReduced ? { pathLength: 1 } : { pathLength: 0 }}
+          whileInView={{ pathLength: 1 }}
+          viewport={{ once: true, amount: 0.6 }}
+          transition={{ duration: 0.62, ease: MOTION_EASE_OUT }}
+        />
+      </svg>
+    </span>
+  )
+}
+
+/* ============================================================================
+ * 7. EditorialInkPill (Magic UI InteractiveHoverButton × Fancy UnderlineToBackground)
+ * 宣纸印泥墨滴扩张交互样式：可作为独立按钮或嵌于 <Link> 内部使用，悬停时朱砂墨滴丝滑晕染铺满胶囊。
+ * ============================================================================ */
+
+export function EditorialInkPill({
+  label,
+  hoverLabel,
+  dotClass = 'bg-[#d9381e]',
+  hoverTextClass = 'text-white',
+  className,
+}: {
+  label: string
+  hoverLabel?: string
+  dotClass?: string
+  hoverTextClass?: string
+  className?: string
+}) {
+  return (
+    <span
+      className={cn(
+        'group relative inline-flex h-10 cursor-pointer items-center overflow-hidden rounded-full border border-black/14 bg-card px-5 text-xs font-semibold text-foreground transition-colors duration-250 hover:border-[#c42f16] dark:border-white/16 dark:hover:border-[#f5c443]',
+        className
+      )}
+    >
+      <span className="flex items-center gap-2.5">
+        <span
+          aria-hidden="true"
+          className={cn(
+            'size-2 shrink-0 rounded-full transition-transform duration-320 ease-[var(--ease-out)] group-hover:scale-[44] motion-reduce:transition-none',
+            dotClass
+          )}
+        />
+        <span className="inline-block whitespace-nowrap transition-all duration-300 ease-[var(--ease-out)] group-hover:translate-x-10 group-hover:opacity-0 motion-reduce:transform-none motion-reduce:opacity-100">
+          {label}
+        </span>
+      </span>
+      <span
+        aria-hidden="true"
+        className={cn(
+          'pointer-events-none absolute inset-0 z-10 flex translate-x-10 items-center justify-center gap-1.5 whitespace-nowrap opacity-0 transition-all duration-300 ease-[var(--ease-out)] group-hover:translate-x-0 group-hover:opacity-100 motion-reduce:hidden',
+          hoverTextClass
+        )}
+      >
+        <span>{hoverLabel ?? label}</span>
+        <ArrowUpRightIcon className="size-3.5" />
+      </span>
+    </span>
+  )
+}
+
+/* ============================================================================
+ * 8. VariableProximityText (Fancy Components VariableFontCursorProximity)
+ * 复用本地已加载的 Hanken Grotesk Variable (wght 100..900)：鼠标掠过眉标时逐字符高斯平滑变重，
+ * 零 React state 重渲染，直写 DOM style；触屏与降动模式下安静静态渲染。
+ * ============================================================================ */
+
+export function VariableProximityText({
+  text,
+  fromWeight = 420,
+  toWeight = 820,
+  radius = 96,
+  className,
+}: {
+  text: string
+  fromWeight?: number
+  toWeight?: number
+  radius?: number
+  className?: string
+}) {
+  const prefersReduced = useReducedMotion()
+  const letterRefs = useRef<Array<HTMLSpanElement | null>>([])
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    if (prefersReduced || e.pointerType !== 'mouse') return
+    const mx = e.clientX
+    const my = e.clientY
+    for (const el of letterRefs.current) {
+      if (!el) continue
+      const rect = el.getBoundingClientRect()
+      const cx = rect.left + rect.width * 0.5
+      const cy = rect.top + rect.height * 0.5
+      const dist = Math.hypot(mx - cx, my - cy)
+      const factor = dist < radius ? Math.exp(-((dist / (radius * 0.52)) ** 2)) : 0
+      const wght = Math.round(fromWeight + (toWeight - fromWeight) * factor)
+      el.style.fontVariationSettings = `'wght' ${wght}`
+    }
+  }
+
+  const handlePointerLeave = () => {
+    if (prefersReduced) return
+    for (const el of letterRefs.current) {
+      if (el) el.style.fontVariationSettings = `'wght' ${fromWeight}`
+    }
+  }
+
+  return (
+    <span
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
+      aria-label={text}
+      className={cn('inline-flex cursor-default select-none', className)}
+    >
+      {Array.from(text).map((ch, i) => (
+        <span
+          key={i}
+          aria-hidden="true"
+          ref={(node) => {
+            letterRefs.current[i] = node
+          }}
+          style={{ fontVariationSettings: `'wght' ${fromWeight}` }}
+          className="inline-block whitespace-pre transition-[font-variation-settings] duration-100 ease-out"
+        >
+          {ch}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+/* ============================================================================
+ * 9. InkRevealParagraph (SmoothUI ScrollRevealParagraph × Inspora David Whyte)
+ * 诗意水墨显影段落：将说明段落拆为自然短句，入场时从淡墨水印渐次润泽为清晰浓墨，
+ * 赋予段落画册策展导语的呼吸感。
+ * ============================================================================ */
+
+export function InkRevealParagraph({
+  segments,
+  className,
+}: {
+  segments: ReadonlyArray<ReactNode>
+  className?: string
+}) {
+  const prefersReduced = useReducedMotion()
+  return (
+    <p className={cn('ed-editorial-prose', className)}>
+      {segments.map((seg, i) => (
+        <motion.span
+          key={i}
+          initial={prefersReduced ? false : { opacity: 0.24, y: 5 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 0.5 }}
+          transition={{
+            duration: 0.52,
+            delay: prefersReduced ? 0 : i * 0.08,
+            ease: MOTION_EASE_OUT,
+          }}
+          className="inline"
+        >
+          {seg}
+        </motion.span>
+      ))}
+    </p>
+  )
+}
+
+/* ============================================================================
+ * 10. EditorialTextEffect (Motion Primitives TextEffect 柔焦逐字显影)
+ * 逐字从柔焦薄雾（blur + 微位移）中清透浮现，用于画册大标题与页头首入场，
+ * 严守 prefers-reduced-motion，且不触发重排。
+ * ============================================================================ */
+
+export function EditorialTextEffect({
+  text,
+  delay = 0,
+  stagger = 0.028,
+  className,
+}: {
+  text: string
+  delay?: number
+  stagger?: number
+  className?: string
+}) {
+  const prefersReduced = useReducedMotion()
+  if (prefersReduced) {
+    return <span className={className}>{text}</span>
+  }
+  return (
+    <span aria-label={text} className={cn('inline', className)}>
+      {Array.from(text).map((ch, i) => (
+        <motion.span
+          key={i}
+          aria-hidden="true"
+          initial={{ opacity: 0, y: 10, filter: 'blur(6px)' }}
+          whileInView={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+          viewport={{ once: true, amount: 0.4 }}
+          transition={{
+            duration: 0.42,
+            delay: delay + i * stagger,
+            ease: MOTION_EASE_OUT,
+          }}
+          className="inline-block whitespace-pre"
+        >
+          {ch}
+        </motion.span>
+      ))}
+    </span>
   )
 }

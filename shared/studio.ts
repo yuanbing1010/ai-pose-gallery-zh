@@ -11,7 +11,7 @@ export type CreditLedgerType =
 export type GenerationStatus = 'queued' | 'processing' | 'succeeded' | 'failed' | 'cancelled'
 
 export interface PoseItem {
-  source?: 'upload' | 'mio'
+  source?: 'upload' | 'mio' | 'x-community'
   useDepth?: boolean
   r2Key?: string
   来源?: string
@@ -51,7 +51,7 @@ export interface CostumeView {
 }
 
 export interface CostumeItem {
-  source?: 'upload' | 'charadb' | 'gia-anime' | 'shisei' | 'mio' | 'outfit-db'
+  source?: 'upload' | 'charadb' | 'gia-anime' | 'shisei' | 'mio' | 'outfit-db' | 'x-community'
   r2Key?: string
   views?: CostumeView[]
   selectedView?: string
@@ -164,6 +164,8 @@ export interface GeminiParams extends WaveSpeedChannelOptions, DreaminaChannelOp
 
 export interface GrokParams extends WaveSpeedChannelOptions, DreaminaChannelOptions, MoarkChannelOptions {
   endpointMode: 'xai_edits' | 'openai_edits_json' | 'openai_edits' | 'openai_chat' | 'wavespeed' | 'dreamina' | 'moark'
+  /** 图生图（/v1/images/edits）专用模型覆盖；留空复用主模型（如 grok2api Grok Web 需填 grok-imagine-image-edit） */
+  editModel?: string
   aspectRatio: '3:4' | '1:1' | '4:3' | '9:16' | '16:9' | 'auto'
   resolution: '1k' | '2k'
   quality: 'auto' | 'low' | 'medium'
@@ -2648,10 +2650,10 @@ export interface GenerationQueueConfig {
 export function createDefaultGenerationQueueConfig(): GenerationQueueConfig {
   return {
     maxGlobalConcurrency: 8,
-    maxModelConcurrency: 3,
+    maxModelConcurrency: 4,
     profileConcurrencyOverrides: {},
-    maxUserConcurrency: 2,
-    maxUserQueuedJobs: 4,
+    maxUserConcurrency: 4,
+    maxUserQueuedJobs: 10,
     maxQueueSize: 50,
     queueWaitTimeoutSec: 600,
     processingTimeoutSec: 360,
@@ -2771,6 +2773,7 @@ export interface PlatformConfig {
   styleCategories: StyleCategoryItem[]
   styleSubcategories: StyleSubcategoryItem[]
   stylePresets: StylePresetItem[]
+  stylePreviewBaseImageUrl?: string
   imagePassMode: ImagePassMode
   sendStitchedSheet: boolean
 }
@@ -3432,6 +3435,7 @@ export interface RedeemCodeItem {
 
 export interface GenerationSnapshot {
   generationMode?: StudioGenerationMode
+  sourceKind?: 'studio' | 'canvas' | 'extract'
   userPrompt?: string
   remixGalleryItemId?: string
   recipe: RecipeState
@@ -3857,8 +3861,11 @@ export interface GalleryPublicRecipeRef {
   hasPrivateUploads?: boolean
 }
 
+export type GalleryAssetTarget = 'gallery' | 'pose' | 'costume'
+
 export interface GalleryItemDTO {
   id: string
+  assetTarget?: GalleryAssetTarget
   sourceType: GalleryItemSourceType
   creationKind: GalleryCreationKind
   sourcePlatform: GallerySourcePlatform
@@ -3923,6 +3930,7 @@ export interface GalleryCommentDTO {
 export interface GalleryListResponse {
   items: GalleryItemDTO[]
   total: number
+  hasMore?: boolean
 }
 
 export interface AdminGalleryStatsSummary {
@@ -3987,7 +3995,9 @@ export interface RawPostBundle {
 
 export interface AiParsedGalleryWork {
   creationKind: 't2i' | 'i2i_redraw'
-  resultImageIndex: number
+  assetTarget?: GalleryAssetTarget
+  materialCategory?: string
+  resultImageIndex: number | null
   referenceImageIndices: number[]
   title: string
   promptOriginal: string
@@ -4060,3 +4070,203 @@ export interface ParsedExternalPostPreview {
   suggestedCreationKind: 't2i' | 'i2i_redraw'
   alreadyExists?: boolean
 }
+
+/* ============================================================================
+ * 视觉基因资产库（公共库 + 玩家私有库）与原型语义分层分析契约
+ * ============================================================================ */
+
+export type UserAssetDimension =
+  | 'pose'
+  | 'costume'
+  | 'portrait'
+  | 'scene'
+  | 'prop'
+  | 'style'
+  | 'camera'
+
+export type UserAssetFormat = 'image' | 'prompt_card'
+
+export interface UserAssetDTO {
+  id: string
+  dimension: UserAssetDimension
+  assetFormat: UserAssetFormat
+  subType: string
+  title: string
+  r2Key?: string | null
+  imageUrl?: string | null
+  promptPayload: string
+  tags: string[]
+  palette: string[]
+  sourceJobId?: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export type CameraShotSize = 'closeup' | 'halfbody' | 'threequarter' | 'fullbody' | 'wide'
+export type CameraAngleKind = 'low' | 'eye' | 'high' | 'dutch'
+
+export interface PrototypeDiscoveryItem {
+  id: string
+  dimension: 'pose' | 'costume' | 'portrait' | 'scene' | 'prop'
+  label: string
+  focusHint: string
+}
+
+export interface PrototypeStyleCardDraft {
+  title: string
+  medium: string
+  lighting: string
+  tone: string
+  summary: string
+  tags: string[]
+  palette: string[]
+  promptPayload: string
+}
+
+export interface PrototypeCameraCardDraft {
+  title: string
+  shotSize: CameraShotSize
+  shotLabel: string
+  angle: CameraAngleKind
+  angleLabel: string
+  lensLabel: string
+  summary: string
+  tags: string[]
+  promptPayload: string
+}
+
+export interface PrototypeAnalysisResult {
+  discoveries: PrototypeDiscoveryItem[]
+  styleCard: PrototypeStyleCardDraft
+  cameraCard: PrototypeCameraCardDraft
+}
+
+export interface PublicCameraPreset {
+  id: string
+  title: string
+  shotSize: CameraShotSize
+  shotLabel: string
+  angle: CameraAngleKind
+  angleLabel: string
+  lensLabel: string
+  summary: string
+  tags: readonly string[]
+  focalBadge: string
+  promptPayload: string
+}
+
+/** 精选公共纯光学镜头卡（零颜色词、零画风词，与任意画风 100% 正交不冲突） */
+export const PUBLIC_CAMERA_PRESETS: readonly PublicCameraPreset[] = [
+  {
+    id: 'cam-24mm-low-angle',
+    title: '24mm 低机位广角仰拍',
+    shotSize: 'fullbody',
+    shotLabel: '全身广角',
+    angle: 'low',
+    angleLabel: '低机位仰拍',
+    lensLabel: '24mm · 强透视拉长',
+    summary: '机位贴地仰视，显著拉长腿部与身形比例，背景建筑向中心纵深汇聚',
+    tags: ['24mm 广角', '低机位仰拍', '全身张力'],
+    focalBadge: '24mm · LOW',
+    promptPayload:
+      'Dramatic full-body wide-angle hero shot from a low ground-level camera angle looking upward, 24mm lens strong spatial perspective elongation, towering dynamic silhouette, expansive environmental depth',
+  },
+  {
+    id: 'cam-high-overhead',
+    title: '45° 高机位上帝俯拍',
+    shotSize: 'threequarter',
+    shotLabel: '立体俯视',
+    angle: 'high',
+    angleLabel: '高机位俯拍',
+    lensLabel: '35mm · 地面纵深',
+    summary: '镜头从斜上方大幅俯视，人物仰眸看镜，大面积展现地面肌理与斜向线条',
+    tags: ['高机位俯拍', '立体纵深', '斜向构图'],
+    focalBadge: '35mm · HIGH',
+    promptPayload:
+      'Pronounced elevated high-angle shot looking steeply downward at 40-50 degrees toward the subject, clear spatial ground plane visible, natural perspective foreshortening, crisp diagonal compositional flow',
+  },
+  {
+    id: 'cam-closeup-macro',
+    title: '105mm 极近眼唇特写',
+    shotSize: 'closeup',
+    shotLabel: '极近特写',
+    angle: 'eye',
+    angleLabel: '直面聚焦',
+    lensLabel: '105mm · 极浅景深',
+    summary: '画面紧贴眉眼与面部神态，极浅景深将背景完全融化，情绪冲击力极强',
+    tags: ['极近特写', '105mm 微距', '背景融化'],
+    focalBadge: '105mm · CLOSE',
+    promptPayload:
+      'Intimate tight close-up portrait crop filling the frame with face and eyes, 105mm telephoto macro lens perspective, razor-sharp iris focus with completely melted soft bokeh background',
+  },
+  {
+    id: 'cam-dutch-dynamic',
+    title: '微倾 12° 荷兰角张力',
+    shotSize: 'threequarter',
+    shotLabel: '动态中近景',
+    angle: 'dutch',
+    angleLabel: '12° 荷兰倾斜',
+    lensLabel: '35mm · 对角动势',
+    summary: '刻意倾斜地平线制造不安、奔跑或先锋时尚大片般的强烈动势张力',
+    tags: ['荷兰倾斜角', '对角张力', '电影动势'],
+    focalBadge: '35mm · TILT',
+    promptPayload:
+      'Dynamic three-quarter shot with an unmistakable 12-degree Dutch tilt slanted horizon angle, 35mm lens close-in editorial energy, bold diagonal leading lines creating kinetic visual tension',
+  },
+  {
+    id: 'cam-fisheye-16mm',
+    title: '16mm 鱼眼夸张广角',
+    shotSize: 'fullbody',
+    shotLabel: '夸张鱼眼',
+    angle: 'low',
+    angleLabel: '近距强畸变',
+    lensLabel: '16mm · 球面鱼眼',
+    summary: '超近距离 16mm 鱼眼镜头，手脚前景显著放大、边缘建筑呈戏剧弧形弯曲',
+    tags: ['16mm 鱼眼', '强透视畸变', '潮流大片'],
+    focalBadge: '16mm · FISH',
+    promptPayload:
+      'Extreme ultra-wide 16mm fisheye lens close-range perspective, bold barrel distortion curving background architecture around the frame edges, dramatic foreshortened foreground hands or stance, edgy editorial impact',
+  },
+  {
+    id: 'cam-over-shoulder',
+    title: '前景遮挡电影偷拍',
+    shotSize: 'halfbody',
+    shotLabel: '框式窥视',
+    angle: 'eye',
+    angleLabel: '越肩 / 前景框',
+    lensLabel: '50mm · 双层虚化',
+    summary: '边缘带有大幅虚化前景遮挡，形成前-中-后三层极强的电影偷拍叙事感',
+    tags: ['前景遮挡', '三层纵深', '电影叙事'],
+    focalBadge: '50mm · FRAME',
+    promptPayload:
+      'Cinematic voyeuristic over-the-shoulder or foreground-framed perspective with prominent out-of-focus foreground silhouette framing the edges, 50mm lens, rich three-layer foreground-midground-background depth',
+  },
+  {
+    id: 'cam-135mm-compress',
+    title: '135mm 长焦空间压缩',
+    shotSize: 'halfbody',
+    shotLabel: '长焦半身',
+    angle: 'eye',
+    angleLabel: '远距长焦压缩',
+    lensLabel: '135mm · f/1.8 压缩',
+    summary: '远距离长焦拉近背景建筑与光斑，带来强烈空气压缩感与奶油状大光斑',
+    tags: ['135mm 长焦', '空间压缩', '大光斑虚化'],
+    focalBadge: '135mm · f/1.8',
+    promptPayload:
+      'Long-distance 135mm f/1.8 telephoto portrait shot with strong optical spatial compression pulling distant background lights and architecture close, large creamy circular bokeh, crisp subject isolation',
+  },
+  {
+    id: 'cam-symmetric-wide',
+    title: '28mm 对称建筑大远景',
+    shotSize: 'wide',
+    shotLabel: '大远景全景',
+    angle: 'eye',
+    angleLabel: '居中绝对对称',
+    lensLabel: '28mm · 单点透视',
+    summary: '人物居中置小，大面积铺陈绝对对称的宏大建筑走廊或史诗级辽阔场景',
+    tags: ['中心对称', '大远景全景', '单点透视'],
+    focalBadge: '28mm · SYM',
+    promptPayload:
+      'Grand wide establishing shot with strict Wes-Anderson central symmetry and powerful one-point architectural perspective lines, 28mm wide lens, small centered figure anchored in expansive monumental environment',
+  },
+] as const

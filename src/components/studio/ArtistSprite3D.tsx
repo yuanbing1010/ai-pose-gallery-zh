@@ -28,6 +28,7 @@ import {
   resolveBrushNibStyle,
   type BrushNibStyle,
 } from '@/lib/brushPalettes'
+import { MOTION_EASE_OUT, useOffscreenPauseRef } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import {
   playBrushHover,
@@ -1444,7 +1445,7 @@ export function ArtistStageSelector({
   onHoverBrushChange,
 }: ArtistStageSelectorProps) {
   const prefersReducedMotion = useReducedMotion()
-  const stageContainerRef = useRef<HTMLDivElement | null>(null)
+  const stageContainerRef = useOffscreenPauseRef<HTMLDivElement>()
   const activeWorkingArtistId = generatingProviderId ?? awayProviderIds[0] ?? null
   const [prevWorkingId, setPrevWorkingId] = useState<ImageProviderId | null>(activeWorkingArtistId)
   const [interactedWatcherIds, setInteractedWatcherIds] = useState<ImageProviderId[]>([])
@@ -1609,7 +1610,7 @@ export function ArtistStageSelector({
         }, 420)
       })
     },
-    [awayProviderIds, brushViewWidth, onSelectProfile, prefersReducedMotion, selectedProvider, uniformBrushWidth]
+    [awayProviderIds, brushViewWidth, onSelectProfile, prefersReducedMotion, selectedProvider, stageContainerRef, uniformBrushWidth]
   )
 
   return (
@@ -1632,9 +1633,9 @@ export function ArtistStageSelector({
       <div
         role="radiogroup"
         aria-label="选择AI小画家"
-        className="no-scrollbar flex snap-x gap-1.5 overflow-x-auto overscroll-x-contain pt-1 pb-0.5 @[460px]/controls:grid @[460px]/controls:grid-cols-5 @[460px]/controls:overflow-visible @[460px]/controls:pb-0"
+        className="no-scrollbar flex snap-x gap-1.5 overflow-x-auto overscroll-x-contain pt-5 pb-0.5 @[460px]/controls:grid @[460px]/controls:grid-cols-5 @[460px]/controls:overflow-visible @[460px]/controls:pb-0"
       >
-        {artists.map((artist) => {
+        {artists.map((artist, artistIdx) => {
           const pInfo = providers.find((p) => p.providerId === artist.id)
           const enabled = pInfo ? pInfo.enabled : true
           const configured = pInfo ? pInfo.configured : false
@@ -1668,6 +1669,13 @@ export function ArtistStageSelector({
             <ArtistPedestalCard
               key={artist.id}
               artist={artist}
+              bubbleAlign={
+                artistIdx === 0
+                  ? 'left'
+                  : artistIdx === artists.length - 1
+                    ? 'right'
+                    : 'center'
+              }
               selected={selected}
               enabled={enabled}
               available={available}
@@ -1959,7 +1967,9 @@ function ArtistPenSlotsRack({
               data-brush-name={label}
               data-active-brush={isActive ? 'true' : 'false'}
               title={trait ? `${label} · ${trait}` : label}
-              onPointerEnter={() => handleHoverEnter(modelOpt, palette)}
+              onPointerEnter={(e) => {
+                if (e.pointerType === 'mouse') handleHoverEnter(modelOpt, palette)
+              }}
               onFocus={() => handleHoverEnter(modelOpt, palette)}
               onBlur={() => clearHover(modelOpt.profileId)}
               onClick={() => onPickBrush(modelOpt, idx)}
@@ -2408,7 +2418,9 @@ function ArtistPencilCaseRack({
                   data-brush-option={modelOpt.profileId}
                   data-brush-name={label}
                   data-active-brush={isActive ? 'true' : 'false'}
-                  onPointerEnter={() => handleHoverEnter(modelOpt, palette)}
+                  onPointerEnter={(e) => {
+                    if (e.pointerType === 'mouse') handleHoverEnter(modelOpt, palette)
+                  }}
                   onFocus={() => handleHoverEnter(modelOpt, palette)}
                   onBlur={() => clearHover(modelOpt.profileId)}
                   onClick={() => {
@@ -2733,6 +2745,7 @@ function ArtistPedestalCard({
   brushGlowHex,
   brushNibStyle = 'round',
   brushViewWidth = 224,
+  bubbleAlign = 'center',
   externalReactionTick,
   models,
   activeProfileId,
@@ -2754,6 +2767,7 @@ function ArtistPedestalCard({
   brushGlowHex?: string
   brushNibStyle?: BrushNibStyle
   brushViewWidth?: number
+  bubbleAlign?: 'left' | 'center' | 'right'
   externalReactionTick: number
   models: ProviderModelPublicInfo[]
   activeProfileId?: string | null
@@ -2761,6 +2775,7 @@ function ArtistPedestalCard({
   onSelect: () => void
 }) {
   const cardRef = useRef<HTMLDivElement | null>(null)
+  const prefersReducedMotion = useReducedMotion()
   const pointerTiltRef = useRef<PointerTiltState>({ nx: 0, ny: 0, active: false })
   const resetTimerRef = useRef<number | null>(null)
   const bubbleTimerRef = useRef<number | null>(null)
@@ -2974,11 +2989,18 @@ function ArtistPedestalCard({
           <motion.span
             key={bubbleText}
             data-artist-poke-bubble="true"
-            initial={{ opacity: 0, y: 4, scale: 0.9 }}
+            initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.9 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -3, scale: 0.92 }}
-            transition={{ duration: 0.14, ease: [0.23, 1, 0.32, 1] }}
-            className="pointer-events-none absolute -top-2.5 left-1/2 z-30 max-w-[180px] -translate-x-1/2 truncate rounded-full border border-border/90 bg-popover px-2 py-0.5 text-xs font-bold leading-none whitespace-nowrap text-popover-foreground shadow-md"
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -3, scale: 0.92 }}
+            transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
+            className={cn(
+              'pointer-events-none absolute -top-3.5 z-30 max-w-[180px] truncate rounded-full border border-border/90 bg-popover px-2.5 py-1 text-xs font-bold leading-none whitespace-nowrap text-popover-foreground shadow-md',
+              bubbleAlign === 'left'
+                ? 'left-0 origin-bottom-left'
+                : bubbleAlign === 'right'
+                  ? 'right-0 origin-bottom-right'
+                  : 'left-1/2 origin-bottom -translate-x-1/2'
+            )}
           >
             {bubbleText}
           </motion.span>
@@ -2991,21 +3013,23 @@ function ArtistPedestalCard({
         className="pointer-events-none relative z-10 flex size-[74px] shrink-0 items-center justify-center"
       >
         {away ? (
-          <div
-            key={combinedReactionTick > 0 ? `away-pop-${combinedReactionTick}` : 'away-init'}
-            className={cn(
-              'st-away-pulse flex size-16 flex-col items-center justify-center rounded-full border border-dashed border-current/30 bg-current/[0.06]',
-              combinedReactionTick > 0 && 'st-squish-pop'
-            )}
-          >
-            <span
-              aria-hidden="true"
-              className="size-3 rounded-full opacity-75"
-              style={{ backgroundColor: spotColor }}
-            />
-            <span className="mt-1 text-xs font-semibold leading-none opacity-75">
-              {awayFrustrated ? '失落中' : '出勤中'}
-            </span>
+          <div className="st-away-pulse flex size-16 items-center justify-center rounded-full border border-dashed border-current/30 bg-current/[0.06]">
+            <div
+              key={combinedReactionTick > 0 ? `away-pop-${combinedReactionTick}` : 'away-init'}
+              className={cn(
+                'flex size-full flex-col items-center justify-center',
+                combinedReactionTick > 0 && 'st-squish-pop'
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className="size-3 rounded-full opacity-75"
+                style={{ backgroundColor: spotColor }}
+              />
+              <span className="mt-1 text-xs font-semibold leading-none opacity-75">
+                {awayFrustrated ? '失落中' : '出勤中'}
+              </span>
+            </div>
           </div>
         ) : (
           <ArtistSprite3D

@@ -44,10 +44,12 @@ import { PublishToGalleryDialog } from '@/components/gallery/PublishToGalleryDia
 import { SourcePlatformLogo } from '@/components/gallery/SourcePlatformIcon'
 import { SpringBurstRing } from '@/components/motion/TactileMotion'
 import {
+  EditorialInkAnnotation,
   EditorialMarqueeRibbon,
   EditorialSpotlightCarousel,
   InlineHeadlineStamp,
   KineticRollText,
+  ViewfinderButton,
   type MarqueeRibbonItem,
 } from '@/components/motion/SignatureBlocks'
 import {
@@ -81,7 +83,7 @@ import {
   toggleGalleryLikeApi,
   withdrawMyGalleryItemApi,
 } from '@/lib/apiClient'
-import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
+import { MOTION_EASE_OUT, MOTION_SPRING_CRISP, prefersReducedMotionNow } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { playBrassDialTick, playInkStamp, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -192,6 +194,7 @@ export function GalleryExperience() {
 
   const [mainTab, setMainTab] = useState<GalleryMainTab>('public')
   const [mineSubTab, setMineSubTab] = useState<MineSubTab>('works')
+  const [mineSubTabDir, setMineSubTabDir] = useState<1 | -1>(1)
 
   // 快捷文生图输入栏（Curated 内嵌圆箭胶囊）
   const [quickPrompt, setQuickPrompt] = useState('')
@@ -306,7 +309,11 @@ export function GalleryExperience() {
       }),
     getNextPageParam: (lastPage, allPages) => {
       const loaded = allPages.reduce((sum, p) => sum + p.items.length, 0)
-      if (lastPage.items.length === 0 || loaded >= lastPage.total) return undefined
+      if (lastPage.items.length === 0) return undefined
+      if (typeof lastPage.hasMore === 'boolean') {
+        return lastPage.hasMore ? loaded : undefined
+      }
+      if (loaded >= lastPage.total) return undefined
       return loaded
     },
     placeholderData: keepPreviousData,
@@ -798,7 +805,7 @@ export function GalleryExperience() {
         transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
         className="group/card mb-5 break-inside-avoid"
       >
-        {/* 博物馆装裱画框：指针驱动暖金箔镜面边棱 + 克制 3D 微倾 + 光学液态玻璃浮标 */}
+        {/* 纯粹暗房装裱画框：指针驱动暖金箔边棱 + 3D 轻倾 + 光学玻璃浮标 */}
         <div
           role="button"
           tabIndex={0}
@@ -816,7 +823,7 @@ export function GalleryExperience() {
             if (!rect.width || !rect.height) return
             const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
             const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
-            el.style.transform = `perspective(920px) rotateX(${((0.5 - ny) * 4.5).toFixed(2)}deg) rotateY(${((nx - 0.5) * 5.2).toFixed(2)}deg)`
+            el.style.transform = `perspective(920px) rotateX(${((0.5 - ny) * 5.2).toFixed(2)}deg) rotateY(${((nx - 0.5) * 6.0).toFixed(2)}deg) translateY(-2px)`
             const rim = el.querySelector<HTMLElement>('[data-kinpaku-rim]')
             if (rim) {
               rim.style.setProperty('--lx', `${(nx * 100).toFixed(1)}%`)
@@ -826,11 +833,11 @@ export function GalleryExperience() {
           }}
           onPointerLeave={(e) => {
             const el = e.currentTarget
-            el.style.transform = 'perspective(920px) rotateX(0deg) rotateY(0deg)'
+            el.style.transform = 'perspective(920px) rotateX(0deg) rotateY(0deg) translateY(0px)'
             const rim = el.querySelector<HTMLElement>('[data-kinpaku-rim]')
             if (rim) rim.style.opacity = '0'
           }}
-          className="ed-mat relative cursor-pointer overflow-hidden rounded-[12px] p-1.5 transition-[transform,border-color,box-shadow] duration-200 ease-[var(--ease-out)] group-hover/card:border-foreground/25 group-hover/card:shadow-[0_14px_30px_rgba(10,10,10,0.10)] dark:group-hover/card:shadow-[0_16px_36px_rgba(0,0,0,0.6)]"
+          className="atelier-glass relative cursor-pointer overflow-hidden rounded-[16px] p-1.5 transition-[transform,border-color,box-shadow] duration-200 ease-[var(--ease-out)] group-hover/card:border-[#E5A918]/35 group-hover/card:shadow-[0_18px_42px_-14px_rgba(0,0,0,0.68)]"
         >
           {/* 局部作用域暖金箔镜面边棱 */}
           <span
@@ -839,18 +846,53 @@ export function GalleryExperience() {
             style={{
               padding: '1.5px',
               background:
-                'radial-gradient(160px circle at var(--lx, 50%) var(--ly, 50%), rgba(229, 169, 24, 0.72), rgba(217, 56, 30, 0.24) 46%, transparent 74%)',
+                'radial-gradient(175px circle at var(--lx, 50%) var(--ly, 50%), rgba(229, 169, 24, 0.72), rgba(217, 56, 30, 0.24) 48%, transparent 76%)',
               WebkitMask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
               WebkitMaskComposite: 'xor',
               maskComposite: 'exclude',
             }}
             className="pointer-events-none absolute inset-0 z-20 rounded-[inherit] opacity-0 transition-opacity duration-200 motion-reduce:hidden"
           />
+          {/* 暗房右上折角微标（悬停轻翘，已收藏呈现朱砂箔金折痕） */}
+          <span
+            aria-hidden="true"
+            style={{ clipPath: 'polygon(0 0, 100% 0, 100% 100%)' }}
+            className={cn(
+              'pointer-events-none absolute top-0 right-0 z-20 size-5 origin-top-right transition-[transform,opacity] duration-200 ease-[var(--ease-out)] motion-reduce:hidden',
+              bookmarked
+                ? 'scale-100 bg-gradient-to-bl from-[#D9381E] via-[#E5A918] to-[#F7F6F2] opacity-95'
+                : 'scale-50 bg-gradient-to-bl from-[#E5A918]/45 via-white/20 to-transparent opacity-0 group-hover/card:scale-100 group-hover/card:opacity-90'
+            )}
+          />
           <div
-            className="relative overflow-hidden rounded-[8px] bg-muted"
-            style={{ aspectRatio: aspectRatioValue }}
+            className={cn(
+              'relative overflow-hidden rounded-[11px]',
+              displaySrc ? 'bg-black/30' : 'bg-[#F5F1E8] dark:bg-[#221F1B]'
+            )}
+            style={displaySrc ? { aspectRatio: aspectRatioValue } : undefined}
           >
-            {isBroken ? (
+            {!displaySrc ? (
+              <div className="flex min-h-[210px] flex-col justify-between gap-3 border border-[#E5A918]/25 bg-gradient-to-b from-[#FAF7F0] to-[#F1ECE0] p-4 pb-12 text-left dark:from-[#26231F] dark:to-[#1C1A17]">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center rounded-full border border-[#E5A918]/35 bg-[#E5A918]/12 px-2 py-0.5 text-xs font-medium text-[#9A6B08] dark:text-[#F0C24D]">
+                      纯提示词
+                    </span>
+                    {item.category && (
+                      <span className="text-xs text-muted-foreground">{item.category}</span>
+                    )}
+                  </div>
+                  {item.title && (
+                    <p className="line-clamp-2 text-sm font-semibold leading-snug text-foreground">
+                      {item.title}
+                    </p>
+                  )}
+                  <p className="line-clamp-6 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
+                    {item.promptText || item.promptZh}
+                  </p>
+                </div>
+              </div>
+            ) : isBroken ? (
               <div className="flex size-full flex-col items-center justify-center gap-1.5 bg-muted/60 px-3 text-center text-xs text-muted-foreground">
                 <ImageOffIcon className="size-5 opacity-60" />
                 <span>图片加载失败</span>
@@ -1017,7 +1059,7 @@ export function GalleryExperience() {
             onClick={() => handleOpenDetail(item)}
             className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs font-medium tracking-tight text-foreground transition-colors hover:text-[#D9381E]"
           >
-            {item.title || item.promptZh || item.promptText || '未命名作品'}
+            {(item.title || item.promptZh || item.promptText || '未命名作品').replace(/^▼\s*/, '')}
           </button>
 
           <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
@@ -1095,21 +1137,23 @@ export function GalleryExperience() {
         />
       )}
 
-      {/* ==================== 全宽通栏编辑部画廊门户刊头 ==================== */}
+      {/* ==================== 纯粹暗房画廊展厅刊头 ==================== */}
       <header className="relative w-full border-b border-border/75 py-8 sm:py-11">
         <div className="mx-auto max-w-[1440px] space-y-6 px-4 sm:px-6 lg:px-10">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="ed-eyebrow flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-[#C42F16]" />
-              <span className="whitespace-nowrap font-semibold text-foreground">CURATED PROMPT GALLERY</span>
+            <div className="atelier-glass inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-full px-3.5 py-1 text-xs">
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
+              <span className="font-mono font-semibold tracking-[0.08em] whitespace-nowrap text-foreground">
+                CURATED PROMPT GALLERY
+              </span>
               <span className="opacity-40">·</span>
-              <span className="font-editorial-serif whitespace-nowrap text-[#855B00] dark:text-[#E5A918]">
+              <span className="font-mono whitespace-nowrap text-[#855B00] dark:text-[#F5C443]">
                 {publicTotal > 0 ? `Vol. ${publicTotal.toLocaleString('zh-CN')}` : '待收录首件公开作品'}
               </span>
             </div>
 
-            {/* Recent Design 风格极简圆点分区切换 */}
-            <div role="tablist" aria-label="画廊主分区" className="flex items-center gap-1 rounded-full border border-border/90 bg-card/90 p-0.5 shadow-xs">
+            {/* 暗房物理滑块分区切换 */}
+            <div role="tablist" aria-label="画廊主分区" className="atelier-glass flex items-center gap-1 rounded-full p-1">
               {(
                 [
                   ['public', '公共灵感'],
@@ -1130,14 +1174,21 @@ export function GalleryExperience() {
                       }
                     }}
                     className={cn(
-                      'relative inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs transition-colors',
+                      'relative inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-4 text-xs transition-colors',
                       active
-                        ? 'bg-[#151412] font-semibold text-white dark:bg-[#F5F2EB] dark:text-[#121110]'
+                        ? 'font-semibold text-background'
                         : 'font-medium text-muted-foreground hover:text-foreground'
                     )}
                   >
-                    {active && <span aria-hidden="true" className="size-1.5 rounded-full bg-[#D9381E]" />}
-                    <span>{label}</span>
+                    {active && (
+                      <motion.span
+                        layoutId="gallery-main-tab-pill"
+                        transition={prefersReducedMotionNow() ? { duration: 0 } : MOTION_SPRING_CRISP}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-full bg-foreground"
+                      />
+                    )}
+                    <span className="relative z-10">{label}</span>
                   </button>
                 )
               })}
@@ -1146,9 +1197,9 @@ export function GalleryExperience() {
 
           {mainTab === 'public' && (
             <div className="grid grid-cols-1 items-end gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(380px,540px)]">
-              <div className="space-y-3">
-                <h1 className="ed-headline-tight text-3xl font-bold leading-[1.18] sm:text-5xl">
-                  <span className="whitespace-nowrap text-foreground">值得收藏的</span>
+              <div className="space-y-3.5">
+                <h1 className="ed-display-serif text-3xl leading-[1.18] sm:text-5xl">
+                  <span className="whitespace-nowrap text-foreground">值得珍藏的</span>
                   {stampA && (
                     <InlineHeadlineStamp
                       src={stampA.thumbUrl || stampA.imageUrl}
@@ -1157,11 +1208,12 @@ export function GalleryExperience() {
                       onClick={() => handleOpenDetail(stampA)}
                     />
                   )}
-                  <span className="whitespace-nowrap text-foreground">提示词画册，</span>
+                  <EditorialInkAnnotation variant="kinpaku-mark" className="ml-1.5 whitespace-nowrap">
+                    视觉灵感廊
+                  </EditorialInkAnnotation>
+                  <span className="text-foreground">，</span>
                   <br />
-                  <span className="mr-1.5 font-bold text-[#855B00] dark:text-[#F5C443]">
-                    一键
-                  </span>
+                  <span className="mr-1.5 text-[#855B00] dark:text-[#F5C443]">一键</span>
                   {stampB && (
                     <InlineHeadlineStamp
                       src={stampB.thumbUrl || stampB.imageUrl}
@@ -1170,22 +1222,26 @@ export function GalleryExperience() {
                       onClick={() => handleOpenDetail(stampB)}
                     />
                   )}
-                  <span className="whitespace-nowrap text-muted-foreground/80">
-                    做同款或即刻文生图。
+                  <span className="whitespace-nowrap text-foreground/85">
+                    做同款或
+                    <EditorialInkAnnotation variant="vermilion-underline" className="ml-1">
+                      即刻造境
+                    </EditorialInkAnnotation>
+                    。
                   </span>
                 </h1>
-                <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground sm:text-sm">
-                  同步全网精选提示词创作者与社区作品，支持提示词一键复制、点赞珍藏、讨论与直达工作台复现。
+                <p className="ed-editorial-prose max-w-2xl text-xs text-muted-foreground sm:text-sm">
+                  同步全网精选视觉创作者与社区作品——提示词一键复现、点赞珍藏、细节讨论，直达暗房工作台。
                 </p>
               </div>
 
-              {/* 黑曜石阳极氧化文生图发令台（高对比黑金质感 + 朱砂漆面发射钮） */}
+              {/* 黑曜石暗房文生图发令台 */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault()
                   handleLaunchQuickPrompt()
                 }}
-                className="ks-obsidian-stage dark flex flex-col gap-2.5 rounded-[22px] p-3 text-[#F6F2EA] shadow-[0_20px_54px_rgba(15,12,8,0.22)] transition-[border-color] duration-150 focus-within:border-[#E5A918]/55"
+                className="atelier-glass flex flex-col gap-2.5 rounded-[22px] p-3 transition-[border-color] duration-150 focus-within:border-[#E5A918]/55"
               >
                 <div className="flex items-center gap-2 pl-2.5">
                   <WandSparklesIcon className="size-4 shrink-0 text-[#E5A918]" />
@@ -1194,21 +1250,25 @@ export function GalleryExperience() {
                     enterKeyHint="send"
                     value={quickPrompt}
                     onChange={(e) => setQuickPrompt(e.target.value)}
-                    placeholder="输入画面灵感，直达文生图…"
-                    className="h-9.5 min-w-0 flex-1 bg-transparent pr-1 text-xs text-white placeholder:text-[#A9A192] focus:outline-none sm:text-sm"
+                    placeholder="输入画面灵感，直达全屏暗房创作台…"
+                    className="h-9.5 min-w-0 flex-1 bg-transparent pr-1 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-sm"
                   />
-                  <button
+                  <ViewfinderButton
                     type="submit"
-                    aria-label="前往文生图创作"
+                    tone="vermilion"
+                    size="sm"
+                    foley="shutter"
+                    ariaLabel="前往文生图创作"
                     title="前往文生图创作"
-                    className="group relative flex size-9.5 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-[#F5C443] text-[#151412] transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#FDE68A] active:scale-[0.96]"
+                    className="h-9.5 px-3.5"
                   >
-                    <ArrowRightIcon className="relative z-10 size-4 transition-transform duration-200 group-hover:translate-x-0.5" />
-                  </button>
+                    <KineticRollText text="显影" />
+                    <ArrowRightIcon className="size-3.5" />
+                  </ViewfinderButton>
                 </div>
-                <div className="flex items-center justify-between gap-2 border-t border-white/10 px-2.5 pt-2">
+                <div className="flex items-center justify-between gap-2 border-t border-border/70 px-2.5 pt-2">
                   <div className="flex items-center gap-1">
-                    <span className="font-mono text-xs text-[#A9A192]">RATIO</span>
+                    <span className="font-mono text-xs text-muted-foreground">RATIO</span>
                     {(['3:4', '9:16', '1:1', '16:9'] as const).map((r) => (
                       <button
                         key={r}
@@ -1218,32 +1278,31 @@ export function GalleryExperience() {
                           setQuickRatio(r)
                         }}
                         className={cn(
-                          'h-6 cursor-pointer rounded-full px-2 font-mono text-xs transition-colors',
+                          'h-6 cursor-pointer rounded-full px-2.5 font-mono text-xs transition-colors',
                           quickRatio === r
-                            ? 'bg-[#E5A918] font-bold text-[#151412]'
-                            : 'text-[#BDB5A6] hover:bg-white/10 hover:text-white'
+                            ? 'bg-[#E5A918] font-bold text-[#121110]'
+                            : 'text-muted-foreground hover:bg-white/10 hover:text-foreground'
                         )}
                       >
                         {r}
                       </button>
                     ))}
                   </div>
-                  <span className="hidden font-mono text-xs text-[#E5A918]/85 sm:inline">Enter 直达</span>
-                  <span className="font-mono text-xs text-[#E5A918]/85 sm:hidden">点箭头直达</span>
+                  <span className="hidden font-mono text-xs text-[#855B00] sm:inline dark:text-[#F5C443]">Enter 直达</span>
+                  <span className="font-mono text-xs text-[#855B00] sm:hidden dark:text-[#F5C443]">点箭头直达</span>
                 </div>
               </form>
             </div>
           )}
         </div>
-        <span aria-hidden="true" className="ks-foil-hairline absolute inset-x-0 bottom-0 h-[1px]" />
       </header>
 
       {/* ==================== 公共发现画廊内容 ==================== */}
       {mainTab === 'public' ? (
         <div className="flex w-full flex-col">
-          {/* 全宽黑曜石聚光影院展厅带 */}
+          {/* 暗房聚光影院展厅带 */}
           {showSpotlight && (
-            <section className="ks-obsidian-stage dark relative w-full border-b border-[#E5A918]/22 py-8 sm:py-10">
+            <section className="relative w-full border-b border-border/70 py-8 sm:py-10">
               <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-10">
                 <EditorialSpotlightCarousel
                   items={publicItems}
@@ -1252,11 +1311,10 @@ export function GalleryExperience() {
                   onToggleLike={(it) => void handleToggleLike(it)}
                 />
               </div>
-              <span aria-hidden="true" className="ks-foil-hairline pointer-events-none absolute inset-x-0 bottom-0 h-[1px]" />
             </section>
           )}
 
-          {/* 暖和纸主展厅瀑布流区 */}
+          {/* 主展厅瀑布流区 */}
           <div className="mx-auto w-full max-w-[1440px] space-y-5 px-4 pt-8 pb-28 sm:px-6 lg:px-10">
             {/* 顶部快捷作品类型切换条 */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3.5">
@@ -1274,10 +1332,10 @@ export function GalleryExperience() {
                         }
                       }}
                       className={cn(
-                        'inline-flex h-8 cursor-pointer items-center rounded-full border px-3.5 text-xs transition-colors',
+                        'inline-flex h-8.5 cursor-pointer items-center rounded-full border px-4 text-xs transition-colors',
                         active
                           ? 'border-foreground bg-foreground font-semibold text-background'
-                          : 'border-border/80 bg-card text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+                          : 'atelier-glass text-muted-foreground hover:border-foreground/35 hover:text-foreground'
                       )}
                     >
                       {opt.label}
@@ -1293,7 +1351,7 @@ export function GalleryExperience() {
               )}
             </div>
 
-            {/* Curated 右侧渐隐横向分类条 + 搜索 + 筛选 + 密度切换 */}
+            {/* 横向分类条 + 搜索 + 筛选 + 密度切换 */}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="ed-fade-mask-x no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overscroll-x-contain pr-10">
                 {(['全部', ...GALLERY_CATEGORIES] as const).map((cat) => {
@@ -1311,8 +1369,8 @@ export function GalleryExperience() {
                       className={cn(
                         'inline-flex h-8.5 shrink-0 cursor-pointer items-center rounded-full border px-3.5 text-xs whitespace-nowrap transition-colors',
                         active
-                          ? 'border-foreground bg-foreground font-semibold text-background'
-                          : 'border-border/75 bg-card/75 font-medium text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+                          ? 'border-[#E5A918]/70 bg-[#E5A918]/18 font-semibold text-foreground dark:text-[#F5C443]'
+                          : 'atelier-glass font-medium text-muted-foreground hover:border-foreground/30 hover:text-foreground'
                       )}
                     >
                       {cat === '全部' ? '全部分类' : cat}
@@ -1338,7 +1396,7 @@ export function GalleryExperience() {
                       if (!e.target.value.trim() && searchQuery) setSearchQuery('')
                     }}
                     placeholder="搜索标题、提示词或作者…"
-                    className="h-9 w-full rounded-full border-border/90 bg-card/90 pr-7 pl-9 text-xs shadow-none sm:w-64 lg:w-72"
+                    className="atelier-glass h-9 w-full rounded-full pr-7 pl-9 text-xs shadow-none sm:w-64 lg:w-72"
                   />
                   {searchInput && (
                     <button
@@ -1357,8 +1415,8 @@ export function GalleryExperience() {
 
                 {renderFilterPopover()}
 
-                {/* Curated 式紧凑列数切换 */}
-                <div className="hidden items-center rounded-full border border-border/90 bg-card/90 p-0.5 lg:inline-flex">
+                {/* 紧凑列数切换 */}
+                <div className="atelier-glass hidden items-center rounded-full p-0.5 lg:inline-flex">
                   {([3, 4, 5] as const).map((cols) => (
                     <button
                       key={cols}
@@ -1489,30 +1547,66 @@ export function GalleryExperience() {
             />
           ) : (
             <>
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="tablist"
+                aria-label="我的空间子分区"
+                className="inline-flex flex-wrap items-center gap-1 rounded-full border border-border/80 bg-card/85 p-1"
+              >
                 {(
                   [
                     ['works', `云端作品 (${succeededWorks.length})`],
                     ['bookmarks', `我的收藏${bookmarksQuery.data ? ` (${bookmarksQuery.data.total})` : ''}`],
                     ['submissions', `我的投稿 (${mySubmissions.length})`],
                   ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setMineSubTab(key)}
-                    className={cn(
-                      'h-8 cursor-pointer rounded-full px-4 text-xs transition-colors',
-                      mineSubTab === key
-                        ? 'bg-foreground font-semibold text-background'
-                        : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
+                ).map(([key, label], idx) => {
+                  const subOrder: readonly MineSubTab[] = ['works', 'bookmarks', 'submissions']
+                  const active = mineSubTab === key
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        if (active) return
+                        const prevIdx = subOrder.indexOf(mineSubTab)
+                        setMineSubTabDir(idx >= prevIdx ? 1 : -1)
+                        playMechanicalSwitch(0.96 + idx * 0.05)
+                        setMineSubTab(key)
+                      }}
+                      className={cn(
+                        'relative h-8 cursor-pointer rounded-full px-4 text-xs transition-colors',
+                        active
+                          ? 'font-semibold text-background'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="gallery-mine-subtab-pill"
+                          transition={
+                            prefersReducedMotionNow() ? { duration: 0 } : MOTION_SPRING_CRISP
+                          }
+                          aria-hidden="true"
+                          className="absolute inset-0 rounded-full bg-foreground"
+                        />
+                      )}
+                      <span className="relative z-10">{label}</span>
+                    </button>
+                  )
+                })}
               </div>
 
+              <motion.div
+                key={mineSubTab}
+                initial={prefersReducedMotionNow() ? false : { opacity: 0, x: mineSubTabDir * 18 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={
+                  prefersReducedMotionNow()
+                    ? { duration: 0.12 }
+                    : { duration: 0.22, ease: MOTION_EASE_OUT }
+                }
+              >
               {mineSubTab === 'works' &&
                 (succeededWorks.length === 0 ? (
                   <EmptyState
@@ -1744,6 +1838,7 @@ export function GalleryExperience() {
                     })}
                   </div>
                 ))}
+              </motion.div>
             </>
           )}
         </div>
@@ -1856,6 +1951,15 @@ export function GalleryExperience() {
                       <div className="font-mono text-xs text-[#F5C443]">转绘成品</div>
                     </div>
                   </div>
+                ) : !activeItem.imageUrl ? (
+                  <div className="relative z-10 flex max-h-[70dvh] w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-2xl border border-[#E5A918]/30 bg-[#FAF7F0] p-6 text-left text-[#1F1C18] shadow-[0_20px_50px_rgba(0,0,0,0.5)] dark:bg-[#23201C] dark:text-[#F4EFE4]">
+                    <span className="inline-flex w-fit items-center rounded-full border border-[#E5A918]/40 bg-[#E5A918]/15 px-2.5 py-0.5 text-xs font-medium text-[#9A6B08] dark:text-[#F0C24D]">
+                      纯提示词 · 可直接做同款
+                    </span>
+                    <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                      {activeItem.promptText || activeItem.promptZh}
+                    </p>
+                  </div>
                 ) : (
                   <img
                     src={activeItem.imageUrl}
@@ -1866,14 +1970,16 @@ export function GalleryExperience() {
                   />
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setZoomUrl(activeItem.imageUrl)}
-                  aria-label="放大查看"
-                  className="absolute right-4 bottom-4 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white backdrop-blur-md transition hover:border-[#E5A918]/60 hover:bg-black/85"
-                >
-                  <ZoomInIcon className="size-4" />
-                </button>
+                {activeItem.imageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setZoomUrl(activeItem.imageUrl)}
+                    aria-label="放大查看"
+                    className="absolute right-4 bottom-4 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/65 text-white backdrop-blur-md transition hover:border-[#E5A918]/60 hover:bg-black/85"
+                  >
+                    <ZoomInIcon className="size-4" />
+                  </button>
+                )}
               </div>
 
               <div className="flex min-h-0 flex-col border-t border-border bg-card md:border-t-0 md:border-l">

@@ -43,6 +43,10 @@ import type {
   SupplierAuthMode,
   SupplierDTO,
   SupplierQueriedModel,
+  UserAssetDimension,
+  UserAssetDTO,
+  UserAssetFormat,
+  PrototypeAnalysisResult,
   UserRole,
   UserStatus,
   XSyncSourceDTO,
@@ -248,6 +252,8 @@ export async function startGenerationStreamApi(
   payload: {
     idempotencyKey: string
     generationMode?: StudioGenerationMode
+    sourceKind?: 'studio' | 'canvas' | 'extract'
+    extractLabel?: string
     userPrompt?: string
     remixGalleryItemId?: string
     provider: ImageProviderId
@@ -258,6 +264,7 @@ export async function startGenerationStreamApi(
     allowPoseStyleShift?: boolean
     aspectRatio: GenerationAspectRatio
     sceneNote?: string
+    directorDirectives?: string
     recipe: RecipeState
     stitchedR2Key?: string
     textFallbackOnly?: boolean
@@ -476,6 +483,7 @@ export function createAdminSupplierApi(payload: {
   authMode?: SupplierAuthMode
   baseUrl: string
   apiKey?: string
+  keyLabel?: string
   rawKeysText?: string
   oauthSessionIds?: string[]
   models?: string[]
@@ -500,6 +508,7 @@ export function updateAdminSupplierApi(
     authMode?: SupplierAuthMode
     baseUrl?: string
     apiKey?: string
+    keys?: Array<{ label?: string; apiKey: string }>
     rawKeysText?: string
     models?: string[]
     clearApiKey?: boolean
@@ -1541,5 +1550,68 @@ export function saveCloudCanvasProjectApi(
 export function deleteCloudCanvasProjectApi(id: string): Promise<{ ok: boolean }> {
   return requestJson(`/api/canvas/projects/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+  })
+}
+
+export function fetchUserAssetsApi(
+  dimension?: UserAssetDimension
+): Promise<{ assets: UserAssetDTO[] }> {
+  const qs = dimension ? `?dimension=${encodeURIComponent(dimension)}` : ''
+  return requestJson(`/api/assets${qs}`)
+}
+
+export function createUserAssetApi(payload: {
+  dimension: UserAssetDimension
+  assetFormat?: UserAssetFormat
+  subType?: string
+  title: string
+  r2Key?: string | null
+  imageUrl?: string | null
+  promptPayload?: string
+  tags?: string[]
+  palette?: string[]
+  sourceJobId?: string | null
+}): Promise<{ asset: UserAssetDTO }> {
+  return requestJson('/api/assets', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateUserAssetApi(
+  id: string,
+  payload: { title: string }
+): Promise<{ asset: UserAssetDTO | null }> {
+  return requestJson(`/api/assets/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteUserAssetApi(id: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/assets/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function analyzePrototypeAssetApi(
+  r2Key: string
+): Promise<{ analysis: PrototypeAnalysisResult }> {
+  return requestJson('/api/assets/analyze', {
+    method: 'POST',
+    body: JSON.stringify({ r2Key }),
+  })
+}
+
+export function nameExtractedAssetsApi(
+  r2Key: string
+): Promise<{
+  titles: Partial<Record<'pose' | 'costume' | 'portrait' | 'scene', string>>
+  cached?: boolean
+  fallback?: boolean
+}> {
+  return requestJson('/api/assets/name-extracts', {
+    method: 'POST',
+    body: JSON.stringify({ r2Key }),
   })
 }
