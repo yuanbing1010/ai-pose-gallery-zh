@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
+import { prefersReducedMotionNow } from '@/lib/motionTokens'
 
 export type Theme = 'light' | 'dark' | 'system'
 
@@ -39,10 +40,10 @@ interface ThemeState {
 const ThemeContext = createContext<ThemeState | null>(null)
 
 function readTheme(): Theme {
-  if (typeof window === 'undefined') return 'dark'
+  if (typeof window === 'undefined') return 'light'
   const v = localStorage.getItem(THEME_STORAGE_KEY)
   if (v === 'light' || v === 'dark' || v === 'system') return v
-  return 'dark'
+  return 'light'
 }
 
 type DocWithViewTransition = Document & {
@@ -54,11 +55,9 @@ function runWithViewTransition(
   origin?: ThemeTransitionOrigin
 ) {
   const doc = document as DocWithViewTransition
-  const reducedMotion =
-    typeof window !== 'undefined' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const reducedMotion = prefersReducedMotionNow()
 
-  if (!doc.startViewTransition || reducedMotion) {
+  if (!doc.startViewTransition || reducedMotion || document.visibilityState === 'hidden') {
     applyDomAndState()
     return
   }

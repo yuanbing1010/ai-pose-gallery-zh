@@ -24,6 +24,8 @@ import {
   normalizeGalleryCategory,
   parseXTweetUrl,
   resolveAndCacheAuthorAvatar,
+  storeGalleryImageToR2,
+  type StoredGalleryReferenceImage,
   type XSyncSourceRow,
 } from './galleryService'
 import { logError } from './logger'
@@ -534,12 +536,15 @@ export interface StaticGalleryWorkEntry {
   authorName: string
   title: string
   imageUrl: string
+  referenceImageUrls?: string[]
+  hintedCreationKind?: 't2i' | 'i2i_redraw'
   width?: number
   height?: number
   promptText: string
   promptZh: string
   promptSource: 'original' | 'ai_inferred'
   profileName?: string | null
+  noteApiUrl?: string
   category: GalleryCategory
   tags: string[]
 }
@@ -599,8 +604,32 @@ function mapStaticCategory(cat?: string, catName?: string, text?: string): Galle
   return '时尚写真'
 }
 
+function cleanRaycastArgumentPlaceholders(raw: string): string {
+  return raw.replace(/\{argument\s+([^}]+)\}/gi, (_full, attrs: string) => {
+    const escapedQuotes = attrs.includes('\\"')
+    const unescaped = attrs.replace(/\\(["'])/g, '$1')
+    const defaultMatch = unescaped.match(/\bdefault\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+    const defaultVal = (defaultMatch?.[1] ?? defaultMatch?.[2] ?? '').trim()
+    if (defaultVal) {
+      return escapedQuotes ? defaultVal.replace(/"/g, '\\"') : defaultVal
+    }
+    const nameMatch = unescaped.match(/\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+    const nameVal = (nameMatch?.[1] ?? nameMatch?.[2] ?? '').trim()
+    if (!nameVal) return ''
+    const fallback = `[${nameVal}]`
+    return escapedQuotes ? fallback.replace(/"/g, '\\"') : fallback
+  })
+}
+
+function looksLikeImageEditPrompt(title: string, prompt: string): boolean {
+  const text = `${title}\n${prompt.slice(0, 600)}`
+  return /上传的人物|上传的照片|上传的图片|来自照片|基于这张图|把这张图|将照片中|保留原图|保持人物面部|参考照片|参考图中的|uploaded\s+(?:photo|image|person|portrait|picture|selfie)|based\s+on\s+(?:the\s+)?(?:attached|uploaded|provided|reference)\s+(?:photo|image)|from\s+(?:the\s+)?(?:uploaded\s+)?photo|keep\s+the\s+(?:person|face|subject).*(?:same|consistent)|アップロードした(?:人物|写真|画像)/i.test(
+    text
+  )
+}
+
 function stripLeadingPromptHeading(raw: string): string {
-  return raw
+  return cleanRaycastArgumentPlaceholders(raw)
     .replace(/^\s*(?:image\s+generation\s+prompt|positive\s+prompt|prompt|提示词)\s*[:：]?\s*\n*/i, '')
     .trim()
 }
@@ -609,6 +638,9 @@ function resolveStaticImageUrl(rawSrc: string, siteBaseUrl: string): string | nu
   if (/^https?:\/\//i.test(rawSrc)) return rawSrc
   try {
     const parsedBase = new URL(siteBaseUrl)
+    if (rawSrc.startsWith('/')) {
+      return new URL(rawSrc, parsedBase.origin).toString()
+    }
     // JSON/JS 数据源文件通常放在 /data/*.json 或 /works.js，其相对图链相对于站点根目录
     const base = /\.(?:json|js)(?:$|\?)/i.test(parsedBase.pathname)
       ? `${parsedBase.origin}/`
@@ -684,8 +716,12 @@ function buildStaticWorkEntries(
     return undefined
   }
 
-  // 跳过占位槽位项（如 truejpeg 的 slot 占位）
+  // 跳过占位槽位项（如 truejpeg 的 slot 占位）与纯视频提示词项（如 huahuanook 的 media: "video"）
   if (rawObj.slot && !rawObj.image && !rawObj.imageUrl && !Array.isArray(rawObj.images)) {
+    return []
+  }
+  const mediaKind = strFrom(rawObj, 'media', 'type', 'mediaType').toLowerCase()
+  if (mediaKind === 'video') {
     return []
   }
 
@@ -693,15 +729,38 @@ function buildStaticWorkEntries(
   if (!rawPrompt && !options?.allowEmptyPrompt) return []
 
   const originBase = siteBaseUrl.endsWith('/') ? siteBaseUrl : `${siteBaseUrl}/`
+  const registrySourceId = strFrom(rawObj, 'sourceId')
+  const registryItemId = strFrom(rawObj, 'id')
+  const isPromptRegistryItem = Boolean(registrySourceId)
   const postUrl = strFrom(rawObj, 'post', 'postUrl', 'sourceUrl', 'url', 'link') || originBase
   const parsedTweet = parseXTweetUrl(postUrl)
   const rawAuthorHandle = strFrom(rawObj, 'authorHandle', 'handle', 'author', 'creator').replace(/^@+/, '')
   const fallbackHandle = (options?.defaultAuthorHandle || '').replace(/^@+/, '').trim()
-  const authorHandle = (parsedTweet?.handle || rawAuthorHandle || fallbackHandle || siteHostSlug).slice(0, 60)
+  const authorHandle = (
+    parsedTweet?.handle ||
+    rawAuthorHandle ||
+    fallbackHandle ||
+    registrySourceId ||
+    siteHostSlug
+  ).slice(0, 60)
   const rawAuthorName = strFrom(rawObj, 'authorName', 'displayName', 'creatorName')
-  const authorName = (rawAuthorName || options?.defaultAuthorName?.trim() || authorHandle).slice(0, 80)
-  const sourcePlatform: GallerySourcePlatform =
-    parsedTweet || fallbackHandle ? 'x' : 'editorial'
+  const defaultSourceLabel = options?.defaultAuthorName?.trim() || ''
+  const isGenericAuthor = !rawAuthorHandle || /^official$/i.test(rawAuthorHandle)
+  const authorName = isPromptRegistryItem
+    ? (
+        rawAuthorName ||
+        (!isGenericAuthor && defaultSourceLabel && !rawAuthorHandle.includes(defaultSourceLabel)
+          ? `${rawAuthorHandle} · ${defaultSourceLabel}`
+          : !isGenericAuthor
+            ? rawAuthorHandle
+            : defaultSourceLabel || registrySourceId)
+      ).slice(0, 80)
+    : (rawAuthorName || defaultSourceLabel || authorHandle).slice(0, 80)
+  const sourcePlatform: GallerySourcePlatform = isPromptRegistryItem
+    ? 'community'
+    : parsedTweet || fallbackHandle
+      ? 'x'
+      : 'editorial'
 
   const seriesLabel = Array.isArray(rawObj.series)
     ? rawObj.series.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 2).join(' · ')
@@ -714,7 +773,11 @@ function buildStaticWorkEntries(
     'AI 灵感作品'
   ).slice(0, 80)
   const rawTags = Array.isArray(rawObj.tags)
-    ? rawObj.tags.map((t) => String(t || '').trim()).filter(Boolean)
+    ? rawObj.tags
+        .map((t) => String(t || '').trim())
+        .filter((t) => Boolean(t) && !t.startsWith('@') && !/^official$/i.test(t))
+        .map((t) => t.slice(0, 24))
+        .slice(0, 6)
     : []
   const extraMeta = [strFrom(rawObj, 'alt'), strFrom(rawObj, 'desc', 'description'), rawTags.join(' ')]
     .filter(Boolean)
@@ -731,8 +794,13 @@ function buildStaticWorkEntries(
       ? (rawObj.params as Record<string, unknown>)
       : null
   const rawModelHint =
-    (paramsRec ? strFrom(paramsRec, 'Model', 'model') : '') || strFrom(rawObj, 'model', 'modelName')
-  const profileName = rawModelHint ? resolveProfileNameFromModelHint(rawModelHint) : null
+    (paramsRec ? strFrom(paramsRec, 'Model', 'model') : '') ||
+    strFrom(rawObj, 'imageModel', 'model', 'modelName')
+  const profileName = rawModelHint
+    ? resolveProfileNameFromModelHint(rawModelHint)
+    : inferModelFromRawTweetText(
+        strFrom(rawObj, 'text') || (isPromptRegistryItem ? `${registrySourceId} ${defaultSourceLabel}` : '')
+      )
 
   // 1) 支持多图数组结构（如 alexselin.com works.json 的 images: [{ full, thumb, w, h }] 与 yanlvlab posts.json 的 images: string[] + media: [{ w, h }]）
   if (Array.isArray(rawObj.images) && rawObj.images.length > 0) {
@@ -786,26 +854,117 @@ function buildStaticWorkEntries(
     return out
   }
 
-  // 2) 兼容扁平单图条目（如 aiartg.github.io、truejpeg.com），严格保持原有 externalId 生成规则以兼容历史去重
+  // 2) 兼容扁平单图条目（如 aiartg.github.io、truejpeg.com、image-prompts）及纯文提示词条目（如 huahuanook 无图提示词）
   const rawSrc = strFrom(rawObj, 'imageUrl', 'image', 'src', 'img', 'coverUrl')
-  if (!rawSrc) return []
+  const registryExternalId =
+    isPromptRegistryItem && registryItemId
+      ? `prompt-registry:${registryItemId.replace(/[^a-zA-Z0-9._:-]/g, '_').slice(0, 120)}`
+      : null
+  const rawImageMode = strFrom(rawObj, 'imageMode').toLowerCase()
+  const normalizedRefList = Array.isArray(rawObj.referenceImageUrls)
+    ? Array.from(
+        new Set(
+          rawObj.referenceImageUrls
+            .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+            .map((u) => resolveStaticImageUrl(u.trim(), siteBaseUrl))
+            .filter((u): u is string => Boolean(u))
+        )
+      )
+    : []
+  const resolvedRefUrls = (coverUrl?: string) => {
+    // image-prompts 多数源把同词多张示例成图放进 referenceImageUrls（首项即 coverUrl），并非图生图输入参考
+    if (rawImageMode !== 'edit' && coverUrl && normalizedRefList.includes(coverUrl)) {
+      return []
+    }
+    return normalizedRefList.filter((u) => u !== coverUrl).slice(0, 2)
+  }
+
+  const hintedCreationKind: 't2i' | 'i2i_redraw' | undefined =
+    rawImageMode === 'edit' || (isPromptRegistryItem && looksLikeImageEditPrompt(title, rawPrompt))
+      ? 'i2i_redraw'
+      : undefined
+
+  if (!rawSrc) {
+    if (!rawPrompt) return []
+    const itemIdSlug = (
+      registryItemId ||
+      strFrom(rawObj, 'slug') ||
+      rawPrompt.slice(0, 48).replace(/[^a-zA-Z0-9._-]/g, '_')
+    )
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 80)
+    const externalId =
+      registryExternalId ||
+      (parsedTweet?.tweetId
+        ? `x:${parsedTweet.tweetId}:txt`
+        : `static:${siteHostSlug}:txt:${itemIdSlug}`)
+    return [
+      {
+        externalId,
+        tweetId: isPromptRegistryItem ? null : (parsedTweet?.tweetId || null),
+        sourcePlatform,
+        postUrl: parsedTweet?.canonicalUrl || postUrl,
+        authorHandle,
+        authorName,
+        title,
+        imageUrl: '',
+        referenceImageUrls: resolvedRefUrls(),
+        hintedCreationKind,
+        promptText: rawPrompt.slice(0, 8000),
+        promptZh: '',
+        promptSource: 'original',
+        profileName,
+        category,
+        tags: rawTags,
+      },
+    ]
+  }
   const imageUrl = resolveStaticImageUrl(rawSrc, siteBaseUrl)
-  if (!imageUrl) return []
+  if (!imageUrl) {
+    if (!rawPrompt) return []
+    const externalId =
+      registryExternalId ||
+      `static:${siteHostSlug}:txt:${rawSrc.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80)}`
+    return [
+      {
+        externalId,
+        tweetId: isPromptRegistryItem ? null : (parsedTweet?.tweetId || null),
+        sourcePlatform,
+        postUrl: parsedTweet?.canonicalUrl || postUrl,
+        authorHandle,
+        authorName,
+        title,
+        imageUrl: '',
+        referenceImageUrls: resolvedRefUrls(),
+        hintedCreationKind,
+        promptText: rawPrompt.slice(0, 8000),
+        promptZh: '',
+        promptSource: 'original',
+        profileName,
+        category,
+        tags: rawTags,
+      },
+    ]
+  }
   const srcSlug = rawSrc.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120)
-  const externalId = parsedTweet?.tweetId
-    ? `x:${parsedTweet.tweetId}:${srcSlug}`
-    : `static:${siteHostSlug}:${srcSlug}`
+  const externalId =
+    registryExternalId ||
+    (parsedTweet?.tweetId
+      ? `x:${parsedTweet.tweetId}:${srcSlug}`
+      : `static:${siteHostSlug}:${srcSlug}`)
 
   return [
     {
       externalId,
-      tweetId: parsedTweet?.tweetId || null,
+      tweetId: isPromptRegistryItem ? null : (parsedTweet?.tweetId || null),
       sourcePlatform,
       postUrl: parsedTweet?.canonicalUrl || postUrl,
       authorHandle,
       authorName,
       title,
       imageUrl,
+      referenceImageUrls: resolvedRefUrls(imageUrl),
+      hintedCreationKind,
       width: numFrom(rawObj, 'width', 'w'),
       height: numFrom(rawObj, 'height', 'h'),
       promptText: rawPrompt.slice(0, 8000),
@@ -813,7 +972,7 @@ function buildStaticWorkEntries(
       promptSource,
       profileName,
       category,
-      tags: [],
+      tags: rawTags,
     },
   ]
 }
@@ -975,9 +1134,19 @@ function parseJsonGalleryFeed(
   }
   if (list.length === 0) return []
 
+  const isMultiAuthorRegistry = list.some(
+    (item) =>
+      item &&
+      typeof item === 'object' &&
+      !Array.isArray(item) &&
+      typeof (item as Record<string, unknown>).sourceId === 'string' &&
+      Boolean((item as Record<string, unknown>).sourceId)
+  )
   const effectiveOptions: StaticSiteParseOptions = {
     ...options,
-    defaultAuthorHandle: options?.defaultAuthorHandle || detectDominantXHandle(list),
+    defaultAuthorHandle:
+      options?.defaultAuthorHandle ||
+      (isMultiAuthorRegistry ? undefined : detectDominantXHandle(list)),
   }
   const siteHostSlug = new URL(siteBaseUrl).hostname.replace(/[^a-zA-Z0-9.-]/g, '').toLowerCase() || 'site'
   const entries: StaticGalleryWorkEntry[] = []
@@ -994,6 +1163,109 @@ function parseJsonGalleryFeed(
   return entries
 }
 
+function decodeBasicHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+}
+
+function extractNoteArticleContent(bodyHtml: string): { promptText: string; sampleImageUrl: string } {
+  const imgs = [...bodyHtml.matchAll(/<img[^>]+src=["']([^"']+)["']/gi)]
+    .map((m) => m[1]?.trim() || '')
+    .filter((u) => /^https?:\/\//i.test(u))
+  const sampleImageUrl = imgs[0] || ''
+
+  const preBlocks = [...bodyHtml.matchAll(/<(?:pre|code)\b[^>]*>([\s\S]*?)<\/(?:pre|code)>/gi)]
+    .map((m) =>
+      decodeBasicHtmlEntities((m[1] || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''))
+        .trim()
+    )
+    .filter((t) => t.length >= 24)
+
+  if (preBlocks.length > 0) {
+    return { promptText: preBlocks.join('\n\n').slice(0, 8000), sampleImageUrl }
+  }
+
+  const plain = decodeBasicHtmlEntities(
+    bodyHtml
+      .replace(/<\/(?:p|div|li|h[1-6]|blockquote)>/gi, '\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+  )
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return { promptText: plain.slice(0, 8000), sampleImageUrl }
+}
+
+async function fetchNoteComCreatorWorks(
+  creatorSlug: string,
+  env: Env,
+  options?: StaticSiteParseOptions
+): Promise<StaticGalleryWorkEntry[]> {
+  const entries: StaticGalleryWorkEntry[] = []
+  const authorName = (options?.defaultAuthorName || creatorSlug).slice(0, 80)
+
+  for (let page = 1; page <= 12; page += 1) {
+    const apiUrl = `https://note.com/api/v2/creators/${encodeURIComponent(creatorSlug)}/contents?kind=note&page=${page}`
+    const res = await devProxyAwareFetch(
+      apiUrl,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'ai-pose-gallery-zh/2.0',
+        },
+        signal: AbortSignal.timeout(15_000),
+      },
+      env,
+      15_000
+    )
+    if (!res.ok) {
+      if (page === 1) throw new Error(`拉取 Note 创作者列表失败（HTTP ${res.status}）`)
+      break
+    }
+    const text = await readResponseTextWithLimit(res, 2 * 1024 * 1024)
+    let json: { data?: { contents?: Array<Record<string, unknown>>; isLastPage?: boolean } }
+    try {
+      json = JSON.parse(text)
+    } catch {
+      break
+    }
+    const contents = Array.isArray(json.data?.contents) ? json.data!.contents! : []
+    for (const item of contents) {
+      const key = typeof item.key === 'string' ? item.key.trim() : ''
+      const name = typeof item.name === 'string' ? item.name.trim() : ''
+      const price = Number(item.price || 0)
+      if (!key || price > 0 || item.canRead === false) continue
+      const eyecatch = typeof item.eyecatch === 'string' ? item.eyecatch.trim() : ''
+      const title = (name || 'Note 提示词作品').slice(0, 80)
+      entries.push({
+        externalId: `note:${creatorSlug}:${key}`,
+        tweetId: null,
+        sourcePlatform: 'editorial',
+        postUrl: `https://note.com/${creatorSlug}/n/${key}`,
+        authorHandle: creatorSlug,
+        authorName,
+        title,
+        imageUrl: eyecatch,
+        promptText: '',
+        promptZh: '',
+        promptSource: 'original',
+        noteApiUrl: `https://note.com/api/v3/notes/${encodeURIComponent(key)}`,
+        category: mapStaticCategory('', '', title),
+        tags: [],
+      })
+    }
+    if (json.data?.isLastPage || contents.length === 0) break
+  }
+
+  return entries
+}
+
 export async function fetchStaticSiteGalleryWorks(
   siteUrl: string,
   env: Env,
@@ -1002,6 +1274,18 @@ export async function fetchStaticSiteGalleryWorks(
   const valid = validateExternalImageUrl(siteUrl)
   if (!valid) {
     throw new Error('请输入有效的公网 HTTPS 公开作品站或 JSON 数据源地址')
+  }
+
+  // 支持 Note.com 公开创作者主页（如 https://note.com/jazzy_gerbil3312）
+  if (valid.hostname.toLowerCase() === 'note.com') {
+    const creatorMatch = valid.pathname.match(/^\/([a-zA-Z0-9_-]+)\/?$/)
+    if (creatorMatch) {
+      const works = await fetchNoteComCreatorWorks(creatorMatch[1], env, options)
+      if (works.length === 0) {
+        throw new Error('未在 Note 创作者主页解析到公开免费作品')
+      }
+      return works
+    }
   }
   const res = await devProxyAwareFetch(
     valid.toString(),
@@ -1060,10 +1344,11 @@ export async function syncStaticSiteGallerySource(
     reviewedBy?: string | null
     allowEmptyPrompt?: boolean
     defaultAuthorName?: string
+    excludeExternalIds?: string[]
   }
 ): Promise<StaticSiteSyncResult> {
   const siteUrl = options.siteUrl.trim()
-  const limit = Math.min(40, Math.max(1, Math.trunc(options.limit ?? 20)))
+  const limit = Math.min(50, Math.max(1, Math.trunc(options.limit ?? 20)))
   const aiInferCap =
     typeof options.aiInferCap === 'number' && options.aiInferCap > 0
       ? Math.trunc(options.aiInferCap)
@@ -1088,6 +1373,7 @@ export async function syncStaticSiteGallerySource(
     if (e.externalId) lookupIds.add(e.externalId)
     if (e.tweetId && tweetCounts.get(e.tweetId) === 1) {
       lookupIds.add(`x:${e.tweetId}`)
+      lookupIds.add(`x:${e.tweetId}:w0`)
     }
   }
   const uniqueLookupIds = Array.from(lookupIds)
@@ -1104,21 +1390,31 @@ export async function syncStaticSiteGallerySource(
     }
   }
 
+  const excludeSet = new Set(
+    (options.excludeExternalIds || []).filter((x): x is string => typeof x === 'string' && x.length > 0)
+  )
+  const seenExternalIds = new Set<string>()
   const pendingEntries = entries.filter((e) => {
-    if (existingSet.has(e.externalId)) return false
-    if (e.tweetId && tweetCounts.get(e.tweetId) === 1 && existingSet.has(`x:${e.tweetId}`)) {
+    if (seenExternalIds.has(e.externalId)) return false
+    seenExternalIds.add(e.externalId)
+    if (existingSet.has(e.externalId) || excludeSet.has(e.externalId)) return false
+    if (
+      e.tweetId &&
+      tweetCounts.get(e.tweetId) === 1 &&
+      (existingSet.has(`x:${e.tweetId}`) || existingSet.has(`x:${e.tweetId}:w0`))
+    ) {
       return false
     }
     return true
   })
   let alreadyExists = entries.length - pendingEntries.length
 
-  // 在单轮内限制总量与无词 AI 反推数量，避免单次 Worker 定时触发超时
+  // 在单轮内限制总量与 AI 反推次数，避免单次 Worker 定时触发超时
   const batch: StaticGalleryWorkEntry[] = []
   let aiInferredInBatch = 0
   for (const entry of pendingEntries) {
     if (batch.length >= limit) break
-    if (!entry.promptText) {
+    if (!entry.promptText && !entry.noteApiUrl) {
       if (aiInferredInBatch >= aiInferCap) continue
       aiInferredInBatch += 1
     }
@@ -1161,6 +1457,7 @@ export async function syncStaticSiteGallerySource(
     entry: StaticGalleryWorkEntry,
     tweetAvatar: string | null
   ): Promise<string | null> => {
+    if (entry.sourcePlatform === 'community' && !tweetAvatar) return null
     const cacheKey = `${entry.sourcePlatform}:${entry.authorHandle.toLowerCase()}`
     if (avatarCache.has(cacheKey)) return avatarCache.get(cacheKey) || null
     const resolved = await resolveAndCacheAuthorAvatar({
@@ -1169,40 +1466,135 @@ export async function syncStaticSiteGallerySource(
       avatarUrl: tweetAvatar,
       env,
     }).catch(() => null)
-    if (resolved) {
-      avatarCache.set(cacheKey, resolved)
-    }
+    avatarCache.set(cacheKey, resolved)
     return resolved
   }
 
-  for (const entry of batch) {
+  const batchSha256Set = new Set<string>()
+  let abortedBySubrequest = false
+  let cursor = 0
+  // 无视觉反推条目启用 5 并发（贴合 Cloudflare Workers 6 并发连接限制），大幅加速大批量图库冷启动
+  const concurrency = aiInferredInBatch > 0 ? 1 : Math.min(5, Math.max(1, batch.length))
+
+  const processEntry = async (entry: StaticGalleryWorkEntry) => {
     const itemId = crypto.randomUUID()
     let uploadedKey: string | null = null
+    const uploadedRefKeys: string[] = []
     try {
-      const stored = await downloadExternalImageToGalleryR2(entry.imageUrl, itemId, env)
-      uploadedKey = stored.r2Key
-      const dupByHash = await findGalleryItemByImageSha256(env.DB, stored.sha256)
-      if (dupByHash) {
-        await env.BUCKET.delete(stored.r2Key).catch(() => {})
-        uploadedKey = null
-        alreadyExists += 1
-        itemResults.push({
-          externalId: entry.externalId,
-          title: entry.title,
-          status: 'skipped_duplicate',
-          itemId: dupByHash.id,
-        })
-        continue
-      }
-
-      const tweetMeta = await getTweetMeta(entry)
-      const authorAvatar = await getCachedAuthorAvatar(entry, tweetMeta?.authorAvatar || null)
-      const resolvedAuthorName = (tweetMeta?.authorName || entry.authorName || entry.authorHandle).slice(0, 80)
-
+      let effectiveImageUrl = entry.imageUrl
       let promptText = entry.promptText
       let promptSource: 'original' | 'ai_inferred' = entry.promptSource
       let category = entry.category
+      let noteModelHint: string | null = null
+
+      // Note.com 文章延迟拉取正文详情，仅对本轮待入库条目执行（避免全站 50+ 篇一次性拉取）
+      if (entry.noteApiUrl) {
+        const noteRes = await devProxyAwareFetch(
+          entry.noteApiUrl,
+          {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+              'User-Agent': 'ai-pose-gallery-zh/2.0',
+            },
+            signal: AbortSignal.timeout(15_000),
+          },
+          env,
+          15_000
+        )
+        if (!noteRes.ok) {
+          throw new Error(`拉取 Note 文章详情失败（HTTP ${noteRes.status}）`)
+        }
+        const noteText = await readResponseTextWithLimit(noteRes, 2 * 1024 * 1024)
+        const noteJson = JSON.parse(noteText) as { data?: { body?: string; name?: string } }
+        const bodyHtml = typeof noteJson.data?.body === 'string' ? noteJson.data.body : ''
+        const extracted = extractNoteArticleContent(bodyHtml)
+        if (extracted.promptText) {
+          promptText = extracted.promptText
+          promptSource = 'original'
+        }
+        if (extracted.sampleImageUrl) {
+          effectiveImageUrl = extracted.sampleImageUrl
+        }
+        noteModelHint = inferModelFromRawTweetText(`${entry.title}\n${bodyHtml.slice(0, 1200)}`)
+        if (category === '时尚写真' && promptText) {
+          category = mapStaticCategory('', '', `${entry.title} ${promptText.slice(0, 400)}`)
+        }
+      }
+
+      let stored: { r2Key: string; mime: string; bytes: number; sha256: string } | null = null
+      if (effectiveImageUrl) {
+        try {
+          stored = await downloadExternalImageToGalleryR2(effectiveImageUrl, itemId, env)
+          uploadedKey = stored.r2Key
+          const dupInBatch = batchSha256Set.has(stored.sha256)
+          const dupByHash = dupInBatch
+            ? { id: 'batch-dup' }
+            : await findGalleryItemByImageSha256(env.DB, stored.sha256)
+          if (dupByHash) {
+            await env.BUCKET.delete(stored.r2Key).catch(() => {})
+            uploadedKey = null
+            alreadyExists += 1
+            itemResults.push({
+              externalId: entry.externalId,
+              title: entry.title,
+              status: 'skipped_duplicate',
+              itemId: dupByHash.id,
+            })
+            return
+          }
+          batchSha256Set.add(stored.sha256)
+        } catch (imgErr) {
+          const imgMsg = imgErr instanceof Error ? imgErr.message : String(imgErr)
+          // Subrequest quota hit must abort the batch rather than silently degrading healthy covers
+          if (/subrequest/i.test(imgMsg) || !promptText) {
+            throw imgErr
+          }
+          // 封面外链死链或无法抓取时，若有提示词正文则自动降级为纯文提示词入库
+          stored = null
+          uploadedKey = null
+        }
+      } else if (!promptText) {
+        throw new Error('缺少可用图片与提示词正文')
+      }
+
+      // 尝试转存独立的转绘参考图（单张失败静默跳过，不阻断主条目入库）
+      const storedRefs: StoredGalleryReferenceImage[] = []
+      if (entry.referenceImageUrls && entry.referenceImageUrls.length > 0) {
+        for (let rIdx = 0; rIdx < entry.referenceImageUrls.length; rIdx += 1) {
+          const refUrl = entry.referenceImageUrls[rIdx]
+          if (!refUrl) continue
+          try {
+            const refStored = await storeGalleryImageToR2(
+              { imageUrl: refUrl },
+              `${itemId}_ref_${rIdx + 1}`,
+              env,
+              { galleryItemId: itemId }
+            )
+            uploadedRefKeys.push(refStored.r2Key)
+            storedRefs.push({ r2Key: refStored.r2Key })
+          } catch (refErr) {
+            const refMsg = refErr instanceof Error ? refErr.message : String(refErr)
+            if (/subrequest/i.test(refMsg)) throw refErr
+          }
+        }
+      }
+
+      // 先查本地 D1/内存是否已缓存作者头像；仅当未缓存时才请求一次 fxtwitter，大幅节省 Worker 子请求配额
+      let authorAvatar = await getCachedAuthorAvatar(entry, null)
+      let tweetMeta: { authorName: string | null; authorAvatar: string | null; profileName: string | null } | null = null
+      if (!authorAvatar && entry.sourcePlatform === 'x' && entry.tweetId) {
+        tweetMeta = await getTweetMeta(entry)
+        if (tweetMeta?.authorAvatar) {
+          authorAvatar = await getCachedAuthorAvatar(entry, tweetMeta.authorAvatar)
+        }
+      }
+      const resolvedAuthorName = (tweetMeta?.authorName || entry.authorName || entry.authorHandle).slice(0, 80)
+
       if (!promptText) {
+        if (!stored) {
+          throw new Error('无图条目缺少提示词')
+        }
         const r2Obj = await env.BUCKET.get(stored.r2Key)
         if (!r2Obj) {
           throw new Error('无法读取已转存图片以执行 AI 提示词反推')
@@ -1227,6 +1619,9 @@ export async function syncStaticSiteGallerySource(
 
       const aspectRatio = inferAspectRatioFromDims(entry.width, entry.height)
       const normalizedCategory = normalizeGalleryCategory(category)
+      const creationKind =
+        storedRefs.length > 0 || entry.hintedCreationKind === 'i2i_redraw' ? 'i2i_redraw' : 't2i'
+      const normalizedTags = entry.tags.filter(Boolean).slice(0, 6)
       await env.DB.prepare(
         `INSERT INTO gallery_items (
           id, source_type, creation_kind, source_platform, status, author_name,
@@ -1237,10 +1632,11 @@ export async function syncStaticSiteGallerySource(
           image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
           tags_json, category, is_featured,
           reviewed_by, reviewed_at, created_at, updated_at, published_at, shuffle_key
-        ) VALUES (?, 'x_sync', 't2i', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
+        ) VALUES (?, 'x_sync', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
       )
         .bind(
           itemId,
+          creationKind,
           entry.sourcePlatform,
           status,
           resolvedAuthorName,
@@ -1250,6 +1646,7 @@ export async function syncStaticSiteGallerySource(
           entry.postUrl,
           entry.externalId,
           entry.postUrl,
+          JSON.stringify(storedRefs),
           entry.title,
           promptText,
           entry.promptZh,
@@ -1257,13 +1654,13 @@ export async function syncStaticSiteGallerySource(
           aspectRatio,
           entry.width ?? null,
           entry.height ?? null,
-          entry.profileName || tweetMeta?.profileName || null,
-          stored.r2Key,
-          stored.r2Key,
-          stored.mime,
-          stored.bytes,
-          stored.sha256,
-          '[]',
+          entry.profileName || noteModelHint || tweetMeta?.profileName || null,
+          stored?.r2Key ?? '',
+          stored?.r2Key ?? '',
+          stored?.mime ?? '',
+          stored?.bytes ?? 0,
+          stored?.sha256 ?? null,
+          JSON.stringify(normalizedTags),
           normalizedCategory,
           isFeatured ? 1 : 0,
           publishNow ? (options.reviewedBy ?? null) : null,
@@ -1285,6 +1682,9 @@ export async function syncStaticSiteGallerySource(
       if (uploadedKey) {
         await env.BUCKET.delete(uploadedKey).catch(() => {})
       }
+      for (const rk of uploadedRefKeys) {
+        await env.BUCKET.delete(rk).catch(() => {})
+      }
       const msg = err instanceof Error ? err.message : '转存图片失败'
       if (!firstError) firstError = msg
       failed += 1
@@ -1294,8 +1694,20 @@ export async function syncStaticSiteGallerySource(
         status: 'failed',
         error: msg,
       })
+      if (/subrequest/i.test(msg)) abortedBySubrequest = true
     }
   }
+
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (!abortedBySubrequest) {
+        const idx = cursor
+        cursor += 1
+        if (idx >= batch.length) break
+        await processEntry(batch[idx])
+      }
+    })
+  )
 
   const nextError = created === 0 && failed > 0 ? (firstError || '同步失败').slice(0, 300) : null
   if (options.sourceId) {
@@ -1325,7 +1737,7 @@ export async function syncStaticSiteGallerySource(
   }
 }
 
-/** Worker 定时任务：自动增量同步全部已启用的公开作品站（含带原词与无词 AI 反推） */
+/** Worker 定时任务：按站点轮转增量同步已启用的公开作品站（单轮只排空 1 个有积压站点，避免撞 Worker 子请求上限） */
 export async function syncScheduledStaticSites(env: Env): Promise<void> {
   const res = await env.DB.prepare(
     `SELECT * FROM x_sync_sources
@@ -1340,24 +1752,31 @@ export async function syncScheduledStaticSites(env: Env): Promise<void> {
     const siteUrl = (src.source_url || '').trim()
     if (!siteUrl) continue
     try {
-      await syncStaticSiteGallerySource(env, {
+      const result = await syncStaticSiteGallerySource(env, {
         siteUrl,
         sourceId: src.id,
-        limit: 30,
-        aiInferCap: 12,
+        limit: 50,
+        aiInferCap: 8,
         publishNow: src.auto_publish === 1,
         allowEmptyPrompt: true,
         defaultAuthorName: src.display_name || undefined,
       })
+      // 若本站点实际发生了同步（或仍有积压），结束本轮把子请求预算留给下一个 5 分钟轮转其他站点
+      if (result.created > 0 || result.failed > 0 || result.remaining > 0) {
+        break
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '定时同步公开作品站失败'
       logError('cron.static_site_sync_failed', { sourceId: src.id, siteUrl }, err)
+      const errNow = Date.now()
+      // 同步推进 last_synced_at，避免单个异常站点长期霸占队列首位阻塞其他站点轮转
       await env.DB.prepare(
-        `UPDATE x_sync_sources SET last_error = ?, updated_at = ? WHERE id = ?`
+        `UPDATE x_sync_sources SET last_synced_at = ?, last_error = ?, updated_at = ? WHERE id = ?`
       )
-        .bind(msg.slice(0, 300), Date.now(), src.id)
+        .bind(errNow, msg.slice(0, 300), errNow, src.id)
         .run()
         .catch(() => {})
+      if (/subrequest/i.test(msg)) break
     }
   }
 }

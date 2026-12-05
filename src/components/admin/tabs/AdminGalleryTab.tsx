@@ -262,10 +262,23 @@ export function AdminGalleryTab({
 
   // 公开作品站增量同步状态
   const [staticSiteUrl, setStaticSiteUrl] = useState('')
-  const [staticSiteLimit, setStaticSiteLimit] = useState('10')
+  const [staticSiteLimit, setStaticSiteLimit] = useState('50')
   const [staticSitePublishNow, setStaticSitePublishNow] = useState(true)
   const [syncingStaticSite, setSyncingStaticSite] = useState(false)
   const [staticSyncReport, setStaticSyncReport] = useState<StaticSiteSyncResult | null>(null)
+  const [staticBatchProgress, setStaticBatchProgress] = useState<{
+    siteIndex: number
+    siteTotal: number
+    siteName: string
+    created: number
+    skipped: number
+    failed: number
+    remaining: number
+  } | null>(null)
+  const staticSyncAbortRef = useRef(false)
+  useEffect(() => () => {
+    staticSyncAbortRef.current = true
+  }, [])
 
   // Grok Bot 云端定时同步（Routine）目标站点地址（需公网 HTTPS 域名）
   const [grokRoutineOrigin, setGrokRoutineOrigin] = useState(() => {
@@ -987,7 +1000,7 @@ export function AdminGalleryTab({
     try {
       const { result } = await syncAdminStaticGallerySiteApi({
         siteUrl: url,
-        limit: Number(staticSiteLimit) || 10,
+        limit: Number(staticSiteLimit) || 50,
         publishNow: staticSitePublishNow,
       })
       setStaticSyncReport(result)
@@ -999,6 +1012,82 @@ export function AdminGalleryTab({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '同步公开作品站失败')
     } finally {
+      setSyncingStaticSite(false)
+    }
+  }
+
+  const handleDrainStaticSites = async (sites: Array<{ url: string; name: string }>) => {
+    if (syncingStaticSite || sites.length === 0) return
+    staticSyncAbortRef.current = false
+    setSyncingStaticSite(true)
+    const batchLimit = Math.min(50, Math.max(10, Number(staticSiteLimit) || 50))
+    let totalCreated = 0
+    let totalSkipped = 0
+    let totalFailed = 0
+    try {
+      for (let sIdx = 0; sIdx < sites.length; sIdx += 1) {
+        if (staticSyncAbortRef.current) break
+        const site = sites[sIdx]
+        setStaticSiteUrl(site.url)
+        const excludeIds = new Set<string>()
+        let guard = 0
+        while (!staticSyncAbortRef.current && guard < 120) {
+          guard += 1
+          setStaticBatchProgress({
+            siteIndex: sIdx + 1,
+            siteTotal: sites.length,
+            siteName: site.name,
+            created: totalCreated,
+            skipped: totalSkipped,
+            failed: totalFailed,
+            remaining: -1,
+          })
+          try {
+            const { result } = await syncAdminStaticGallerySiteApi({
+              siteUrl: site.url,
+              limit: batchLimit,
+              publishNow: staticSitePublishNow,
+              excludeExternalIds: excludeIds.size > 0 ? Array.from(excludeIds) : undefined,
+            })
+            setStaticSyncReport(result)
+            totalCreated += result.created
+            totalFailed += result.failed
+            let batchSkipped = 0
+            for (const it of result.items) {
+              if (it.status === 'skipped_duplicate') {
+                batchSkipped += 1
+                excludeIds.add(it.externalId)
+              } else if (it.status === 'failed') {
+                excludeIds.add(it.externalId)
+              }
+            }
+            totalSkipped += batchSkipped
+            setStaticBatchProgress({
+              siteIndex: sIdx + 1,
+              siteTotal: sites.length,
+              siteName: site.name,
+              created: totalCreated,
+              skipped: totalSkipped,
+              failed: totalFailed,
+              remaining: result.remaining,
+            })
+            if (result.remaining <= 0 || result.items.length === 0) break
+          } catch (err) {
+            toast.error(
+              `${site.name} 同步中断：${err instanceof Error ? err.message : '请求失败'}`
+            )
+            break
+          }
+        }
+      }
+      toast.success(
+        `${staticSyncAbortRef.current ? '已手动停止' : '全量同步完成'}：累计新增 ${totalCreated} 条，重复跳过 ${totalSkipped} 条，失败 ${totalFailed} 条`
+      )
+      await loadGallery()
+      if (section === 'x_sources') await loadXSources()
+    } finally {
+      staticSyncAbortRef.current = false
+      setStaticBatchProgress(null)
       setSyncingStaticSite(false)
     }
   }
@@ -1125,8 +1214,8 @@ export function AdminGalleryTab({
       '## 2. 执行流程',
       '',
       '### Step 1：拉取启用中的 X 博主名单与双游标（严禁硬编码博主）',
-      `- 请求：\`GET ${cleanOrigin}/api/gallery/sync-sources?platform=x\``,
-      '  （若本次仅测试单个博主，可加查询参数 `&handle=<username>`）',
+      `- 请求：\`GET ${cleanOrigin}/api/gallery/sync-sources?platform=x&limit=15\``,
+      '  （服务端已按「从未同步 / 最久未同步优先」排序；每次拉取 15 个来源，建议早晚各跑一轮自动轮转全部来源且避免单轮超时；单测某博主可改用 `?platform=x&handle=<username>`）',
       '- 响应字段说明（`items[]` 每项）：',
       '  - `handle`: 博主 X 用户名（不含 @）',
       '  - `lastTweetId`: **上界游标（since_id）**，已扫描过的最新推文 ID（可能为 null）',
@@ -1143,9 +1232,11 @@ export function AdminGalleryTab({
       '  - 仅抓 **`tweet_id < oldestTweetId`** 的更早原创推文（即 `until_id = oldestTweetId`）；若再无更早帖子，在 Step 5 上报 `backfillDone: true`。',
       '- **抓取时务必记录本轮实际扫描到的最大 ID（`scannedNewestId`）与最小 ID（`scannedOldestId`）**（包含被跳过的纯聊天/无提示词推文，以便推进游标不再重扫）。',
       '- **数据整理规则**：',
-      '  - 跳过纯转发（retweet）、无 `photo` 图片的帖子以及明显的软件/聊天/报错截图。**不要跳过「只发高质量成品图、未附文字提示词」的帖子**——服务端视觉模型会自动识别真作品并反推参考提示词（不做额外尺度/SFW 审查过滤）。',
+      '  - 跳过纯转发（retweet）以及明显的软件/聊天/报错截图。',
+      '  - **不要跳过「只发高质量成品图、未附文字提示词」的帖子**——服务端视觉模型会自动识别真作品并反推参考提示词（不做额外尺度/SFW 审查过滤）。',
+      '  - **不要跳过「无图但包含完整可复用 AI 生图提示词」的纯文字帖子**——可将 `images` 设为 `[]`、`mainText` 放入完整提示词直接推送，服务端会自动校验并生成纯文字提示词卡（纯闲聊/转评/无完整提示词的水帖仍跳过）。',
       '  - **媒体**：仅保留 `type === "photo"` 的图片，按原帖附件顺序保留全部 `{ url, width, height }`（最多 10 张）；不要在采集端按模型筛图，由服务端按当前启用模型自动拆分。',
-      '  - **严禁发送 280 字符截断预览（极重要）**：无论主推 `mainText` 还是作者自回 `authorReplies`，都必须取完整长推文（`note_tweet`）正文；凡是从列表/搜索拿到的文本接近 240–280 权重字符（中文约 120–140 字）或结尾断句/带 `…`，必须按该推文或该条自回回复的 `tweet_id` 单独拉取完整详情后再推送，切勿把半截提示词推给接口。',
+      '  - **优先补齐完整长推文，且不要丢弃补全文失败的带图帖**：无论主推 `mainText` 还是作者自回 `authorReplies`，凡是从列表/搜索拿到的文本接近 240–280 权重字符（中文约 120–140 字）或结尾断句/带 `…`，必须先按 `tweet_id` 单独拉取完整详情（`note_tweet`）；若补全文后仍为短预览，**只要帖子带有有效作品图（`images.length > 0`），仍应正常推送**（服务端会二次通过 fxtwitter 补全文，并在必要时由视觉模型反推提示词）；仅当无图且正文仍被截断残缺时才跳过。',
       '  - **提示词分字段传出（严禁把同一段提示词重复拼两遍）**：',
       '    - `mainText`：仅放主推正文完整原文（去掉末尾 `https://t.co/...` 短链）；',
       '    - `authorReplies`：作者在推文下方自回评论里的完整提示词原文数组（无则传 `[]`）；',
@@ -1156,8 +1247,8 @@ export function AdminGalleryTab({
       '- 请求体：`{ "externalIds": ["x:<tweetId1>", "x:<tweetId2>"] }`（单次最多 200 个）',
       '- 响应：`{ "existingIds": [...], "missingIds": [...] }` — 仅对 `missingIds` 中的推文执行 Step 4。',
       '',
-      '### Step 4：推送精简 8 字段原始包入库（支持 3–4 条并发）',
-      `- 请求：\`POST ${cleanOrigin}/api/gallery/ingest-raw\`（建议按 3–4 条并发推送提速，避免对同一推文重复并发）`,
+      '### Step 4：推送精简 8 字段原始包入库（超时 90 秒，支持 2–3 条并发）',
+      `- 请求：\`POST ${cleanOrigin}/api/gallery/ingest-raw\`（单帖请求超时请设为 **90 秒**，多图帖需视觉解析并转存 R2，耗时常为 30–60 秒；建议按 2–3 条并发推送，避免对同一推文重复并发）`,
       '- 请求体（严格遵循以下字段，不要附带 `mapping_notes / missing / gpt_image_urls / public_metrics` 等冗余字段）：',
       '```json',
       '{',
@@ -1173,11 +1264,11 @@ export function AdminGalleryTab({
       '  ]',
       '}',
       '```',
-      '- 响应说明：',
+      '- 响应与重试说明：',
       '  - `201` `status: "created"`：成功入库（`created` 为拆出的作品条数）；',
       '  - `200` `status: "skipped_duplicate"`：已存在跳过；',
       '  - `200` `status: "skipped_non_art"`：服务端判定无可用提示词跳过；',
-      '  - `4xx / 5xx`：记录错误信息并继续处理下一条。',
+      '  - `502 / 503 / 504` 或网络超时：间隔 3 秒重试 1 次（接口按 `externalId` 幂等去重，重试不会重复入库）；其他 `4xx / 5xx` 或重试仍失败则记录错误信息并继续处理下一条。',
       '',
       '### Step 5：必须上报游标 Checkpoint（形成闭环！）',
       '每处理完一位博主（**无论本轮入库 0 条还是多条，也无论是否遇到报错**），必须调用一次：',
@@ -2345,9 +2436,10 @@ export function AdminGalleryTab({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent className="rounded-none">
-                  <SelectItem value="5" className="font-mono text-xs">每次 5 条</SelectItem>
                   <SelectItem value="10" className="font-mono text-xs">每次 10 条</SelectItem>
                   <SelectItem value="20" className="font-mono text-xs">每次 20 条</SelectItem>
+                  <SelectItem value="30" className="font-mono text-xs">每次 30 条</SelectItem>
+                  <SelectItem value="50" className="font-mono text-xs">每次 50 条</SelectItem>
                 </SelectContent>
               </Select>
               <label className="flex items-center gap-1.5 text-xs">
@@ -2375,10 +2467,61 @@ export function AdminGalleryTab({
               )
               if (savedStaticSites.length === 0) return null
               return (
-                <div className="space-y-1.5 border-t border-border pt-2.5">
-                  <div className="text-xs font-semibold text-muted-foreground">
-                    已登记公开作品站（{savedStaticSites.length} 个，可在下方来源管理中增删改）
+                <div className="space-y-2 border-t border-border pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-muted-foreground">
+                      已登记公开作品站（{savedStaticSites.length} 个，可在下方来源管理中增删改）
+                    </div>
+                    {staticBatchProgress ? (
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        className={ADMIN_BTN_SM_CLS}
+                        onClick={() => {
+                          staticSyncAbortRef.current = true
+                        }}
+                      >
+                        <XCircleIcon className="size-3" />
+                        <span>停止同步</span>
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={syncingStaticSite}
+                        className={ADMIN_BTN_SM_CLS}
+                        onClick={() =>
+                          void handleDrainStaticSites(
+                            savedStaticSites.map((s) => ({
+                              url: s.sourceUrl,
+                              name: s.displayName || s.handle,
+                            }))
+                          )
+                        }
+                      >
+                        <RefreshCwIcon className="size-3" />
+                        <span>一键全量同步全部</span>
+                      </Button>
+                    )}
                   </div>
+                  {staticBatchProgress && (
+                    <div className="flex flex-wrap items-center gap-2 border border-border bg-muted/40 px-2.5 py-1.5 font-mono text-xs">
+                      <LoaderCircleIcon className="size-3.5 animate-spin text-foreground" />
+                      <span>
+                        正在同步 [{staticBatchProgress.siteIndex}/{staticBatchProgress.siteTotal}]{' '}
+                        <strong>{staticBatchProgress.siteName}</strong> · 累计新增{' '}
+                        <strong className="text-emerald-700 dark:text-emerald-400">
+                          {staticBatchProgress.created}
+                        </strong>{' '}
+                        · 重复跳过 <strong>{staticBatchProgress.skipped}</strong> · 失败{' '}
+                        <strong>{staticBatchProgress.failed}</strong>
+                        {staticBatchProgress.remaining >= 0
+                          ? ` · 本站剩余 ${staticBatchProgress.remaining}`
+                          : ' · 拉取中...'}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-2">
                     {savedStaticSites.map((site) => (
                       <div
@@ -2408,6 +2551,20 @@ export function AdminGalleryTab({
                           <RefreshCwIcon className="size-3" />
                           <span>同步</span>
                         </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={syncingStaticSite}
+                          className={ADMIN_BTN_SM_CLS}
+                          onClick={() =>
+                            void handleDrainStaticSites([
+                              { url: site.sourceUrl, name: site.displayName || site.handle },
+                            ])
+                          }
+                        >
+                          <span>全量</span>
+                        </Button>
                       </div>
                     ))}
                   </div>
@@ -2430,7 +2587,7 @@ export function AdminGalleryTab({
                   <div className="max-h-32 space-y-0.5 overflow-y-auto text-muted-foreground">
                     {staticSyncReport.items.map((it) => (
                       <div key={it.externalId}>
-                        [{it.status === 'created' ? 'OK' : 'ERR'}] {it.title}
+                        [{it.status === 'created' ? 'OK' : it.status === 'skipped_duplicate' ? 'SKIP' : 'ERR'}] {it.title}
                         {it.error ? ` — ${it.error}` : ''}
                       </div>
                     ))}
@@ -2835,7 +2992,7 @@ export function AdminGalleryTab({
 
             <div className="relative">
               <pre className="overflow-x-auto border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
-                {`# 1. 拉取启用中的 X 创作者及双游标（可加 &handle=xxx 单测）\nGET /api/gallery/sync-sources?platform=x\nAuthorization: Bearer <GALLERY_INGEST_KEY>\n\n# 2. 批量前置查重（返回 existingIds 与 missingIds）\nPOST /api/gallery/check-existing\nBody: { "externalIds": ["x:<tweetId>"] }\n\n# 3. 推送单帖精简 8 字段原始包（自动多模态拆图 + 转存 R2）\nPOST /api/gallery/ingest-raw\n\n${webhookExample}\n\n# 4. 每扫完一位博主上报双游标（含跳过的非画作帖，单调扩张不回退）\nPOST /api/gallery/sync-sources/checkpoint\nBody: { "platform": "x", "handle": "<handle>", "newestTweetId": "...", "oldestTweetId": "...", "backfillDone": false }`}
+                {`# 1. 拉取启用中的 X 创作者及双游标（按最久未同步优先；可加 &limit=15 分批或 &handle=xxx 单测）\nGET /api/gallery/sync-sources?platform=x&limit=15\nAuthorization: Bearer <GALLERY_INGEST_KEY>\n\n# 2. 批量前置查重（返回 existingIds 与 missingIds）\nPOST /api/gallery/check-existing\nBody: { "externalIds": ["x:<tweetId>"] }\n\n# 3. 推送单帖精简 8 字段原始包（超时建议 90s，遇 502/503/504 重试 1 次；自动多模态拆图 + 转存 R2）\nPOST /api/gallery/ingest-raw\n\n${webhookExample}\n\n# 4. 每扫完一位博主上报双游标（含跳过的非画作帖，单调扩张不回退）\nPOST /api/gallery/sync-sources/checkpoint\nBody: { "platform": "x", "handle": "<handle>", "newestTweetId": "...", "oldestTweetId": "...", "backfillDone": false }`}
               </pre>
               <Button
                 type="button"

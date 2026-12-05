@@ -1,9 +1,17 @@
+import {
+  getProviderModelFamilyName,
+  getProviderModelShortName,
+} from '@/lib/artists'
 import { resolveActiveProviderProfile } from '@/store/studioStore'
 import type { ImageProviderId, ProviderPublicInfo } from '@/types/gallery'
 
 export interface HomeSpriteSpec {
   providerId: ImageProviderId
-  /** 管理员配置的画笔显示名（严禁使用画师代号）；未配置时为 null */
+  /** 精灵脚下公开展示的模型系列短名（GPT / Grok / Banana / Muse / Seedream） */
+  modelShortName: string
+  /** 模型系列全称（与画廊 GalleryModelBadge 一致） */
+  modelFamilyName: string
+  /** 管理员配置的画笔显示名（严禁使用画师花名）；未配置时为 null */
   brushLabel: string | null
   brushColorHex: string
   brushGlowHex: string
@@ -48,6 +56,8 @@ export function resolveHomeSprites(
     const label = activeProfile?.displayName?.trim() || null
     return {
       providerId: provider.providerId,
+      modelShortName: getProviderModelShortName(provider.providerId),
+      modelFamilyName: getProviderModelFamilyName(provider.providerId),
       brushLabel: label,
       brushColorHex: palette.color,
       brushGlowHex: palette.glow,

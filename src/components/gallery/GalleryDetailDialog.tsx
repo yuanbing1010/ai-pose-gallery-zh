@@ -1,0 +1,1073 @@
+import { useEffect, useEffectEvent, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  ArrowUpRightIcon,
+  BookmarkIcon,
+  CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  HeartIcon,
+  ImagesIcon,
+  LayersIcon,
+  Link2Icon,
+  LoaderCircleIcon,
+  MessageCircleIcon,
+  ReplyIcon,
+  SendIcon,
+  SparklesIcon,
+  Trash2Icon,
+  UserRoundIcon,
+  XIcon,
+  ZoomInIcon,
+} from 'lucide-react'
+import { GalleryModelBadge } from '@/components/gallery/GalleryModelBadge'
+import { SourcePlatformLogo } from '@/components/gallery/SourcePlatformIcon'
+import {
+  OpticalSplitCurtain,
+  VermilionHankoStamp,
+} from '@/components/motion/SkeuomorphicInstruments'
+import { SpringBurstRing } from '@/components/motion/TactileMotion'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Textarea } from '@/components/ui/textarea'
+import {
+  createGalleryCommentApi,
+  deleteGalleryCommentApi,
+  fetchGalleryCommentsApi,
+} from '@/lib/apiClient'
+import { toast } from '@/lib/notifications'
+import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
+import { cn } from '@/lib/utils'
+import { referenceImageUrl } from '../../../shared/studio'
+import type { GalleryCommentDTO, GalleryItemDTO, PublicUser } from '@/types/gallery'
+import {
+  cleanGalleryTitle,
+  formatRelativeTime,
+  type DetailViewMode,
+  type GalleryRemixOptions,
+} from './galleryUtils'
+
+export interface GalleryDetailDialogProps {
+  item: GalleryItemDTO | null
+  loadingDeepLink?: boolean
+  user: PublicUser | null
+  zoomOpen: boolean
+  canToggleLike: boolean
+  canToggleBookmark: boolean
+  prevItem: GalleryItemDTO | null
+  nextItem: GalleryItemDTO | null
+  positionLabel?: string
+  onClose: () => void
+  onNavigateItem: (item: GalleryItemDTO) => void
+  onOpenAuth: () => void
+  onZoom: (url: string) => void
+  onToggleLike: (item: GalleryItemDTO) => Promise<void>
+  onToggleBookmark: (item: GalleryItemDTO) => Promise<void>
+  onRemix: (item: GalleryItemDTO, options?: GalleryRemixOptions) => void
+  onPatchItem: (itemId: string, patch: Partial<GalleryItemDTO>) => void
+  onFilterByAuthor?: (authorQuery: string) => void
+  onFilterByCategory?: (category: string) => void
+  onFilterByAspect?: (aspect: string) => void
+}
+
+export function GalleryDetailDialog({
+  item,
+  loadingDeepLink = false,
+  user,
+  zoomOpen,
+  canToggleLike,
+  canToggleBookmark,
+  prevItem,
+  nextItem,
+  positionLabel,
+  onClose,
+  onNavigateItem,
+  onOpenAuth,
+  onZoom,
+  onToggleLike,
+  onToggleBookmark,
+  onRemix,
+  onPatchItem,
+  onFilterByAuthor,
+  onFilterByCategory,
+  onFilterByAspect,
+}: GalleryDetailDialogProps) {
+  const queryClient = useQueryClient()
+  // 关闭退场动画期间保留最后一份作品快照，避免 130ms 退场瞬间塌缩为空白弹窗
+  const [lastItem, setLastItem] = useState<GalleryItemDTO | null>(null)
+  if (item && item !== lastItem) setLastItem(item)
+  const displayItem = item ?? lastItem
+
+  const [prevItemId, setPrevItemId] = useState<string | null>(null)
+  const [detailViewMode, setDetailViewMode] = useState<DetailViewMode>('result')
+  const [activeRefIndex, setActiveRefIndex] = useState(0)
+  const [promptLang, setPromptLang] = useState<'orig' | 'zh'>('orig')
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [copiedShareId, setCopiedShareId] = useState<string | null>(null)
+  const [stampTick, setStampTick] = useState(0)
+  const [stampLabel, setStampLabel] = useState('已复制')
+  const [brokenAvatarUrls, setBrokenAvatarUrls] = useState<Record<string, boolean>>({})
+
+  // 评论区状态
+  const [commentInput, setCommentInput] = useState('')
+  const [replyTarget, setReplyTarget] = useState<GalleryCommentDTO | null>(null)
+  const [postingComment, setPostingComment] = useState(false)
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null)
+
+  if (item && item.id !== prevItemId) {
+    setPrevItemId(item.id)
+    setActiveRefIndex(0)
+    setDetailViewMode(
+      item.creationKind === 'i2i_redraw' && (item.referenceImages?.length ?? 0) > 0
+        ? 'curtain'
+        : 'result'
+    )
+    setPromptLang(item.promptText ? 'orig' : 'zh')
+    setCommentInput('')
+    setReplyTarget(null)
+  } else if (!item && prevItemId !== null) {
+    setPrevItemId(null)
+    setReplyTarget(null)
+  }
+
+  const stepNavigate = (dir: -1 | 1) => {
+    const target = dir === -1 ? prevItem : nextItem
+    if (!target) return
+    playBrassDialTick()
+    onNavigateItem(target)
+  }
+
+  const handleKeyNavigate = useEffectEvent((dir: -1 | 1) => {
+    stepNavigate(dir)
+  })
+
+  // 详情弹窗内支持 ← / → 连续切图（避开输入框、拉帘滑块与高清灯箱）
+  useEffect(() => {
+    if (!item || zoomOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          target.getAttribute('role') === 'slider')
+      ) {
+        return
+      }
+      if (e.key === 'ArrowLeft' && prevItem) {
+        e.preventDefault()
+        handleKeyNavigate(-1)
+      } else if (e.key === 'ArrowRight' && nextItem) {
+        e.preventDefault()
+        handleKeyNavigate(1)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [item, zoomOpen, prevItem, nextItem])
+
+  const commentsQuery = useQuery({
+    queryKey: ['gallery-comments', item?.id],
+    queryFn: () => fetchGalleryCommentsApi(item!.id),
+    enabled: Boolean(item && item.status === 'published'),
+    staleTime: 10_000,
+  })
+  const comments = commentsQuery.data?.items ?? []
+
+  const handleCopyPrompt = async (target: GalleryItemDTO) => {
+    const text =
+      promptLang === 'zh' && target.promptZh
+        ? target.promptZh
+        : target.promptText || target.promptZh
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedId(target.id)
+      setStampLabel('已复制')
+      setStampTick((t) => t + 1)
+      toast.success('已复制提示词')
+      window.setTimeout(() => {
+        setCopiedId((curr) => (curr === target.id ? null : curr))
+      }, 1800)
+    } catch {
+      toast.error('复制失败，请手动选中复制')
+    }
+  }
+
+  const handleCopyShareLink = async (target: GalleryItemDTO) => {
+    const shareUrl = `${window.location.origin}/gallery?item=${encodeURIComponent(target.id)}`
+    try {
+      await navigator.clipboard.writeText(shareUrl)
+      setCopiedShareId(target.id)
+      setStampLabel('链接已复制')
+      setStampTick((t) => t + 1)
+      toast.success('已复制作品直达链接')
+      window.setTimeout(() => {
+        setCopiedShareId((curr) => (curr === target.id ? null : curr))
+      }, 1800)
+    } catch {
+      toast.error('复制失败，请手动复制地址栏链接')
+    }
+  }
+
+  const handlePostComment = async () => {
+    if (!item || postingComment) return
+    if (!user) {
+      toast.info('登录后即可发表评论交流')
+      onOpenAuth()
+      return
+    }
+    const clean = commentInput.trim()
+    if (!clean) return
+    setPostingComment(true)
+    try {
+      const res = await createGalleryCommentApi(item.id, {
+        content: clean,
+        replyToId: replyTarget?.id ?? null,
+      })
+      setCommentInput('')
+      setReplyTarget(null)
+      onPatchItem(item.id, { commentCount: res.commentCount })
+      void queryClient.invalidateQueries({ queryKey: ['gallery-comments', item.id] })
+      toast.success('评论已发布')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '评论发布失败')
+    } finally {
+      setPostingComment(false)
+    }
+  }
+
+  const handleDeleteComment = async (comment: GalleryCommentDTO) => {
+    if (!item || deletingCommentId) return
+    setDeletingCommentId(comment.id)
+    try {
+      const res = await deleteGalleryCommentApi(comment.id)
+      onPatchItem(item.id, { commentCount: res.commentCount })
+      void queryClient.invalidateQueries({ queryKey: ['gallery-comments', item.id] })
+      toast.success('评论已删除')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '删除评论失败')
+    } finally {
+      setDeletingCommentId(null)
+    }
+  }
+
+  return (
+    <Dialog
+      open={item !== null || loadingDeepLink}
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <DialogContent
+        showCloseButton={false}
+        aria-describedby={undefined}
+        overlayClassName="data-closed:pointer-events-none"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault()
+          ;(e.currentTarget as HTMLElement | null)?.focus()
+        }}
+        className="max-h-[92dvh] w-[96vw] max-w-[1060px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl focus:outline-none data-closed:pointer-events-none sm:max-w-[1060px] md:overflow-hidden"
+      >
+        {!item && loadingDeepLink && (
+          <div className="flex min-h-[360px] flex-col items-center justify-center gap-2.5 p-8 text-xs text-muted-foreground">
+            <DialogTitle className="sr-only">加载画廊作品详情</DialogTitle>
+            <LoaderCircleIcon className="size-5 animate-spin text-foreground" />
+            <span>正在加载作品详情…</span>
+          </div>
+        )}
+        {displayItem &&
+          !(loadingDeepLink && !item) &&
+          ((item) => {
+            const detailRefs = item.referenceImages || []
+            const hasDetailRefs = detailRefs.length > 0
+            const selectedRef = hasDetailRefs
+              ? detailRefs[Math.min(activeRefIndex, detailRefs.length - 1)]
+              : null
+            const isDetailRedraw = item.creationKind === 'i2i_redraw' || hasDetailRefs
+            const externalLinkUrl = item.externalUrl || item.xTweetUrl
+
+            return (
+              <div className="relative grid md:h-[min(88dvh,780px)] md:grid-cols-[1.24fr_410px]">
+                <div className="relative flex min-h-[240px] flex-col items-center justify-center overflow-hidden bg-[#F2EEE6] px-4 py-4 text-foreground md:min-h-[420px] md:p-8 dark:bg-[#131210] dark:text-[#F5F1E8]">
+                  <span
+                    aria-hidden="true"
+                    className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1px]"
+                  />
+
+                  {positionLabel && (
+                    <span className="pointer-events-none absolute top-3.5 left-3.5 z-20 rounded-full border border-border bg-background/90 px-2.5 py-0.5 font-mono text-xs font-medium text-foreground/80 shadow-xs backdrop-blur-md md:top-4 md:left-4 dark:border-white/15 dark:bg-black/55 dark:text-white/80">
+                      {positionLabel}
+                    </span>
+                  )}
+
+                  <DialogClose asChild>
+                    <button
+                      type="button"
+                      aria-label="关闭"
+                      className="absolute top-3.5 right-3.5 z-20 flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-foreground shadow-xs backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] active:scale-92 md:hidden dark:border-white/15 dark:bg-black/60 dark:text-white"
+                    >
+                      <XIcon className="size-4" />
+                    </button>
+                  </DialogClose>
+
+                  {prevItem && (
+                    <button
+                      type="button"
+                      aria-label="上一件作品"
+                      title="上一件作品 (←)"
+                      onClick={() => stepNavigate(-1)}
+                      className="absolute top-1/2 left-3 z-20 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#C79326]/60 hover:bg-background active:scale-92 focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none dark:border-white/15 dark:bg-black/55 dark:text-white dark:hover:border-[#E5A918]/60 dark:hover:bg-black/85"
+                    >
+                      <ChevronLeftIcon className="size-4.5" />
+                    </button>
+                  )}
+
+                  {nextItem && (
+                    <button
+                      type="button"
+                      aria-label="下一件作品"
+                      title="下一件作品 (→)"
+                      onClick={() => stepNavigate(1)}
+                      className="absolute top-1/2 right-3 z-20 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#C79326]/60 hover:bg-background active:scale-92 focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none dark:border-white/15 dark:bg-black/55 dark:text-white dark:hover:border-[#E5A918]/60 dark:hover:bg-black/85"
+                    >
+                      <ChevronRightIcon className="size-4.5" />
+                    </button>
+                  )}
+
+                  {hasDetailRefs && (
+                    <div className="relative z-20 mb-3 flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-border/80 bg-background/85 p-1 shadow-sm backdrop-blur-md dark:border-white/15 dark:bg-black/55">
+                      {(
+                        [
+                          ['curtain', '拉帘对比'],
+                          ['side_by_side', '并排对比'],
+                          ['result', '仅看成品'],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            playMechanicalSwitch(1.02)
+                            setDetailViewMode(mode)
+                          }}
+                          className={cn(
+                            'h-7 cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
+                            detailViewMode === mode
+                              ? 'bg-foreground text-background dark:bg-[#E5A918] dark:text-zinc-950'
+                              : 'text-muted-foreground hover:bg-muted hover:text-foreground dark:text-white/75 dark:hover:bg-white/10 dark:hover:text-white'
+                          )}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <VermilionHankoStamp
+                    stampTick={stampTick}
+                    label={stampLabel}
+                    sublabel="GALLERY"
+                    playSound={stampLabel === '已复制' || stampLabel === '链接已复制'}
+                    className="right-6 bottom-16"
+                  />
+
+                  {hasDetailRefs && selectedRef && detailViewMode === 'curtain' ? (
+                    <div className="relative z-10 w-full max-w-[560px]">
+                      <OpticalSplitCurtain
+                        leftSrc={selectedRef.url}
+                        rightSrc={item.imageUrl}
+                        leftLabel={selectedRef.label || '参考原图'}
+                        rightLabel="转绘成品"
+                        heading="原图 ⇄ 成品"
+                        title={cleanGalleryTitle(item.title, '原图与成品对比')}
+                        hintText="左右拖动滑块或按方向键对比参考原图与成品"
+                        valueTextPrefix="参考原图占比"
+                        countLabel="参考对比"
+                        viewportClassName="h-[300px] sm:h-[440px] bg-card dark:bg-[#141311]"
+                      />
+                    </div>
+                  ) : hasDetailRefs && selectedRef && detailViewMode === 'side_by_side' ? (
+                    <div className="relative z-10 grid w-full max-w-[600px] grid-cols-2 gap-3">
+                      <div className="space-y-1.5 text-center">
+                        <img
+                          src={selectedRef.url}
+                          alt={selectedRef.label || '参考原图'}
+                          onClick={() => onZoom(selectedRef.url)}
+                          className="max-h-[60dvh] w-full cursor-zoom-in rounded-xl border border-border/80 bg-background/80 object-contain shadow-sm dark:border-white/15 dark:bg-black/40"
+                        />
+                        <div className="font-mono text-xs text-muted-foreground dark:text-white/75">
+                          {selectedRef.label || '参考原图'}
+                        </div>
+                      </div>
+                      <div className="space-y-1.5 text-center">
+                        <img
+                          src={item.imageUrl}
+                          alt={cleanGalleryTitle(item.title)}
+                          onClick={() => onZoom(item.imageUrl)}
+                          className="max-h-[60dvh] w-full cursor-zoom-in rounded-xl border border-[#C79326]/50 bg-background/80 object-contain shadow-sm dark:border-[#E5A918]/40 dark:bg-black/40"
+                        />
+                        <div className="font-mono text-xs font-medium text-[#855B00] dark:text-[#F5C443]">转绘成品</div>
+                      </div>
+                    </div>
+                  ) : !item.imageUrl ? (
+                    <div className="relative z-10 flex max-h-[70dvh] w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-2xl border border-[#C79326]/35 bg-[#FAF7F0] p-6 text-left text-[#1F1C18] shadow-[0_18px_46px_-18px_rgba(18,16,12,0.2)] dark:border-[#E5A918]/30 dark:bg-[#23201C] dark:text-[#F4EFE4] dark:shadow-[0_20px_50px_rgba(0,0,0,0.5)]">
+                      <span className="inline-flex w-fit items-center rounded-full border border-[#E5A918]/40 bg-[#E5A918]/15 px-2.5 py-0.5 text-xs font-medium text-[#9A6B08] dark:text-[#F0C24D]">
+                        纯提示词 · 可直接做同款
+                      </span>
+                      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                        {item.promptText || item.promptZh}
+                      </p>
+                    </div>
+                  ) : (
+                    <img
+                      src={item.imageUrl}
+                      alt={cleanGalleryTitle(item.title)}
+                      decoding="async"
+                      onClick={() => onZoom(item.imageUrl)}
+                      className="relative z-10 max-h-[42dvh] w-auto max-w-full cursor-zoom-in rounded-xl border border-border/80 object-contain shadow-[0_18px_46px_-18px_rgba(18,16,12,0.22)] md:max-h-[72dvh] dark:border-white/10 dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)]"
+                    />
+                  )}
+
+                  {item.imageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => onZoom(item.imageUrl)}
+                      aria-label="放大查看"
+                      className="absolute right-4 bottom-4 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#C79326]/60 hover:bg-background active:scale-92 dark:border-white/15 dark:bg-black/65 dark:text-white dark:hover:border-[#E5A918]/60 dark:hover:bg-black/85"
+                    >
+                      <ZoomInIcon className="size-4" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex min-h-0 flex-col border-t border-border bg-card md:border-t-0 md:border-l">
+                  <DialogHeader className="flex shrink-0 flex-row items-start justify-between gap-3 border-b border-border px-6 py-4 text-left">
+                    <div className="min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center rounded-full border border-border/80 bg-secondary/50 px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                          {isDetailRedraw
+                            ? '参考转绘'
+                            : item.creationKind === 'recipe'
+                              ? '角色配方'
+                              : '文生图'}
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {formatRelativeTime(item.publishedAt || item.createdAt)}
+                        </span>
+                      </div>
+                      <DialogTitle className="line-clamp-2 text-base font-bold leading-snug">
+                        {cleanGalleryTitle(item.title)}
+                      </DialogTitle>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        {(() => {
+                          const cleanHandle = (item.xAuthorHandle || '').replace(/^@+/, '').trim()
+                          const rawName = (item.authorName || '').trim()
+                          const normalizedName = rawName.replace(/^@+/, '').trim()
+                          const isDuplicate =
+                            Boolean(cleanHandle) &&
+                            normalizedName.toLowerCase() === cleanHandle.toLowerCase()
+                          const primaryName =
+                            rawName && !isDuplicate
+                              ? rawName
+                              : cleanHandle
+                                ? `@${cleanHandle}`
+                                : '匿名创作者'
+                          const secondaryHandle =
+                            cleanHandle && !isDuplicate ? `@${cleanHandle}` : null
+                          const initial = (normalizedName || cleanHandle || '?')
+                            .slice(0, 1)
+                            .toUpperCase()
+                          const hasExternalLogo =
+                            item.sourcePlatform === 'x' || item.sourcePlatform === 'linux_do'
+                          const sourceLinkTitle =
+                            item.sourcePlatform === 'linux_do'
+                              ? '在 Linux.do 查看原帖'
+                              : '在 X 查看原帖'
+                          const authorSearchQuery = cleanHandle || rawName
+                          const canFilterAuthor = Boolean(onFilterByAuthor && authorSearchQuery)
+                          const authorChipBody = (
+                            <>
+                              {item.xAuthorAvatar && !brokenAvatarUrls[item.xAuthorAvatar] ? (
+                                <img
+                                  src={item.xAuthorAvatar}
+                                  alt={primaryName}
+                                  referrerPolicy="no-referrer"
+                                  onError={() => {
+                                    const failedUrl = item.xAuthorAvatar
+                                    if (failedUrl) {
+                                      setBrokenAvatarUrls((prev) =>
+                                        prev[failedUrl] ? prev : { ...prev, [failedUrl]: true }
+                                      )
+                                    }
+                                  }}
+                                  className="size-5 shrink-0 rounded-full object-cover ring-1 ring-border/70"
+                                />
+                              ) : (
+                                <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-foreground/10 font-mono text-xs font-bold text-foreground/80">
+                                  {initial}
+                                </span>
+                              )}
+                              <span className="truncate font-semibold text-foreground">
+                                {primaryName}
+                              </span>
+                              {secondaryHandle && (
+                                <span className="truncate font-mono text-muted-foreground">
+                                  {secondaryHandle}
+                                </span>
+                              )}
+                            </>
+                          )
+                          return (
+                            <div className="inline-flex max-w-full items-center overflow-hidden rounded-full border border-border/80 bg-secondary/55">
+                              {canFilterAuthor ? (
+                                <button
+                                  type="button"
+                                  title={`查看 ${primaryName} 的全部作品`}
+                                  onClick={() => onFilterByAuthor!(authorSearchQuery)}
+                                  className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 py-0.5 pr-2.5 pl-1 transition-colors hover:bg-secondary"
+                                >
+                                  {authorChipBody}
+                                </button>
+                              ) : (
+                                <span className="inline-flex min-w-0 items-center gap-1.5 py-0.5 pr-2.5 pl-1">
+                                  {authorChipBody}
+                                </span>
+                              )}
+                              {hasExternalLogo &&
+                                (externalLinkUrl ? (
+                                  <a
+                                    href={externalLinkUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={sourceLinkTitle}
+                                    aria-label={sourceLinkTitle}
+                                    className="inline-flex h-6 shrink-0 items-center gap-0.5 border-l border-border/80 bg-card/60 px-2 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                                  >
+                                    <SourcePlatformLogo platform={item.sourcePlatform} />
+                                    <ArrowUpRightIcon className="size-3 opacity-75" />
+                                  </a>
+                                ) : (
+                                  <span className="inline-flex h-6 shrink-0 items-center border-l border-border/80 bg-card/60 px-2">
+                                    <SourcePlatformLogo platform={item.sourcePlatform} />
+                                  </span>
+                                ))}
+                            </div>
+                          )
+                        })()}
+                        {externalLinkUrl &&
+                          item.sourcePlatform !== 'x' &&
+                          item.sourcePlatform !== 'linux_do' && (
+                            <a
+                              href={externalLinkUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-0.5 hover:underline"
+                              style={{ color: 'var(--skin-accent)' }}
+                            >
+                              <span>查看原帖</span>
+                              <ArrowUpRightIcon className="size-3" />
+                            </a>
+                          )}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {item.status === 'published' && (
+                        <button
+                          type="button"
+                          aria-label="复制作品链接"
+                          title="复制作品直达链接"
+                          onClick={() => void handleCopyShareLink(item)}
+                          className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-[scale,background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-secondary hover:text-foreground active:scale-92"
+                        >
+                          {copiedShareId === item.id ? (
+                            <CheckIcon className="size-4 text-emerald-500" />
+                          ) : (
+                            <Link2Icon className="size-4" />
+                          )}
+                        </button>
+                      )}
+                      <DialogClose asChild>
+                        <button
+                          type="button"
+                          aria-label="关闭"
+                          className="hidden size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-[scale,background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-secondary hover:text-foreground active:scale-92 md:flex"
+                        >
+                          <XIcon className="size-4" />
+                        </button>
+                      </DialogClose>
+                    </div>
+                  </DialogHeader>
+
+                  <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+                    {hasDetailRefs && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-muted-foreground">
+                            参考原图 ({detailRefs.length})
+                          </span>
+                          {selectedRef && (
+                            <button
+                              type="button"
+                              onClick={() => onZoom(selectedRef.url)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                            >
+                              <ZoomInIcon className="size-3" />
+                              <span>放大原图</span>
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {detailRefs.map((ref, idx) => {
+                            const isSelected = idx === activeRefIndex
+                            return (
+                              <button
+                                key={`${ref.r2Key}-${idx}`}
+                                type="button"
+                                onClick={() => {
+                                  setActiveRefIndex(idx)
+                                  if (detailViewMode === 'result') setDetailViewMode('curtain')
+                                }}
+                                onDoubleClick={() => onZoom(ref.url)}
+                                className={cn(
+                                  'group/ref relative h-18 w-16 cursor-pointer overflow-hidden rounded-xl border-2 bg-muted transition-[scale,border-color,box-shadow] duration-150 ease-[var(--ease-out)] active:scale-[0.96]',
+                                  isSelected
+                                    ? 'border-[#19857B] ring-2 ring-[#19857B]/25'
+                                    : 'border-border hover:border-foreground/40'
+                                )}
+                              >
+                                <img
+                                  src={ref.thumbUrl || ref.url}
+                                  alt={ref.label || `参考图 ${idx + 1}`}
+                                  className="size-full object-cover"
+                                />
+                                <span className="absolute inset-x-0 bottom-0 truncate bg-black/65 px-1 py-0.5 text-center text-[12px] leading-tight text-white">
+                                  {ref.label || `参考 ${idx + 1}`}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {item.sourceType !== 'user_recipe' &&
+                      (item.promptText || item.promptZh ? (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold text-muted-foreground">
+                                {item.promptSource === 'ai_inferred'
+                                  ? 'AI 反推参考词'
+                                  : isDetailRedraw
+                                    ? '转绘提示词'
+                                    : '提示词'}
+                              </span>
+                              {item.promptSource === 'ai_inferred' && (
+                                <span className="inline-flex items-center rounded-full border border-border/80 bg-secondary/80 px-2 py-0.5 text-xs text-muted-foreground">
+                                  原帖未附词
+                                </span>
+                              )}
+                              {item.promptText && item.promptZh && (
+                                <div className="inline-flex items-center gap-1 rounded-full bg-secondary p-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      playMechanicalSwitch(0.96)
+                                      setPromptLang('orig')
+                                    }}
+                                    className={cn(
+                                      'cursor-pointer rounded-full px-2 py-0.5 text-xs',
+                                      promptLang === 'orig'
+                                        ? 'bg-card font-semibold text-foreground'
+                                        : 'text-muted-foreground'
+                                    )}
+                                  >
+                                    原文
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      playMechanicalSwitch(1.06)
+                                      setPromptLang('zh')
+                                    }}
+                                    className={cn(
+                                      'cursor-pointer rounded-full px-2 py-0.5 text-xs',
+                                      promptLang === 'zh'
+                                        ? 'bg-card font-semibold text-foreground'
+                                        : 'text-muted-foreground'
+                                    )}
+                                  >
+                                    中文
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyPrompt(item)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground transition-[scale,background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-secondary hover:text-foreground active:scale-[0.96]"
+                            >
+                              {copiedId === item.id ? (
+                                <>
+                                  <CheckIcon className="size-3.5 text-emerald-500" />
+                                  <span className="text-emerald-500">已复制</span>
+                                </>
+                              ) : (
+                                <>
+                                  <CopyIcon className="size-3.5" />
+                                  <span>复制</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+
+                          <div className="max-h-32 overflow-y-auto rounded-2xl bg-secondary/70 p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground/90 md:max-h-56">
+                            {promptLang === 'zh' && item.promptZh
+                              ? item.promptZh
+                              : item.promptText || item.promptZh || ''}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="rounded-2xl bg-secondary/50 p-3.5 text-xs text-muted-foreground">
+                          作者未公开原始提示词。
+                        </div>
+                      ))}
+
+                    {item.sourceType === 'user_recipe' && item.recipePublic && (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                          <LayersIcon className="size-3.5" />
+                          <span>公开配方</span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          {(
+                            [
+                              ['姿势', item.recipePublic.pose],
+                              ['服装', item.recipePublic.costume],
+                              ['人像', item.recipePublic.portrait],
+                            ] as const
+                          ).map(([label, ref]) =>
+                            ref ? (
+                              <div
+                                key={label}
+                                className="overflow-hidden rounded-xl bg-secondary/50 ring-1 ring-border"
+                              >
+                                {ref.thumb && (
+                                  <img
+                                    src={referenceImageUrl(ref.thumb)}
+                                    alt={ref.name}
+                                    loading="lazy"
+                                    decoding="async"
+                                    className="aspect-square w-full object-cover"
+                                  />
+                                )}
+                                <div className="p-1.5">
+                                  <div className="truncate text-xs font-medium text-foreground">
+                                    {ref.name}
+                                  </div>
+                                </div>
+                              </div>
+                            ) : null
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {onFilterByCategory ? (
+                        <button
+                          type="button"
+                          title={`查看「${item.category || '时尚写真'}」分类`}
+                          onClick={() => onFilterByCategory(item.category || '时尚写真')}
+                          className="cursor-pointer rounded-full border border-border/80 bg-secondary/55 px-2.5 py-0.5 text-foreground transition-colors hover:border-[#E5A918]/60 hover:bg-secondary"
+                        >
+                          {item.category || '时尚写真'}
+                        </button>
+                      ) : (
+                        <span>{item.category || '时尚写真'}</span>
+                      )}
+                      {onFilterByAspect ? (
+                        <button
+                          type="button"
+                          title={`筛选 ${item.aspectRatio} 画幅`}
+                          onClick={() => onFilterByAspect(item.aspectRatio)}
+                          className="cursor-pointer rounded-full border border-border/80 bg-secondary/55 px-2.5 py-0.5 font-mono text-foreground transition-colors hover:border-foreground/40 hover:bg-secondary"
+                        >
+                          {item.aspectRatio}
+                        </button>
+                      ) : (
+                        <span className="font-mono">{item.aspectRatio}</span>
+                      )}
+                      <GalleryModelBadge profileName={item.profileName} />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {item.status === 'published' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (user && canToggleLike && !item.likedByMe) {
+                                setStampLabel('已点赞')
+                                setStampTick((t) => t + 1)
+                              }
+                              void onToggleLike(item)
+                            }}
+                            className={cn(
+                              'relative inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.95]',
+                              item.likedByMe
+                                ? 'border-rose-500/40 bg-rose-500/12 text-rose-500'
+                                : 'border-border bg-secondary/40 text-foreground hover:bg-secondary'
+                            )}
+                          >
+                            <SpringBurstRing active={Boolean(item.likedByMe)} colorClass="border-rose-400" />
+                            <HeartIcon
+                              className={cn('relative z-10 size-4', item.likedByMe && 'fill-current')}
+                            />
+                            <span className="relative z-10 tabular-nums">{item.likeCount}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (user && canToggleBookmark && !item.bookmarkedByMe) {
+                                setStampLabel('已收藏')
+                                setStampTick((t) => t + 1)
+                              }
+                              void onToggleBookmark(item)
+                            }}
+                            className={cn(
+                              'relative inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.95]',
+                              item.bookmarkedByMe
+                                ? 'border-amber-400/50 bg-amber-400/15 text-amber-500'
+                                : 'border-border bg-secondary/40 text-foreground hover:bg-secondary'
+                            )}
+                          >
+                            <SpringBurstRing active={Boolean(item.bookmarkedByMe)} colorClass="border-amber-400" />
+                            <BookmarkIcon
+                              className={cn('relative z-10 size-4', item.bookmarkedByMe && 'fill-current')}
+                            />
+                            <span className="relative z-10 tabular-nums">{item.bookmarkCount}</span>
+                          </button>
+                        </>
+                      )}
+
+                      {(item.promptText || item.promptZh || item.sourceType === 'user_recipe') && (
+                        <Button
+                          type="button"
+                          onClick={() => onRemix(item, { includeReferenceImages: false })}
+                          className="skin-accent-btn h-10 flex-1 rounded-full border-0 text-xs font-bold"
+                        >
+                          <SparklesIcon className="size-4" />
+                          <span>做同款</span>
+                          {item.remixCount > 0 && (
+                            <span className="font-mono opacity-85">({item.remixCount})</span>
+                          )}
+                        </Button>
+                      )}
+                    </div>
+
+                    {(() => {
+                      const showReplayWithRef = Boolean(
+                        isDetailRedraw && hasDetailRefs && (item.promptText || item.promptZh)
+                      )
+                      const showRedrawFromResult = Boolean(
+                        item.sourceType !== 'user_recipe' && item.imageUrl
+                      )
+                      if (!showReplayWithRef && !showRedrawFromResult) return null
+                      return (
+                        <div
+                          className={cn(
+                            'grid gap-2',
+                            showReplayWithRef && showRedrawFromResult ? 'grid-cols-2' : 'grid-cols-1'
+                          )}
+                        >
+                          {showReplayWithRef && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              title="连同原参考图与提示词一起带入创作台复现"
+                              onClick={() => onRemix(item, { includeReferenceImages: true })}
+                              className="h-9 w-full rounded-full border-border bg-secondary/45 text-xs font-semibold text-foreground hover:bg-secondary dark:border-border dark:bg-secondary/45 dark:hover:bg-secondary"
+                            >
+                              <ImagesIcon className="size-3.5 text-[#19857B]" />
+                              <span>原图复现</span>
+                            </Button>
+                          )}
+                          {showRedrawFromResult && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              title="以当前成品图作为底图继续转绘或换装换人"
+                              onClick={() => onRemix(item, { useArtworkAsReference: true })}
+                              className="h-9 w-full rounded-full border-border bg-secondary/45 text-xs font-semibold text-foreground hover:bg-secondary dark:border-border dark:bg-secondary/45 dark:hover:bg-secondary"
+                            >
+                              <ImagesIcon className="size-3.5 text-primary" />
+                              <span>以此图转绘</span>
+                            </Button>
+                          )}
+                        </div>
+                      )
+                    })()}
+
+                    {item.status === 'published' && (
+                      <div className="space-y-3 border-t border-border pt-4">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                          <MessageCircleIcon className="size-3.5 text-muted-foreground" />
+                          <span>评论 ({item.commentCount})</span>
+                        </div>
+
+                        {commentsQuery.isError ? (
+                          <div className="flex flex-col items-center gap-2 py-4 text-center text-xs text-muted-foreground">
+                            <span>评论加载失败</span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 rounded-full px-3 text-xs"
+                              onClick={() => void commentsQuery.refetch()}
+                            >
+                              重试
+                            </Button>
+                          </div>
+                        ) : commentsQuery.isLoading ? (
+                          <div className="py-4 text-center text-xs text-muted-foreground">
+                            加载评论中…
+                          </div>
+                        ) : comments.length === 0 ? (
+                          <div className="py-4 text-center text-xs text-muted-foreground">
+                            还没有评论，来写下第一条灵感交流吧
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {comments.map((cmt) => (
+                              <div key={cmt.id} className="group flex items-start gap-2.5">
+                                {cmt.authorAvatar ? (
+                                  <img
+                                    src={cmt.authorAvatar}
+                                    alt={cmt.authorName}
+                                    loading="lazy"
+                                    decoding="async"
+                                    referrerPolicy="no-referrer"
+                                    className="mt-0.5 size-7 shrink-0 rounded-full object-cover"
+                                  />
+                                ) : (
+                                  <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground">
+                                    <UserRoundIcon className="size-3.5" />
+                                  </span>
+                                )}
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 text-xs">
+                                      <span className="font-semibold text-foreground">
+                                        {cmt.authorName}
+                                      </span>
+                                      {cmt.replyToAuthorName && (
+                                        <span className="text-muted-foreground">
+                                          回复 <span className="text-foreground">@{cmt.replyToAuthorName}</span>
+                                        </span>
+                                      )}
+                                      <span className="text-muted-foreground">
+                                        {formatRelativeTime(cmt.createdAt)}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
+                                      <button
+                                        type="button"
+                                        onClick={() => setReplyTarget(cmt)}
+                                        className="inline-flex cursor-pointer items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                                      >
+                                        <ReplyIcon className="size-3" />
+                                        <span>回复</span>
+                                      </button>
+                                      {cmt.canDelete && (
+                                        <button
+                                          type="button"
+                                          disabled={deletingCommentId === cmt.id}
+                                          onClick={() => void handleDeleteComment(cmt)}
+                                          className="inline-flex cursor-pointer items-center rounded-full p-1 text-muted-foreground hover:text-destructive"
+                                          aria-label="删除评论"
+                                        >
+                                          <Trash2Icon className="size-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <p className="text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground/90">
+                                    {cmt.content}
+                                  </p>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {item.status === 'published' && (
+                    <div className="shrink-0 space-y-2 border-t border-border bg-card px-5 py-3.5">
+                      {replyTarget && (
+                        <div className="flex items-center justify-between rounded-full bg-secondary px-3 py-1 text-xs text-muted-foreground">
+                          <span className="truncate">回复 @{replyTarget.authorName}</span>
+                          <button
+                            type="button"
+                            aria-label="取消回复"
+                            onClick={() => setReplyTarget(null)}
+                            className="cursor-pointer rounded-full p-1 hover:text-foreground"
+                          >
+                            <XIcon className="size-3" />
+                          </button>
+                        </div>
+                      )}
+                      <div className="flex items-end gap-2">
+                        <Textarea
+                          rows={1}
+                          maxLength={300}
+                          aria-label="输入评论内容"
+                          value={commentInput}
+                          onChange={(e) => setCommentInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                              e.preventDefault()
+                              void handlePostComment()
+                            }
+                          }}
+                          placeholder={
+                            user
+                              ? replyTarget
+                                ? `回复 @${replyTarget.authorName}…`
+                                : '说说你的看法或出图心得…'
+                              : '登录后参与评论交流…'
+                          }
+                          className="min-h-[38px] max-h-24 flex-1 resize-none rounded-2xl bg-secondary/70 px-3.5 py-2 text-base sm:text-xs"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          aria-label="发送评论"
+                          disabled={postingComment || (Boolean(user) && !commentInput.trim())}
+                          onClick={() => void handlePostComment()}
+                          className="h-9 rounded-full bg-foreground px-3.5 text-xs font-semibold text-background hover:opacity-90"
+                        >
+                          {postingComment ? (
+                            <LoaderCircleIcon className="size-3.5 animate-spin" />
+                          ) : (
+                            <SendIcon className="size-3.5" />
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )
+          })(displayItem)}
+      </DialogContent>
+    </Dialog>
+  )
+}

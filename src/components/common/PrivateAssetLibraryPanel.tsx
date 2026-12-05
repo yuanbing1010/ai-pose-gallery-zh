@@ -1,16 +1,36 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
+import { motion } from 'motion/react'
 import {
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   FolderHeartIcon,
+  ImageIcon,
   LoaderCircleIcon,
   PencilIcon,
   PlusIcon,
   ScissorsIcon,
+  SmileIcon,
+  SparklesIcon,
   Trash2Icon,
   UploadIcon,
+  UsersIcon,
+  UsersRoundIcon,
+  ZoomInIcon,
 } from 'lucide-react'
-import { ImageViewer } from '@/components/common/ImageViewer'
+import { ShowcaseArtworkFrame, ShowcaseDialog, ShowcaseStageTabs } from '@/components/common/ShowcaseDialog'
+import { ZoomViewport } from '@/components/common/ZoomViewport'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import {
   createUserAssetApi,
@@ -19,8 +39,11 @@ import {
   updateUserAssetApi,
   uploadReferenceFileApi,
 } from '@/lib/apiClient'
+import { CARD_ACCENT_PALETTES, type CardAccent } from '@/lib/cardAccents'
+import { galleryGridClassName, type GalleryDesktopCols } from '@/lib/galleryDensity'
+import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
-import { uploadedReferences } from '@/lib/recipeImages'
+import { downloadFileName, uploadedReferences } from '@/lib/recipeImages'
 import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudio } from '@/store/studioStore'
@@ -33,6 +56,18 @@ const DIM_NAMES: Record<CoreLibraryDimension, string> = {
   pose: '姿势',
   costume: '服装',
   portrait: '人像',
+}
+
+const DIM_ASPECT_CLASS: Record<CoreLibraryDimension, string> = {
+  pose: 'aspect-[3/4]',
+  costume: 'aspect-[2/3]',
+  portrait: 'aspect-[4/5]',
+}
+
+const DIM_ACCENT: Record<CoreLibraryDimension, CardAccent> = {
+  pose: { ...CARD_ACCENT_PALETTES.crimson, tilt: '' },
+  costume: { ...CARD_ACCENT_PALETTES.cyan, tilt: '' },
+  portrait: { ...CARD_ACCENT_PALETTES.gold, tilt: '' },
 }
 
 export function LibraryScopeToggle({
@@ -73,7 +108,7 @@ export function LibraryScopeToggle({
         )}
       >
         <FolderHeartIcon className="size-3.5 text-[#D9381E]" />
-        <span>我的收藏</span>
+        <span>我的素材</span>
       </button>
     </div>
   )
@@ -82,9 +117,13 @@ export function LibraryScopeToggle({
 export function PrivateAssetLibraryPanel({
   dimension,
   isRedrawPick = false,
+  searchQuery = '',
+  desktopCols = 5,
 }: {
   dimension: CoreLibraryDimension
   isRedrawPick?: boolean
+  searchQuery?: string
+  desktopCols?: GalleryDesktopCols
 }) {
   const navigate = useNavigate()
   const {
@@ -100,14 +139,49 @@ export function PrivateAssetLibraryPanel({
   const [assets, setAssets] = useState<UserAssetDTO[]>([])
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
-  const [zoomUrl, setZoomUrl] = useState<string | null>(null)
+  const [viewerNav, setViewerNav] = useState<{ index: number | null; dir: 1 | -1 }>({
+    index: null,
+    dir: 1,
+  })
+  const [viewerOpen, setViewerOpen] = useState(false)
+  const [viewerStageMode, setViewerStageMode] = useState<'frame' | 'zoom'>('frame')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renamingText, setRenamingText] = useState('')
+  const [pendingDelete, setPendingDelete] = useState<UserAssetDTO | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const dimName = DIM_NAMES[dimension]
   const currentLoadKey = user ? `${user.id}:${dimension}` : null
   const loading = Boolean(currentLoadKey && loadedKey !== currentLoadKey)
+  const cleanSearch = searchQuery.trim().toLowerCase()
+  const visibleAssets = cleanSearch
+    ? assets.filter(
+        (a) =>
+          a.title.toLowerCase().includes(cleanSearch) ||
+          (a.tags || []).some((t) => t.toLowerCase().includes(cleanSearch))
+      )
+    : assets
+
+  const viewerIndex = viewerNav.index
+  const currentAsset = viewerIndex !== null ? visibleAssets[viewerIndex] : null
+  const effectiveViewerOpen = viewerOpen && Boolean(currentAsset?.imageUrl)
+
+  useEffect(() => {
+    if (!effectiveViewerOpen || viewerIndex === null || visibleAssets.length <= 1) return
+    const onKey = (e: KeyboardEvent) => {
+      if (viewerStageMode === 'zoom') return
+      if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        setViewerNav({ index: (viewerIndex + 1) % visibleAssets.length, dir: 1 })
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        setViewerNav({ index: (viewerIndex - 1 + visibleAssets.length) % visibleAssets.length, dir: -1 })
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [effectiveViewerOpen, viewerIndex, viewerStageMode, visibleAssets.length])
 
   useEffect(() => {
     if (!currentLoadKey) return
@@ -161,12 +235,24 @@ export function PrivateAssetLibraryPanel({
       })
       setAssets((prev) => [created.asset, ...prev])
       playInkStamp()
-      toast.success(`已上传到我的私有${dimName}库`)
+      toast.success(`已上传到我的${dimName}素材`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '上传失败')
     } finally {
       setUploading(false)
     }
+  }
+
+  const activeRedrawId = recipe.extraImages?.find((img) =>
+    img.id.startsWith(`lib_swap_${dimension}_`)
+  )?.id
+
+  const isSelected = (asset: UserAssetDTO) => {
+    if (!asset.imageUrl) return false
+    if (isRedrawPick) return activeRedrawId === `lib_swap_${dimension}_priv_${asset.id}`
+    if (dimension === 'pose') return recipe.pose?.原图 === asset.imageUrl
+    if (dimension === 'costume') return recipe.costume?.原图 === asset.imageUrl
+    return recipe.portrait?.原图 === asset.imageUrl
   }
 
   const handlePick = (asset: UserAssetDTO) => {
@@ -179,7 +265,15 @@ export function PrivateAssetLibraryPanel({
         url: asset.imageUrl,
       })
       playInkStamp()
+      setViewerOpen(false)
       void navigate({ to: '/studio' })
+      return
+    }
+    if (isSelected(asset)) {
+      if (dimension === 'pose') setPose(null)
+      else if (dimension === 'costume') setCostume(null)
+      else setPortrait(null)
+      toast.info(`已从配方移除「${asset.title}」`)
       return
     }
     const refs = uploadedReferences(
@@ -194,7 +288,7 @@ export function PrivateAssetLibraryPanel({
     else if (dimension === 'costume') setCostume(refs.costume)
     else setPortrait(refs.portrait)
     playInkStamp()
-    toast.success(`已将私有${dimName}「${asset.title}」加入创作配方`)
+    toast.success(`已将「${asset.title}」加入配方`)
   }
 
   const handleConfirmRename = async (id: string) => {
@@ -216,21 +310,21 @@ export function PrivateAssetLibraryPanel({
     }
   }
 
-  const handleDelete = async (asset: UserAssetDTO) => {
+  const handleDeleteConfirm = async () => {
+    if (!pendingDelete) return
+    const target = pendingDelete
+    setDeleting(true)
     try {
-      await deleteUserAssetApi(asset.id)
-      setAssets((prev) => prev.filter((a) => a.id !== asset.id))
-      toast.success(`已移出私有${dimName}库`)
+      await deleteUserAssetApi(target.id)
+      setAssets((prev) => prev.filter((a) => a.id !== target.id))
+      setPendingDelete(null)
+      setViewerOpen(false)
+      toast.success(`已删除「${target.title}」`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '删除失败')
+    } finally {
+      setDeleting(false)
     }
-  }
-
-  const isSelected = (asset: UserAssetDTO) => {
-    if (!asset.imageUrl) return false
-    if (dimension === 'pose') return recipe.pose?.原图 === asset.imageUrl
-    if (dimension === 'costume') return recipe.costume?.原图 === asset.imageUrl
-    return recipe.portrait?.原图 === asset.imageUrl
   }
 
   return (
@@ -246,9 +340,9 @@ export function PrivateAssetLibraryPanel({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/85 bg-card px-4 py-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <FolderHeartIcon className="size-4 text-[#D9381E]" />
-          <span className="text-sm font-extrabold text-foreground">我的{dimName}收藏</span>
+          <span className="text-sm font-extrabold text-foreground">我的{dimName}素材</span>
           <span className="rounded-full bg-secondary px-2.5 py-0.5 font-mono text-xs text-muted-foreground">
-            {assets.length} 项
+            {visibleAssets.length} 项
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -284,9 +378,9 @@ export function PrivateAssetLibraryPanel({
 
       {!user ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-border/85 bg-card/60 py-14 text-center">
-          <p className="text-sm font-semibold text-foreground">登录后查看你的{dimName}收藏</p>
+          <p className="text-sm font-semibold text-foreground">登录后查看我的{dimName}素材</p>
           <p className="text-xs text-muted-foreground">
-            在灵感拆图台提取或直接上传的{dimName}参考都会保存在这里，跨设备随时复用
+            在灵感拆图提取或直接上传的{dimName}参考图都会保存在这里，跨设备随时复用
           </p>
           <Button
             type="button"
@@ -299,124 +393,384 @@ export function PrivateAssetLibraryPanel({
       ) : loading ? (
         <div className="flex items-center justify-center py-14 text-xs text-muted-foreground">
           <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
-          <span>加载我的{dimName}收藏…</span>
+          <span>加载我的{dimName}素材…</span>
         </div>
-      ) : assets.length === 0 ? (
+      ) : visibleAssets.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-border/85 bg-card/60 py-14 text-center">
-          <p className="text-sm font-semibold text-foreground">还没有收藏过{dimName}参考</p>
+          <p className="text-sm font-semibold text-foreground">
+            {cleanSearch ? `未找到包含「${searchQuery.trim()}」的${dimName}素材` : `还没有保存过${dimName}素材`}
+          </p>
           <p className="text-xs text-muted-foreground">
-            可以直接上传本地参考图，或去「灵感拆图」从喜欢的参考图里提取
+            {cleanSearch
+              ? '请换个关键词试试，或清空上方搜索框'
+              : `可以直接上传本地参考图，或去「灵感拆图」从喜欢的参考图里提取`}
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-          {assets.map((asset) => {
+        <div className={galleryGridClassName(desktopCols)}>
+          {visibleAssets.map((asset, idx) => {
             const active = isSelected(asset)
             const isRenaming = renamingId === asset.id
             return (
-              <article
+              <figure
                 key={asset.id}
-                className={cn(
-                  'group flex flex-col overflow-hidden rounded-[18px] border bg-card transition-colors',
-                  active ? 'border-[#D9381E] ring-1 ring-[#D9381E]/35' : 'border-border/85 hover:border-foreground/30'
-                )}
+                className="group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.985] motion-reduce:transform-none"
               >
-                <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#141311]">
-                  {asset.imageUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setZoomUrl(asset.imageUrl!)}
-                      className="block size-full cursor-zoom-in"
-                    >
-                      <img
-                        src={asset.imageUrl}
-                        alt={asset.title}
-                        loading="lazy"
-                        className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]"
-                      />
-                    </button>
+                <div
+                  className={cn(
+                    'relative flex w-full flex-col overflow-hidden rounded-[14px] border bg-card transition-[border-color,box-shadow] duration-200 ease-[var(--ease-out)] group-hover:shadow-[0_14px_30px_rgba(10,10,10,0.09)] dark:group-hover:shadow-[0_16px_36px_rgba(0,0,0,0.65)]',
+                    active
+                      ? 'border-[#D9381E] ring-2 ring-[#D9381E]/35'
+                      : 'border-border/90 group-hover:border-foreground/30'
                   )}
-                  <button
-                    type="button"
-                    onClick={() => handlePick(asset)}
-                    className={cn(
-                      'absolute right-2 bottom-2 inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold shadow-md backdrop-blur-sm transition-colors',
-                      active
-                        ? 'bg-[#D9381E] text-white'
-                        : 'bg-black/75 text-white hover:bg-[#D9381E]'
-                    )}
-                  >
-                    {active ? <CheckIcon className="size-3.5" /> : <PlusIcon className="size-3.5" />}
-                    <span>{active ? '已选入' : '加入配方'}</span>
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-1 px-2.5 py-2">
-                  {isRenaming ? (
-                    <div className="flex flex-1 items-center gap-1">
-                      <input
-                        type="text"
-                        value={renamingText}
-                        autoFocus
-                        maxLength={40}
-                        onChange={(e) => setRenamingText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void handleConfirmRename(asset.id)
-                          if (e.key === 'Escape') setRenamingId(null)
-                        }}
-                        className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none"
-                      />
+                >
+                  <div className={cn('relative w-full overflow-hidden bg-muted/35', DIM_ASPECT_CLASS[dimension])}>
+                    {asset.imageUrl && (
                       <button
                         type="button"
-                        onClick={() => void handleConfirmRename(asset.id)}
-                        className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md bg-foreground text-background"
+                        aria-label={`查看素材详情：${asset.title}`}
+                        onClick={() => {
+                          if (isRedrawPick) {
+                            handlePick(asset)
+                            return
+                          }
+                          setViewerNav({ index: idx, dir: 1 })
+                          setViewerOpen(true)
+                        }}
+                        className={cn(
+                          'relative block size-full overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-inset',
+                          isRedrawPick ? 'cursor-pointer' : 'cursor-zoom-in'
+                        )}
                       >
-                        <CheckIcon className="size-3.5" />
+                        <img
+                          src={asset.imageUrl}
+                          alt={asset.title}
+                          loading="lazy"
+                          decoding="async"
+                          className="block size-full object-cover object-top transition-transform duration-220 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none"
+                        />
                       </button>
-                    </div>
-                  ) : (
-                    <>
-                      <span className="truncate text-xs font-semibold text-foreground" title={asset.title}>
-                        {asset.title}
+                    )}
+
+                    <button
+                      type="button"
+                      title={
+                        isRedrawPick
+                          ? active
+                            ? '已选为参考'
+                            : '选为参考'
+                          : active
+                            ? '已选入（点击移除）'
+                            : '加入配方'
+                      }
+                      aria-label={
+                        isRedrawPick
+                          ? active
+                            ? '已选为参考'
+                            : '选为参考'
+                          : active
+                            ? '从配方移除'
+                            : '加入配方'
+                      }
+                      aria-pressed={active}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handlePick(asset)
+                      }}
+                      className={cn(
+                        'absolute top-1 right-1 z-[4] flex size-11 cursor-pointer items-center justify-center rounded-full transition-[transform,scale,translate,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.95] sm:top-2.5 sm:right-2.5 sm:size-7.5',
+                        active
+                          ? 'opacity-100'
+                          : 'opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'flex size-7 items-center justify-center rounded-full shadow-sm transition-colors sm:size-7.5',
+                          active
+                            ? 'bg-[#C42F16] text-white ring-2 ring-background'
+                            : 'ks-liquid-glass-dark hover:bg-[#C42F16]'
+                        )}
+                      >
+                        <motion.span
+                          key={active ? 'checked' : 'plus'}
+                          initial={false}
+                          animate={active ? { scale: [0.8, 1.12, 1] } : { scale: 1 }}
+                          transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
+                          className="inline-flex items-center justify-center"
+                        >
+                          {active ? <CheckIcon className="size-3.5 stroke-[2.5]" /> : <PlusIcon className="size-3.5" />}
+                        </motion.span>
                       </span>
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        <button
-                          type="button"
-                          aria-label="重命名"
-                          onClick={() => {
-                            setRenamingId(asset.id)
-                            setRenamingText(asset.title)
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5 border-t border-border/80 bg-card px-3 py-2">
+                    {isRenaming ? (
+                      <div className="flex flex-1 items-center gap-1">
+                        <input
+                          type="text"
+                          value={renamingText}
+                          autoFocus
+                          maxLength={40}
+                          onChange={(e) => setRenamingText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleConfirmRename(asset.id)
+                            if (e.key === 'Escape') setRenamingId(null)
                           }}
-                          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
-                        >
-                          <PencilIcon className="size-3" />
-                        </button>
+                          className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-base text-foreground outline-none sm:h-7 sm:text-xs"
+                        />
                         <button
                           type="button"
-                          aria-label="删除"
-                          onClick={() => void handleDelete(asset)}
-                          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                          aria-label="保存名称"
+                          onClick={() => void handleConfirmRename(asset.id)}
+                          className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md bg-foreground text-background sm:size-7"
                         >
-                          <Trash2Icon className="size-3" />
+                          <CheckIcon className="size-3.5" />
                         </button>
                       </div>
-                    </>
-                  )}
+                    ) : (
+                      <>
+                        <div className="flex min-w-0 items-center gap-2">
+                          {active && <span className="size-1.5 shrink-0 rounded-full bg-[#D9381E]" />}
+                          <span
+                            className="line-clamp-1 text-xs font-medium tracking-tight text-foreground"
+                            title={asset.title}
+                          >
+                            {asset.title}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {active && (
+                            <span className="mr-1 font-mono text-xs font-semibold text-[#C42F16] dark:text-[#FF7A63]">
+                              已选
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="重命名"
+                            title="重命名"
+                            onClick={() => {
+                              setRenamingId(asset.id)
+                              setRenamingText(asset.title)
+                            }}
+                            className="inline-flex size-6.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                          >
+                            <PencilIcon className="size-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="删除"
+                            title="删除"
+                            onClick={() => setPendingDelete(asset)}
+                            className="inline-flex size-6.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <Trash2Icon className="size-3" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </article>
+              </figure>
             )
           })}
         </div>
       )}
 
-      <ImageViewer
-        open={zoomUrl !== null}
+      {currentAsset?.imageUrl && viewerIndex !== null && (() => {
+        const picked = isSelected(currentAsset)
+        const imageUrl = currentAsset.imageUrl
+        return (
+          <ShowcaseDialog
+            open={effectiveViewerOpen}
+            onOpenChange={(next) => {
+              setViewerOpen(next)
+              if (!next) setViewerStageMode('frame')
+            }}
+            accent={DIM_ACCENT[dimension]}
+            categoryLabel={`我的${dimName}`}
+            title={currentAsset.title}
+            picked={picked}
+            stampLabel={isRedrawPick ? '已选为参考' : '已加入配方'}
+            pickLabel={
+              isRedrawPick
+                ? '选为参考'
+                : picked
+                  ? '已选入（点击移除）'
+                  : '加入配方'
+            }
+            onTogglePick={() => handlePick(currentAsset)}
+            downloadHref={imageUrl}
+            downloadName={downloadFileName(currentAsset.id, imageUrl, 'png')}
+            downloadLabel="下载原图"
+            externalHref={imageUrl}
+            externalLabel="新窗口打开"
+            stageTopLeft={
+              <ShowcaseStageTabs
+                layoutId={`private-stage-tab-${dimension}`}
+                value={viewerStageMode}
+                onChange={setViewerStageMode}
+                items={[
+                  { id: 'frame', label: '画框预览', icon: ImageIcon },
+                  { id: 'zoom', label: '细节缩放', icon: ZoomInIcon },
+                ]}
+              />
+            }
+            stageContent={
+              viewerStageMode === 'frame' ? (
+                <div className="relative -mx-6 flex w-[calc(100%+3rem)] items-center justify-center">
+                  {visibleAssets.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="上一张素材"
+                        onClick={() =>
+                          setViewerNav({
+                            index: (viewerIndex - 1 + visibleAssets.length) % visibleAssets.length,
+                            dir: -1,
+                          })
+                        }
+                        className="absolute top-1/2 left-4 z-20 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 hover:bg-primary hover:text-primary-foreground active:scale-95"
+                      >
+                        <ChevronLeftIcon className="size-4" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="下一张素材"
+                        onClick={() =>
+                          setViewerNav({
+                            index: (viewerIndex + 1) % visibleAssets.length,
+                            dir: 1,
+                          })
+                        }
+                        className="absolute top-1/2 right-4 z-20 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 hover:bg-primary hover:text-primary-foreground active:scale-95"
+                      >
+                        <ChevronRightIcon className="size-4" />
+                      </button>
+                    </>
+                  )}
+                  <ShowcaseArtworkFrame
+                    imageUrl={imageUrl}
+                    alt={currentAsset.title}
+                    direction={viewerNav.dir}
+                    onZoom={() => setViewerStageMode('zoom')}
+                  />
+                </div>
+              ) : (
+                <div className="w-full pt-2">
+                  <ZoomViewport
+                    imageUrl={imageUrl}
+                    alt={currentAsset.title}
+                    className="min-h-0 h-[56dvh]"
+                  />
+                </div>
+              )
+            }
+            stageFooter={
+              viewerStageMode !== 'zoom' && visibleAssets.length > 1 ? (
+                <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono text-xs font-medium tabular-nums text-foreground backdrop-blur-md">
+                  {viewerIndex + 1} / {visibleAssets.length}
+                </span>
+              ) : null
+            }
+            sidebarBody={
+              !isRedrawPick ? (
+                <div className="space-y-2.5">
+                  <div className="text-xs font-medium tracking-wide text-muted-foreground">
+                    直接用于创作
+                  </div>
+                  <div className={cn('grid gap-2', dimension === 'portrait' ? 'grid-cols-2' : 'grid-cols-1')}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        applyLibraryRedrawSwap({
+                          kind: dimension,
+                          itemId: `priv_${currentAsset.id}`,
+                          label: currentAsset.title,
+                          url: imageUrl,
+                        })
+                        setViewerOpen(false)
+                        void navigate({ to: '/studio' })
+                      }}
+                      className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
+                    >
+                      <SparklesIcon className="size-3.5 text-muted-foreground" />
+                      <span>创作台转绘</span>
+                    </button>
+                    {dimension === 'portrait' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewerOpen(false)
+                            void navigate({ to: '/character-sheet', search: { source: imageUrl } })
+                          }}
+                          className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
+                        >
+                          <UsersIcon className="size-3.5 text-muted-foreground" />
+                          <span>角色设定</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewerOpen(false)
+                            void navigate({ to: '/stickers', search: { source: imageUrl } })
+                          }}
+                          className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
+                        >
+                          <SmileIcon className="size-3.5 text-muted-foreground" />
+                          <span>表情包</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewerOpen(false)
+                            void navigate({ to: '/two-shot', search: { source: imageUrl } })
+                          }}
+                          className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
+                        >
+                          <UsersRoundIcon className="size-3.5 text-muted-foreground" />
+                          <span>多人合影</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ) : undefined
+            }
+          />
+        )
+      })()}
+
+      <AlertDialog
+        open={pendingDelete !== null}
         onOpenChange={(next) => {
-          if (!next) setZoomUrl(null)
+          if (!next && !deleting) setPendingDelete(null)
         }}
-        imageUrl={zoomUrl || ''}
-        title={`我的私有${dimName}预览`}
-      />
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认删除这条{dimName}素材？</AlertDialogTitle>
+            <AlertDialogDescription>
+              将永久删除「{pendingDelete?.title}」及其云端原图，删除后无法恢复。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault()
+                void handleDeleteConfirm()
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleting ? '删除中…' : '确认删除'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   )
 }

@@ -19,7 +19,10 @@
     "mode": "smart"
   },
   "triggers": {
-    "crons": ["0 13 * * *", "*/20 * * * *"]
+    "crons": ["0 13 * * *"]
+  },
+  "limits": {
+    "subrequests": 1000
   },
   "previews": {},
   // 部署前请先运行 `npx wrangler d1 create ai-pose-gallery-db` 与 `npx wrangler r2 bucket create ai-pose-gallery-bucket`

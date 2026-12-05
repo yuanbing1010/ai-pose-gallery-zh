@@ -150,7 +150,7 @@ export function AdminMetricGrid({ items }: { items: AdminMetricItem[] }) {
                 {item.label}
               </span>
               {item.onClick && (
-                <ArrowRightIcon className="size-3.5 shrink-0 -translate-x-1 opacity-0 transition-[transform,opacity] duration-150 group-hover:translate-x-0 group-hover:opacity-100" />
+                <ArrowRightIcon className="size-3.5 shrink-0 -translate-x-1 opacity-0 transition-[transform,scale,translate,opacity] duration-150 group-hover:translate-x-0 group-hover:opacity-100" />
               )}
             </div>
             <div

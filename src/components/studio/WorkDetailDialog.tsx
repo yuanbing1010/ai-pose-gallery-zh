@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { motion } from 'motion/react'
 import {
   BanIcon,
-  BoxIcon,
   CheckIcon,
-  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CircleAlertIcon,
@@ -12,20 +11,22 @@ import {
   CopyIcon,
   DownloadIcon,
   EyeIcon,
-  ImageIcon,
   ImagePlusIcon,
   LoaderCircleIcon,
+  MoreHorizontalIcon,
   RotateCcwIcon,
+  ScissorsIcon,
   Share2Icon,
+  SmileIcon,
   SparklesIcon,
   Trash2Icon,
+  UsersIcon,
+  UsersRoundIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
-import { SpecimenCubeViewer } from '@/components/motion/TactileMotion'
 import { ArtistLogo } from '@/components/studio/StudioEmblems'
 import { MOTION_EASE_OUT } from '@/lib/motionTokens'
-import { playMechanicalSwitch } from '@/lib/tactileFoley'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -38,13 +39,23 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { formatAspectRatioLabel, getEstimatedOutputDimensions } from '@/lib/artists'
 import { comparisonReferences } from '@/lib/comparisonReferences'
 import { toast } from '@/lib/notifications'
 import { downloadFileName } from '@/lib/recipeImages'
 import { formatFullDateTime, formatJobDuration } from '@/lib/studioPromptChips'
 import { cn } from '@/lib/utils'
-import { NONE_STYLE_PRESET, type StylePresetItem } from '../../../shared/studio'
+import {
+  NONE_STYLE_PRESET,
+  PUBLIC_CAMERA_PRESETS,
+  type StylePresetItem,
+} from '../../../shared/studio'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
 export interface WorkDetailDialogProps {
@@ -60,6 +71,7 @@ export interface WorkDetailDialogProps {
   onCompare: (item: GenerationHistoryItem) => void
   onApplyRecipe: (item: GenerationHistoryItem) => void
   onRegenerate?: (item: GenerationHistoryItem) => void
+  regenerateCreditCost?: number
   onUseAsExtraRef?: (item: GenerationHistoryItem) => void
   onShareToGallery?: (item: GenerationHistoryItem) => void
   onFocusMonitor?: (jobId: string) => void
@@ -108,14 +120,13 @@ export function WorkDetailDialog({
   onCompare,
   onApplyRecipe,
   onRegenerate,
+  regenerateCreditCost,
   onUseAsExtraRef,
   onShareToGallery,
   onFocusMonitor,
   onCancelQueued,
   onDelete,
 }: WorkDetailDialogProps) {
-  const [paramsExpanded, setParamsExpanded] = useState(true)
-  const [stageMode, setStageMode] = useState<'flat' | 'cube'>('flat')
   const [copiedRecipeForId, setCopiedRecipeForId] = useState<string | null>(null)
   const [confirmRegenOpen, setConfirmRegenOpen] = useState(false)
 
@@ -146,6 +157,12 @@ export function WorkDetailDialog({
       ? NONE_STYLE_PRESET.label
       : styleItem?.label || item.stylePreset
   const dims = getEstimatedOutputDimensions(item.provider, item.aspectRatio, item.resolution)
+  const cameraLabel = (() => {
+    const dir = item.snapshot?.cameraDirective?.trim()
+    if (!dir) return '自动'
+    const preset = PUBLIC_CAMERA_PRESETS.find((c) => c.promptPayload === dir)
+    return preset?.title || '自定义镜头'
+  })()
   const durationLabel = formatJobDuration(item.startedAt ?? item.createdAt, item.finishedAt)
   const refs = comparisonReferences(item)
   const isPromptMode = item.snapshot?.generationMode === 'prompt'
@@ -157,13 +174,14 @@ export function WorkDetailDialog({
       ? `${item.recipeSummary}\n补充细节：${sceneNote}`
       : item.recipeSummary
 
+  const effectiveRegenCost = regenerateCreditCost ?? item.creditsCost
   const copiedRecipe = copiedRecipeForId === item.id
 
   const handleCopyRecipe = async () => {
     try {
       await navigator.clipboard.writeText(copyPayload)
       setCopiedRecipeForId(item.id)
-      toast.success('已复制配方内容')
+      toast.success(isPromptMode ? '已复制创作描述' : '已复制参考摘要')
       window.setTimeout(() => {
         setCopiedRecipeForId((curr) => (curr === item.id ? null : curr))
       }, 1800)
@@ -181,7 +199,7 @@ export function WorkDetailDialog({
         <div className="relative grid md:h-[min(86dvh,760px)] md:grid-cols-[1.28fr_360px]">
           {/* 左侧：暗房画框展示区 */}
           <div className="relative flex min-h-[300px] flex-col items-center justify-center overflow-hidden bg-secondary/55 p-4 pt-14 sm:min-h-[420px] sm:p-6 sm:pt-16 dark:bg-black/60">
-            {/* 左上角尺寸/比例徽章 + 平面/立体标本盒切换 */}
+            {/* 左上角尺寸/比例徽章 */}
             <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 sm:top-4 sm:left-4">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background/90 px-2.5 py-1 font-mono text-xs font-semibold text-foreground backdrop-blur-md">
                 <span>{dims.label}</span>
@@ -194,55 +212,6 @@ export function WorkDetailDialog({
                   </>
                 )}
               </span>
-
-              {item.status === 'succeeded' && item.imageUrl && (
-                <div
-                  role="radiogroup"
-                  aria-label="作品预览模式"
-                  className="inline-flex items-center gap-0.5 rounded-full border border-border bg-background/90 p-0.5 backdrop-blur-md"
-                >
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={stageMode === 'flat'}
-                    onClick={() => {
-                      if (stageMode !== 'flat') {
-                        playMechanicalSwitch(0.96)
-                        setStageMode('flat')
-                      }
-                    }}
-                    className={cn(
-                      'inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors',
-                      stageMode === 'flat'
-                        ? 'bg-[#151412] font-semibold text-white dark:bg-[#f5f2eb] dark:text-[#121110]'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    <ImageIcon className="size-3" />
-                    <span>平面</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={stageMode === 'cube'}
-                    onClick={() => {
-                      if (stageMode !== 'cube') {
-                        playMechanicalSwitch(1.06)
-                        setStageMode('cube')
-                      }
-                    }}
-                    className={cn(
-                      'inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors',
-                      stageMode === 'cube'
-                        ? 'bg-[#151412] font-semibold text-white dark:bg-[#f5f2eb] dark:text-[#121110]'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    <BoxIcon className="size-3" />
-                    <span>立体盒</span>
-                  </button>
-                </div>
-              )}
             </div>
 
             {/* 右上角快捷图片工具栏 */}
@@ -291,7 +260,7 @@ export function WorkDetailDialog({
                 <button
                   type="button"
                   aria-label="关闭任务详情"
-                  className="relative flex size-8 items-center justify-center rounded-full border border-border bg-background/90 text-muted-foreground backdrop-blur-md transition-[transform,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1.5 before:content-[''] hover:bg-muted hover:text-foreground active:scale-[0.96] md:hidden"
+                  className="relative flex size-8 items-center justify-center rounded-full border border-border bg-background/90 text-muted-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1.5 before:content-[''] hover:bg-muted hover:text-foreground active:scale-[0.96] md:hidden"
                 >
                   <XIcon className="size-4" />
                 </button>
@@ -304,7 +273,7 @@ export function WorkDetailDialog({
                 type="button"
                 aria-label="上一张作品"
                 onClick={onPrev}
-                className="absolute top-1/2 left-3 z-20 flex size-9 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-background active:scale-95"
+                className="absolute top-1/2 left-3 z-20 flex size-9 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-background active:scale-95"
               >
                 <ChevronLeftIcon className="size-4" />
               </button>
@@ -314,7 +283,7 @@ export function WorkDetailDialog({
                 type="button"
                 aria-label="下一张作品"
                 onClick={onNext}
-                className="absolute top-1/2 right-3 z-20 flex size-9 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-background active:scale-95"
+                className="absolute top-1/2 right-3 z-20 flex size-9 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-background active:scale-95"
               >
                 <ChevronRightIcon className="size-4" />
               </button>
@@ -322,164 +291,27 @@ export function WorkDetailDialog({
 
             {/* 主视觉内容 */}
             {item.status === 'succeeded' && item.imageUrl ? (
-              stageMode === 'cube' ? (
-                <SpecimenCubeViewer
-                  key={`cube-${item.id}`}
-                  faces={[
-                    {
-                      key: 'result',
-                      label: '成品',
-                      content: (
-                        <div className="relative flex size-full items-center justify-center bg-[#121110]">
-                          <img
-                            src={item.imageUrl}
-                            alt={item.recipeSummary}
-                            draggable={false}
-                            className="size-full object-contain"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => onZoom(item.imageUrl)}
-                            className="absolute right-2.5 bottom-2.5 inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-white/20 bg-black/65 px-2.5 text-xs font-medium text-white backdrop-blur-md transition-colors hover:bg-black/85"
-                          >
-                            <ZoomInIcon className="size-3" />
-                            <span>原图</span>
-                          </button>
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'refs',
-                      label: '参考',
-                      content: (
-                        <div className="flex size-full flex-col justify-between bg-[#f7f6f2] p-4 text-[#0a0a0a] dark:bg-[#161513] dark:text-[#fafafa]">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold">参考标本</span>
-                            <span className="font-mono text-xs text-muted-foreground">
-                              {refs.length} 项
-                            </span>
-                          </div>
-                          {refs.length > 0 ? (
-                            <div className="grid grid-cols-2 gap-2">
-                              {refs.slice(0, 4).map((ref) => (
-                                <button
-                                  key={ref.id}
-                                  type="button"
-                                  onClick={() => onCompare(item)}
-                                  className="relative aspect-square overflow-hidden rounded-xl border border-[#d6d1c6] bg-muted/40 dark:border-white/10"
-                                >
-                                  <img
-                                    src={ref.url}
-                                    alt={ref.label}
-                                    draggable={false}
-                                    className="size-full object-cover object-top"
-                                  />
-                                  <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-black/65 px-1.5 py-0.5 text-center text-xs text-white">
-                                    {ref.label.split('：')[0]}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          ) : (
-                            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">
-                              <SparklesIcon className="size-5 text-[#e5a918]" />
-                              <span>纯文本创作 · 未使用参考图</span>
-                            </div>
-                          )}
-                          {refs.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => onCompare(item)}
-                              className="inline-flex h-7.5 w-full cursor-pointer items-center justify-center gap-1 rounded-full bg-[#c42f16] text-xs font-semibold text-white transition-colors hover:bg-[#a82610]"
-                            >
-                              <EyeIcon className="size-3.5" />
-                              <span>打开缩放对比</span>
-                            </button>
-                          )}
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'recipe',
-                      label: '配方',
-                      content: (
-                        <div className="flex size-full flex-col justify-between bg-[#f7f6f2] p-4 text-[#0a0a0a] dark:bg-[#161513] dark:text-[#fafafa]">
-                          <div className="flex items-center justify-between border-b border-dashed border-[#d6d1c6] pb-2 dark:border-white/15">
-                            <span className="text-xs font-bold">配方票根</span>
-                            <span className="rounded-full bg-[#e5a918]/18 px-2 py-0.5 font-mono text-xs text-[#855b00] dark:text-[#f5c443]">
-                              {item.profileName || '默认画笔'}
-                            </span>
-                          </div>
-                          <div className="my-3 flex-1 space-y-2 overflow-y-auto text-xs leading-relaxed">
-                            <div className="font-bold">
-                              {isPromptMode && userPrompt ? userPrompt : item.recipeSummary}
-                            </div>
-                            {!isPromptMode && sceneNote && (
-                              <p className="rounded-lg bg-[#efece5] p-2.5 text-[#52525b] dark:bg-[#1d1c19] dark:text-[#a6a199]">
-                                {sceneNote}
-                              </p>
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between border-t border-dashed border-[#d6d1c6] pt-2 text-xs text-muted-foreground dark:border-white/15">
-                            <span>画风：{styleLabel}</span>
-                            <span className="font-mono">
-                              {formatAspectRatioLabel(item.aspectRatio)}
-                            </span>
-                          </div>
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'seal',
-                      label: '印鉴',
-                      content: (
-                        <div className="flex size-full flex-col items-center justify-between bg-[#121110] p-5 text-[#fafafa]">
-                          <span className="font-mono text-xs tracking-widest text-[#e5a918]">
-                            CASTDECK · ARCHIVE
-                          </span>
-                          <div className="flex flex-col items-center gap-2 text-center">
-                            <div className="flex size-16 items-center justify-center rounded-xl border-2 border-[#d9381e] bg-[#d9381e]/12 font-serif text-base font-bold tracking-widest text-[#ff7a63]">
-                              存档
-                            </div>
-                            <div className="font-mono text-sm font-bold text-[#f5c443]">
-                              {dims.label}
-                            </div>
-                            <div className="font-mono text-xs text-[#a6a199]">
-                              {formatAspectRatioLabel(item.aspectRatio)}
-                              {item.resolution ? ` · ${item.resolution}` : ''}
-                              {durationLabel ? ` · ${durationLabel}` : ''}
-                            </div>
-                          </div>
-                          <span className="font-mono text-xs tabular-nums text-[#a6a199]">
-                            {formatFullDateTime(item.createdAt)}
-                          </span>
-                        </div>
-                      ),
-                    },
-                  ]}
+              <button
+                type="button"
+                onClick={() => onZoom(item.imageUrl)}
+                className="group relative flex max-h-full max-w-full cursor-zoom-in items-center justify-center"
+              >
+                <motion.img
+                  key={item.id}
+                  initial={{ opacity: 0, scale: 0.985 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
+                  src={item.imageUrl}
+                  alt={item.recipeSummary}
+                  className="max-h-[54dvh] max-w-full rounded-xl border border-border/70 object-contain shadow-lg transition-[filter] duration-150 group-hover:brightness-[1.02] md:max-h-[72dvh]"
                 />
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onZoom(item.imageUrl)}
-                  className="group relative flex max-h-full max-w-full cursor-zoom-in items-center justify-center"
-                >
-                  <motion.img
-                    key={item.id}
-                    initial={{ opacity: 0, scale: 0.985 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
-                    src={item.imageUrl}
-                    alt={item.recipeSummary}
-                    className="max-h-[54dvh] max-w-full rounded-xl border border-border/70 object-contain shadow-lg transition-[filter] duration-150 group-hover:brightness-[1.02] md:max-h-[72dvh]"
-                  />
-                </button>
-              )
+              </button>
             ) : item.status === 'processing' ? (
               <div className="flex max-w-xs flex-col items-center gap-3 text-center">
                 <LoaderCircleIcon className="size-8 animate-spin text-[#E5A918]" />
                 <div className="text-sm font-bold text-foreground">
-                  {item.liveProgress?.message || 'AI小画家正在绘制中…'}
+                  {item.liveProgress?.message ||
+                    (item.profileName ? `${item.profileName} 正在绘制中…` : '正在绘制成图…')}
                 </div>
                 {onFocusMonitor && (
                   <Button
@@ -492,7 +324,7 @@ export function WorkDetailDialog({
                     }}
                     className="rounded-full text-xs"
                   >
-                    回到监视器查看
+                    回到画布查看
                   </Button>
                 )}
               </div>
@@ -517,7 +349,7 @@ export function WorkDetailDialog({
                       }}
                       className="rounded-full text-xs"
                     >
-                      监视器查看
+                      画布查看
                     </Button>
                   )}
                   {onCancelQueued && (
@@ -557,7 +389,7 @@ export function WorkDetailDialog({
             {/* 头部 */}
             <DialogHeader className="flex shrink-0 flex-row items-center justify-between gap-2 border-b border-border px-5 py-4 text-left">
               <div className="flex items-center gap-2">
-                <DialogTitle className="text-base font-extrabold tracking-tight">任务信息</DialogTitle>
+                <DialogTitle className="text-base font-extrabold tracking-tight">作品详情</DialogTitle>
                 <span
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold',
@@ -571,8 +403,8 @@ export function WorkDetailDialog({
               <DialogClose asChild>
                 <button
                   type="button"
-                  aria-label="关闭任务详情"
-                  className="hidden size-8 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:flex"
+                  aria-label="关闭作品详情"
+                  className="hidden size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:flex"
                 >
                   <XIcon className="size-4" />
                 </button>
@@ -590,7 +422,7 @@ export function WorkDetailDialog({
                   <button
                     type="button"
                     onClick={() => void handleCopyRecipe()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/40 px-2 py-1 text-xs font-medium text-foreground transition hover:bg-muted"
+                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/40 px-2 py-1 text-xs font-medium text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.96]"
                   >
                     {copiedRecipe ? (
                       <>
@@ -655,7 +487,7 @@ export function WorkDetailDialog({
                         <img
                           src={ref.url}
                           alt={ref.label}
-                          className="h-full w-full object-cover object-top transition group-hover:scale-105"
+                          className="h-full w-full object-cover object-top transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-105 motion-reduce:transform-none dark:brightness-[0.9] dark:contrast-[0.97]"
                         />
                         <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 via-black/45 to-transparent px-1.5 pt-3 pb-1 text-center text-xs font-medium text-white">
                           {ref.label.split('：')[0]}
@@ -666,67 +498,51 @@ export function WorkDetailDialog({
                 </div>
               )}
 
-              {/* 参数配置可折叠瓦片 */}
+              {/* 参数配置瓦片（直出展示，无多余折叠） */}
               <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => setParamsExpanded((v) => !v)}
-                  className="flex w-full items-center justify-between text-xs font-semibold text-muted-foreground hover:text-foreground"
-                >
-                  <span>参数配置</span>
-                  <ChevronDownIcon
-                    className={cn('size-4 transition-transform', paramsExpanded && 'rotate-180')}
-                  />
-                </button>
-
-                {paramsExpanded && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="col-span-2 flex items-center gap-2 rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
-                      <ArtistLogo providerId={item.provider} />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs text-muted-foreground">使用画笔</div>
-                        <div className="truncate text-xs font-bold text-foreground">
-                          {item.profileName || '默认画笔'}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
-                      <div className="text-xs text-muted-foreground">成图画风</div>
-                      <div className="mt-0.5 truncate text-xs font-bold text-foreground">
-                        {styleLabel}
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
-                      <div className="text-xs text-muted-foreground">比例与档位</div>
-                      <div className="mt-0.5 truncate font-mono text-xs font-bold text-foreground">
-                        {formatAspectRatioLabel(item.aspectRatio)}
-                        {item.resolution ? ` · ${item.resolution}` : ''}
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
-                      <div className="text-xs text-muted-foreground">生成模式</div>
-                      <div className="mt-0.5 truncate text-xs font-bold text-foreground">
-                        {isPromptMode
-                          ? '文生图'
-                          : item.snapshot?.textFallbackOnly
-                            ? '图转文纯文'
-                            : '直传参考图'}
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
-                      <div className="text-xs text-muted-foreground">积分消耗</div>
-                      <div className="mt-0.5 truncate font-mono text-xs font-bold text-foreground">
-                        {item.creditsRefunded > 0
-                          ? `已退 ${item.creditsRefunded} 积分`
-                          : `${item.creditsCost} 积分`}
+                <div className="text-xs font-semibold text-muted-foreground">参数配置</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="col-span-2 flex items-center gap-2 rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
+                    <ArtistLogo providerId={item.provider} />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs text-muted-foreground">使用画笔</div>
+                      <div className="truncate text-xs font-bold text-foreground">
+                        {item.profileName || '默认画笔'}
                       </div>
                     </div>
                   </div>
-                )}
+
+                  <div className="rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
+                    <div className="text-xs text-muted-foreground">成图画风</div>
+                    <div className="mt-0.5 truncate text-xs font-bold text-foreground">
+                      {styleLabel}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
+                    <div className="text-xs text-muted-foreground">镜头视角</div>
+                    <div className="mt-0.5 truncate text-xs font-bold text-foreground">
+                      {cameraLabel}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
+                    <div className="text-xs text-muted-foreground">比例与档位</div>
+                    <div className="mt-0.5 truncate font-mono text-xs font-bold text-foreground">
+                      {formatAspectRatioLabel(item.aspectRatio)}
+                      {item.resolution ? ` · ${item.resolution}` : ''}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
+                    <div className="text-xs text-muted-foreground">积分消耗</div>
+                    <div className="mt-0.5 truncate font-mono text-xs font-bold text-foreground">
+                      {item.creditsRefunded > 0
+                        ? `已退 ${item.creditsRefunded} 积分`
+                        : `${item.creditsCost} 积分`}
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -754,7 +570,7 @@ export function WorkDetailDialog({
                     className="h-8 flex-1 rounded-xl text-xs font-semibold"
                   >
                     <RotateCcwIcon className="size-3.5" />
-                    <span>套用配方</span>
+                    <span>{isPromptMode ? '套用参数' : '套用参考'}</span>
                   </Button>
                 )}
                 {item.snapshot?.recipe && onRegenerate && (
@@ -766,7 +582,11 @@ export function WorkDetailDialog({
                   >
                     <SparklesIcon className="size-3.5" />
                     <span>
-                      {item.creditsCost > 0 ? `同配重绘 · ${item.creditsCost} 积分` : '同配重绘'}
+                      {effectiveRegenCost > 0
+                        ? `${isPromptMode ? '再来一张' : '同配重绘'} · ${effectiveRegenCost} 积分`
+                        : isPromptMode
+                          ? '再来一张'
+                          : '同配重绘'}
                     </span>
                   </Button>
                 )}
@@ -782,7 +602,7 @@ export function WorkDetailDialog({
                     className="h-8 flex-1 rounded-xl border-[#E5A918]/45 bg-[#E5A918]/8 text-xs font-semibold text-foreground hover:bg-[#E5A918]/15"
                   >
                     <Share2Icon className="size-3.5 text-[#B47B00] dark:text-[#F5C443]" />
-                    <span>分享到画廊</span>
+                    <span>分享画廊</span>
                   </Button>
                 )}
                 {item.status === 'succeeded' && item.imageUrl && onUseAsExtraRef && (
@@ -797,8 +617,70 @@ export function WorkDetailDialog({
                     className="h-8 flex-1 rounded-xl text-xs font-semibold"
                   >
                     <ImagePlusIcon className="size-3.5 text-[#116E65] dark:text-[#4FD1C5]" />
-                    <span>设为附图</span>
+                    <span>设为参考</span>
                   </Button>
+                )}
+                {item.status === 'succeeded' && item.imageUrl && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-label="更多衍生创作"
+                        title="衍生创作（角色设定 / 多人合影 / 表情包 / 灵感拆图）"
+                        className="h-8 cursor-pointer rounded-xl px-2.5 text-xs"
+                      >
+                        <MoreHorizontalIcon className="size-3.5" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" sideOffset={8} className="w-40 rounded-2xl p-1.5">
+                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                        <Link
+                          to="/character-sheet"
+                          search={{ source: item.imageUrl }}
+                          onClick={() => onOpenChange(false)}
+                          className="flex items-center gap-2"
+                        >
+                          <UsersIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                          <span>角色设定</span>
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                        <Link
+                          to="/two-shot"
+                          search={{ source: item.imageUrl }}
+                          onClick={() => onOpenChange(false)}
+                          className="flex items-center gap-2"
+                        >
+                          <UsersRoundIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
+                          <span>多人合影</span>
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                        <Link
+                          to="/stickers"
+                          search={{ source: item.imageUrl }}
+                          onClick={() => onOpenChange(false)}
+                          className="flex items-center gap-2"
+                        >
+                          <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                          <span>表情包</span>
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                        <Link
+                          to="/extract"
+                          search={{ source: item.imageUrl }}
+                          onClick={() => onOpenChange(false)}
+                          className="flex items-center gap-2"
+                        >
+                          <ScissorsIcon className="size-3.5 text-muted-foreground" />
+                          <span>灵感拆图</span>
+                        </Link>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 )}
                 {item.status !== 'processing' && item.status !== 'queued' && (
                   <Button
@@ -822,11 +704,14 @@ export function WorkDetailDialog({
       <AlertDialog open={confirmRegenOpen} onOpenChange={setConfirmRegenOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认使用相同配方重绘？</AlertDialogTitle>
+            <AlertDialogTitle>
+              {isPromptMode ? '确认沿用原参数重新生成？' : '确认沿用原参考与参数重绘？'}
+            </AlertDialogTitle>
             <AlertDialogDescription className="text-xs leading-relaxed">
-              本次将沿用该作品的三轨配方与画笔参数直接发起生图
-              {item.creditsCost > 0 ? `，预计消耗 ${item.creditsCost} 积分` : ''}
-              （若生成失败，系统将自动全额退还积分）。如需先修改参数，可点击「套用配方」。
+              本次将沿用该作品的创作参数直接发起生图
+              {effectiveRegenCost > 0 ? `，预计消耗 ${effectiveRegenCost} 积分` : ''}
+              （若生成失败，系统将自动全额退还积分）。如需先修改参数，可点击「
+              {isPromptMode ? '套用参数' : '套用参考'}」。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -839,7 +724,7 @@ export function WorkDetailDialog({
                 onRegenerate?.(item)
               }}
             >
-              确认重绘{item.creditsCost > 0 ? `（${item.creditsCost} 积分）` : ''}
+              确认重绘{effectiveRegenCost > 0 ? `（${effectiveRegenCost} 积分）` : ''}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

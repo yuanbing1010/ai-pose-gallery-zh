@@ -3,18 +3,17 @@ import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { motion } from 'motion/react'
 import {
-  BoxIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   Columns2Icon,
-  LayersIcon,
-  PenToolIcon,
+  ImageIcon,
+  ImageOffIcon,
+  UsersRoundIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ANGLES, posesQuery } from '@/api/gallery'
-import Stack from '@/components/cards/Stack'
 import { EmptyState } from '@/components/common/EmptyState'
 import { GalleryDensityControl } from '@/components/common/GalleryDensityControl'
 import { HorizontalFilterStrip } from '@/components/common/HorizontalFilterStrip'
@@ -27,12 +26,15 @@ import {
 } from '@/components/common/PrivateAssetLibraryPanel'
 import { RedrawPickBanner } from '@/components/common/RedrawPickBanner'
 import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
-import { ShowcaseDialog, ShowcaseStageTabs, type ShowcaseStageTabItem } from '@/components/common/ShowcaseDialog'
+import {
+  ShowcaseArtworkFrame,
+  ShowcaseDialog,
+  ShowcaseStageTabs,
+  type ShowcaseStageTabItem,
+} from '@/components/common/ShowcaseDialog'
 import { OpticalSplitCurtain } from '@/components/motion/SkeuomorphicInstruments'
-import { GlowCard3D } from '@/components/costumes/GlowCard3D'
 import { GalleryHoloCard } from '@/components/cards/GalleryHoloCard'
 import { PoseFilterModal, type PoseSourceFilter } from '@/components/poses/PoseFilterModal'
-import { PoseGestureStudio } from '@/components/poses/PoseGestureStudio'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getPoseAccent } from '@/lib/cardAccents'
 import { type GalleryDesktopCols, galleryGridClassName, useGalleryDesktopCols } from '@/lib/galleryDensity'
@@ -76,18 +78,25 @@ export const Route = createFileRoute('/poses')({
   loader: ({ context }) => context.queryClient.ensureQueryData(posesQuery),
   pendingComponent: () => (
     <div className="space-y-5">
-      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-        <div className="space-y-2">
-          <Skeleton className="h-4 w-40 rounded-full" />
-          <Skeleton className="h-9 w-44 rounded-xl" />
-          <Skeleton className="h-4 w-64 rounded-full" />
+      <div className="flex flex-col justify-between gap-4 border-b border-border/80 pb-5 lg:flex-row lg:items-end">
+        <div className="flex items-center gap-3">
+          <Skeleton className="h-9 w-28 rounded-xl" />
+          <Skeleton className="h-6 w-16 rounded-full" />
         </div>
-        <Skeleton className="h-14 w-80 rounded-xl" />
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Skeleton className="h-10 w-60 rounded-full" />
+          <Skeleton className="h-10 w-24 rounded-full" />
+          <Skeleton className="h-10 w-36 rounded-full" />
+        </div>
       </div>
-      <Skeleton className="h-10 w-full rounded-xl" />
-      <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+      <div className="flex items-center justify-between gap-3">
+        <Skeleton className="h-10 w-80 rounded-full" />
+        <Skeleton className="hidden h-9 w-48 rounded-full lg:block" />
+      </div>
+      <Skeleton className="h-9 w-full rounded-xl" />
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5">
         {Array.from({ length: 10 }).map((_, idx) => (
-          <Skeleton key={idx} className="aspect-[3/4] rounded-[20px]" />
+          <Skeleton key={idx} className="aspect-[3/4] rounded-[14px]" />
         ))}
       </div>
     </div>
@@ -100,6 +109,44 @@ function computeMasonryColumns(w: number, desktopCols: GalleryDesktopCols) {
   if (w >= 768) return 4
   if (w >= 640) return 3
   return 2
+}
+
+function PoseCardImage({
+  src,
+  alt,
+  loading,
+  fetchPriority,
+  style,
+  className,
+}: {
+  src: string
+  alt: string
+  loading?: 'eager' | 'lazy'
+  fetchPriority?: 'high' | 'low' | 'auto'
+  style?: CSSProperties
+  className?: string
+}) {
+  const [failed, setFailed] = useState(false)
+  if (failed) {
+    return (
+      <div className="flex size-full flex-col items-center justify-center gap-1.5 bg-muted/60 px-3 text-center text-muted-foreground">
+        <ImageOffIcon className="size-5 opacity-60" />
+        <span className="text-xs">姿势图暂不可用</span>
+      </div>
+    )
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading={loading}
+      fetchPriority={fetchPriority}
+      decoding="async"
+      onError={() => setFailed(true)}
+      style={style}
+      className={className}
+    />
+  )
 }
 
 function useMasonryColumns(desktopCols: GalleryDesktopCols) {
@@ -151,7 +198,6 @@ function PosesPage() {
     })
   }
 
-  const setLine = (next: string) => updateSearch({ line: next || undefined })
   const setSourceFilter = (next: PoseSourceFilter) =>
     updateSearch({ source: next === 'all' ? undefined : next })
   const setCategory = (next: string) =>
@@ -161,13 +207,12 @@ function PosesPage() {
 
   const [desktopCols, setDesktopCols] = useGalleryDesktopCols()
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('public')
-  const [showTurntable, setShowTurntable] = useState(true)
+  const [privateQuery, setPrivateQuery] = useState('')
   const [shown, setShown] = useState(60)
   const [filterOpen, setFilterOpen] = useState(false)
-  const [flippedIds, setFlippedIds] = useState<Record<string, boolean>>({})
   const [viewer, setViewer] = useState<{ groupIndex: number; item: PoseItem; dir?: 1 | -1; depth?: boolean } | null>(null)
   const [viewerOpen, setViewerOpen] = useState(false)
-  const [viewerStageMode, setViewerStageMode] = useState<'3d' | 'stack' | 'compare' | 'zoom'>('3d')
+  const [viewerStageMode, setViewerStageMode] = useState<'frame' | 'compare' | 'zoom'>('frame')
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   const openViewer = (next: { groupIndex: number; item: PoseItem; depth?: boolean }) => {
@@ -212,7 +257,23 @@ function PosesPage() {
       if (sourceFilter !== 'all' && resolvePoseGroupSource(g).id !== sourceFilter) continue
       if (g.category) map.set(g.category, (map.get(g.category) || 0) + 1)
     }
-    const foundationPriority = ['立位', '坐位', '坐姿', '步行', '奔跑', '芭蕾', '可爱系', '蹲跪', '跪立', '侧坐', '背向坐位', '侧卧位']
+    const foundationPriority = [
+      '站姿',
+      '坐姿',
+      '趴卧',
+      '可爱系',
+      '跪立',
+      '侧坐',
+      '蹲姿',
+      '前倾',
+      '后仰',
+      '扭身',
+      '芭蕾',
+      '步行',
+      '奔跑',
+      '立位',
+      '坐位',
+    ]
     const rankOf = (label: string) => {
       if (/后入|挤胸|性感|诱惑|色气|开腿|骑乘/.test(label)) return 900
       const idx = foundationPriority.findIndex((kw) => label.includes(kw))
@@ -223,19 +284,22 @@ function PosesPage() {
       .map(([label, count]) => ({ label, count }))
   }, [baseGroups, activeLine, sourceFilter])
 
+  const activeCategory =
+    category === 'all' || categoryOptions.some((c) => c.label === category) ? category : 'all'
+
   const angleCounts = useMemo(() => {
     const map: Record<string, number> = {}
     for (const a of ANGLES) map[a] = 0
     for (const g of baseGroups) {
       if (activeLine && g.system !== activeLine) continue
       if (sourceFilter !== 'all' && resolvePoseGroupSource(g).id !== sourceFilter) continue
-      if (category !== 'all' && g.category !== category) continue
+      if (activeCategory !== 'all' && g.category !== activeCategory) continue
       for (const a of ANGLES) {
         if (g.angles[a]) map[a] = (map[a] || 0) + 1
       }
     }
     return map
-  }, [baseGroups, activeLine, sourceFilter, category])
+  }, [baseGroups, activeLine, sourceFilter, activeCategory])
 
   const q = query.trim().toLowerCase()
 
@@ -243,26 +307,59 @@ function PosesPage() {
     return baseGroups.filter((g) => {
       if (activeLine && g.system !== activeLine) return false
       if (sourceFilter !== 'all' && resolvePoseGroupSource(g).id !== sourceFilter) return false
-      if (category !== 'all' && g.category !== category) return false
+      if (activeCategory !== 'all' && g.category !== activeCategory) return false
       return g.items.some((it) => {
         if (angle && it.角度 !== angle) return false
         if (q && !(it.检索 || `${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系}`).toLowerCase().includes(q)) return false
         return true
       })
     })
-  }, [baseGroups, activeLine, sourceFilter, category, angle, q])
+  }, [baseGroups, activeLine, sourceFilter, activeCategory, angle, q])
 
   const activeFilterCount =
     (activeLine ? 1 : 0) +
     (sourceFilter !== 'all' ? 1 : 0) +
-    (category !== 'all' ? 1 : 0) +
+    (activeCategory !== 'all' ? 1 : 0) +
     (angle ? 1 : 0)
 
   const hasActiveFilters = Boolean(activeFilterCount > 0 || query.trim())
 
+  const isItemPicked = (item: PoseItem, useDepth: boolean) =>
+    isRedrawPick
+      ? activeRedrawPoseId === `lib_swap_pose_${item.id}${useDepth ? '_depth' : ''}`
+      : recipe.pose?.id === item.id && Boolean(recipe.pose?.useDepth) === useDepth
+
+  const getSecondaryPickedLabel = (
+    group: PoseGroup,
+    currentItem: PoseItem,
+    activeLayerIsDepth: boolean
+  ): string | undefined => {
+    if (isRedrawPick) {
+      if (!activeRedrawPoseId) return undefined
+      for (const other of group.items) {
+        const isNormal = activeRedrawPoseId === `lib_swap_pose_${other.id}`
+        const isDepth = activeRedrawPoseId === `lib_swap_pose_${other.id}_depth`
+        if (!isNormal && !isDepth) continue
+        if (other.id !== currentItem.id) return `已选·${other.角度 || '他视角'}`
+        if (isDepth !== activeLayerIsDepth) return `已选·${isDepth ? '深度图' : '原图'}`
+      }
+      return undefined
+    }
+    const pickedPose = recipe.pose
+    if (!pickedPose) return undefined
+    const matched = group.items.find((x) => x.id === pickedPose.id)
+    if (!matched) return undefined
+    if (matched.id !== currentItem.id) return `已选·${matched.角度 || '他视角'}`
+    if (Boolean(pickedPose.useDepth) !== activeLayerIsDepth) {
+      return `已选·${pickedPose.useDepth ? '深度图' : '原图'}`
+    }
+    return undefined
+  }
+
   const resetFilters = () => {
     void navigate({ search: isRedrawPick ? { pickFor: 'redraw' } : {}, replace: true })
     setShown(60)
+    setViewerOpen(false)
   }
 
   const handlePickPose = (item: PoseItem, useDepth: boolean) => {
@@ -282,15 +379,20 @@ function PosesPage() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       if (viewer && viewerOpen) {
-        if (viewerStageMode === 'zoom') return
-        const grp = filteredGroups[viewer.groupIndex]
+        if (viewerStageMode === 'zoom' || viewerStageMode === 'compare') return
+        const resolvedIdx =
+          filteredGroups[viewer.groupIndex]?.items.some((x) => x.id === viewer.item.id)
+            ? viewer.groupIndex
+            : filteredGroups.findIndex((g) => g.items.some((x) => x.id === viewer.item.id))
+        const grp = resolvedIdx >= 0 ? filteredGroups[resolvedIdx] : undefined
         if (grp) {
           if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
             if (filteredGroups.length <= 1) return
             e.preventDefault()
             const dir: 1 | -1 = e.key === 'ArrowRight' ? 1 : -1
-            const nextIdx = (viewer.groupIndex + dir + filteredGroups.length) % filteredGroups.length
+            const nextIdx = (resolvedIdx + dir + filteredGroups.length) % filteredGroups.length
             const nextGrp = filteredGroups[nextIdx]
             const nextItem = nextGrp.angles[viewer.item.角度] || nextGrp.order[0]
             setViewer((prev) => ({ groupIndex: nextIdx, item: nextItem, dir, depth: prev?.depth }))
@@ -302,7 +404,7 @@ function PosesPage() {
             const idx = grp.order.findIndex((x) => x.id === viewer.item.id)
             const nextItem = grp.order[(idx + dir + grp.order.length) % grp.order.length]
             if (nextItem) {
-              setViewer((prev) => ({ groupIndex: viewer.groupIndex, item: nextItem, dir, depth: prev?.depth }))
+              setViewer((prev) => ({ groupIndex: resolvedIdx, item: nextItem, dir, depth: prev?.depth }))
             }
             return
           }
@@ -314,23 +416,44 @@ function PosesPage() {
         target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
 
-      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !viewerOpen) {
         e.preventDefault()
         searchInputRef.current?.focus()
         return
       }
 
-      if ((e.key === 'f' || e.key === 'F') && !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !viewerOpen) {
+      if (
+        (e.key === 'f' || e.key === 'F') &&
+        !typing &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !viewerOpen &&
+        libraryScope === 'public'
+      ) {
         e.preventDefault()
         setFilterOpen((prev) => !prev)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [viewer, viewerOpen, viewerStageMode, filteredGroups])
+  }, [viewer, viewerOpen, viewerStageMode, filteredGroups, libraryScope])
+
+  const visibleAngles = useMemo(
+    () => ANGLES.filter((a) => (angleCounts[a] || 0) > 0 || angle === a),
+    [angleCounts, angle]
+  )
 
   const getActiveGroupItem = (group: PoseGroup): PoseItem => {
     if (angle && group.angles[angle]) return group.angles[angle]
+    if (q) {
+      const matchedAngle = ANGLES.find((a) => q.includes(a.toLowerCase()) && group.angles[a])
+      if (matchedAngle) return group.angles[matchedAngle]!
+      const matchedItem = group.order.find((it) =>
+        (it.检索 || `${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系}`).toLowerCase().includes(q)
+      )
+      if (matchedItem) return matchedItem
+    }
     return group.order[0]
   }
 
@@ -343,9 +466,13 @@ function PosesPage() {
     )
     const heights = new Array<number>(masonryCols).fill(0)
     const visible = filteredGroups.slice(0, shown)
+    const queryAngle = !angle && q ? ANGLES.find((a) => q.includes(a.toLowerCase())) : undefined
     for (let gIdx = 0; gIdx < visible.length; gIdx++) {
       const group = visible[gIdx]
-      const item = angle && group.angles[angle] ? group.angles[angle] : group.order[0]
+      const item =
+        (angle && group.angles[angle]) ||
+        (queryAngle && group.angles[queryAngle]) ||
+        group.order[0]
       const bounds = getPoseFrameBounds(item.id)
       const ratio = !hasPoseDepthMap(item) ? 1 + 0.34 : bounds.cropH / POSE_THUMB_WIDTH + 0.34
       let minCol = 0
@@ -356,7 +483,7 @@ function PosesPage() {
       heights[minCol] += ratio
     }
     return columns
-  }, [filteredGroups, shown, masonryCols, angle])
+  }, [filteredGroups, shown, masonryCols, angle, q])
 
   const lineShortLabel = (label: string) =>
     label
@@ -377,9 +504,9 @@ function PosesPage() {
             count: baseGroups.length,
             active: activeLine === '',
             onClick: () => {
-              setLine('')
-              setCategory('all')
+              updateSearch({ line: undefined, source: undefined, category: undefined })
               setShown(60)
+              setViewerOpen(false)
             },
           },
           ...lineOptions.map((opt) => ({
@@ -388,177 +515,187 @@ function PosesPage() {
             count: opt.count,
             active: activeLine === opt.label,
             onClick: () => {
-              setLine(opt.label)
-              setCategory('all')
+              updateSearch({ line: opt.label, source: undefined, category: undefined })
               setShown(60)
+              setViewerOpen(false)
             },
           })),
         ]}
-        searchValue={query}
-        searchPlaceholder="搜索姿势名称、分类…"
+        searchValue={libraryScope === 'private' ? privateQuery : query}
+        searchPlaceholder={libraryScope === 'private' ? '搜索我的姿势素材…' : '搜索姿势名称、分类…'}
         searchInputRef={searchInputRef}
         onSearchChange={(val) => {
+          if (libraryScope === 'private') {
+            setPrivateQuery(val)
+            return
+          }
           setQuery(val)
           setShown(60)
+          setViewerOpen(false)
         }}
         onOpenFilter={() => setFilterOpen(true)}
         activeFilterCount={activeFilterCount}
         hasActiveFilters={hasActiveFilters}
         filteredCount={filteredGroups.length}
         onResetFilters={resetFilters}
+        hideFilterControls={libraryScope === 'private'}
         extraControls={
           <>
             <LibraryScopeToggle value={libraryScope} onChange={setLibraryScope} />
-            <div className="inline-flex h-10 shrink-0 items-center rounded-full border border-border bg-card p-0.5">
-              <button
-                type="button"
-                onClick={() => setPoseDepthMode(false)}
-                className={cn(
-                  'relative h-full cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
-                  !poseDepthMode ? 'text-background dark:text-[#F5C443]' : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {!poseDepthMode && (
-                  <motion.span
-                    layoutId="pose-depth-mode-pill"
-                    transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                    className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
-                  />
-                )}
-                <span className="relative z-10">白模</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPoseDepthMode(true)}
-                className={cn(
-                  'relative h-full cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
-                  poseDepthMode ? 'text-background dark:text-[#F5C443]' : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {poseDepthMode && (
-                  <motion.span
-                    layoutId="pose-depth-mode-pill"
-                    transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                    className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
-                  />
-                )}
-                <span className="relative z-10">深度</span>
-              </button>
-            </div>
-            <button
-              type="button"
-              aria-pressed={showTurntable}
-              onClick={() => setShowTurntable((v) => !v)}
-              className={cn(
-                'inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
-                showTurntable
-                  ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                  : 'border-border bg-card text-foreground hover:border-foreground/30 hover:bg-secondary/60'
-              )}
-            >
-              <PenToolIcon className="size-3.5" />
-              <span>动势寻姿</span>
-            </button>
-            <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
+            {libraryScope === 'public' && (
+              <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
+            )}
           </>
+        }
+        tabsRightSlot={
+          libraryScope === 'public' ? (
+            <div className="flex flex-wrap items-center gap-2 lg:flex-nowrap">
+              {visibleAngles.length > 1 && (
+                <div
+                  role="group"
+                  aria-label="拍摄视角"
+                  className="no-scrollbar inline-flex h-9 max-w-full shrink-0 items-center gap-0.5 overflow-x-auto rounded-full border border-border/80 bg-card/90 p-1"
+                >
+                  {visibleAngles.map((a) => {
+                    const isDefaultFront = a === '正面'
+                    const isActive = isDefaultFront ? angle === '' || angle === '正面' : angle === a
+                    return (
+                      <button
+                        key={a}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => {
+                          setAngle(isDefaultFront || isActive ? '' : a)
+                          setShown(60)
+                        }}
+                        className={cn(
+                          'h-7 shrink-0 cursor-pointer rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors',
+                          isActive
+                            ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        {a}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
+              <div
+                role="group"
+                aria-label="参考底图"
+                className="inline-flex h-9 shrink-0 items-center rounded-full border border-border/80 bg-card/90 p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!poseDepthMode}
+                  onClick={() => setPoseDepthMode(false)}
+                  className={cn(
+                    'relative h-full cursor-pointer rounded-full px-2.5 text-xs font-medium transition-colors',
+                    !poseDepthMode ? 'text-background dark:text-[#F5C443]' : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {!poseDepthMode && (
+                    <motion.span
+                      layoutId="pose-depth-mode-pill"
+                      transition={{ type: 'spring', stiffness: 520, damping: 36 }}
+                      className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
+                    />
+                  )}
+                  <span className="relative z-10">原图</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={poseDepthMode}
+                  onClick={() => setPoseDepthMode(true)}
+                  className={cn(
+                    'relative h-full cursor-pointer rounded-full px-2.5 text-xs font-medium transition-colors',
+                    poseDepthMode ? 'text-background dark:text-[#F5C443]' : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {poseDepthMode && (
+                    <motion.span
+                      layoutId="pose-depth-mode-pill"
+                      transition={{ type: 'spring', stiffness: 520, damping: 36 }}
+                      className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
+                    />
+                  )}
+                  <span className="relative z-10">深度图</span>
+                </button>
+              </div>
+            </div>
+          ) : null
         }
       />
 
       {libraryScope === 'private' ? (
-        <PrivateAssetLibraryPanel dimension="pose" isRedrawPick={isRedrawPick} />
+        <PrivateAssetLibraryPanel
+          dimension="pose"
+          isRedrawPick={isRedrawPick}
+          searchQuery={privateQuery}
+          desktopCols={desktopCols}
+        />
       ) : (
       <>
-      <div className="space-y-3">
-        {/* 单行横向轻盈动作分类胶囊 */}
-        <HorizontalFilterStrip>
-          {sourceFilter !== 'all' && (
-            <button
-              type="button"
-              onClick={() => {
-                setSourceFilter('all')
-                setShown(60)
-              }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-            >
-              <span>来源：{allPoseSources.find((s) => s.id === sourceFilter)?.label || sourceFilter}</span>
-              <XIcon className="size-3" />
-            </button>
-          )}
-
-          {angle && (
-            <button
-              type="button"
-              onClick={() => {
-                setAngle('')
-                setShown(60)
-              }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-            >
-              <span>视角：{angle}</span>
-              <XIcon className="size-3" />
-            </button>
-          )}
-
+      <HorizontalFilterStrip>
+        {sourceFilter !== 'all' && (
           <button
             type="button"
             onClick={() => {
-              setCategory('all')
+              setSourceFilter('all')
               setShown(60)
             }}
-            className={cn(
-              'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
-              category === 'all'
-                ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
-                : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
-            )}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-foreground bg-foreground px-3 py-1.5 text-xs font-medium text-background transition-opacity hover:opacity-90 dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]"
           >
-            全部分类
+            <span>来源：{allPoseSources.find((s) => s.id === sourceFilter)?.label || sourceFilter}</span>
+            <XIcon className="size-3" />
           </button>
+        )}
 
-          {categoryOptions.map((c) => {
-            const isActive = category === c.label
-            return (
-              <button
-                key={c.label}
-                type="button"
-                onClick={() => {
-                  setCategory(isActive ? 'all' : c.label)
-                  setShown(60)
-                }}
-                className={cn(
-                  'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
-                  isActive
-                    ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
-                    : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
-                )}
-              >
-                {c.label}
-                <span className={cn('ml-1.5 font-mono text-xs', isActive ? 'opacity-80' : 'text-muted-foreground')}>
-                  {c.count}
-                </span>
-              </button>
-            )
-          })}
-        </HorizontalFilterStrip>
-      </div>
+        <button
+          type="button"
+          aria-pressed={activeCategory === 'all'}
+          onClick={() => {
+            setCategory('all')
+            setShown(60)
+          }}
+          className={cn(
+            'shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+            activeCategory === 'all'
+              ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
+              : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
+          )}
+        >
+          全部分类
+        </button>
 
-      {/* 一笔动势速写寻姿台与 2D 机位罗盘（可一键显隐，下方保留完整错落瀑布流） */}
-      {showTurntable && filteredGroups.length > 0 && (
-        <PoseGestureStudio
-          groups={filteredGroups}
-          defaultDepthMode={poseDepthMode}
-          isPicked={(item) =>
-            isRedrawPick
-              ? activeRedrawPoseId === `lib_swap_pose_${item.id}` ||
-                activeRedrawPoseId === `lib_swap_pose_${item.id}_depth`
-              : recipe.pose?.id === item.id
-          }
-          onPickPose={handlePickPose}
-          onOpenViewer={(groupIndex, item, useDepth) =>
-            openViewer({ groupIndex, item, depth: useDepth })
-          }
-        />
-      )}
+        {categoryOptions.map((c) => {
+          const isActive = activeCategory === c.label
+          return (
+            <button
+              key={c.label}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => {
+                setCategory(isActive ? 'all' : c.label)
+                setShown(60)
+              }}
+              className={cn(
+                'shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                isActive
+                  ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
+                  : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
+              )}
+            >
+              {c.label}
+              <span className={cn('ml-1.5 font-mono text-xs tabular-nums', isActive ? 'opacity-80' : 'text-muted-foreground')}>
+                {c.count}
+              </span>
+            </button>
+          )
+        })}
+      </HorizontalFilterStrip>
 
       {/* 真实姿势高度驱动的错落自由手牌瀑布流 */}
       {totalCount === 0 ? (
@@ -570,7 +707,7 @@ function PosesPage() {
               <button
                 type="button"
                 onClick={resetFilters}
-                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95"
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95"
               >
                 <span>重置全部筛选</span>
               </button>
@@ -588,40 +725,50 @@ function PosesPage() {
             <div key={colIdx} className="flex flex-col gap-4 sm:gap-5">
               {colItems.map(({ group, gIdx }) => {
                 const item = getActiveGroupItem(group)
-                const isMio = item.source === 'mio' || item.source === 'x-community'
+                const isCardPose = item.source === 'x-community'
                 const hasDepth = hasPoseDepthMap(item)
-                const isFlipped = Boolean(flippedIds[group.key])
-                const activeLayerIsDepth = hasDepth && (isFlipped ? !poseDepthMode : poseDepthMode)
-                const picked = isRedrawPick
-                  ? activeRedrawPoseId === `lib_swap_pose_${item.id}${activeLayerIsDepth ? '_depth' : ''}`
-                  : recipe.pose?.id === item.id && Boolean(recipe.pose?.useDepth) === activeLayerIsDepth
-                const accent = getPoseAccent(group.category, group.system, gIdx)
+                const activeLayerIsDepth = hasDepth && poseDepthMode
+                const picked = isItemPicked(item, activeLayerIsDepth)
+                const secondaryPickedLabel = picked
+                  ? undefined
+                  : getSecondaryPickedLabel(group, item, activeLayerIsDepth)
+                const rawAccent = getPoseAccent(group.category, group.system, gIdx)
+                // 未选卡片避免使用与「已选」朱红撞色的圆点
+                const accent =
+                  rawAccent.dot === 'bg-[#D9381E]'
+                    ? { ...rawAccent, dot: 'bg-[#9B4D5B]' }
+                    : rawAccent
                 const bounds = getPoseFrameBounds(item.id)
+                const frontSrc = referenceImageUrl(poseThumbPath(item, isCardPose ? false : poseDepthMode))
+                const showExplicitAngle = Boolean(angle || (item.id !== group.order[0]?.id && item.角度))
                 return (
                   <GalleryHoloCard
                     key={group.key}
                     title={group.name}
                     index={gIdx % 60}
                     picked={picked}
-                    flipped={isFlipped}
-                    hideFlip={!hasDepth}
                     accent={accent}
-                    flipAriaLabel="翻转查看深度图"
-                    onFlipToggle={() => setFlippedIds((prev) => ({ ...prev, [group.key]: !prev[group.key] }))}
+                    footerMeta={
+                      showExplicitAngle
+                        ? item.角度 || angle
+                        : group.order.length > 1
+                          ? `${group.order.length}视角`
+                          : undefined
+                    }
+                    secondaryPickedLabel={secondaryPickedLabel}
+                    pickLabel={isRedrawPick ? '选为参考' : '加入配方'}
+                    pickedLabel={isRedrawPick ? '已选为参考' : '已选入'}
                     onPickToggle={() => handlePickPose(item, activeLayerIsDepth)}
                     onOpenViewer={() => openViewer({ groupIndex: gIdx, item, depth: activeLayerIsDepth })}
                     media={
-                      isMio ? (
+                      isCardPose ? (
                         <div className="relative aspect-square w-full overflow-hidden bg-[#F4F1EA] dark:bg-[#232328]">
-                          <img
-                            src={referenceImageUrl(poseThumbPath(item, false))}
+                          <PoseCardImage
+                            key={frontSrc}
+                            src={frontSrc}
                             alt={group.name}
                             loading={gIdx < 6 ? 'eager' : 'lazy'}
                             fetchPriority={gIdx < 4 ? 'high' : undefined}
-                            decoding="async"
-                            onError={(e) => {
-                              e.currentTarget.style.opacity = '0.2'
-                            }}
                             className="pointer-events-none block size-full select-none object-contain"
                           />
                         </div>
@@ -633,15 +780,12 @@ function PosesPage() {
                             poseDepthMode ? 'bg-[#2B2B32]' : 'bg-[#FAF9F5] dark:bg-[#E7E4DC]'
                           )}
                         >
-                          <img
-                            src={referenceImageUrl(poseThumbPath(item, poseDepthMode))}
+                          <PoseCardImage
+                            key={frontSrc}
+                            src={frontSrc}
                             alt={group.name}
                             loading={gIdx < 6 ? 'eager' : 'lazy'}
                             fetchPriority={gIdx < 4 ? 'high' : undefined}
-                            decoding="async"
-                            onError={(e) => {
-                              e.currentTarget.style.opacity = '0.2'
-                            }}
                             style={{
                               position: 'absolute',
                               left: 0,
@@ -657,25 +801,6 @@ function PosesPage() {
                           />
                         </div>
                       )
-                    }
-                    backMedia={
-                      <div
-                        className={cn(
-                          'relative flex h-full w-full items-center justify-center overflow-hidden rounded-xl',
-                          !poseDepthMode ? 'bg-[#2B2B32]' : 'bg-white'
-                        )}
-                      >
-                        <img
-                          src={referenceImageUrl(poseThumbPath(item, !poseDepthMode))}
-                          alt={group.name}
-                          loading="lazy"
-                          decoding="async"
-                          className="h-full w-full object-contain"
-                        />
-                        <span className="pointer-events-none absolute top-2 left-2 rounded-full bg-black/70 px-2 py-0.5 text-xs font-semibold text-white backdrop-blur-xs">
-                          {!poseDepthMode ? '深度图' : '素体白模'}
-                        </span>
-                      </div>
                     }
                   />
                 )
@@ -694,76 +819,75 @@ function PosesPage() {
 
       {/* 5 视角卡牌堆叠赏析与高清预览弹窗 */}
       {viewer && (() => {
-        const grp = filteredGroups[viewer.groupIndex]
         const it = viewer.item
+        const resolvedGroupIdx =
+          filteredGroups[viewer.groupIndex]?.items.some((x) => x.id === it.id)
+            ? viewer.groupIndex
+            : filteredGroups.findIndex((g) => g.items.some((x) => x.id === it.id))
+        const grp = resolvedGroupIdx >= 0 ? filteredGroups[resolvedGroupIdx] : undefined
         const isCommunityPose = it.source === 'x-community'
-        const isMio = it.source === 'mio' || isCommunityPose
         const hasDepth = hasPoseDepthMap(it)
         const viewerDepth = hasDepth ? (viewer.depth ?? poseDepthMode) : false
-        const picked = isRedrawPick
-          ? activeRedrawPoseId === `lib_swap_pose_${it.id}${viewerDepth ? '_depth' : ''}`
-          : recipe.pose?.id === it.id && Boolean(recipe.pose?.useDepth) === viewerDepth
+        const picked = isItemPicked(it, viewerDepth)
         const activeImgPath = poseImagePath(it, viewerDepth)
         const activeImgUrl = referenceImageUrl(activeImgPath)
         const accent = getPoseAccent(it.分类, it.体系)
-        const stackItems = grp ? ANGLES.map((a) => grp.angles[a]).filter(Boolean) : [it]
+        const stackItems = grp && grp.order.length > 0 ? grp.order : [it]
         const hasMultiAngles = stackItems.length > 1
         const activeAngleIdx = Math.max(0, stackItems.findIndex((x) => x.id === it.id))
         const effectiveStageMode =
-          (viewerStageMode === 'stack' && !hasMultiAngles) ||
-          (viewerStageMode === 'compare' && !hasDepth)
-            ? '3d'
+          viewerStageMode === 'compare' && !hasDepth
+            ? 'frame'
             : viewerStageMode
-        const stageTabItems: ShowcaseStageTabItem<'3d' | 'stack' | 'compare' | 'zoom'>[] = [
-          { id: '3d', label: '3D 卡牌', icon: BoxIcon },
-          ...(hasMultiAngles ? [{ id: 'stack' as const, label: '叠牌视角', icon: LayersIcon }] : []),
-          ...(hasDepth ? [{ id: 'compare' as const, label: '光幕对比', icon: Columns2Icon }] : []),
+        const stageTabItems: ShowcaseStageTabItem<'frame' | 'compare' | 'zoom'>[] = [
+          { id: 'frame', label: '画框预览', icon: ImageIcon },
+          ...(hasDepth ? [{ id: 'compare' as const, label: '深度对比', icon: Columns2Icon }] : []),
           { id: 'zoom', label: '细节缩放', icon: ZoomInIcon },
         ]
+        const canSwitchGroup = resolvedGroupIdx >= 0 && filteredGroups.length > 1
         const switchGroup = (delta: 1 | -1) => {
-          if (filteredGroups.length <= 1) return
-          const nextIdx = (viewer.groupIndex + delta + filteredGroups.length) % filteredGroups.length
+          if (!canSwitchGroup) return
+          const nextIdx = (resolvedGroupIdx + delta + filteredGroups.length) % filteredGroups.length
           const nextGrp = filteredGroups[nextIdx]
           const nextItem = nextGrp.angles[it.角度] || nextGrp.order[0]
           setViewer((prev) => ({ groupIndex: nextIdx, item: nextItem, dir: delta, depth: prev?.depth }))
         }
+        const stageFrameHints = [
+          '点击画框放大',
+          ...(canSwitchGroup ? ['←/→ 换姿势'] : []),
+          ...(hasMultiAngles ? ['↑/↓ 切视角'] : []),
+        ].join(' · ')
 
         return (
           <ShowcaseDialog
             open={viewerOpen}
             onOpenChange={(o) => {
               setViewerOpen(o)
-              if (!o) setViewerStageMode('3d')
+              if (!o) setViewerStageMode('frame')
             }}
             accent={accent}
             categoryLabel={it.分类}
             secondaryTag={it.角度}
             title={it.姿势名称}
             picked={picked}
+            stampLabel={isRedrawPick ? '已选为参考' : '已加入配方'}
             pickLabel={
               isRedrawPick
                 ? hasDepth
-                  ? `选为转绘换姿素材（${viewerDepth ? '深度图' : '白模'}）`
-                  : '选为转绘换姿素材'
+                  ? `选为参考（${viewerDepth ? '深度图' : '原图'}）`
+                  : '选为参考'
                 : picked
-                  ? '已在配方中（点击移除）'
+                  ? '已选入（点击移除）'
                   : hasDepth
-                    ? `锁入角色配方（${viewerDepth ? '深度图' : '白模'}）`
-                    : '锁入角色配方'
+                    ? `加入配方（${viewerDepth ? '深度图' : '原图'}）`
+                    : '加入配方'
             }
             onTogglePick={() => handlePickPose(it, viewerDepth)}
             downloadHref={activeImgUrl}
-            downloadName={downloadFileName(it.id, activeImgUrl, isMio ? 'jpg' : viewerDepth ? 'webp' : 'png')}
-            downloadExternal={it.source === 'mio'}
-            downloadLabel={it.source === 'mio' ? '前往来源原图' : '下载高清原图'}
-            externalHref={
-              isCommunityPose
-                ? it.原帖地址 || it.来源地址 || activeImgUrl
-                : isMio
-                  ? it.来源地址 || activeImgUrl
-                  : activeImgUrl
-            }
-            externalLabel={isCommunityPose ? '查看原帖' : isMio ? '原作者站点' : '新窗口打开'}
+            downloadName={downloadFileName(it.id, activeImgUrl, isCommunityPose ? 'jpg' : viewerDepth ? 'webp' : 'png')}
+            downloadLabel={viewerDepth ? '下载高清深度图' : '下载高清原图'}
+            externalHref={isCommunityPose ? it.原帖地址 || it.来源地址 || activeImgUrl : activeImgUrl}
+            externalLabel={isCommunityPose ? '查看原帖' : '新窗口打开'}
             stageTopLeft={
               <ShowcaseStageTabs
                 layoutId="pose-stage-tab"
@@ -778,8 +902,13 @@ function PosesPage() {
                   <OpticalSplitCurtain
                     leftSrc={referenceImageUrl(poseImagePath(it, true))}
                     rightSrc={referenceImageUrl(poseImagePath(it, false))}
-                    title={`${it.姿势名称} · ${it.角度}`}
-                    countLabel="白模 ⇄ 深度高清对比"
+                    leftLabel="深度图"
+                    rightLabel="原图"
+                    title={`${it.姿势名称} · ${it.角度 || '标准'}`}
+                    hintText="左右拖动滑块或按方向键对比细节"
+                    countLabel="深度图 ⇄ 原图"
+                    hideHeader
+                    className="border-0 bg-transparent p-0 shadow-none dark:shadow-none"
                     viewportClassName="h-[340px] sm:h-[410px]"
                   />
                 </div>
@@ -788,169 +917,77 @@ function PosesPage() {
                   <ZoomViewport
                     imageUrl={activeImgUrl}
                     alt={it.姿势名称}
-                    className="min-h-0 h-[56dvh] rounded-2xl border border-border bg-card dark:border-white/12 dark:bg-[#161620] p-3"
-                  />
-                </div>
-              ) : effectiveStageMode === 'stack' && hasMultiAngles ? (
-                <div className="h-[360px] w-[270px] pl-3 pt-2 sm:h-[420px] sm:w-[315px]">
-                  <Stack
-                    key={`${grp?.key || it.id}-${viewerDepth ? 'depth' : 'white'}`}
-                    layout="fan"
-                    visible={stackItems.length}
-                    spread={0.44}
-                    depth={0.46}
-                    radius={22}
-                    frame={4}
-                    frameColor={viewerDepth ? '#2B2B32' : '#F4F4F6'}
-                    tilt={22}
-                    speed={1.08}
-                    sendToBackOnClick
-                    objectFit="contain"
-                    activeIndex={activeAngleIdx}
-                    onChange={(nextIdx) => {
-                      const nextItem = stackItems[nextIdx]
-                      if (nextItem && nextItem.id !== it.id) {
-                        const dir: 1 | -1 = nextIdx < activeAngleIdx ? -1 : 1
-                        setViewer((prev) => ({ groupIndex: viewer.groupIndex, item: nextItem, dir, depth: prev?.depth }))
-                      }
-                    }}
-                    cards={stackItems.map((angleItem, idx) => (
-                      <div
-                        key={angleItem.id}
-                        className={cn(
-                          'relative h-full w-full overflow-hidden rounded-[18px]',
-                          viewerDepth ? 'bg-[#2B2B32]' : 'bg-white'
-                        )}
-                      >
-                        <img
-                          src={referenceImageUrl(poseImagePath(angleItem, viewerDepth))}
-                          alt={`${angleItem.姿势名称} · ${angleItem.角度}`}
-                          draggable={false}
-                          className="h-full w-full object-contain"
-                        />
-                        <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 flex items-center justify-between">
-                          <span className="rounded-full bg-black/75 px-2.5 py-0.5 text-xs font-medium text-white ring-1 ring-white/15 backdrop-blur-md">
-                            {angleItem.角度}
-                          </span>
-                          <span className="rounded-full bg-black/75 px-2 py-0.5 font-mono text-xs text-white/95 ring-1 ring-white/15 backdrop-blur-md">
-                            {idx + 1}/{stackItems.length}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                    className="min-h-0 h-[56dvh]"
                   />
                 </div>
               ) : (
                 <div className="relative -mx-6 flex w-[calc(100%+3rem)] items-center justify-center">
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-10 top-1/2 h-72 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(255,255,255,0.065)_0%,transparent_70%)] blur-xl"
-                  />
-                  {hasMultiAngles && (
+                  {canSwitchGroup && (
                     <>
                       <button
                         type="button"
-                        aria-label="上一视角"
-                        onClick={() => {
-                          const prev = stackItems[(activeAngleIdx - 1 + stackItems.length) % stackItems.length]
-                          setViewer((v) => ({ groupIndex: viewer.groupIndex, item: prev, dir: -1, depth: v?.depth }))
-                        }}
-                        className="absolute top-1/2 left-4 z-20 flex size-9 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-background/85 text-foreground backdrop-blur-md transition-[transform,background-color,color] duration-150 hover:bg-primary hover:text-primary-foreground active:scale-95"
+                        aria-label="上一组姿势"
+                        onClick={() => switchGroup(-1)}
+                        className="absolute top-1/2 left-4 z-20 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 hover:bg-primary hover:text-primary-foreground active:scale-95"
                       >
                         <ChevronLeftIcon className="size-4" />
                       </button>
                       <button
                         type="button"
-                        aria-label="下一视角"
-                        onClick={() => {
-                          const next = stackItems[(activeAngleIdx + 1) % stackItems.length]
-                          setViewer((v) => ({ groupIndex: viewer.groupIndex, item: next, dir: 1, depth: v?.depth }))
-                        }}
-                        className="absolute top-1/2 right-4 z-20 flex size-9 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-background/85 text-foreground backdrop-blur-md transition-[transform,background-color,color] duration-150 hover:bg-primary hover:text-primary-foreground active:scale-95"
+                        aria-label="下一组姿势"
+                        onClick={() => switchGroup(1)}
+                        className="absolute top-1/2 right-4 z-20 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 hover:bg-primary hover:text-primary-foreground active:scale-95"
                       >
                         <ChevronRightIcon className="size-4" />
                       </button>
                     </>
                   )}
-                  <GlowCard3D
+                  <ShowcaseArtworkFrame
                     imageUrl={activeImgUrl}
                     alt={`${it.姿势名称} · ${it.角度}`}
                     direction={viewer.dir || 1}
+                    paperMat={!viewerDepth && !isCommunityPose}
+                    onZoom={() => setViewerStageMode('zoom')}
                   />
                 </div>
               )
             }
             stageFooter={
-              effectiveStageMode !== 'zoom' ? (
-                <>
-                  {hasMultiAngles && (
-                    <div className="flex items-center gap-2 rounded-full border border-border bg-background/85 px-3 py-1.5 backdrop-blur-md">
-                      <div className="flex items-center gap-1.5">
-                        {stackItems.map((angleItem, idx) => {
-                          const active = idx === activeAngleIdx
-                          return (
-                            <button
-                              key={angleItem.id}
-                              type="button"
-                              aria-label={`切换到${angleItem.角度}`}
-                              onClick={() => {
-                                const dir: 1 | -1 = idx < activeAngleIdx ? -1 : 1
-                                setViewer((v) => ({ groupIndex: viewer.groupIndex, item: angleItem, dir, depth: v?.depth }))
-                              }}
-                              className="group/dot inline-flex min-h-7 min-w-7 cursor-pointer items-center justify-center rounded-full p-1.5"
-                            >
-                              <span
-                                className={cn(
-                                  'h-2 rounded-full transition-[transform,background-color] duration-200 ease-[var(--ease-out)]',
-                                  active ? 'w-5 bg-foreground' : 'w-2 bg-muted-foreground/35 group-hover/dot:bg-muted-foreground/65'
-                                )}
-                              />
-                            </button>
-                          )
-                        })}
-                      </div>
-                      <span className="pl-1 font-mono text-xs text-muted-foreground">
-                        {it.角度} · {activeAngleIdx + 1}/{stackItems.length}
-                      </span>
-                    </div>
-                  )}
-                  <p className="text-xs text-muted-foreground">
-                    {effectiveStageMode === 'stack'
-                      ? '点击或拖拽牌面丝滑切换多视角'
-                      : '悬停倾斜 · 按住拖拽旋转 · ←/→ 换姿势 · ↑/↓ 切视角'}
-                  </p>
-                </>
+              effectiveStageMode === 'frame' ? (
+                <p className="text-xs text-muted-foreground">{stageFrameHints}</p>
               ) : null
             }
             sidebarBody={
               <div className="space-y-5">
                 {hasDepth && (
                   <div className="space-y-2.5">
-                    <div className="text-xs font-medium tracking-wide text-muted-foreground">参考底图类型</div>
-                    <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-border bg-muted/45 p-1">
+                    <div className="text-xs font-medium tracking-wide text-muted-foreground">参考底图</div>
+                    <div
+                      role="group"
+                      aria-label="参考底图"
+                      className="grid grid-cols-2 gap-1.5 rounded-2xl border border-border bg-muted/45 p-1"
+                    >
                       <button
                         type="button"
+                        aria-pressed={!viewerDepth}
                         onClick={() => {
-                          setPoseDepthMode(false)
                           setViewer((v) => (v ? { ...v, depth: false } : v))
-                          if (grp) setFlippedIds((prev) => ({ ...prev, [grp.key]: false }))
                         }}
                         className={cn(
-                          'rounded-xl py-2 text-xs font-medium transition-colors duration-150',
+                          'cursor-pointer rounded-xl py-2 text-xs font-medium transition-colors duration-150',
                           !viewerDepth ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
                         )}
                       >
-                        3D 素体白模
+                        原图
                       </button>
                       <button
                         type="button"
+                        aria-pressed={viewerDepth}
                         onClick={() => {
-                          setPoseDepthMode(true)
                           setViewer((v) => (v ? { ...v, depth: true } : v))
-                          if (grp) setFlippedIds((prev) => ({ ...prev, [grp.key]: false }))
                         }}
                         className={cn(
-                          'rounded-xl py-2 text-xs font-medium transition-colors duration-150',
+                          'cursor-pointer rounded-xl py-2 text-xs font-medium transition-colors duration-150',
                           viewerDepth ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
                         )}
                       >
@@ -966,19 +1003,20 @@ function PosesPage() {
                       <span className="font-medium tracking-wide text-muted-foreground">快速切换视角</span>
                       <span className="font-mono text-muted-foreground">↑ / ↓</span>
                     </div>
-                    <div className="grid grid-cols-5 gap-1.5">
+                    <div className="flex flex-wrap gap-1.5">
                       {stackItems.map((angItem, idx) => {
                         const isCurrent = angItem.id === it.id
                         return (
                           <button
                             key={angItem.id}
                             type="button"
+                            aria-pressed={isCurrent}
                             onClick={() => {
                               const dir: 1 | -1 = idx < activeAngleIdx ? -1 : 1
-                              setViewer((v) => ({ groupIndex: viewer.groupIndex, item: angItem, dir, depth: v?.depth }))
+                              setViewer((v) => ({ groupIndex: resolvedGroupIdx, item: angItem, dir, depth: v?.depth }))
                             }}
                             className={cn(
-                              'rounded-xl py-2 text-xs font-medium transition-colors duration-150',
+                              'min-w-[52px] flex-1 cursor-pointer rounded-xl py-2 text-xs font-medium transition-colors duration-150',
                               isCurrent
                                 ? 'bg-primary text-primary-foreground shadow-sm'
                                 : 'border border-border bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground'
@@ -996,13 +1034,13 @@ function PosesPage() {
                   <div className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
                       <span className="font-medium tracking-wide text-muted-foreground">姿势档案</span>
-                      {filteredGroups.length > 1 && (
+                      {canSwitchGroup && effectiveStageMode !== 'frame' && (
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
                             aria-label="上一组姿势"
                             onClick={() => switchGroup(-1)}
-                            className="flex size-6 items-center justify-center rounded-lg border border-border bg-muted/50 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                            className="flex size-6 cursor-pointer items-center justify-center rounded-lg border border-border bg-muted/50 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                           >
                             <ChevronLeftIcon className="size-3.5" />
                           </button>
@@ -1010,38 +1048,58 @@ function PosesPage() {
                             type="button"
                             aria-label="下一组姿势"
                             onClick={() => switchGroup(1)}
-                            className="flex size-6 items-center justify-center rounded-lg border border-border bg-muted/50 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                            className="flex size-6 cursor-pointer items-center justify-center rounded-lg border border-border bg-muted/50 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                           >
                             <ChevronRightIcon className="size-3.5" />
                           </button>
                         </div>
                       )}
                     </div>
-                    {filteredGroups.length > 1 && (
+                    {canSwitchGroup && (
                       <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                        {viewer.groupIndex + 1} / {filteredGroups.length}
+                        {resolvedGroupIdx + 1} / {filteredGroups.length}
                       </span>
                     )}
                   </div>
                   <dl className="grid grid-cols-[68px_1fr] gap-y-2 rounded-2xl border border-border bg-muted/45 p-3.5 text-xs">
                     <dt className="text-muted-foreground">编号</dt>
-                    <dd className="font-mono text-foreground">{it.id}</dd>
-                    <dt className="text-muted-foreground">动作体系</dt>
+                    <dd className="font-mono text-foreground">{it.姿势编号 || it.id}</dd>
+                    <dt className="text-muted-foreground">姿势体系</dt>
                     <dd className="text-foreground">{it.体系}</dd>
-                    <dt className="text-muted-foreground">动作分类</dt>
-                    <dd className="text-foreground">{it.分类}</dd>
-                    <dt className="text-muted-foreground">当前视角</dt>
-                    <dd className="text-foreground">{it.角度}</dd>
-                    <dt className="text-muted-foreground">底图模式</dt>
-                    <dd className="text-foreground">
-                      {!hasDepth ? '姿势参考卡' : viewerDepth ? '深度图' : '素体白模'}
-                    </dd>
-                    <dt className="text-muted-foreground">可用视角</dt>
-                    <dd className="font-mono text-foreground">{stackItems.length} 视角</dd>
                     <dt className="text-muted-foreground">来源</dt>
-                    <dd className="truncate text-foreground">{it.来源 || 'ギア（@giaaibusi）'}</dd>
+                    <dd
+                      title={it.来源 || 'ギア（@giaaibusi）'}
+                      className="truncate text-foreground"
+                    >
+                      {it.来源 || 'ギア（@giaaibusi）'}
+                    </dd>
                   </dl>
                 </div>
+
+                {!isRedrawPick && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium tracking-wide text-muted-foreground">
+                      用于多人创作
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewerOpen(false)
+                        void navigate({
+                          to: '/two-shot',
+                          search: {
+                            compRef: referenceImageUrl(poseImagePath(it, false)),
+                            compLabel: it.姿势名称,
+                          },
+                        })
+                      }}
+                      className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
+                    >
+                      <UsersRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                      <span>用此姿势拍合影</span>
+                    </button>
+                  </div>
+                )}
               </div>
             }
           />
@@ -1049,7 +1107,7 @@ function PosesPage() {
       })()}
 
       {/* 底部来源说明（随当前库中实际来源动态生成，兼容任意 X / Linux.do / 公开站点创作者） */}
-      <footer className="space-y-1 rounded-2xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
+      <footer className="space-y-1 border-t border-border/70 pt-4 text-xs text-muted-foreground">
         {allPoseSources.map((entry) => (
           <p key={entry.id}>
             {entry.url ? (
@@ -1074,18 +1132,18 @@ function PosesPage() {
         onOpenChange={setFilterOpen}
         line={activeLine}
         onSelectLine={(next) => {
-          setLine(next)
-          setCategory('all')
+          updateSearch({ line: next || undefined, source: undefined, category: undefined })
           setShown(60)
+          setViewerOpen(false)
         }}
         sourceFilter={sourceFilter}
         onSelectSource={(next) => {
-          setSourceFilter(next)
-          setCategory('all')
+          updateSearch({ source: next === 'all' ? undefined : next, category: undefined })
           setShown(60)
+          setViewerOpen(false)
         }}
         sourceOptions={sourceOptions}
-        category={category}
+        category={activeCategory}
         onSelectCategory={(next) => {
           setCategory(next)
           setShown(60)
@@ -1095,8 +1153,6 @@ function PosesPage() {
           setAngle(next)
           setShown(60)
         }}
-        poseDepthMode={poseDepthMode}
-        onSetDepthMode={setPoseDepthMode}
         totalCount={baseGroups.length}
         lineOptions={lineOptions}
         categoryOptions={categoryOptions}

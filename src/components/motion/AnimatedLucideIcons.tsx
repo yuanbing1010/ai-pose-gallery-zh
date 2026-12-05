@@ -5,6 +5,7 @@ import {
   type HTMLAttributes,
 } from 'react'
 import { motion, useAnimation, useReducedMotion } from 'motion/react'
+import { MOTION_EASE_IN_OUT, MOTION_EASE_OUT, MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { cn } from '@/lib/utils'
 
 /**
@@ -22,8 +23,9 @@ export interface AnimatedIconProps extends HTMLAttributes<HTMLSpanElement> {
   strokeWidth?: number
 }
 
-const ICON_SPRING = { type: 'spring' as const, stiffness: 420, damping: 24, mass: 0.6 }
-const ICON_KEYFRAME_TWEEN = { duration: 0.34, ease: [0.23, 1, 0.32, 1] as const }
+const ICON_SPRING = MOTION_SPRING_CRISP
+const ICON_KEYFRAME_TWEEN = { duration: 0.26, ease: MOTION_EASE_OUT }
+const ICON_IN_OUT_TWEEN = { duration: 0.28, ease: MOTION_EASE_IN_OUT }
 
 export const AnimatedSearchIcon = forwardRef<AnimatedIconHandle, AnimatedIconProps>(
   ({ className, size = 16, strokeWidth = 2, ...props }, ref) => {
@@ -33,16 +35,17 @@ export const AnimatedSearchIcon = forwardRef<AnimatedIconHandle, AnimatedIconPro
     const startAnimation = useCallback(() => {
       if (prefersReduced) return
       void controls.start({
-        x: [0, 0, -2, 0],
-        y: [0, -2, 0, 0],
-        rotate: [0, -8, 4, 0],
-        transition: { duration: 0.42, ease: 'easeOut' },
+        x: [null, 0, -2, 0],
+        y: [null, -2, 0, 0],
+        rotate: [null, -8, 4, 0],
+        transition: ICON_KEYFRAME_TWEEN,
       })
     }, [controls, prefersReduced])
 
     const stopAnimation = useCallback(() => {
+      if (prefersReduced) return
       void controls.start({ x: 0, y: 0, rotate: 0, transition: ICON_SPRING })
-    }, [controls])
+    }, [controls, prefersReduced])
 
     useImperativeHandle(ref, () => ({ startAnimation, stopAnimation }), [startAnimation, stopAnimation])
 
@@ -217,14 +220,15 @@ export const AnimatedMoonIcon = forwardRef<AnimatedIconHandle, AnimatedIconProps
     const startAnimation = useCallback(() => {
       if (prefersReduced) return
       void controls.start({
-        rotate: [0, -16, 10, -4, 0],
-        transition: { duration: 0.48, ease: 'easeInOut' },
+        rotate: [null, -16, 10, -4, 0],
+        transition: ICON_IN_OUT_TWEEN,
       })
     }, [controls, prefersReduced])
 
     const stopAnimation = useCallback(() => {
+      if (prefersReduced) return
       void controls.start({ rotate: 0, transition: ICON_SPRING })
-    }, [controls])
+    }, [controls, prefersReduced])
 
     useImperativeHandle(ref, () => ({ startAnimation, stopAnimation }), [startAnimation, stopAnimation])
 
@@ -255,50 +259,6 @@ export const AnimatedMoonIcon = forwardRef<AnimatedIconHandle, AnimatedIconProps
 )
 AnimatedMoonIcon.displayName = 'AnimatedMoonIcon'
 
-export const AnimatedRotateCwIcon = forwardRef<AnimatedIconHandle, AnimatedIconProps>(
-  ({ className, size = 16, strokeWidth = 2, ...props }, ref) => {
-    const controls = useAnimation()
-    const prefersReduced = useReducedMotion()
-
-    const startAnimation = useCallback(() => {
-      if (prefersReduced) return
-      void controls.start({ rotate: [0, 180], transition: ICON_SPRING })
-    }, [controls, prefersReduced])
-
-    const stopAnimation = useCallback(() => {
-      void controls.start({ rotate: 0, transition: ICON_SPRING })
-    }, [controls])
-
-    useImperativeHandle(ref, () => ({ startAnimation, stopAnimation }), [startAnimation, stopAnimation])
-
-    return (
-      <span
-        aria-hidden="true"
-        className={cn('inline-flex shrink-0 items-center justify-center', className)}
-        {...props}
-      >
-        <motion.svg
-          xmlns="http://www.w3.org/2000/svg"
-          width={size}
-          height={size}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={strokeWidth}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          animate={controls}
-          className="size-full"
-        >
-          <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-          <path d="M21 3v5h-5" />
-        </motion.svg>
-      </span>
-    )
-  }
-)
-AnimatedRotateCwIcon.displayName = 'AnimatedRotateCwIcon'
-
 export const AnimatedRotateCcwIcon = forwardRef<AnimatedIconHandle, AnimatedIconProps>(
   ({ className, size = 16, strokeWidth = 2, ...props }, ref) => {
     const controls = useAnimation()
@@ -306,12 +266,13 @@ export const AnimatedRotateCcwIcon = forwardRef<AnimatedIconHandle, AnimatedIcon
 
     const startAnimation = useCallback(() => {
       if (prefersReduced) return
-      void controls.start({ rotate: [0, -180], transition: ICON_SPRING })
+      void controls.start({ rotate: [null, -180], transition: ICON_SPRING })
     }, [controls, prefersReduced])
 
     const stopAnimation = useCallback(() => {
+      if (prefersReduced) return
       void controls.start({ rotate: 0, transition: ICON_SPRING })
-    }, [controls])
+    }, [controls, prefersReduced])
 
     useImperativeHandle(ref, () => ({ startAnimation, stopAnimation }), [startAnimation, stopAnimation])
 
@@ -351,15 +312,16 @@ export const AnimatedDicesIcon = forwardRef<AnimatedIconHandle, AnimatedIconProp
     const startAnimation = useCallback(() => {
       if (prefersReduced) return
       void controls.start({
-        rotate: [0, -14, 14, -8, 0],
-        y: [0, -2, 0],
-        transition: { duration: 0.42, ease: 'easeInOut' },
+        rotate: [null, -14, 14, -8, 0],
+        y: [null, -2, 0],
+        transition: ICON_IN_OUT_TWEEN,
       })
     }, [controls, prefersReduced])
 
     const stopAnimation = useCallback(() => {
+      if (prefersReduced) return
       void controls.start({ rotate: 0, y: 0, transition: ICON_SPRING })
-    }, [controls])
+    }, [controls, prefersReduced])
 
     useImperativeHandle(ref, () => ({ startAnimation, stopAnimation }), [startAnimation, stopAnimation])
 
@@ -442,16 +404,16 @@ export const AnimatedSparklesIcon = forwardRef<AnimatedIconHandle, AnimatedIconP
             d="M20 3v4"
             animate={controls}
             variants={{
-              normal: { opacity: 1, scale: 1 },
-              animate: { opacity: [1, 0.35, 1], scale: [1, 1.25, 1], transition: { duration: 0.36 } },
+              normal: { opacity: 1, scale: 1, transition: ICON_SPRING },
+              animate: { opacity: [1, 0.35, 1], scale: [1, 1.25, 1], transition: ICON_KEYFRAME_TWEEN },
             }}
           />
           <motion.path
             d="M22 5h-4"
             animate={controls}
             variants={{
-              normal: { opacity: 1, scale: 1 },
-              animate: { opacity: [1, 0.35, 1], scale: [1, 1.25, 1], transition: { duration: 0.36 } },
+              normal: { opacity: 1, scale: 1, transition: ICON_SPRING },
+              animate: { opacity: [1, 0.35, 1], scale: [1, 1.25, 1], transition: ICON_KEYFRAME_TWEEN },
             }}
           />
         </svg>
@@ -460,51 +422,3 @@ export const AnimatedSparklesIcon = forwardRef<AnimatedIconHandle, AnimatedIconP
   }
 )
 AnimatedSparklesIcon.displayName = 'AnimatedSparklesIcon'
-
-export const AnimatedArrowUpRightIcon = forwardRef<AnimatedIconHandle, AnimatedIconProps>(
-  ({ className, size = 16, strokeWidth = 2, ...props }, ref) => {
-    const controls = useAnimation()
-    const prefersReduced = useReducedMotion()
-
-    const startAnimation = useCallback(() => {
-      if (prefersReduced) return
-      void controls.start({
-        x: [0, 2.5, 1.5],
-        y: [0, -2.5, -1.5],
-        transition: ICON_KEYFRAME_TWEEN,
-      })
-    }, [controls, prefersReduced])
-
-    const stopAnimation = useCallback(() => {
-      void controls.start({ x: 0, y: 0, transition: ICON_SPRING })
-    }, [controls])
-
-    useImperativeHandle(ref, () => ({ startAnimation, stopAnimation }), [startAnimation, stopAnimation])
-
-    return (
-      <span
-        aria-hidden="true"
-        className={cn('inline-flex shrink-0 items-center justify-center', className)}
-        {...props}
-      >
-        <motion.svg
-          xmlns="http://www.w3.org/2000/svg"
-          width={size}
-          height={size}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={strokeWidth}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          animate={controls}
-          className="size-full overflow-visible"
-        >
-          <path d="M7 7h10v10" />
-          <path d="M7 17 17 7" />
-        </motion.svg>
-      </span>
-    )
-  }
-)
-AnimatedArrowUpRightIcon.displayName = 'AnimatedArrowUpRightIcon'

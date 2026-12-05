@@ -9,6 +9,7 @@ import {
   LayoutGridIcon,
   ListOrderedIcon,
   LogOutIcon,
+  MegaphoneIcon,
   MenuIcon,
   PaletteIcon,
   RefreshCwIcon,
@@ -33,6 +34,7 @@ const TAB_ICONS: Record<AdminTab, LucideIcon> = {
   users: UsersIcon,
   redeem: TicketIcon,
   gallery: ImagesIcon,
+  community: MegaphoneIcon,
   suppliers: ServerIcon,
   api: CpuIcon,
   jobs: ActivityIcon,
@@ -299,7 +301,7 @@ export function AdminShell({
                 <button
                   type="button"
                   aria-label="打开管理菜单"
-                  className="inline-flex size-9 shrink-0 items-center justify-center border border-zinc-300 text-zinc-900 transition-[transform,border-color] hover:border-zinc-950 active:scale-95 md:hidden dark:border-zinc-700 dark:text-zinc-100"
+                  className="inline-flex size-9 shrink-0 items-center justify-center border border-zinc-300 text-zinc-900 transition-[transform,scale,translate,border-color] hover:border-zinc-950 active:scale-95 md:hidden dark:border-zinc-700 dark:text-zinc-100"
                 >
                   <MenuIcon className="size-4" />
                 </button>

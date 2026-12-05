@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -11,19 +12,12 @@ import {
   type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
+import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ArtistMesh3D, type SpriteMood, type SpritePoseTarget } from '@/components/studio/ArtistMesh3D'
 import { ArtistPaintbrush } from '@/components/studio/ArtistPaintbrush'
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
-  BRUSH_NIB_LABELS,
   getBrushPalette,
   resolveBrushNibStyle,
   type BrushNibStyle,
@@ -31,9 +25,7 @@ import {
 import { MOTION_EASE_OUT, useOffscreenPauseRef } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import {
-  playBrushHover,
   playBrushSelect,
-  playPencilCaseToggle,
   playSpriteHover,
   playSpritePoke,
   playSpriteSelect,
@@ -43,6 +35,8 @@ import { cn } from '@/lib/utils'
 import '@/styles/studio-sprites.css'
 import {
   getProfileModeCompatibility,
+  getProviderModelFamilyName,
+  getProviderModelShortName,
   type ImageProviderId,
   type ProviderModelPublicInfo,
   type ProviderPublicInfo,
@@ -154,7 +148,7 @@ function getArtistGlowColor(providerId: ImageProviderId): string {
   if (providerId === 'gpt') return '#19857B'
   if (providerId === 'grok') return '#78716C'
   if (providerId === 'muse') return '#B88300'
-  if (providerId === 'seedream') return '#C42F16'
+  if (providerId === 'seedream') return '#0EA5E9'
   return '#C78F00'
 }
 
@@ -286,12 +280,10 @@ const IDLE_CHOREO_SCRIPTS: Record<ImageProviderId, IdleChoreoPose[]> = {
 }
 
 const GPT_BUBBLES = [
-  { x: '8%', y: '62%', size: 8.5, dx: '-4px', dur: '2.9s', delay: '0s', rim: '#10B981', glow: '#34D399' },
-  { x: '82%', y: '56%', size: 11, dx: '4px', dur: '3.2s', delay: '0.55s', rim: '#059669', glow: '#6EE7B7' },
-  { x: '16%', y: '78%', size: 7, dx: '3px', dur: '2.6s', delay: '1.15s', rim: '#14B8A6', glow: '#5EEAD4' },
-  { x: '76%', y: '74%', size: 9.5, dx: '-3px', dur: '3.1s', delay: '1.7s', rim: '#10B981', glow: '#A7F3D0' },
-  { x: '6%', y: '44%', size: 6.5, dx: '-3px', dur: '2.8s', delay: '2.2s', rim: '#0D9488', glow: '#99F6E4' },
-  { x: '86%', y: '38%', size: 7.5, dx: '3px', dur: '3.0s', delay: '2.65s', rim: '#10B981', glow: '#6EE7B7' },
+  { x: '8%', y: '62%', size: 8, dx: '-4px', dur: '2.9s', delay: '0s', rim: '#10B981', glow: '#34D399' },
+  { x: '82%', y: '54%', size: 9.5, dx: '4px', dur: '3.2s', delay: '0.7s', rim: '#059669', glow: '#6EE7B7' },
+  { x: '16%', y: '78%', size: 6.5, dx: '3px', dur: '2.7s', delay: '1.45s', rim: '#14B8A6', glow: '#5EEAD4' },
+  { x: '84%', y: '34%', size: 6.5, dx: '3px', dur: '3.0s', delay: '2.15s', rim: '#10B981', glow: '#6EE7B7' },
 ]
 
 const GEMINI_STAR_COLORS = [
@@ -331,12 +323,22 @@ function sampleGeminiStarSpec(slotIdx: number, isInitial = false): GeminiRandomS
 }
 
 const GROK_HALO_WAVES = [
-  { delay: '0s', dur: '3.0s' },
-  { delay: '0.6s', dur: '3.0s' },
-  { delay: '1.2s', dur: '3.0s' },
-  { delay: '1.8s', dur: '3.0s' },
-  { delay: '2.4s', dur: '3.0s' },
+  { delay: '0s', dur: '1.6s' },
+  { delay: '-0.4s', dur: '1.6s' },
+  { delay: '-0.8s', dur: '1.6s' },
+  { delay: '-1.2s', dur: '1.6s' },
 ]
+
+const GROK_INFALL_STREAKS = [
+  { angle: '10deg', len: 11, dur: '1.0s', delay: '-0.08s', tone: 'starlight' },
+  { angle: '82deg', len: 13, dur: '1.18s', delay: '-0.42s', tone: 'void' },
+  { angle: '118deg', len: 10, dur: '0.96s', delay: '-0.76s', tone: 'starlight' },
+  { angle: '158deg', len: 12, dur: '1.12s', delay: '-0.24s', tone: 'void' },
+  { angle: '196deg', len: 11, dur: '1.05s', delay: '-0.58s', tone: 'starlight' },
+  { angle: '264deg', len: 13, dur: '1.22s', delay: '-0.92s', tone: 'void' },
+  { angle: '302deg', len: 10.5, dur: '0.98s', delay: '-0.32s', tone: 'starlight' },
+  { angle: '340deg', len: 12, dur: '1.1s', delay: '-0.68s', tone: 'void' },
+] as const
 
 function GeminiRandomStars({
   isLg,
@@ -392,14 +394,232 @@ function GeminiRandomStars({
   )
 }
 
-const MUSE_MUSIC_NOTES = [
-  { kind: 'single', x: '4%', y: '34%', size: 12.5, dx: '-6px', tilt: '-14deg', dur: '2.9s', delay: '0s', fill: '#0082FB' },
-  { kind: 'double', x: '82%', y: '27%', size: 14, dx: '6px', tilt: '12deg', dur: '3.2s', delay: '0.75s', fill: '#38BDF8' },
-  { kind: 'double', x: '7%', y: '70%', size: 12, dx: '-5px', tilt: '14deg', dur: '3.1s', delay: '1.45s', fill: '#F48C82' },
-  { kind: 'single', x: '81%', y: '66%', size: 12.5, dx: '6px', tilt: '-12deg', dur: '2.8s', delay: '2.1s', fill: '#E5A952' },
+const MUSE_ORBIT_SATELLITES = [
+  { kind: 'moon', size: 13.5, delay: '-0.8s', staticX: -0.78, staticY: 0.62, fill: '#F5B942' },
+  { kind: 'cloud', size: 16.5, delay: '-4.0s', staticX: 0.78, staticY: 0.62, fill: '#60A5FA' },
+  { kind: 'bead', size: 5.5, delay: '-2.4s', staticX: 0.12, staticY: 0.99, fill: '#F79B92' },
 ] as const
 
-function MuseDreamNotes({
+function MuseOrbitSatelliteSvg({
+  kind,
+  size,
+  fill,
+}: {
+  kind: (typeof MUSE_ORBIT_SATELLITES)[number]['kind']
+  size: number
+  fill: string
+}) {
+  if (kind === 'bead') {
+    return (
+      <span
+        className="block rounded-full border border-white/95"
+        style={{
+          width: size,
+          height: size,
+          background: `radial-gradient(circle at 32% 30%, #FFFFFF 0%, ${fill} 68%, #E11D48 100%)`,
+          boxShadow: `0 0 6px ${fill}99`,
+        }}
+      />
+    )
+  }
+
+  const isCloud = kind === 'cloud'
+  return (
+    <svg
+      viewBox={isCloud ? '0 0 24 18' : '0 0 20 20'}
+      fill="none"
+      className="block overflow-visible"
+      style={{
+        width: size,
+        height: isCloud ? size * 0.75 : size,
+        filter: 'drop-shadow(0 1px 2px rgba(15, 23, 42, 0.22))',
+      }}
+    >
+      {isCloud ? (
+        <path
+          d="M6.4 15.2 H17.8 C20.1 15.2 21.8 13.5 21.8 11.4 C21.8 9.5 20.4 7.9 18.5 7.6 C18.1 4.8 15.7 2.8 12.8 2.8 C10.3 2.8 8.2 4.3 7.4 6.5 C4.8 6.7 2.8 8.7 2.8 11.2 C2.8 13.5 4.4 15.2 6.4 15.2 Z"
+          fill={fill}
+          stroke="#FFFFFF"
+          strokeWidth="2.4"
+          strokeLinejoin="round"
+          style={{ paintOrder: 'stroke' }}
+        />
+      ) : (
+        <path
+          d="M12.3 3.0 A7.4 7.4 0 1 0 14.7 15.7 A6.6 6.6 0 0 1 12.3 3.0 Z"
+          fill={fill}
+          stroke="#FFFFFF"
+          strokeWidth="2.2"
+          strokeLinejoin="round"
+          style={{ paintOrder: 'stroke' }}
+        />
+      )}
+    </svg>
+  )
+}
+
+function MuseDreamCharms({
+  active,
+  isLg,
+  prefersReduced,
+}: {
+  active: boolean
+  isLg: boolean
+  prefersReduced: boolean
+}) {
+  const uid = useId().replace(/:/g, '')
+  const scaleFactor = isLg ? 1.28 : 1
+  const orbitRx = isLg ? 56 : 42
+  const orbitRy = isLg ? 17 : 12.8
+  const orbitVars = {
+    '--orbit-rx': `${orbitRx}px`,
+    '--orbit-ry': `${orbitRy}px`,
+    '--orbit-dur': '6.4s',
+    '--silk-dur': '4.4s',
+  } as CSSProperties
+
+  const renderOrbitRibbon = (half: 'back' | 'front') => {
+    const clipId = `muse-clip-${half}-${uid}`
+    const gradId = `muse-grad-${half}-${uid}`
+    const cometGradId = `muse-comet-${half}-${uid}`
+    const isFront = half === 'front'
+    return (
+      <svg
+        viewBox="0 0 120 120"
+        fill="none"
+        className="pointer-events-none absolute inset-0 size-full overflow-visible"
+      >
+        <defs>
+          <clipPath id={clipId}>
+            <rect x="-10" y={isFront ? 68 : -10} width="140" height={isFront ? 62 : 78} />
+          </clipPath>
+          <linearGradient id={gradId} x1="12" y1="68" x2="108" y2="68" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#F5B942" stopOpacity={isFront ? (active ? '0.92' : '0.62') : '0.32'} />
+            <stop offset="50%" stopColor="#FFF7ED" stopOpacity={isFront ? (active ? '0.88' : '0.56') : '0.24'} />
+            <stop offset="100%" stopColor="#38BDF8" stopOpacity={isFront ? (active ? '0.92' : '0.62') : '0.32'} />
+          </linearGradient>
+          <linearGradient id={cometGradId} x1="12" y1="68" x2="108" y2="68" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FDE68A" />
+            <stop offset="52%" stopColor="#FFFFFF" />
+            <stop offset="100%" stopColor="#7DD3FC" />
+          </linearGradient>
+        </defs>
+        <g transform="rotate(-14 60 68)" clipPath={`url(#${clipId})`}>
+          <ellipse
+            cx="60"
+            cy="68"
+            rx="47"
+            ry="14.2"
+            stroke={`url(#${gradId})`}
+            strokeWidth={isFront ? 1.55 : 1.15}
+          />
+          {!prefersReduced && (
+            <ellipse
+              cx="60"
+              cy="68"
+              rx="47"
+              ry="14.2"
+              pathLength={200}
+              stroke={`url(#${cometGradId})`}
+              strokeWidth={isFront ? 2.1 : 1.4}
+              strokeLinecap="round"
+              strokeDasharray="28 172"
+              opacity={isFront ? (active ? 0.95 : 0.72) : active ? 0.45 : 0.28}
+              className="st-muse-silk-comet"
+            />
+          )}
+        </g>
+      </svg>
+    )
+  }
+
+  const renderSatellites = (half: 'back' | 'front') => (
+    <span
+      className="pointer-events-none absolute"
+      style={{
+        left: '50%',
+        top: '56.67%',
+        transform: 'rotate(-14deg)',
+      }}
+    >
+      {MUSE_ORBIT_SATELLITES.map((sat, idx) => {
+        if (prefersReduced && half === 'back') return null
+        const px = sat.size * scaleFactor
+        const staticTransform = prefersReduced
+          ? `translate3d(${(sat.staticX * orbitRx).toFixed(1)}px, ${(sat.staticY * orbitRy).toFixed(1)}px, 0)`
+          : undefined
+        return (
+          <span
+            key={idx}
+            className={cn(
+              'absolute left-0 top-0',
+              !prefersReduced && (half === 'front' ? 'st-muse-orbit-front' : 'st-muse-orbit-back')
+            )}
+            style={
+              {
+                marginLeft: -px * 0.5,
+                marginTop: -(sat.kind === 'cloud' ? px * 0.375 : px * 0.5),
+                transform: staticTransform,
+                '--orbit-delay': sat.delay,
+              } as CSSProperties
+            }
+          >
+            {/* 反旋 +14° 让月亮与小云朵在倾斜 3D 轨道上始终保持端正朝向 */}
+            <span className="block" style={{ transform: 'rotate(14deg)' }}>
+              <MuseOrbitSatelliteSvg kind={sat.kind} size={px} fill={sat.fill} />
+            </span>
+          </span>
+        )
+      })}
+    </span>
+  )
+
+  return (
+    <>
+      {/* 景深后层（z-0，位于 Muse 3D 本体之后）：暖蓝顶晕 + 织梦轨道后半弧 + 绕到身后的卫星 */}
+      <span
+        aria-hidden="true"
+        data-particle-kind="muse-dreams-back"
+        className="pointer-events-none absolute inset-[-14%] z-0"
+        style={orbitVars}
+      >
+        <span
+          className={cn(
+            'absolute inset-[14%] rounded-full',
+            active && !prefersReduced && 'st-muse-crown-halo'
+          )}
+          style={{
+            background: active
+              ? 'radial-gradient(circle at 50% 24%, rgba(0,130,251,0.24) 0%, rgba(56,189,248,0.12) 34%, transparent 62%), radial-gradient(circle at 50% 58%, rgba(234,184,128,0.22) 22%, transparent 74%)'
+              : 'radial-gradient(circle at 50% 24%, rgba(0,130,251,0.12) 0%, transparent 56%), radial-gradient(circle at 50% 58%, rgba(234,184,128,0.12) 22%, transparent 74%)',
+          }}
+        />
+        {renderOrbitRibbon('back')}
+        {renderSatellites('back')}
+      </span>
+
+      {/* 景深前层（z-20，位于 Muse 3D 本体之前）：织梦流光前半弧 + 拂过腰腹前的弯月与云朵 */}
+      <span
+        aria-hidden="true"
+        data-particle-kind="muse-dreams"
+        className="pointer-events-none absolute inset-[-14%] z-20"
+        style={orbitVars}
+      >
+        {renderOrbitRibbon('front')}
+        {renderSatellites('front')}
+      </span>
+    </>
+  )
+}
+
+const SEEDREAM_MUSIC_NOTES = [
+  { kind: 'single', x: '4%', y: '34%', size: 12.5, dx: '-6px', tilt: '-14deg', dur: '2.8s', delay: '0s', fill: '#2563EB' },
+  { kind: 'double', x: '82%', y: '27%', size: 14, dx: '6px', tilt: '12deg', dur: '3.1s', delay: '0.75s', fill: '#0EA5E9' },
+  { kind: 'double', x: '7%', y: '70%', size: 12, dx: '-5px', tilt: '14deg', dur: '3.0s', delay: '1.45s', fill: '#38BDF8' },
+  { kind: 'single', x: '81%', y: '66%', size: 12.5, dx: '6px', tilt: '-12deg', dur: '2.7s', delay: '2.1s', fill: '#2DD4BF' },
+] as const
+
+function SeedreamRhythmNotes({
   active,
   isLg,
   prefersReduced,
@@ -413,24 +633,20 @@ function MuseDreamNotes({
   return (
     <span
       aria-hidden="true"
-      data-particle-kind="muse-notes"
+      data-particle-kind="seedream-notes"
       className="pointer-events-none absolute inset-[-10%] z-20"
     >
-      {/* 皇冠与绒球背后的柔和织梦暖蓝双色光晕 */}
       <span
-        className={cn(
-          'absolute inset-[10%] rounded-full',
-          active && !prefersReduced && 'st-muse-crown-halo'
-        )}
+        className="absolute inset-[10%] rounded-full"
         style={{
           background: active
-            ? 'radial-gradient(circle at 50% 24%, rgba(0,130,251,0.24) 0%, rgba(56,189,248,0.12) 34%, transparent 62%), radial-gradient(circle at 50% 58%, rgba(234,184,128,0.22) 22%, transparent 74%)'
-            : 'radial-gradient(circle at 50% 24%, rgba(0,130,251,0.12) 0%, transparent 56%), radial-gradient(circle at 50% 58%, rgba(234,184,128,0.12) 22%, transparent 74%)',
+            ? 'radial-gradient(circle, rgba(56,189,248,0.26) 28%, rgba(45,212,191,0.12) 56%, transparent 76%)'
+            : 'radial-gradient(circle, rgba(56,189,248,0.14) 28%, rgba(45,212,191,0.06) 56%, transparent 74%)',
         }}
       />
 
-      {/* 随节拍轻快跃动的小音符（对应经典小舞者形象，零水流线条与气泡） */}
-      {MUSE_MUSIC_NOTES.map((n, idx) => {
+      {/* 随四重音浪跃动的蓝青光谱白边小音符 */}
+      {SEEDREAM_MUSIC_NOTES.map((n, idx) => {
         const px = n.size * scaleFactor
         const isDouble = n.kind === 'double'
         return (
@@ -502,37 +718,64 @@ function AmbientSpriteParticles({
 }) {
   const scaleFactor = isLg ? 1.32 : 1
   if (providerId === 'grok') {
+    const infallRadius = isLg ? 58 : 44
     return (
       <span
         aria-hidden="true"
         data-particle-kind="grok-blackhole"
-        className="pointer-events-none absolute inset-[-8%] z-0"
+        className="pointer-events-none absolute inset-[-12%] z-0"
       >
-        {/* 紧贴黑洞外环的暖炭金暗影晕（遵循 DESIGN.md 无蓝紫霓虹约束） */}
+        {/* 连续厚实的深空黑洞引力光晕底衬（纯冷黑深空 + 星尘玄灰，closest-side 完整羽化至 0） */}
         <span
-          className="absolute inset-[18%] rounded-full"
+          className="absolute inset-[-4%] rounded-full"
           style={{
             background: active
-              ? 'radial-gradient(circle, rgba(24,22,19,0.52) 24%, rgba(168,144,104,0.22) 54%, transparent 78%)'
-              : 'radial-gradient(circle, rgba(24,22,19,0.28) 24%, rgba(168,144,104,0.12) 54%, transparent 78%)',
+              ? 'radial-gradient(circle closest-side, rgba(2,4,10,0.84) 26%, rgba(12,17,30,0.58) 48%, rgba(51,65,85,0.24) 68%, rgba(100,116,139,0.08) 84%, transparent 100%)'
+              : 'radial-gradient(circle closest-side, rgba(2,4,10,0.66) 26%, rgba(12,17,30,0.40) 48%, rgba(51,65,85,0.16) 68%, rgba(100,116,139,0.05) 84%, transparent 100%)',
           }}
         />
-        {/* 5 道紧凑匀速衔接的同心金属水波环 */}
+        {/* 4 层宽幅羽化、首尾无缝叠加的深空引力向心光晕流 */}
         {GROK_HALO_WAVES.map((w, idx) => (
           <span
             key={idx}
-            className="st-bh-pulse-wave absolute inset-0 rounded-full"
+            className="st-bh-pulse-wave absolute inset-[-8%] rounded-full"
             style={
               {
                 background: active
-                  ? 'radial-gradient(circle, transparent 36%, rgba(120,113,108,0.24) 49%, rgba(229,169,24,0.34) 60%, rgba(214,209,198,0.18) 72%, rgba(245,241,232,0.06) 81%, transparent 90%)'
-                  : 'radial-gradient(circle, transparent 36%, rgba(120,113,108,0.14) 49%, rgba(229,169,24,0.20) 60%, rgba(214,209,198,0.10) 72%, rgba(245,241,232,0.04) 81%, transparent 90%)',
+                  ? 'radial-gradient(circle closest-side, transparent 18%, rgba(6,10,20,0.22) 36%, rgba(23,32,52,0.34) 54%, rgba(100,116,139,0.22) 70%, rgba(148,163,184,0.07) 85%, transparent 100%)'
+                  : 'radial-gradient(circle closest-side, transparent 18%, rgba(6,10,20,0.14) 36%, rgba(23,32,52,0.22) 54%, rgba(100,116,139,0.14) 70%, rgba(148,163,184,0.04) 85%, transparent 100%)',
                 '--bh-dur': w.dur,
                 '--bh-delay': w.delay,
               } as CSSProperties
             }
           />
         ))}
+        {/* 8 道被强潮汐引力极速拉长吸入事件视界的冷星光 / 深空星尘丝 */}
+        {!prefersReduced &&
+          GROK_INFALL_STREAKS.map((st, idx) => (
+            <span
+              key={idx}
+              className="st-bh-infall absolute top-1/2 left-1/2 block rounded-full"
+              style={
+                {
+                  width: isLg ? 2.4 : 2,
+                  height: st.len * scaleFactor,
+                  background:
+                    st.tone === 'starlight'
+                      ? 'linear-gradient(180deg, rgba(148,163,184,0) 0%, rgba(203,213,225,0.88) 54%, rgba(255,255,255,1) 100%)'
+                      : 'linear-gradient(180deg, rgba(15,23,42,0) 0%, rgba(30,41,59,0.9) 52%, rgba(148,163,184,0.96) 100%)',
+                  boxShadow:
+                    st.tone === 'starlight'
+                      ? '0 0 4px rgba(226,232,240,0.55)'
+                      : '0 0 3px rgba(15,23,42,0.5)',
+                  '--bh-a': st.angle,
+                  '--bh-r': `${infallRadius}px`,
+                  '--bh-dur': st.dur,
+                  '--bh-delay': st.delay,
+                } as CSSProperties
+              }
+            />
+          ))}
       </span>
     )
   }
@@ -542,26 +785,11 @@ function AmbientSpriteParticles({
   }
 
   if (providerId === 'muse') {
-    return <MuseDreamNotes active={active} isLg={isLg} prefersReduced={prefersReduced} />
+    return <MuseDreamCharms active={active} isLg={isLg} prefersReduced={prefersReduced} />
   }
 
   if (providerId === 'seedream') {
-    return (
-      <span
-        aria-hidden="true"
-        data-particle-kind="seedream-aura"
-        className="pointer-events-none absolute inset-[-8%] z-20"
-      >
-        <span
-          className="absolute inset-[10%] rounded-full"
-          style={{
-            background: active
-              ? 'radial-gradient(circle, rgba(34,211,238,0.24) 28%, rgba(56,189,248,0.11) 56%, transparent 76%)'
-              : 'radial-gradient(circle, rgba(34,211,238,0.14) 28%, rgba(56,189,248,0.06) 56%, transparent 74%)',
-          }}
-        />
-      </span>
-    )
+    return <SeedreamRhythmNotes active={active} isLg={isLg} prefersReduced={prefersReduced} />
   }
 
   return (
@@ -648,7 +876,7 @@ export function ArtistSprite3D({
     liftY: 0,
   })
 
-  // 错峰自然眨眼，让三个小精灵各有呼吸感
+  // 错峰自然眨眼，让三个小精灵各有呼吸感（后台页签自动休眠，零无用重渲染）
   useEffect(() => {
     if (disabled) return
     const baseDelay =
@@ -664,9 +892,22 @@ export function ArtistSprite3D({
     let blinkTimer: number | undefined
     let nextTimer: number | undefined
 
+    const clearTimers = () => {
+      if (nextTimer) {
+        window.clearTimeout(nextTimer)
+        nextTimer = undefined
+      }
+      if (blinkTimer) {
+        window.clearTimeout(blinkTimer)
+        blinkTimer = undefined
+      }
+    }
+
     const scheduleBlink = () => {
+      if (document.visibilityState === 'hidden') return
       const jitter = Math.random() * 1400
       nextTimer = window.setTimeout(() => {
+        if (document.visibilityState === 'hidden') return
         setIsBlinking(true)
         blinkTimer = window.setTimeout(() => {
           setIsBlinking(false)
@@ -674,11 +915,22 @@ export function ArtistSprite3D({
         }, 125)
       }, baseDelay + jitter)
     }
+
+    const onVisibility = () => {
+      clearTimers()
+      if (document.visibilityState === 'visible') {
+        scheduleBlink()
+      } else {
+        setIsBlinking(false)
+      }
+    }
+
     scheduleBlink()
+    document.addEventListener('visibilitychange', onVisibility)
 
     return () => {
-      if (nextTimer) window.clearTimeout(nextTimer)
-      if (blinkTimer) window.clearTimeout(blinkTimer)
+      clearTimers()
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [providerId, disabled])
 
@@ -686,17 +938,23 @@ export function ArtistSprite3D({
     watchingPainter && !disabled && !generating && !cheering && !frustrated
   )
 
-  // 实时跟踪围观目标画布坐标（支持右下方、窄屏下方与任意分栏拖拽后的实时空间视角追踪）
+  // 实时跟踪围观目标画布坐标（rAF 节流滚动读取，避免多精灵同帧触发同步重排）
   useEffect(() => {
     if (!isPeerWatching) return
+    let watchRaf = 0
     const refreshWatchPose = () => {
+      watchRaf = 0
       watchPoseRef.current = computeWatchTargetPose(spriteRootRef.current, watchTargetSelector)
+    }
+    const scheduleRefreshWatchPose = () => {
+      if (watchRaf) return
+      watchRaf = requestAnimationFrame(refreshWatchPose)
     }
     refreshWatchPose()
 
     const observer =
       typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(refreshWatchPose)
+        ? new ResizeObserver(scheduleRefreshWatchPose)
         : null
     const targetEl =
       typeof document !== 'undefined'
@@ -705,19 +963,20 @@ export function ArtistSprite3D({
     if (observer && spriteRootRef.current) observer.observe(spriteRootRef.current)
     if (observer && targetEl) observer.observe(targetEl)
 
-    window.addEventListener('resize', refreshWatchPose, { passive: true })
-    window.addEventListener('scroll', refreshWatchPose, { capture: true, passive: true })
-    window.addEventListener('pointerup', refreshWatchPose, { passive: true })
+    window.addEventListener('resize', scheduleRefreshWatchPose, { passive: true })
+    window.addEventListener('scroll', scheduleRefreshWatchPose, { capture: true, passive: true })
+    window.addEventListener('pointerup', scheduleRefreshWatchPose, { passive: true })
 
     return () => {
+      if (watchRaf) cancelAnimationFrame(watchRaf)
       observer?.disconnect()
-      window.removeEventListener('resize', refreshWatchPose)
-      window.removeEventListener('scroll', refreshWatchPose, { capture: true })
-      window.removeEventListener('pointerup', refreshWatchPose)
+      window.removeEventListener('resize', scheduleRefreshWatchPose)
+      window.removeEventListener('scroll', scheduleRefreshWatchPose, { capture: true })
+      window.removeEventListener('pointerup', scheduleRefreshWatchPose)
     }
   }, [isPeerWatching, watchTargetSelector])
 
-  // 自主 3D 动作编排器：左顾右盼、好奇歪头、轻跳点头（队友作画围观时暂停，一直凝神看向对方）
+  // 自主 3D 动作编排器：左顾右盼、好奇歪头、轻跳点头（后台页签自动休眠）
   useEffect(() => {
     if (disabled || generating || cheering || frustrated || hovered || isPeerWatching || prefersReducedMotion) return
     const script = IDLE_CHOREO_SCRIPTS[providerId]
@@ -734,7 +993,9 @@ export function ArtistSprite3D({
     let stepTimer: number | undefined
 
     const advance = (waitMs: number) => {
+      if (document.visibilityState === 'hidden') return
       stepTimer = window.setTimeout(() => {
+        if (document.visibilityState === 'hidden') return
         const nextIdx = (choreoIdxRef.current + 1) % script.length
         choreoIdxRef.current = nextIdx
         const nextPose = script[nextIdx]
@@ -743,9 +1004,21 @@ export function ArtistSprite3D({
       }, waitMs)
     }
 
+    const onVisibility = () => {
+      if (stepTimer) {
+        window.clearTimeout(stepTimer)
+        stepTimer = undefined
+      }
+      if (document.visibilityState === 'visible') {
+        advance(initialOffset)
+      }
+    }
+
     advance(initialOffset)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       if (stepTimer) window.clearTimeout(stepTimer)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [providerId, disabled, generating, cheering, frustrated, hovered, isPeerWatching, prefersReducedMotion])
 
@@ -892,13 +1165,14 @@ export function ArtistSprite3D({
         className
       )}
     >
-      {/* 悬浮底座物理接触投影（暖灰微影，拒绝蓝青荧光底光） */}
+      {/* 悬浮底座物理接触投影（纯合成层 scaleX 替代 width 布局重排） */}
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full transition-opacity duration-300"
+        className="pointer-events-none absolute -bottom-1 left-1/2 rounded-full transition-[transform,opacity] duration-240 ease-[var(--ease-out)]"
         style={{
-          width: isLg ? '72%' : selected || hovered ? '76%' : '60%',
+          width: isLg ? '72%' : '76%',
           height: isLg ? 11 : 8,
+          transform: `translateX(-50%) scaleX(${isLg || selected || hovered ? 1 : 0.79})`,
           backgroundColor: 'rgba(20, 18, 14, 0.24)',
           filter: 'blur(4px)',
           opacity: disabled ? 0.14 : frustrated ? 0.18 : generating ? 0.45 : selected ? 0.38 : hovered ? 0.3 : 0.18,
@@ -974,7 +1248,7 @@ export function ArtistSprite3D({
           <div
             className={cn(
               'absolute origin-center',
-              isLg ? '-right-8 bottom-0' : '-right-2 -bottom-0.5',
+              isLg ? '-right-8 bottom-0' : '-right-2 bottom-2.5',
               cheering
                 ? '-rotate-45 -translate-y-2'
                 : frustrated
@@ -1139,29 +1413,42 @@ export function GeneratingSpriteStage({
   previewImageUrl?: string | null
   reactionTick?: number
 }) {
+  const prefersReduced = useReducedMotion()
+  const offscreenRef = useOffscreenPauseRef<HTMLDivElement>()
   const [workPhase, setWorkPhase] = useState<'painting' | 'wiping'>('painting')
 
   useEffect(() => {
-    if (stagePhase !== 'working') return
+    if (stagePhase !== 'working' || prefersReduced) return
     const resetRaf = requestAnimationFrame(() => setWorkPhase('painting'))
     let phase: 'painting' | 'wiping' = 'painting'
     let timer: number | undefined
     const tick = () => {
+      if (document.visibilityState === 'hidden') return
       const wait = phase === 'painting' ? 3000 : 1450
       timer = window.setTimeout(() => {
+        if (document.visibilityState === 'hidden') return
         phase = phase === 'painting' ? 'wiping' : 'painting'
         setWorkPhase(phase)
         tick()
       }, wait)
     }
+    const onVisibility = () => {
+      if (timer) {
+        window.clearTimeout(timer)
+        timer = undefined
+      }
+      if (document.visibilityState === 'visible') tick()
+    }
     tick()
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       cancelAnimationFrame(resetRaf)
       if (timer) window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [providerId, stagePhase])
+  }, [providerId, stagePhase, prefersReduced])
 
-  const isWiping = stagePhase === 'working' && workPhase === 'wiping'
+  const isWiping = stagePhase === 'working' && !prefersReduced && workPhase === 'wiping'
   const isCheering = stagePhase === 'cheering'
   const isFrustrated = stagePhase === 'frustrated'
   const isQueued = stagePhase === 'queued'
@@ -1170,18 +1457,13 @@ export function GeneratingSpriteStage({
 
   return (
     <div
-      className={cn(
-        'relative flex w-56 shrink-0 flex-col items-center justify-center',
-        isFrustrated ? 'pt-6' : 'h-44'
-      )}
+      ref={offscreenRef}
+      className="relative flex h-44 w-56 shrink-0 flex-col items-center justify-center"
     >
-      {/* 3D 画师小精灵落位槽（舞台刻度环随精灵槽位同心对齐） */}
+      {/* 3D 画师小精灵落位槽（舞台刻度环与高度在工作/失败态保持一致，零 44px 跳变） */}
       <div
         data-monitor-sprite-slot
-        className={cn(
-          'relative z-20 flex size-28 items-center justify-center',
-          isFrustrated ? 'mt-0' : '-mt-5'
-        )}
+        className="relative z-20 -mt-5 flex size-28 items-center justify-center"
       >
         <span
           aria-hidden="true"
@@ -1286,24 +1568,12 @@ export function GeneratingSpriteStage({
   )
 }
 
-function getBrushFallbackTrait(modelOpt: ProviderModelPublicInfo): string {
-  const customTrait = modelOpt.tagline?.trim()
-  if (customTrait) return customTrait
-  const lower = modelOpt.profileId.toLowerCase()
-  if (lower.includes('pro') || lower.includes('1.5')) return '细节更细腻'
-  if (lower.includes('flash') || lower.includes('fast') || lower.includes('mini')) return '出图速度快'
-  if (lower.includes('imagine')) return '质感张力强'
-  return '画风稳定'
-}
-
 export interface HoveredBrushInfo {
   providerId: ImageProviderId
   profile: ProviderModelPublicInfo
   colorHex: string
   glowHex: string
 }
-
-export type BrushRackMode = 'palette' | 'pencil_case' | 'pen_slots'
 
 export interface ArtistStageSelectorProps {
   artists: StudioArtistPersona[]
@@ -1317,7 +1587,6 @@ export interface ArtistStageSelectorProps {
   activeBrushColorHex?: string
   activeBrushGlowHex?: string
   brushReactionTick?: number
-  brushRackMode?: BrushRackMode
   generatingProviderId?: ImageProviderId | null
   awayProviderIds?: ImageProviderId[]
   frustratedAwayProviderId?: ImageProviderId | null
@@ -1436,7 +1705,6 @@ export function ArtistStageSelector({
   activeBrushColorHex,
   activeBrushGlowHex,
   brushReactionTick = 0,
-  brushRackMode = 'palette',
   generatingProviderId = null,
   awayProviderIds = [],
   frustratedAwayProviderId = null,
@@ -1543,9 +1811,9 @@ export function ArtistStageSelector({
 
         const scopeRoot = stageContainerRef.current ?? document
         const fromEl =
-          scopeRoot.querySelector<HTMLElement>('[data-pen-rest-brush="true"]') ??
           sourceEl ??
-          scopeRoot.querySelector<HTMLElement>(`[data-brush-option="${modelOpt.profileId}"]`)
+          scopeRoot.querySelector<HTMLElement>(`[data-brush-option="${modelOpt.profileId}"]`) ??
+          scopeRoot.querySelector<HTMLElement>('[data-pen-rest-brush="true"]')
         const targetEl = scopeRoot.querySelector<HTMLElement>(
           `[data-artist-sprite-target="${selectedProvider}"]`
         )
@@ -1572,9 +1840,9 @@ export function ArtistStageSelector({
         const endScale = Math.min(1, Math.max(0.2, HELD_BRUSH_WIDTH / baseWidth))
         const startX = fromRect.left + fromRect.width * 0.5
         const startY = fromRect.top + fromRect.height * 0.5
-        // 对齐画师右掌持笔位置 (-right-2 -bottom-0.5, 宽度 68px, 角度 -28deg)
+        // 对齐精灵右掌持笔位置 (-right-2 bottom-2.5, 宽度 68px, 角度 -28deg)
         const endX = toRect.right - 26
-        const endY = toRect.bottom - 5.5
+        const endY = toRect.bottom - 17.5
         // 顺时针旋转一圈后平稳落至 -28deg（332deg），并在飞行过程中从巨型逐渐缩小到掌中尺寸
         const track = buildSmoothBrushFlightTrack(
           startX,
@@ -1632,8 +1900,8 @@ export function ArtistStageSelector({
       </div>
       <div
         role="radiogroup"
-        aria-label="选择AI小画家"
-        className="no-scrollbar flex snap-x gap-1.5 overflow-x-auto overscroll-x-contain pt-5 pb-0.5 @[460px]/controls:grid @[460px]/controls:grid-cols-5 @[460px]/controls:overflow-visible @[460px]/controls:pb-0"
+        aria-label="选择生图模型"
+        className="max-@[460px]/controls:ed-fade-mask-x no-scrollbar flex snap-x gap-1.5 overflow-x-auto overscroll-x-contain pt-4 pr-6 pb-0.5 @[460px]/controls:grid @[460px]/controls:grid-cols-5 @[460px]/controls:overflow-visible @[460px]/controls:pt-2 @[460px]/controls:pr-0 @[460px]/controls:pb-0"
       >
         {artists.map((artist, artistIdx) => {
           const pInfo = providers.find((p) => p.providerId === artist.id)
@@ -1718,39 +1986,16 @@ export function ArtistStageSelector({
         })}
       </div>
 
-      {activeArtistReady &&
-        (brushRackMode === 'pen_slots' ? (
-          <ArtistPenSlotsRack
-            providerId={selectedProvider}
-            models={activeEnabledModels}
-            selectedProfileId={effectiveSelectedProfileId}
-            onPickBrush={handlePickBrush}
-            onHoverBrushChange={(info) =>
-              onHoverBrushChange?.(info ? { providerId: selectedProvider, ...info } : null)
-            }
-          />
-        ) : brushRackMode === 'pencil_case' ? (
-          <ArtistPencilCaseRack
-            key={selectedProvider}
-            providerId={selectedProvider}
-            models={activeEnabledModels}
-            selectedProfileId={effectiveSelectedProfileId}
-            onPickBrush={handlePickBrush}
-            onHoverBrushChange={(info) =>
-              onHoverBrushChange?.(info ? { providerId: selectedProvider, ...info } : null)
-            }
-          />
-        ) : (
-          <ArtistBrushRack
-            models={activeEnabledModels}
-            selectedProfileId={effectiveSelectedProfileId}
-            studioMode={studioMode}
-            textFallbackEnabled={textFallbackEnabled}
-            uniformWidth={uniformBrushWidth}
-            viewWidth={brushViewWidth}
-            onPickBrush={handlePickBrush}
-          />
-        ))}
+      {activeArtistReady && (
+        <ArtistBrushRack
+          providerId={selectedProvider}
+          models={activeEnabledModels}
+          selectedProfileId={effectiveSelectedProfileId}
+          studioMode={studioMode}
+          textFallbackEnabled={textFallbackEnabled}
+          onPickBrush={handlePickBrush}
+        />
+      )}
 
       {/* 点击画笔或切换箭头后：画笔旋转着沿着弧线飞入当前选中画家的手中 */}
       {typeof document !== 'undefined' &&
@@ -1804,64 +2049,93 @@ export function ArtistStageSelector({
   )
 }
 
-function ArtistPenSlotsRack({
+function ArtistBrushRack({
   providerId,
   models,
   selectedProfileId,
+  studioMode,
+  textFallbackEnabled = true,
   onPickBrush,
-  onHoverBrushChange,
 }: {
   providerId: ImageProviderId
   models: ProviderModelPublicInfo[]
   selectedProfileId: string | null
-  onPickBrush: (modelOpt: ProviderModelPublicInfo, idx: number) => void
-  onHoverBrushChange?: (
-    info: { profile: ProviderModelPublicInfo; colorHex: string; glowHex: string } | null
+  studioMode?: StudioGenerationMode
+  textFallbackEnabled?: boolean
+  onPickBrush: (
+    modelOpt: ProviderModelPublicInfo,
+    idx: number,
+    sourceEl?: HTMLElement | null
   ) => void
 }) {
   const prefersReducedMotion = useReducedMotion()
-  const [hoveredId, setHoveredId] = useState<string | null>(null)
-  const hoveredIdRef = useRef<string | null>(null)
+  const railRef = useRef<HTMLDivElement | null>(null)
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const [overflow, setOverflow] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  })
 
   const activeIdx = Math.max(
     0,
     models.findIndex((m) => m.profileId === selectedProfileId)
   )
   const activeModel = models[activeIdx] ?? models[0] ?? null
-  const hoveredIdx = hoveredId ? models.findIndex((m) => m.profileId === hoveredId) : -1
-  const hoveredModel = hoveredIdx >= 0 ? models[hoveredIdx] : null
+  const activeCompat =
+    studioMode && activeModel
+      ? getProfileModeCompatibility(activeModel, studioMode, { textFallbackEnabled })
+      : null
+  const activeTagline = activeModel?.tagline?.trim() || ''
 
-  const displayIdx = hoveredModel ? hoveredIdx : activeIdx
-  const displayModel = hoveredModel ?? activeModel
-  const displayPalette = getBrushPalette(displayIdx)
-  const displayNibLabel = BRUSH_NIB_LABELS[resolveBrushNibStyle(displayModel)]
-  const displayDetail = displayModel
-    ? displayModel.tagline?.trim() || displayModel.badge?.trim() || displayNibLabel
-    : ''
+  const syncOverflow = useCallback(() => {
+    const el = railRef.current
+    if (!el) return
+    const left = el.scrollLeft > 4
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
+    setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
+  }, [])
 
-  const handleHoverEnter = (
-    modelOpt: ProviderModelPublicInfo,
-    palette: { hex: string; glowHex: string }
-  ) => {
-    if (hoveredIdRef.current !== modelOpt.profileId) {
-      playBrushHover()
+  // 监测单行画笔轨是否溢出（含窄栏容器缩放与切换分组），动态展示左右轻滑箭头
+  useEffect(() => {
+    const el = railRef.current
+    if (!el) return
+    syncOverflow()
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 2) return
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+      e.preventDefault()
+      el.scrollLeft += e.deltaY
     }
-    hoveredIdRef.current = modelOpt.profileId
-    setHoveredId(modelOpt.profileId)
-    onHoverBrushChange?.({
-      profile: modelOpt,
-      colorHex: palette.hex,
-      glowHex: palette.glowHex,
-    })
-  }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    el.addEventListener('scroll', syncOverflow, { passive: true })
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncOverflow) : null
+    ro?.observe(el)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('scroll', syncOverflow)
+      ro?.disconnect()
+    }
+  }, [models.length, providerId, syncOverflow])
 
-  const clearHover = (onlyProfileId?: string) => {
-    if (onlyProfileId && hoveredIdRef.current !== onlyProfileId) return
-    if (hoveredIdRef.current === null) return
-    hoveredIdRef.current = null
-    setHoveredId(null)
-    onHoverBrushChange?.(null)
+  // 切换分组或打开抽屉时确保当前选中画笔位于可视区域内
+  useEffect(() => {
+    const btn = buttonRefs.current[activeIdx]
+    if (!btn) return
+    btn.scrollIntoView({
+      behavior: 'auto',
+      inline: 'nearest',
+      block: 'nearest',
+    })
+    syncOverflow()
+  }, [providerId, activeIdx, syncOverflow])
+
+  const nudgeRail = (dir: -1 | 1) => {
+    const el = railRef.current
+    if (!el) return
+    el.scrollBy({
+      left: dir * Math.max(140, Math.round(el.clientWidth * 0.55)),
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    })
   }
 
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -1875,84 +2149,71 @@ function ArtistPenSlotsRack({
     const nextIdx = (activeIdx + delta + models.length) % models.length
     const nextModel = models[nextIdx]
     if (!nextModel) return
-    onPickBrush(nextModel, nextIdx)
-    buttonRefs.current[nextIdx]?.focus()
+    const btn = buttonRefs.current[nextIdx]
+    onPickBrush(nextModel, nextIdx, btn)
+    btn?.focus()
+    btn?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
   }
 
-  const gridColsClass =
-    models.length <= 1
-      ? 'grid-cols-1'
-      : models.length === 2
-        ? 'grid-cols-2'
-        : models.length === 3
-          ? 'grid-cols-2 @[420px]/controls:grid-cols-3'
-          : 'grid-cols-2 @[420px]/controls:grid-cols-4'
+  const showStatusRow = Boolean(
+    (activeCompat && activeCompat.modeTag !== '双模') || activeTagline
+  )
 
   return (
     <div
-      data-pen-slots-rack="true"
+      data-brush-rack="true"
       data-brush-count={models.length}
-      className="rounded-xl border border-border/80 bg-[#FAF8F4]/90 p-1.5 dark:bg-muted/30"
+      className="space-y-1.5 pt-1"
     >
-      <div className="flex min-h-[22px] flex-wrap items-center justify-between gap-2 px-1 pb-1.5">
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span className="text-xs font-extrabold tracking-tight text-foreground">
-            立式画笔架
-          </span>
-          <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-xs font-semibold leading-none text-muted-foreground dark:bg-white/[0.08]">
-            {models.length} 支
-          </span>
-        </div>
-
-        {displayModel && (
-          <div
-            data-hovered-brush-badge={hoveredModel ? 'true' : undefined}
-            title={
-              displayDetail
-                ? `${displayModel.displayName} · ${displayDetail}`
-                : displayModel.displayName
-            }
-            className="flex min-w-0 max-w-[340px] items-center gap-1.5 truncate text-xs leading-none"
-          >
+      {showStatusRow && (
+        <div className="flex min-h-[18px] items-center justify-end gap-1.5 px-1">
+          {activeCompat && activeCompat.modeTag !== '双模' ? (
             <span
-              aria-hidden="true"
-              className="size-2 shrink-0 rounded-full transition-colors duration-100"
-              style={{
-                backgroundColor: displayPalette.hex,
-                boxShadow: `0 0 6px ${displayPalette.glowHex}`,
-              }}
-            />
-            <span className="shrink-0 font-bold text-foreground">
-              {displayModel.displayName}
+              className={cn(
+                'shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold leading-none',
+                !activeCompat.compatible
+                  ? 'bg-destructive/15 text-destructive'
+                  : activeCompat.requiresTextFallback
+                    ? 'bg-[#E5A918]/18 text-[#7A5200] dark:text-[#F5C443]'
+                    : 'bg-foreground/[0.06] text-muted-foreground dark:bg-white/[0.08]'
+              )}
+            >
+              {!activeCompat.compatible
+                ? `${activeCompat.modeTag} · 不适配`
+                : activeCompat.requiresTextFallback
+                  ? `${activeCompat.modeTag} · 自动图转文`
+                  : activeCompat.modeTag}
             </span>
-            {displayDetail && (
-              <span className="truncate font-medium text-muted-foreground">
-                · {displayDetail}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
+          ) : activeTagline ? (
+            <span className="truncate text-xs text-muted-foreground">
+              {activeTagline}
+            </span>
+          ) : null}
+        </div>
+      )}
 
-      <div
-        role="radiogroup"
-        aria-label="选择画笔"
-        onKeyDown={handleKeyDown}
-        onPointerLeave={() => clearHover()}
-        className={cn(
-          'grid gap-1.5',
-          gridColsClass,
-          models.length > 8 && 'max-h-[188px] overflow-y-auto pr-0.5'
-        )}
-      >
+      {/* 固定单行精密画笔轨：绝不换行、单支与多支高度和样式 100% 统一，溢出时提供左右渐隐与轻滑箭头 */}
+      <div className="relative max-w-full">
+        <div
+          ref={railRef}
+          role="radiogroup"
+          aria-label="选择画笔"
+          onKeyDown={handleKeyDown}
+          data-brush-pen-rest="true"
+          data-impeccable-ignore="nested-cards"
+          className="ks-recess no-scrollbar inline-flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain rounded-xl bg-[#EFECE4]/90 p-1 dark:bg-[#161513]/90"
+        >
         {models.map((modelOpt, idx) => {
           const palette = getBrushPalette(idx)
-          const nibStyle = resolveBrushNibStyle(modelOpt)
-          const nibLabel = BRUSH_NIB_LABELS[nibStyle]
+          const label = modelOpt.displayName?.trim() || modelOpt.profileId
           const isActive = modelOpt.profileId === activeModel?.profileId
-          const isHovered = hoveredId === modelOpt.profileId
-          const label = modelOpt.displayName || getBrushFallbackTrait(modelOpt)
-          const trait = modelOpt.tagline?.trim() || nibLabel
+          const compat = studioMode
+            ? getProfileModeCompatibility(modelOpt, studioMode, { textFallbackEnabled })
+            : null
+          const isIncompatible = Boolean(compat && !compat.compatible)
+          const tooltipText = modelOpt.tagline?.trim()
+            ? `${label} · ${modelOpt.tagline.trim()}`
+            : label
 
           return (
             <button
@@ -1963,766 +2224,77 @@ function ArtistPenSlotsRack({
               type="button"
               role="radio"
               aria-checked={isActive}
+              aria-label={tooltipText}
+              title={tooltipText}
               data-brush-option={modelOpt.profileId}
               data-brush-name={label}
               data-active-brush={isActive ? 'true' : 'false'}
-              title={trait ? `${label} · ${trait}` : label}
-              onPointerEnter={(e) => {
-                if (e.pointerType === 'mouse') handleHoverEnter(modelOpt, palette)
+              data-pen-rest-brush={isActive ? 'true' : undefined}
+              onClick={(e) => {
+                onPickBrush(modelOpt, idx, e.currentTarget)
+                e.currentTarget.scrollIntoView({
+                  behavior: prefersReducedMotion ? 'auto' : 'smooth',
+                  inline: 'center',
+                  block: 'nearest',
+                })
               }}
-              onFocus={() => handleHoverEnter(modelOpt, palette)}
-              onBlur={() => clearHover(modelOpt.profileId)}
-              onClick={() => onPickBrush(modelOpt, idx)}
-              style={
-                isActive
-                  ? {
-                      borderColor: palette.hex,
-                      boxShadow: `0 6px 14px -8px ${palette.hex}95`,
-                    }
-                  : undefined
-              }
               className={cn(
-                'group/stand relative flex h-[82px] min-w-0 cursor-pointer flex-col items-center justify-end overflow-hidden rounded-xl border text-center transition-[transform,border-color,background-color] duration-150 ease-[var(--ease-out)] select-none active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring',
+                'group relative inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs whitespace-nowrap transition-[transform,color,opacity] duration-150 ease-[var(--ease-out)] select-none active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring',
                 isActive
-                  ? 'bg-white text-foreground dark:bg-[#24211D] dark:text-white'
-                  : 'border-border/75 bg-[#ECE8DE]/85 text-foreground/85 hover:border-foreground/35 hover:bg-[#F5F2EA] hover:text-foreground dark:bg-[#151412]/95 dark:hover:bg-[#1E1C19]'
+                  ? 'font-semibold text-foreground dark:text-white'
+                  : isIncompatible
+                    ? 'font-medium text-muted-foreground/60 hover:text-muted-foreground'
+                    : 'font-medium text-muted-foreground hover:text-foreground'
               )}
             >
-              {/* 选中微光背景 */}
               {isActive && (
                 <motion.span
                   layoutId={
-                    prefersReducedMotion ? undefined : `pen-slots-active-${providerId}`
+                    prefersReducedMotion ? undefined : `brush-rail-active-${providerId}`
                   }
-                  transition={{ type: 'spring', stiffness: 580, damping: 40 }}
+                  transition={{ type: 'spring', stiffness: 520, damping: 36 }}
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-[11px]"
-                  style={{
-                    background: `radial-gradient(85% 70% at 50% 28%, ${palette.hex}1A 0%, ${palette.hex}06 65%, transparent 100%)`,
-                  }}
+                  className="pointer-events-none absolute inset-0 rounded-lg bg-white shadow-xs ring-1 ring-black/[0.06] dark:bg-[#272522] dark:ring-white/[0.12]"
                 />
               )}
-
-              {/* 上层斜插笔身（下端插入前侧铭牌槽口后方；悬停/选中时拔起一段） */}
               <span
                 aria-hidden="true"
-                className="pointer-events-none relative z-10 flex w-full flex-1 items-center justify-center overflow-visible"
-              >
-                <span
-                  className="pointer-events-none absolute top-1.5 size-7 rounded-full blur-[6px] transition-opacity duration-150"
-                  style={{
-                    backgroundColor: palette.glowHex,
-                    opacity: isActive ? 0.42 : isHovered ? 0.34 : 0.12,
-                  }}
-                />
-                <motion.span
-                  animate={
-                    prefersReducedMotion
-                      ? undefined
-                      : {
-                          y: isActive ? 0 : isHovered ? 1 : 6,
-                          scale: isActive ? 1.06 : isHovered ? 1.04 : 0.96,
-                        }
-                  }
-                  transition={{ type: 'spring', stiffness: 520, damping: 28 }}
-                  className="relative z-10 flex items-center justify-center -rotate-[74deg]"
-                >
-                  <ArtistPaintbrush
-                    colorHex={palette.hex}
-                    glowHex={palette.glowHex}
-                    nibStyle={nibStyle}
-                    active={isActive || isHovered}
-                    className="h-[18px] w-[58px]"
-                  />
-                </motion.span>
-              </span>
-
-              {/* 前侧笔插护板 + 清晰双行铭牌（固定高度保证同排护板齐平，遮住笔杆下端形成真实插笔槽口） */}
-              <span
-                className={cn(
-                  'relative z-20 flex h-[36px] w-full shrink-0 items-center justify-center gap-1 border-t px-1.5 py-0.5 transition-colors',
-                  isActive
-                    ? 'border-border/60 bg-white/95 dark:border-white/10 dark:bg-[#272420]/95'
-                    : 'border-border/75 bg-[#FAF8F4]/95 group-hover/stand:bg-white/95 dark:border-white/10 dark:bg-[#1B1916]/95'
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className="size-1.5 shrink-0 rounded-full"
-                  style={{
-                    backgroundColor: palette.hex,
-                    boxShadow: isActive ? `0 0 6px ${palette.glowHex}` : undefined,
-                  }}
-                />
-                <span
-                  className={cn(
-                    'line-clamp-2 min-w-0 text-xs leading-[1.15]',
-                    isActive ? 'font-extrabold text-foreground' : 'font-semibold text-foreground/85'
-                  )}
-                >
-                  {label}
-                </span>
-              </span>
+                className="relative z-10 size-2 shrink-0 rounded-full transition-transform duration-150 group-hover:scale-110"
+                style={{
+                  backgroundColor: palette.hex,
+                  boxShadow: isActive ? `0 0 8px ${palette.glowHex}` : undefined,
+                }}
+              />
+              <span className="relative z-10">{label}</span>
             </button>
           )
         })}
-      </div>
-    </div>
-  )
-}
+        </div>
 
-function ArtistPencilCaseRack({
-  providerId,
-  models,
-  selectedProfileId,
-  onPickBrush,
-  onHoverBrushChange,
-}: {
-  providerId: ImageProviderId
-  models: ProviderModelPublicInfo[]
-  selectedProfileId: string | null
-  onPickBrush: (modelOpt: ProviderModelPublicInfo, idx: number) => void
-  onHoverBrushChange?: (
-    info: { profile: ProviderModelPublicInfo; colorHex: string; glowHex: string } | null
-  ) => void
-}) {
-  const prefersReducedMotion = useReducedMotion()
-  const [open, setOpen] = useState(false)
-  const [hoveredId, setHoveredId] = useState<string | null>(null)
-  const hoveredIdRef = useRef<string | null>(null)
-  const barRef = useRef<HTMLDivElement | null>(null)
-  const [barWidth, setBarWidth] = useState<number | null>(null)
-  const buttonRefs = useRef<Array<HTMLButtonElement | null>>([])
-  const lastWheelAtRef = useRef(0)
-
-  const activeIdx = Math.max(
-    0,
-    models.findIndex((m) => m.profileId === selectedProfileId)
-  )
-  const activeModel = models[activeIdx] ?? models[0] ?? null
-  const activePalette = getBrushPalette(activeIdx)
-  const activeNibStyle = resolveBrushNibStyle(activeModel)
-  const activeNibLabel = BRUSH_NIB_LABELS[activeNibStyle]
-  const activeDetail = activeModel
-    ? activeModel.tagline?.trim() || activeModel.badge?.trim() || getBrushFallbackTrait(activeModel)
-    : ''
-
-  const hoveredIdx = hoveredId ? models.findIndex((m) => m.profileId === hoveredId) : -1
-  const hoveredModel = hoveredIdx >= 0 ? models[hoveredIdx] : null
-  const displayIdx = hoveredModel ? hoveredIdx : activeIdx
-  const displayModel = hoveredModel ?? activeModel
-  const displayPalette = getBrushPalette(displayIdx)
-  const displayDetail = displayModel
-    ? displayModel.tagline?.trim() || displayModel.badge?.trim() || getBrushFallbackTrait(displayModel)
-    : ''
-
-  const stepBrush = useCallback(
-    (delta: number, moveFocus = false) => {
-      if (models.length <= 1) return
-      const nextIdx = (activeIdx + delta + models.length) % models.length
-      const nextModel = models[nextIdx]
-      if (!nextModel) return
-      onPickBrush(nextModel, nextIdx)
-      if (moveFocus) {
-        buttonRefs.current[nextIdx]?.focus()
-      }
-    },
-    [activeIdx, models, onPickBrush]
-  )
-
-  useEffect(() => {
-    const el = barRef.current
-    if (!el || models.length <= 1 || open) return
-    const handleWheel = (e: WheelEvent) => {
-      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX
-      if (Math.abs(delta) < 2) return
-      e.preventDefault()
-      const now = performance.now()
-      if (now - lastWheelAtRef.current < 75) return
-      lastWheelAtRef.current = now
-      stepBrush(delta > 0 ? 1 : -1)
-    }
-    el.addEventListener('wheel', handleWheel, { passive: false })
-    return () => el.removeEventListener('wheel', handleWheel)
-  }, [models.length, open, stepBrush])
-
-  const syncBarWidth = useCallback(() => {
-    const w = barRef.current?.getBoundingClientRect().width
-    if (w && w > 0) setBarWidth(Math.round(w))
-  }, [])
-
-  useEffect(() => {
-    if (!open) return
-    syncBarWidth()
-    window.addEventListener('resize', syncBarWidth)
-    return () => window.removeEventListener('resize', syncBarWidth)
-  }, [open, syncBarWidth])
-
-  const handleOpenChange = (next: boolean) => {
-    unlockStudioAudio()
-    playPencilCaseToggle(next)
-    if (next) {
-      syncBarWidth()
-    } else {
-      hoveredIdRef.current = null
-      setHoveredId(null)
-      onHoverBrushChange?.(null)
-    }
-    setOpen(next)
-  }
-
-  const handleHoverEnter = (
-    modelOpt: ProviderModelPublicInfo,
-    palette: { hex: string; glowHex: string }
-  ) => {
-    if (hoveredIdRef.current !== modelOpt.profileId) {
-      playBrushHover()
-    }
-    hoveredIdRef.current = modelOpt.profileId
-    setHoveredId(modelOpt.profileId)
-    onHoverBrushChange?.({
-      profile: modelOpt,
-      colorHex: palette.hex,
-      glowHex: palette.glowHex,
-    })
-  }
-
-  const clearHover = (onlyProfileId?: string) => {
-    if (onlyProfileId && hoveredIdRef.current !== onlyProfileId) return
-    if (hoveredIdRef.current === null) return
-    hoveredIdRef.current = null
-    setHoveredId(null)
-    onHoverBrushChange?.(null)
-  }
-
-  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (models.length <= 1) return
-    let delta = 0
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') delta = 1
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') delta = -1
-    if (delta === 0) return
-    e.preventDefault()
-    stepBrush(delta, true)
-  }
-
-  return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverAnchor asChild>
-        <div
-          ref={barRef}
-          data-pencil-case-bar="true"
-          data-brush-count={models.length}
-          data-open={open ? 'true' : 'false'}
-          className={cn(
-            'flex items-center gap-1 rounded-xl border bg-[#FAF8F4] p-1 shadow-2xs transition-colors duration-150 dark:bg-[#1C1C19]',
-            open
-              ? 'border-[#C9A86A] ring-2 ring-[#E5A918]/20 dark:border-[#E5A918]/60'
-              : 'border-border/85 hover:border-foreground/30'
-          )}
-        >
-          <PopoverTrigger asChild>
+        {overflow.left && (
+          <div className="pointer-events-none absolute inset-y-0 left-0 z-20 flex items-center rounded-l-xl bg-gradient-to-r from-[#EFECE4] via-[#EFECE4]/92 to-transparent pr-3 pl-1 dark:from-[#161513] dark:via-[#161513]/92">
             <button
               type="button"
-              data-pencil-case-trigger="true"
-              aria-expanded={open}
-              aria-label={
-                activeModel
-                  ? `当前画笔 ${activeModel.displayName}，点击${open ? '合上' : '打开'}实木画笔盒`
-                  : '打开实木画笔盒'
-              }
-              title={
-                models.length > 1
-                  ? '点击打开实木画笔盒，或在此栏滚动滚轮快切画笔'
-                  : '点击查看画笔详情'
-              }
-              className="group/case flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-lg px-1 py-0.5 text-left transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-black/[0.03] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-ring @[400px]/controls:gap-2.5 @[400px]/controls:px-1.5 dark:hover:bg-white/[0.04]"
+              aria-label="向左查看更多画笔"
+              onClick={() => nudgeRail(-1)}
+              className="pointer-events-auto inline-flex size-6 cursor-pointer items-center justify-center rounded-full border border-border/85 bg-card text-foreground shadow-xs transition-colors hover:border-foreground/35 hover:bg-background"
             >
-              {/* 笔匣左侧主画笔凹槽 */}
-              <span className="relative flex h-[28px] w-[58px] shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/75 bg-[#EFECE4]/95 shadow-[inset_0_1px_2px_rgba(0,0,0,0.08)] @[400px]/controls:h-[32px] @[400px]/controls:w-[84px] dark:bg-[#141311] dark:shadow-[inset_0_1px_3px_rgba(0,0,0,0.5)]">
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 left-1.5 size-5 -translate-y-1/2 rounded-full opacity-40 blur-[5px] transition-colors duration-150 @[400px]/controls:left-2 @[400px]/controls:size-6"
-                  style={{ backgroundColor: activePalette.glowHex }}
-                />
-                <motion.span
-                  key={`${activeModel?.profileId ?? 'none'}-${activeNibStyle}`}
-                  initial={
-                    prefersReducedMotion
-                      ? false
-                      : { x: -4, y: 1.5, rotate: -12, scale: 0.96 }
-                  }
-                  animate={{ x: 0, y: 0, rotate: -5, scale: 1 }}
-                  transition={{ type: 'spring', stiffness: 520, damping: 28 }}
-                  className="relative z-10 flex items-center justify-center"
-                >
-                  <ArtistPaintbrush
-                    colorHex={activePalette.hex}
-                    glowHex={activePalette.glowHex}
-                    nibStyle={activeNibStyle}
-                    active
-                    className="h-[15px] w-[50px] @[400px]/controls:h-[19px] @[400px]/controls:w-[68px]"
-                  />
-                </motion.span>
-              </span>
-
-              {/* 中央当前画笔名与特点 */}
-              {activeModel && (
-                <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="size-2 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: activePalette.hex,
-                        boxShadow: `0 0 6px ${activePalette.glowHex}`,
-                      }}
-                    />
-                    <span className="truncate text-xs font-extrabold leading-tight text-foreground">
-                      {activeModel.displayName}
-                    </span>
-                    {activeModel.badge && (
-                      <span className="hidden shrink-0 rounded bg-foreground/[0.06] px-1.5 py-0.5 text-xs font-medium leading-none text-muted-foreground sm:inline-block dark:bg-white/[0.08]">
-                        {activeModel.badge}
-                      </span>
-                    )}
-                  </span>
-                  <span className="truncate text-xs font-medium leading-tight text-muted-foreground">
-                    {activeNibLabel}
-                    {activeDetail ? ` · ${activeDetail}` : ''}
-                  </span>
-                </span>
-              )}
-
-              {/* 金属卡扣翻盖指示器 */}
-              <span
-                className={cn(
-                  'inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md border px-1.5 font-mono text-xs font-semibold leading-none transition-colors @[400px]/controls:gap-1 @[400px]/controls:px-2',
-                  open
-                    ? 'border-[#D4A017]/60 bg-[#E5A918]/15 text-[#925800] dark:text-[#FBBF24]'
-                    : 'border-border/75 bg-white/80 text-muted-foreground group-hover/case:border-foreground/35 group-hover/case:text-foreground dark:bg-card/70'
-                )}
-              >
-                <span>
-                  {activeIdx + 1}/{models.length}
-                </span>
-                <ChevronDownIcon
-                  className={cn(
-                    'size-3.5 transition-transform duration-150',
-                    open && 'rotate-180'
-                  )}
-                />
-              </span>
+              <ChevronLeftIcon className="size-3.5" />
             </button>
-          </PopoverTrigger>
-
-          {models.length > 1 && (
-            <>
-              <span aria-hidden="true" className="h-5 w-px shrink-0 bg-border/75" />
-              <div className="flex shrink-0 items-center gap-0.5 pr-0.5">
-                <button
-                  type="button"
-                  aria-label="上一支画笔"
-                  title="上一支画笔"
-                  onClick={() => stepBrush(-1)}
-                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-border/80 hover:bg-white hover:text-foreground active:scale-90 @[400px]/controls:size-7 dark:hover:bg-card"
-                >
-                  <ChevronLeftIcon className="size-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="下一支画笔"
-                  title="下一支画笔"
-                  onClick={() => stepBrush(1)}
-                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-border/80 hover:bg-white hover:text-foreground active:scale-90 @[400px]/controls:size-7 dark:hover:bg-card"
-                >
-                  <ChevronRightIcon className="size-3.5" />
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      </PopoverAnchor>
-
-      <PopoverContent
-        align="start"
-        side="bottom"
-        sideOffset={6}
-        style={barWidth ? { width: `${barWidth}px` } : undefined}
-        className="@container/case max-w-[calc(100vw-24px)] rounded-2xl border border-[#C9B99B]/85 bg-[#F6F3EB] p-2 shadow-xl dark:border-[#3B352B] dark:bg-[#191815]"
-      >
-        <div data-pencil-case-drawer="true" className="space-y-1.5">
-          <div className="flex min-h-[22px] flex-wrap items-center justify-between gap-2 px-1">
-            <div className="flex shrink-0 items-center gap-1.5">
-              <span className="text-xs font-extrabold tracking-tight text-foreground">
-                实木画笔盒
-              </span>
-              <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-xs font-semibold leading-none text-muted-foreground dark:bg-white/[0.08]">
-                {models.length} 支
-              </span>
-            </div>
-
-            {displayModel && (
-              <div
-                data-hovered-brush-badge={hoveredModel ? 'true' : undefined}
-                className="flex min-w-0 max-w-[280px] items-center gap-1.5 truncate text-xs leading-none"
-              >
-                <span
-                  aria-hidden="true"
-                  className="size-2 shrink-0 rounded-full"
-                  style={{
-                    backgroundColor: displayPalette.hex,
-                    boxShadow: `0 0 6px ${displayPalette.glowHex}`,
-                  }}
-                />
-                <span className="shrink-0 font-bold text-foreground">
-                  {displayModel.displayName}
-                </span>
-                {displayDetail && (
-                  <span className="truncate font-medium text-muted-foreground">
-                    · {displayDetail}
-                  </span>
-                )}
-              </div>
-            )}
           </div>
+        )}
 
-          <div
-            role="radiogroup"
-            aria-label="选择画笔"
-            onKeyDown={handleKeyDown}
-            onPointerLeave={() => clearHover()}
-            className={cn(
-              'grid gap-1.5',
-              models.length === 1 ? 'grid-cols-1' : 'grid-cols-1 @[420px]/case:grid-cols-2',
-              models.length > 8 && 'max-h-[264px] overflow-y-auto pr-0.5'
-            )}
-          >
-            {models.map((modelOpt, idx) => {
-              const palette = getBrushPalette(idx)
-              const nibStyle = resolveBrushNibStyle(modelOpt)
-              const nibLabel = BRUSH_NIB_LABELS[nibStyle]
-              const isActive = modelOpt.profileId === activeModel?.profileId
-              const isHovered = hoveredId === modelOpt.profileId
-              const label = modelOpt.displayName || getBrushFallbackTrait(modelOpt)
-              const trait = modelOpt.tagline?.trim() || nibLabel
-
-              return (
-                <button
-                  key={modelOpt.profileId}
-                  ref={(el) => {
-                    buttonRefs.current[idx] = el
-                  }}
-                  type="button"
-                  role="radio"
-                  aria-checked={isActive}
-                  data-brush-option={modelOpt.profileId}
-                  data-brush-name={label}
-                  data-active-brush={isActive ? 'true' : 'false'}
-                  onPointerEnter={(e) => {
-                    if (e.pointerType === 'mouse') handleHoverEnter(modelOpt, palette)
-                  }}
-                  onFocus={() => handleHoverEnter(modelOpt, palette)}
-                  onBlur={() => clearHover(modelOpt.profileId)}
-                  onClick={() => {
-                    onPickBrush(modelOpt, idx)
-                    handleOpenChange(false)
-                  }}
-                  style={
-                    isActive
-                      ? {
-                          borderColor: palette.hex,
-                          boxShadow: `0 6px 16px -8px ${palette.hex}90`,
-                        }
-                      : undefined
-                  }
-                  className={cn(
-                    'group/slot relative flex min-h-[44px] min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden rounded-xl border px-2 py-1.5 text-left transition-[transform,border-color,background-color] duration-150 ease-[var(--ease-out)] select-none active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring',
-                    isActive
-                      ? 'bg-white text-foreground dark:bg-[#24211D] dark:text-white'
-                      : 'border-border/75 bg-[#EFECE3]/85 text-foreground/85 hover:border-foreground/35 hover:bg-white hover:text-foreground dark:bg-[#141311]/90 dark:hover:bg-[#1F1D19]'
-                  )}
-                >
-                  {isActive && (
-                    <motion.span
-                      layoutId={
-                        prefersReducedMotion ? undefined : `pencil-case-active-${providerId}`
-                      }
-                      transition={{ type: 'spring', stiffness: 580, damping: 40 }}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 rounded-[11px]"
-                      style={{
-                        backgroundColor: `${palette.hex}12`,
-                      }}
-                    />
-                  )}
-
-                  {/* 盒内绒布凹槽 + 完整大号画笔 */}
-                  <span className="relative z-10 flex h-[26px] w-[52px] shrink-0 items-center justify-center rounded-lg bg-black/[0.04] dark:bg-white/[0.04]">
-                    <span
-                      className={cn(
-                        'flex items-center justify-center transition-transform duration-150',
-                        isActive || isHovered ? '-rotate-[4deg] scale-105' : '-rotate-[9deg]'
-                      )}
-                    >
-                      <ArtistPaintbrush
-                        colorHex={palette.hex}
-                        glowHex={palette.glowHex}
-                        nibStyle={nibStyle}
-                        active={isActive || isHovered}
-                        className="h-[15px] w-[46px]"
-                      />
-                    </span>
-                  </span>
-
-                  <span className="relative z-10 flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className={cn(
-                          'truncate text-xs leading-tight',
-                          isActive ? 'font-extrabold' : 'font-bold'
-                        )}
-                      >
-                        {label}
-                      </span>
-                      {modelOpt.badge && (
-                        <span className="shrink-0 rounded bg-foreground/[0.06] px-1.5 py-0.5 text-xs font-medium leading-none text-muted-foreground dark:bg-white/[0.08]">
-                          {modelOpt.badge}
-                        </span>
-                      )}
-                    </span>
-                    <span className="truncate text-xs font-medium leading-tight text-muted-foreground">
-                      {trait}
-                    </span>
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      </PopoverContent>
-    </Popover>
-  )
-}
-
-function ArtistBrushRack({
-  models,
-  selectedProfileId,
-  studioMode,
-  textFallbackEnabled = true,
-  uniformWidth,
-  viewWidth,
-  onPickBrush,
-}: {
-  models: ProviderModelPublicInfo[]
-  selectedProfileId: string | null
-  studioMode?: StudioGenerationMode
-  textFallbackEnabled?: boolean
-  uniformWidth: number
-  viewWidth: number
-  onPickBrush: (
-    modelOpt: ProviderModelPublicInfo,
-    idx: number,
-    sourceEl?: HTMLElement | null
-  ) => void
-}) {
-  const prefersReducedMotion = useReducedMotion()
-  const penRestRef = useRef<HTMLDivElement | null>(null)
-  const slotRef = useRef<HTMLDivElement | null>(null)
-  const lastWheelAtRef = useRef(0)
-  const [slotWidth, setSlotWidth] = useState(0)
-
-  useLayoutEffect(() => {
-    const el = slotRef.current
-    if (!el) return
-    const sync = () => setSlotWidth(el.clientWidth)
-    sync()
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(sync)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
-  const fitScale = slotWidth > 0 ? Math.min(1, Math.max(0.55, (slotWidth - 8) / uniformWidth)) : 1
-  const fittedWidth = Math.round(uniformWidth * fitScale)
-  const fittedHeight = Math.round(RACK_BRUSH_HEIGHT * fitScale)
-
-  const activeIdx = Math.max(
-    0,
-    models.findIndex((m) => m.profileId === selectedProfileId)
-  )
-  const activeModel = models[activeIdx] ?? models[0] ?? null
-  const activePalette = getBrushPalette(activeIdx)
-  const activeNibStyle = resolveBrushNibStyle(activeModel)
-  const activeLabel = activeModel?.displayName?.trim() || activeModel?.profileId || ''
-
-  const stepBrush = useCallback(
-    (delta: number) => {
-      if (models.length <= 1) return
-      const nextIdx = (activeIdx + delta + models.length) % models.length
-      const nextModel = models[nextIdx]
-      if (!nextModel) return
-      onPickBrush(nextModel, nextIdx, penRestRef.current)
-    },
-    [activeIdx, models, onPickBrush]
-  )
-
-  useEffect(() => {
-    const el = penRestRef.current
-    if (!el || models.length <= 1) return
-    const handleWheel = (e: WheelEvent) => {
-      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX
-      if (Math.abs(delta) < 2) return
-      e.preventDefault()
-      const now = performance.now()
-      if (now - lastWheelAtRef.current < 75) return
-      lastWheelAtRef.current = now
-      stepBrush(delta > 0 ? 1 : -1)
-    }
-    el.addEventListener('wheel', handleWheel, { passive: false })
-    return () => el.removeEventListener('wheel', handleWheel)
-  }, [models.length, stepBrush])
-
-  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (models.length <= 1) return
-    let delta = 0
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') delta = 1
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') delta = -1
-    if (delta === 0) return
-
-    e.preventDefault()
-    stepBrush(delta)
-  }
-
-  return (
-    <div
-      data-brush-rack="true"
-      data-brush-count={models.length}
-      className="space-y-1 pt-0.5"
-    >
-      <div className="flex min-h-[18px] items-center justify-between gap-1.5 px-1 pb-1">
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs font-extrabold tracking-tight text-foreground">
-            选择画笔
-          </span>
-          <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-xs font-semibold leading-none text-muted-foreground dark:bg-white/[0.08]">
-            {models.length > 1 ? `${activeIdx + 1}/${models.length}` : models.length}
-          </span>
-        </div>
-        {studioMode && activeModel && (() => {
-          const compat = getProfileModeCompatibility(activeModel, studioMode, {
-            textFallbackEnabled,
-          })
-          if (compat.modeTag === '双模') return null
-          return (
-            <span
-              className={cn(
-                'rounded-full px-2 py-0.5 text-xs font-semibold leading-none',
-                !compat.compatible
-                  ? 'bg-destructive/15 text-destructive'
-                  : compat.requiresTextFallback
-                    ? 'bg-[#E5A918]/18 text-[#7A5200] dark:text-[#F5C443]'
-                    : 'bg-foreground/[0.06] text-muted-foreground dark:bg-white/[0.08]'
-              )}
+        {overflow.right && (
+          <div className="pointer-events-none absolute inset-y-0 right-0 z-20 flex items-center rounded-r-xl bg-gradient-to-l from-[#EFECE4] via-[#EFECE4]/92 to-transparent pr-1 pl-3 dark:from-[#161513] dark:via-[#161513]/92">
+            <button
+              type="button"
+              aria-label="向右查看更多画笔"
+              onClick={() => nudgeRail(1)}
+              className="pointer-events-auto inline-flex size-6 cursor-pointer items-center justify-center rounded-full border border-border/85 bg-card text-foreground shadow-xs transition-colors hover:border-foreground/35 hover:bg-background"
             >
-              {!compat.compatible
-                ? `${compat.modeTag} · 不适配当前模式`
-                : compat.requiresTextFallback
-                  ? `${compat.modeTag} · 自动图转文`
-                  : compat.modeTag}
-            </span>
-          )
-        })()}
-      </div>
-
-      {/* 实体主画笔笔搁（无缝内陷凹槽 + 左右切换按键 + 粗大拟物画笔本体） */}
-      <div
-        ref={penRestRef}
-        role="group"
-        aria-label={activeLabel ? `选择画笔，当前：${activeLabel}` : '选择画笔'}
-        tabIndex={models.length > 1 ? 0 : undefined}
-        onKeyDown={handleKeyDown}
-        data-brush-pen-rest="true"
-        data-impeccable-ignore="nested-cards"
-        data-brush-option={activeModel?.profileId}
-        data-brush-name={activeLabel}
-        className={cn(
-          'ks-recess relative flex min-h-[54px] w-full items-center justify-between gap-1.5 overflow-hidden rounded-xl bg-[#EFECE4]/90 px-1.5 py-0.5 focus-visible:outline-2 focus-visible:outline-ring @[360px]/controls:min-h-[58px] dark:bg-[#161513]/90',
-          models.length > 1 && 'cursor-ns-resize'
-        )}
-      >
-        {/* 笔锋下方微弱湿润颜料光晕池 */}
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 left-1/2 size-16 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-35 blur-lg transition-colors duration-150"
-          style={{ backgroundColor: activePalette.glowHex }}
-        />
-
-        {models.length > 1 && (
-          <button
-            type="button"
-            aria-label="上一支画笔"
-            onClick={() => stepBrush(-1)}
-            className="relative z-10 inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border/80 bg-white/90 text-foreground/80 shadow-2xs transition-[transform,border-color,background-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/45 hover:bg-white hover:text-foreground active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring @[360px]/controls:size-9 dark:bg-card/85"
-          >
-            <ChevronLeftIcon className="size-4.5" />
-          </button>
-        )}
-
-        <div
-          ref={slotRef}
-          className="relative z-10 flex min-w-0 flex-1 items-center justify-center overflow-visible px-1 py-1"
-        >
-          <motion.button
-            key={`${activeModel?.profileId ?? 'none'}-${activeNibStyle}`}
-            type="button"
-            data-pen-rest-brush="true"
-            aria-label={activeLabel ? `当前画笔：${activeLabel}，点击飞递给AI小画家` : '点击画笔飞递给AI小画家'}
-            title={activeLabel ? `${activeLabel} · 点击飞递给AI小画家` : '点击飞递给AI小画家'}
-            onClick={(e) => {
-              if (activeModel) {
-                onPickBrush(activeModel, activeIdx, e.currentTarget)
-              }
-            }}
-            initial={
-              prefersReducedMotion
-                ? false
-                : { x: -6, y: 3, rotate: -7, scale: 0.94 }
-            }
-            animate={{ x: 0, y: 0, rotate: -2, scale: 1 }}
-            whileHover={prefersReducedMotion ? undefined : { scale: 1.03, rotate: -1 }}
-            whileTap={prefersReducedMotion ? undefined : { scale: 0.95, rotate: -4 }}
-            transition={{ type: 'spring', stiffness: 500, damping: 26 }}
-            style={{ width: fittedWidth, height: fittedHeight }}
-            className="mx-auto flex shrink-0 cursor-pointer items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <ArtistPaintbrush
-              variant="chunky"
-              viewWidth={viewWidth}
-              label={activeLabel}
-              colorHex={activePalette.hex}
-              glowHex={activePalette.glowHex}
-              nibStyle={activeNibStyle}
-              active
-              style={{
-                width: uniformWidth,
-                height: RACK_BRUSH_HEIGHT,
-                flexShrink: 0,
-                transform: fitScale < 1 ? `scale(${fitScale})` : undefined,
-                transformOrigin: 'center center',
-              }}
-            />
-          </motion.button>
-        </div>
-
-        {models.length > 1 && (
-          <button
-            type="button"
-            aria-label="下一支画笔"
-            onClick={() => stepBrush(1)}
-            className="relative z-10 inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border/80 bg-white/90 text-foreground/80 shadow-2xs transition-[transform,border-color,background-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/45 hover:bg-white hover:text-foreground active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring @[360px]/controls:size-9 dark:bg-card/85"
-          >
-            <ChevronRightIcon className="size-4.5" />
-          </button>
+              <ChevronRightIcon className="size-3.5" />
+            </button>
+          </div>
         )}
       </div>
     </div>
@@ -2811,11 +2383,14 @@ function ArtistPedestalCard({
     bubbleTimerRef.current = window.setTimeout(() => setBubbleText(null), 1150)
   }
 
+  const modelShortName = getProviderModelShortName(artist.id)
+  const modelFamilyName = getProviderModelFamilyName(artist.id)
+
   const handleArtistClick = () => {
     unlockStudioAudio()
     if (!enabled) {
       setLocalReactionTick((n) => n + 1)
-      toast.info('这位AI小画家外出采风啦，点另一位试试！')
+      toast.info(`${modelFamilyName} 暂未开放，换个模型试试！`)
       return
     }
     onInteract?.()
@@ -2867,10 +2442,10 @@ function ArtistPedestalCard({
     .filter((name): name is string => Boolean(name))
   const brushTooltipText =
     brushPreviewNames.length > 0
-      ? `可选画笔（${brushPreviewNames.length}）：${brushPreviewNames.slice(0, 4).join(' · ')}${brushPreviewNames.length > 4 ? ' …' : ''}`
+      ? `${modelFamilyName} · 可选画笔（${brushPreviewNames.length}）：${brushPreviewNames.slice(0, 4).join(' · ')}${brushPreviewNames.length > 4 ? ' …' : ''}`
       : statusFallback
-        ? `当前状态：${statusFallback}`
-        : null
+        ? `${modelFamilyName} · ${statusFallback}`
+        : modelFamilyName
 
   return (
     <div
@@ -2893,7 +2468,7 @@ function ArtistPedestalCard({
         clearPointerTilt()
       }}
       className={cn(
-        'ks-paper-keycap group relative flex min-h-[92px] min-w-[78px] shrink-0 snap-start flex-col items-center justify-between overflow-visible rounded-xl border px-1.5 pt-1 pb-1.5 text-center transition-[transform,border-color,background-color] duration-150 ease-[var(--ease-out)] @[320px]/controls:min-h-[98px] @[460px]/controls:min-w-0',
+        'ks-paper-keycap group relative flex min-h-[118px] min-w-[78px] shrink-0 snap-start flex-col items-center justify-between overflow-visible rounded-xl border px-1.5 pt-1 pb-2 text-center transition-[transform,scale,translate,border-color,background-color] duration-150 ease-[var(--ease-out)] @[320px]/controls:min-h-[124px] @[460px]/controls:min-w-0',
         !enabled && 'opacity-55',
         selected
           ? 'z-20 -translate-y-0.5 bg-white text-foreground dark:bg-[#23211E] dark:text-white'
@@ -2917,12 +2492,12 @@ function ArtistPedestalCard({
               aria-checked={selected}
               aria-label={
                 statusFallback
-                  ? `AI小画家（${statusFallback}）`
+                  ? `${modelFamilyName}（${statusFallback}）`
                   : away
-                    ? `AI小画家（${awayFrustrated ? '失落中' : '出勤中'}）`
+                    ? `${modelFamilyName}（${awayFrustrated ? '失落中' : '出勤中'}）`
                     : activeModel
-                      ? activeModel.displayName
-                      : 'AI小画家'
+                      ? `${modelFamilyName} · ${activeModel.displayName}`
+                      : modelFamilyName
               }
               onClick={handleArtistClick}
               className="absolute inset-0 z-0 cursor-pointer rounded-[inherit] active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
@@ -2939,19 +2514,19 @@ function ArtistPedestalCard({
           aria-checked={selected}
           aria-label={
             statusFallback
-              ? `AI小画家（${statusFallback}）`
+              ? `${modelFamilyName}（${statusFallback}）`
               : away
-                ? `AI小画家（${awayFrustrated ? '失落中' : '出勤中'}）`
+                ? `${modelFamilyName}（${awayFrustrated ? '失落中' : '出勤中'}）`
                 : activeModel
-                  ? activeModel.displayName
-                  : 'AI小画家'
+                  ? `${modelFamilyName} · ${activeModel.displayName}`
+                  : modelFamilyName
           }
           onClick={handleArtistClick}
           className="absolute inset-0 z-0 cursor-pointer rounded-[inherit] active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         />
       )}
 
-      {/* 活泼亮彩选中光效 */}
+      {/* 柔和选中底光 */}
       {selected && (
         <span
           aria-hidden="true"
@@ -2961,24 +2536,8 @@ function ArtistPedestalCard({
           <span
             className="absolute inset-0"
             style={{
-              background: `radial-gradient(96% 88% at 50% 42%, ${spotColor}24 0%, ${spotColor}0B 52%, transparent 80%)`,
+              background: `radial-gradient(96% 88% at 50% 42%, ${spotColor}20 0%, ${spotColor}08 52%, transparent 80%)`,
             }}
-          />
-          <svg viewBox="0 0 12 12" className="absolute top-1.5 left-1.5 size-2.5 opacity-85">
-            <path d="M1.5 9V2.5A1 1 0 0 1 2.5 1.5H9" fill="none" stroke={spotColor} strokeWidth="2" strokeLinecap="round" />
-          </svg>
-          <svg viewBox="0 0 12 12" className="absolute top-1.5 right-1.5 size-2.5 opacity-85">
-            <path d="M3 1.5H9.5A1 1 0 0 1 10.5 2.5V9" fill="none" stroke={spotColor} strokeWidth="2" strokeLinecap="round" />
-          </svg>
-          <svg viewBox="0 0 12 12" className="absolute bottom-1.5 left-1.5 size-2.5 opacity-85">
-            <path d="M1.5 3V9.5A1 1 0 0 0 2.5 10.5H9" fill="none" stroke={spotColor} strokeWidth="2" strokeLinecap="round" />
-          </svg>
-          <svg viewBox="0 0 12 12" className="absolute right-1.5 bottom-1.5 size-2.5 opacity-85">
-            <path d="M3 10.5H9.5A1 1 0 0 0 10.5 9.5V3" fill="none" stroke={spotColor} strokeWidth="2" strokeLinecap="round" />
-          </svg>
-          <span
-            className="absolute inset-x-4 bottom-0 h-[3px] rounded-t-full opacity-90"
-            style={{ backgroundColor: spotColor }}
           />
         </span>
       )}
@@ -2994,7 +2553,7 @@ function ArtistPedestalCard({
             exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -3, scale: 0.92 }}
             transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
             className={cn(
-              'pointer-events-none absolute -top-3.5 z-30 max-w-[180px] truncate rounded-full border border-border/90 bg-popover px-2.5 py-1 text-xs font-bold leading-none whitespace-nowrap text-popover-foreground shadow-md',
+              'pointer-events-none absolute -top-5 z-30 max-w-[180px] truncate rounded-full border border-border/90 bg-popover px-2.5 py-1 text-xs font-bold leading-none whitespace-nowrap text-popover-foreground shadow-md',
               bubbleAlign === 'left'
                 ? 'left-0 origin-bottom-left'
                 : bubbleAlign === 'right'
@@ -3053,52 +2612,67 @@ function ArtistPedestalCard({
         )}
       </div>
 
-      {/* 底部紧凑色阶宝石胶囊指示条（仅指示画笔数量与当前激活画笔，不在窄卡内堆叠文字） */}
-      {showBrushPips && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none relative z-20 flex max-w-full items-center justify-center gap-1 overflow-hidden px-1 pt-0.5"
-        >
-          {models.slice(0, 8).map((modelOpt, idx) => {
-            const palette = getBrushPalette(idx)
-            const isActivePip = modelOpt.profileId === activeModel?.profileId
-            return (
-              <span
-                key={modelOpt.profileId}
-                className={cn(
-                  'h-1.5 w-2 rounded-full transition-[transform,background-color,opacity] duration-150 ease-[var(--ease-out)]',
-                  isActivePip
-                    ? selected
-                      ? 'scale-x-[1.65] opacity-100'
-                      : 'scale-x-[1.25] opacity-85'
-                    : selected
-                      ? 'scale-x-[0.75] opacity-55'
-                      : 'scale-x-[0.75] opacity-35'
-                )}
-                style={{
-                  backgroundColor: palette.hex,
-                }}
-              />
-            )
-          })}
-          {models.length > 8 && (
-            <span className="size-1 rounded-full bg-muted-foreground/50" />
-          )}
-        </div>
-      )}
-
-      {statusFallback && (
+      {/* 底部铭牌区：与上方 3D 精灵及握笔留出充足净空，杜绝倾斜画笔遮挡文字 */}
+      <div className="pointer-events-none relative z-30 mt-2.5 flex w-full flex-col items-center gap-1">
         <span
+          aria-hidden="true"
           className={cn(
-            'pointer-events-none relative z-30 mt-auto shrink-0 rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold leading-none',
+            'max-w-full truncate px-0.5 font-mono text-xs leading-tight tracking-tight transition-colors duration-150',
             selected
-              ? 'bg-foreground/10 text-foreground dark:bg-white/15 dark:text-white'
-              : 'bg-muted text-muted-foreground'
+              ? 'font-bold text-foreground dark:text-white'
+              : 'font-medium text-muted-foreground group-hover:text-foreground'
           )}
         >
-          {statusFallback}
+          {modelShortName}
         </span>
-      )}
+
+        {/* 底部紧凑色阶宝石胶囊指示条（指示画笔数量与当前激活画笔） */}
+        {showBrushPips && (
+          <div
+            aria-hidden="true"
+            className="flex max-w-full items-center justify-center gap-1 overflow-hidden px-1"
+          >
+            {models.slice(0, 8).map((modelOpt, idx) => {
+              const palette = getBrushPalette(idx)
+              const isActivePip = modelOpt.profileId === activeModel?.profileId
+              return (
+                <span
+                  key={modelOpt.profileId}
+                  className={cn(
+                    'h-1.5 w-2 rounded-full transition-[transform,scale,translate,background-color,opacity] duration-150 ease-[var(--ease-out)]',
+                    isActivePip
+                      ? selected
+                        ? 'scale-x-[1.65] opacity-100'
+                        : 'scale-x-[1.25] opacity-85'
+                      : selected
+                        ? 'scale-x-[0.75] opacity-55'
+                        : 'scale-x-[0.75] opacity-35'
+                  )}
+                  style={{
+                    backgroundColor: palette.hex,
+                  }}
+                />
+              )
+            })}
+            {models.length > 8 && (
+              <span className="size-1 rounded-full bg-muted-foreground/50" />
+            )}
+          </div>
+        )}
+
+        {statusFallback && (
+          <span
+            className={cn(
+              'shrink-0 rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold leading-none',
+              selected
+                ? 'bg-foreground/10 text-foreground dark:bg-white/15 dark:text-white'
+                : 'bg-muted text-muted-foreground'
+            )}
+          >
+            {statusFallback}
+          </span>
+        )}
+      </div>
     </div>
   )
 }

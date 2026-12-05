@@ -1,5 +1,11 @@
 import { Hono } from 'hono'
 import {
+  compileKitGenerationPayload,
+  isExtractPresetId,
+  resolveExtractPresetPrompt,
+  type KitGenerationPayload,
+} from '../../shared/characterKit'
+import {
   PROVIDER_ORDER,
   buildTextToImagePrompt,
   doesChannelSupportImageToImage,
@@ -24,6 +30,8 @@ import {
 import { extractRecipeSources, type ResolvedSource } from '../aiProviders'
 import {
   computeQueuePositions,
+  getBeijingDayStartMs,
+  getBeijingMonthStartMs,
   getPlatformConfig,
   listActiveQueueRows,
   mapJobRow,
@@ -72,11 +80,15 @@ generationRoutes.get('/', async (c) => {
   const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || '60') || 60))
   const offset = Math.max(0, Number(c.req.query('offset') || '0') || 0)
 
-  const [listRes, countRes, userRes] = await Promise.all([
+  const nowMs = Date.now()
+  const todayStartMs = getBeijingDayStartMs(nowMs)
+  const monthStartMs = getBeijingMonthStartMs(nowMs)
+
+  const [listRes, countRes, userRes, statsRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT * FROM generation_jobs
        WHERE user_id = ?
-         AND COALESCE(json_extract(recipe_snapshot_json, '$.sourceKind'), '') != 'extract'
+         AND COALESCE(json_extract(snapshot_json, '$.sourceKind'), '') != 'extract'
        ORDER BY created_at DESC LIMIT ? OFFSET ?`
     )
       .bind(user.id, limit, offset)
@@ -84,13 +96,29 @@ generationRoutes.get('/', async (c) => {
     c.env.DB.prepare(
       `SELECT COUNT(*) AS total FROM generation_jobs
        WHERE user_id = ?
-         AND COALESCE(json_extract(recipe_snapshot_json, '$.sourceKind'), '') != 'extract'`
+         AND COALESCE(json_extract(snapshot_json, '$.sourceKind'), '') != 'extract'`
     )
       .bind(user.id)
       .first<{ total: number }>(),
     c.env.DB.prepare(`SELECT credit_balance FROM users WHERE id = ?`)
       .bind(user.id)
       .first<{ credit_balance: number }>(),
+    c.env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END), 0) AS total_succeeded,
+         COALESCE(SUM(CASE WHEN status = 'succeeded' AND created_at >= ? THEN 1 ELSE 0 END), 0) AS month_succeeded,
+         COALESCE(SUM(CASE WHEN status = 'succeeded' AND created_at >= ? THEN 1 ELSE 0 END), 0) AS today_succeeded,
+         COALESCE(SUM(CASE WHEN credits_cost > credits_refunded THEN credits_cost - credits_refunded ELSE 0 END), 0) AS total_credits_spent
+       FROM generation_jobs
+       WHERE user_id = ?`
+    )
+      .bind(monthStartMs, todayStartMs, user.id)
+      .first<{
+        total_succeeded: number
+        month_succeeded: number
+        today_succeeded: number
+        total_credits_spent: number
+      }>(),
   ])
 
   const rows = listRes.results || []
@@ -113,6 +141,12 @@ generationRoutes.get('/', async (c) => {
     ),
     total: countRes?.total ?? 0,
     creditBalance: userRes?.credit_balance ?? user.creditBalance,
+    stats: {
+      totalSucceeded: Number(statsRes?.total_succeeded) || 0,
+      monthSucceeded: Number(statsRes?.month_succeeded) || 0,
+      todaySucceeded: Number(statsRes?.today_succeeded) || 0,
+      totalCreditsSpent: Number(statsRes?.total_credits_spent) || 0,
+    },
   })
 })
 
@@ -221,7 +255,7 @@ generationRoutes.post('/', async (c) => {
       : crypto.randomUUID()
   const generationMode: StudioGenerationMode =
     body.generationMode === 'prompt' ? 'prompt' : 'recipe'
-  const userPrompt =
+  let userPrompt =
     typeof body.userPrompt === 'string'
       ? body.userPrompt.replace(/\r\n?/g, '\n').trim().slice(0, 8000)
       : ''
@@ -231,16 +265,35 @@ generationRoutes.post('/', async (c) => {
       : undefined
   let textFallbackOnly = generationMode === 'recipe' && body.textFallbackOnly === true
 
-  if (generationMode === 'prompt' && userPrompt.length < 2) {
-    return c.json({ error: { message: '请输入文生图提示词（至少 2 个字符）' } }, 400)
-  }
-
   const provider = body.provider as ImageProviderId
   if (!PROVIDER_ORDER.includes(provider)) {
-    return c.json({ error: { message: '不支持的AI小画家' } }, 400)
+    return c.json({ error: { message: '不支持的生图模型' } }, 400)
   }
 
   const platform = await getPlatformConfig(c.env.DB)
+
+  // 服务端实时编译角色设定 / 表情包 / 灵感拆图模板，支持后台热调且前端不暴露内部提示词
+  const rawKitPayload = body.kitPayload
+  if (
+    body.sourceKind === 'kit' &&
+    rawKitPayload &&
+    typeof rawKitPayload === 'object' &&
+    typeof (rawKitPayload as { kind?: unknown }).kind === 'string'
+  ) {
+    userPrompt = compileKitGenerationPayload(
+      rawKitPayload as KitGenerationPayload,
+      platform.toolPrompts
+    ).slice(0, 8000)
+  } else if (body.sourceKind === 'extract' && isExtractPresetId(body.extractPresetId)) {
+    userPrompt = resolveExtractPresetPrompt(body.extractPresetId, platform.toolPrompts).slice(
+      0,
+      8000
+    )
+  }
+
+  if (generationMode === 'prompt' && userPrompt.length < 2) {
+    return c.json({ error: { message: '请输入文生图提示词（至少 2 个字符）' } }, 400)
+  }
   const visionCfg = mergeVisionFallbackConfig(platform.visionFallback)
   const styleCatalog = getEffectiveStyleCatalog(platform)
   const rawStyle = typeof body.stylePreset === 'string' ? body.stylePreset : platform.defaultStylePreset
@@ -259,8 +312,16 @@ generationRoutes.post('/', async (c) => {
     typeof body.sceneNote === 'string'
       ? body.sceneNote.replace(/\r\n?/g, '\n').trim().slice(0, 500)
       : ''
+  const cameraDirective =
+    typeof body.cameraDirective === 'string'
+      ? body.cameraDirective.replace(/\r\n?/g, '\n').trim().slice(0, 800)
+      : ''
+  const customStyleDirective =
+    typeof body.customStyleDirective === 'string'
+      ? body.customStyleDirective.replace(/\r\n?/g, '\n').trim().slice(0, 900)
+      : ''
   const directorDirectives =
-    typeof body.directorDirectives === 'string'
+    !cameraDirective && !customStyleDirective && typeof body.directorDirectives === 'string'
       ? body.directorDirectives.replace(/\r\n?/g, '\n').trim().slice(0, 1600)
       : ''
   const allowFaceStyleShift = body.allowFaceStyleShift === true
@@ -305,7 +366,7 @@ generationRoutes.post('/', async (c) => {
     .first<ProviderRow>()
 
   if (!providerRow || providerRow.enabled !== 1) {
-    return c.json({ error: { message: '这位AI小画家外出采风啦，请换位AI小画家出马！' } }, 400)
+    return c.json({ error: { message: '当前模型暂未开放，请切换其他模型重试' } }, 400)
   }
 
   const requestedProfileId =
@@ -316,7 +377,7 @@ generationRoutes.post('/', async (c) => {
     requestedProfileId || null
   )
   if (!profileRow) {
-    return c.json({ error: { message: 'AI小画家口袋里暂时没带画笔，请换位试试！' } }, 400)
+    return c.json({ error: { message: '当前模型暂无可用画笔，请切换其他模型重试' } }, 400)
   }
   if (profileRow.enabled !== 1) {
     return c.json(
@@ -354,7 +415,7 @@ generationRoutes.post('/', async (c) => {
   const channels = await selectOrderedRunnableChannels(c.env, provider, profileRow.id)
   if (channels.length === 0) {
     return c.json(
-      { error: { message: 'AI小画家暂时开小差啦，换支画笔或换位AI小画家试试！' } },
+      { error: { message: '当前画笔暂不可用，请更换画笔或切换其他模型重试' } },
       503
     )
   }
@@ -377,7 +438,7 @@ generationRoutes.post('/', async (c) => {
     const textCapableChannels = channels.filter((ch) => isChannelTextFallbackCapable(ch))
     if (textCapableChannels.length === 0) {
       return c.json(
-        { error: { message: '当前画笔暂不支持图转文纯文生图模式，请换支画笔或换位AI小画家试试' } },
+        { error: { message: '当前画笔暂不支持图转文纯文生图模式，请更换画笔或切换其他模型重试' } },
         400
       )
     }
@@ -425,6 +486,8 @@ generationRoutes.post('/', async (c) => {
               styleCategories: platform.styleCategories,
               styleSubcategories: platform.styleSubcategories,
               hasReferenceImages: extractedSources.refs.length > 0,
+              cameraDirective,
+              customStyleDirective,
             })
           )
           return {
@@ -435,6 +498,8 @@ generationRoutes.post('/', async (c) => {
               promptTemplate: platform.promptTemplate,
               poseSanitize: platform.poseSanitize,
               sceneNote: '',
+              ...(cameraDirective ? { cameraDirective } : {}),
+              ...(customStyleDirective ? { customStyleDirective } : {}),
               allowFaceStyleShift: false,
               allowPoseStyleShift: false,
               stylePresets: platform.stylePresets,
@@ -452,6 +517,8 @@ generationRoutes.post('/', async (c) => {
             recipe,
             stylePreset,
             sceneNote,
+            cameraDirective,
+            customStyleDirective,
             allowFaceStyleShift,
             allowPoseStyleShift,
             primaryUsesStitchedSingle,
@@ -466,36 +533,48 @@ generationRoutes.post('/', async (c) => {
           }
         })()
 
-  const sourceKind: 'studio' | 'canvas' | 'extract' | undefined =
+  const sourceKind: 'studio' | 'canvas' | 'extract' | 'kit' | undefined =
     body.sourceKind === 'extract'
       ? 'extract'
-      : body.sourceKind === 'canvas'
-        ? 'canvas'
-        : body.sourceKind === 'studio'
-          ? 'studio'
-          : undefined
+      : body.sourceKind === 'kit'
+        ? 'kit'
+        : body.sourceKind === 'canvas'
+          ? 'canvas'
+          : body.sourceKind === 'studio'
+            ? 'studio'
+            : undefined
   const extractLabel =
     typeof body.extractLabel === 'string' ? body.extractLabel.trim().slice(0, 48) : ''
+  const kitLabel =
+    typeof body.kitLabel === 'string' ? body.kitLabel.trim().slice(0, 48) : ''
 
   const recipeSummary =
     sourceKind === 'extract'
       ? extractLabel
         ? `拆图 · ${extractLabel}`
         : '拆图资产'
-      : generationMode === 'prompt'
-        ? `${extractedSources.refs.length > 0 ? '参考转绘' : '文生图'} · ${userPrompt.replace(/\s+/g, ' ').slice(0, 48)}${userPrompt.length > 48 ? '…' : ''}`
-        : [
-            recipe.pose?.姿势名称,
-            recipe.costume?.服装名称,
-            recipe.portrait?.发型名称,
-          ]
-            .filter(Boolean)
-            .join(' + ') || '自定义合成'
+      : sourceKind === 'kit'
+        ? kitLabel
+          ? kitLabel.includes('合影')
+            ? kitLabel
+            : `角色衍生 · ${kitLabel}`
+          : '角色衍生'
+        : generationMode === 'prompt'
+          ? `${extractedSources.refs.length > 0 ? '参考转绘' : '文生图'} · ${userPrompt.replace(/\s+/g, ' ').slice(0, 48)}${userPrompt.length > 48 ? '…' : ''}`
+          : [
+              recipe.pose?.姿势名称,
+              recipe.costume?.服装名称,
+              recipe.portrait?.发型名称,
+            ]
+              .filter(Boolean)
+              .join(' + ') || '自定义合成'
 
   const snapshot: GenerationSnapshot = {
     generationMode,
     ...(sourceKind ? { sourceKind } : {}),
-    ...(generationMode === 'prompt' && sourceKind !== 'extract' ? { userPrompt } : {}),
+    ...(generationMode === 'prompt' && sourceKind !== 'extract' && sourceKind !== 'kit'
+      ? { userPrompt }
+      : {}),
     ...(remixGalleryItemId ? { remixGalleryItemId } : {}),
     recipe,
     prompt: finalPrompt,
@@ -505,6 +584,9 @@ generationRoutes.post('/', async (c) => {
     aspectRatio,
     ...(selectedResolution ? { resolution: selectedResolution } : {}),
     sceneNote: sceneNote || undefined,
+    ...(cameraDirective ? { cameraDirective } : {}),
+    ...(customStyleDirective ? { customStyleDirective } : {}),
+    ...(directorDirectives ? { directorDirectives } : {}),
     ...(textFallbackOnly ? { textFallbackOnly: true } : {}),
     provider,
     profileId: profileRow.id,

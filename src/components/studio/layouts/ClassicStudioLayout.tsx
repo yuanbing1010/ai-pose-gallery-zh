@@ -1,11 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
-  ApertureIcon,
   ArrowRightIcon,
-  ArrowUpRightIcon,
-  CheckCircle2Icon,
   ChevronDownIcon,
   DicesIcon,
   DownloadIcon,
@@ -14,24 +11,28 @@ import {
   ImagesIcon,
   InfoIcon,
   LayersIcon,
-  LayoutGridIcon,
   LoaderCircleIcon,
-  LogInIcon,
+  MapPinIcon,
+  MoreHorizontalIcon,
   PaletteIcon,
   PlusIcon,
   RatioIcon,
+  ScissorsIcon,
   Share2Icon,
+  SmileIcon,
   SparklesIcon,
   Trash2Icon,
   UploadIcon,
+  UsersIcon,
+  UsersRoundIcon,
   Volume2Icon,
   VolumeXIcon,
   WandSparklesIcon,
-  WrenchIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
 import { ArtistStageSelector } from '@/components/studio/ArtistSprite3D'
+import { StudioInspirationDrawer } from '@/components/studio/StudioInspirationDrawer'
 import {
   StudioCameraAndCustomStyleRow,
   StudioUnifiedAssetRail,
@@ -41,64 +42,39 @@ import {
   DarkroomDotMatrixField,
   DarkroomExposureReveal,
   InteractiveRecipeFan,
-  MagneticControl,
 } from '@/components/motion/TactileMotion'
+import { TactileHoldButton } from '@/components/motion/SignatureBlocks'
+import { MechanicalCameraShutter } from '@/components/motion/SkeuomorphicInstruments'
 import {
-  KineticRollText,
-  TactileHoldButton,
-} from '@/components/motion/SignatureBlocks'
-import {
-  MachinedIrisAperture,
-  MechanicalCameraShutter,
-} from '@/components/motion/SkeuomorphicInstruments'
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Textarea } from '@/components/ui/textarea'
 import { STUDIO_ARTISTS } from '@/lib/artists'
+import { comparisonReferences } from '@/lib/comparisonReferences'
 import { isContainCostumeSource } from '@/lib/costumeSources'
 import { MOTION_EASE_OUT, MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
-import { downloadFileName, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
-import { rollAnalogInspirationPrompt } from '@/lib/studioPromptChips'
+import { downloadFileName, poseImagePath, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
-import { cn } from '@/lib/utils'
+import { cn, formatShortcut } from '@/lib/utils'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { useTheme } from '@/components/theme/ThemeProvider'
 import {
   StudioAspectResolutionControls,
   StudioGeneratePrimaryButton,
   StudioGeneratingAndFailedOverlay,
-  StudioTextFallbackSwitch,
 } from './StudioSharedParts'
 import type { StudioLayoutProps } from './types'
 
 type StudioTrayKey = 'assets' | 'brush' | 'style' | 'ratio' | null
 
-const STUDIO_EMPTY_STARTERS: ReadonlyArray<{
-  id: string
-  tag: string
-  title: string
-  prompt: string
-}> = [
-  {
-    id: 'film-golden',
-    tag: '胶片人像',
-    title: '黄昏海岸逆光回眸',
-    prompt: '黄昏海岸逆光，少女回眸发丝泛金光，柔和微风吹动衣袂，35mm 柯达胶片细腻颗粒与浅景深',
-  },
-  {
-    id: 'neo-chinese',
-    tag: '新中式',
-    title: '雨巷素雅执伞光影',
-    prompt: '雨后青石板古巷，素雅新中式刺绣长裙执油纸伞，远处暖灯笼微光与清冷青灰电影影调',
-  },
-  {
-    id: 'editorial-studio',
-    tag: '棚拍大片',
-    title: '极简暖灰先锋廓形',
-    prompt: '极简暖灰影棚背景，利落解构西装剪裁与精致金属耳饰，精准硬光勾勒轮廓与高级杂志质感',
-  },
-]
-
 export function ClassicStudioLayout({
   s,
+  initialSlotsOpen = false,
 }: {
   s: StudioLayoutProps
   initialSlotsOpen?: boolean
@@ -106,11 +82,43 @@ export function ClassicStudioLayout({
   const prefersReduced = useReducedMotion()
   const { resolvedTheme } = useTheme()
   const isDark = resolvedTheme === 'dark'
+  const { activeCustomStyleCard, activeCameraCard } = useStudioShallow((st) => ({
+    activeCustomStyleCard: st.activeCustomStyleCard,
+    activeCameraCard: st.activeCameraCard,
+  }))
+  const { setActiveCustomStyleCard, setActiveCameraCard, applyRecipe } = useStudioActions()
   const dockRef = useRef<HTMLDivElement | null>(null)
-  const lastInspirationIndicesRef = useRef<[number, number, number] | undefined>(undefined)
-  const [inspirationSpinCount, setInspirationSpinCount] = useState(0)
-  const [irisDialOpen, setIrisDialOpen] = useState(false)
-  const [openTray, setOpenTray] = useState<StudioTrayKey>(null)
+  const autoOpenedRemixIdRef = useRef<string | null>(null)
+  const [inspirationDrawerOpen, setInspirationDrawerOpen] = useState(false)
+  const [openTray, setOpenTray] = useState<StudioTrayKey>(() =>
+    initialSlotsOpen ? 'assets' : null
+  )
+  const hasActiveStyle = Boolean(s.stylePreset !== 'none' || activeCustomStyleCard)
+  const hasAnyStyleOrCamera = Boolean(hasActiveStyle || activeCameraCard)
+  const previewHasRefs = Boolean(
+    s.previewResult && comparisonReferences(s.previewResult).length > 0
+  )
+  const hasClearableContent = Boolean(
+    s.userPrompt.trim().length > 0 || s.hasAnyRef || hasAnyStyleOrCamera || s.remixGallerySource
+  )
+  const activeStyleName = activeCustomStyleCard
+    ? activeCustomStyleCard.title
+    : s.stylePreset !== 'none'
+      ? s.styleVisual.shortLabel
+      : null
+  const resolvedStyleChipLabel = activeStyleName
+    ? activeStyleName
+    : activeCameraCard
+      ? activeCameraCard.title
+      : '画风 · 镜头'
+  const resolvedStyleChipTitle =
+    activeStyleName && activeCameraCard
+      ? `画风：${activeStyleName} · 镜头：${activeCameraCard.title}`
+      : activeStyleName
+        ? `画风：${activeStyleName}`
+        : activeCameraCard
+          ? `镜头：${activeCameraCard.title}`
+          : '选择画风与镜头'
 
   const totalAssetsCount = s.coreCount + s.extraImages.length
   const activeBrushName = s.activeProfile?.displayName || '选择画笔'
@@ -120,23 +128,50 @@ export function ClassicStudioLayout({
     s.showForegroundQueued ||
     s.showGeneratingState ||
     Boolean(s.generationError) ||
-    Boolean(s.previewUrl) ||
-    totalAssetsCount > 0
+    Boolean(s.previewUrl)
 
-  // 生成开始进入专注显影模式时自动收起参数浮层，让全屏画布不受遮挡
-  const effectiveTray: StudioTrayKey = s.showGeneratingState ? null : openTray
+  // 生成或交付动画期间真正收起参数浮层，避免生图结束后旧抽屉又自动弹回
+  const isBusyStage = s.showGeneratingState || s.showDeliveryScene
+  if (isBusyStage && openTray !== null) {
+    setOpenTray(null)
+  }
+  const effectiveTray: StudioTrayKey = isBusyStage ? null : openTray
 
-  // 点击浮层外或按 Escape 丝滑收起参数抽屉
+  // 从灵感词库/画廊选择「换我的图做同款」时自动展开参考托盘，方便立即传图
+  useEffect(() => {
+    const src = s.remixGallerySource
+    if (
+      src?.mode === 'redraw_own' &&
+      s.extraImages.length === 0 &&
+      autoOpenedRemixIdRef.current !== src.itemId
+    ) {
+      autoOpenedRemixIdRef.current = src.itemId
+      setOpenTray('assets')
+    }
+  }, [s.remixGallerySource, s.extraImages.length])
+
+  // 点击浮层外或按 Escape 丝滑收起参数抽屉（若上方开着弹窗/下拉框，先让顶层浮层处理）
   useEffect(() => {
     if (!openTray) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenTray(null)
+      if (e.key !== 'Escape') return
+      if (
+        document.querySelector(
+          '[role="dialog"], [data-slot="select-content"], [role="listbox"], [role="menu"]'
+        )
+      ) {
+        return
+      }
+      setOpenTray(null)
     }
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null
       if (!target) return
       if (
         target.closest('[data-radix-popper-content-wrapper]') ||
+        target.closest('[data-slot="select-content"]') ||
+        target.closest('[role="listbox"]') ||
+        target.closest('[role="menu"]') ||
         target.closest('[role="dialog"]')
       ) {
         return
@@ -153,71 +188,47 @@ export function ClassicStudioLayout({
     }
   }, [openTray])
 
-  // 键盘 ← / → 丝滑翻阅胶片历史成片（焦点不在输入框/弹窗内时生效）
-  useEffect(() => {
-    if (s.recentHistory.length <= 1) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-      if (e.metaKey || e.ctrlKey || e.altKey) return
-      const activeEl = document.activeElement as HTMLElement | null
-      if (
-        activeEl &&
-        (activeEl.tagName === 'INPUT' ||
-          activeEl.tagName === 'TEXTAREA' ||
-          activeEl.isContentEditable ||
-          activeEl.closest('[role="dialog"]'))
-      ) {
-        return
-      }
-      if (s.showGeneratingState) return
-      const idx = s.recentHistory.findIndex((h) => h.imageUrl === s.previewUrl)
-      if (idx === -1) return
-      const nextIdx =
-        e.key === 'ArrowRight'
-          ? (idx + 1) % s.recentHistory.length
-          : (idx - 1 + s.recentHistory.length) % s.recentHistory.length
-      const nextItem = s.recentHistory[nextIdx]
-      if (nextItem) {
-        e.preventDefault()
-        playBrassDialTick()
-        s.selectHistoryPreview(nextItem)
-      }
+  // 键盘 ← / → 丝滑翻阅胶片历史成片（焦点不在输入框/抽屉/弹窗内时生效）
+  const handleHistoryArrowKey = useEffectEvent((e: KeyboardEvent) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    if (e.metaKey || e.ctrlKey || e.altKey) return
+    if (openTray !== null || inspirationDrawerOpen || s.showGeneratingState) return
+    const activeEl = document.activeElement as HTMLElement | null
+    if (
+      activeEl &&
+      (activeEl.tagName === 'INPUT' ||
+        activeEl.tagName === 'TEXTAREA' ||
+        activeEl.isContentEditable ||
+        activeEl.closest('[role="dialog"]') ||
+        activeEl.closest('[data-radix-popper-content-wrapper]'))
+    ) {
+      return
     }
+    const idx = s.recentHistory.findIndex((h) => h.imageUrl === s.previewUrl)
+    if (idx === -1) return
+    const nextIdx =
+      e.key === 'ArrowRight'
+        ? (idx + 1) % s.recentHistory.length
+        : (idx - 1 + s.recentHistory.length) % s.recentHistory.length
+    const nextItem = s.recentHistory[nextIdx]
+    if (nextItem) {
+      e.preventDefault()
+      playBrassDialTick()
+      s.selectHistoryPreview(nextItem)
+    }
+  })
+
+  const hasMultipleRecent = s.recentHistory.length > 1
+  useEffect(() => {
+    if (!hasMultipleRecent) return
+    const onKeyDown = (e: KeyboardEvent) => handleHistoryArrowKey(e)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [s])
+  }, [hasMultipleRecent])
 
   const toggleTray = (key: Exclude<StudioTrayKey, null>) => {
     playMechanicalSwitch(openTray === key ? 0.92 : 1.05)
     setOpenTray((prev) => (prev === key ? null : key))
-  }
-
-  const handleRollInspiration = () => {
-    const previousPrompt = s.userPrompt
-    const previousRemix = s.remixGallerySource
-    const rolled = rollAnalogInspirationPrompt(lastInspirationIndicesRef.current)
-    lastInspirationIndicesRef.current = rolled.indices
-
-    playBrassDialTick()
-    setInspirationSpinCount((c) => c + 1)
-
-    s.setUserPrompt(rolled.prompt)
-    s.setRemixGallerySource(null)
-
-    if (previousPrompt.trim().length > 0) {
-      toast.info(`已填入随机灵感：${rolled.summary}`, {
-        duration: 4200,
-        action: {
-          label: '撤销',
-          onClick: () => {
-            s.setUserPrompt(previousPrompt)
-            s.setRemixGallerySource(previousRemix)
-          },
-        },
-      })
-    } else {
-      toast.info(`已填入随机灵感：${rolled.summary}`)
-    }
   }
 
   // 指令坞内联已选参考缩略图列表（无需点开抽屉也能一眼看到当前载入的参考）
@@ -225,6 +236,7 @@ export function ClassicStudioLayout({
     key: string
     label: string
     src: string
+    fullSrc: string
     contain?: boolean
     accentClass: string
     onRemove: () => void
@@ -235,6 +247,7 @@ export function ClassicStudioLayout({
       key: `inline-pose-${s.recipe.pose.id}`,
       label: s.recipe.pose.useDepth ? '姿势(深)' : '姿势',
       src: referenceImageUrl(poseThumbPath(s.recipe.pose)),
+      fullSrc: referenceImageUrl(poseImagePath(s.recipe.pose)),
       contain: true,
       accentClass: 'border-[#D9381E]/60',
       onRemove: () => {
@@ -248,6 +261,9 @@ export function ClassicStudioLayout({
       key: `inline-costume-${s.recipe.costume.id}`,
       label: '服装',
       src: referenceImageUrl(s.recipe.costume.缩略图),
+      fullSrc: referenceImageUrl(
+        s.recipe.costume.预览图 || s.recipe.costume.原图 || s.recipe.costume.缩略图
+      ),
       contain: isContainCostumeSource(s.recipe.costume.source),
       accentClass: 'border-[#19857B]/65',
       onRemove: () => {
@@ -261,6 +277,7 @@ export function ClassicStudioLayout({
       key: `inline-portrait-${s.recipe.portrait.id}`,
       label: '人像',
       src: referenceImageUrl(s.recipe.portrait.缩略图),
+      fullSrc: referenceImageUrl(s.recipe.portrait.原图 || s.recipe.portrait.缩略图),
       accentClass: 'border-[#E5A918]/65',
       onRemove: () => {
         playMechanicalSwitch(0.84)
@@ -268,12 +285,15 @@ export function ClassicStudioLayout({
       },
     })
   }
-  for (const extra of s.extraImages.slice(0, 4)) {
+  for (const [idx, extra] of s.extraImages.slice(0, 4).entries()) {
+    const extraUrl = referenceImageUrl(extra.url)
+    const rawName = extra.name || '参考图'
     inlineRefThumbs.push({
       key: `inline-extra-${extra.id}`,
-      label: extra.name || '附图',
-      src: referenceImageUrl(extra.url),
-      accentClass: 'border-white/25',
+      label: s.extraImages.length > 1 ? `图${idx + 1} ${rawName}` : rawName,
+      src: extraUrl,
+      fullSrc: extraUrl,
+      accentClass: 'border-border',
       onRemove: () => {
         playMechanicalSwitch(0.84)
         s.removeExtraImage(extra.id)
@@ -281,8 +301,128 @@ export function ClassicStudioLayout({
     })
   }
 
+  const handleClearCanvasAll = () => {
+    const snapshot = {
+      userPrompt: s.userPrompt,
+      sceneNote: s.sceneNote,
+      remixGallerySource: s.remixGallerySource,
+      stylePreset: s.stylePreset,
+      activeCustomStyleCard,
+      activeCameraCard,
+      previewUrl: s.previewUrl,
+      recipe: {
+        portrait: s.recipe.portrait ?? null,
+        costume: s.recipe.costume ?? null,
+        pose: s.recipe.pose ?? null,
+        extraImages: [...(s.recipe.extraImages || [])],
+      },
+    }
+    s.setUserPrompt('')
+    s.setSceneNote('')
+    s.setRemixGallerySource(null)
+    s.setStylePreset('none')
+    setActiveCustomStyleCard(null)
+    setActiveCameraCard(null)
+    if (s.previewUrl) {
+      s.dismissPreview()
+    }
+    if (s.hasAnyRef) {
+      applyRecipe({ portrait: null, costume: null, pose: null, extraImages: [] })
+    }
+    toast.info('已清空当前画布与创作配置', {
+      duration: 4500,
+      action: {
+        label: '撤销',
+        onClick: () => {
+          s.setUserPrompt(snapshot.userPrompt)
+          s.setSceneNote(snapshot.sceneNote)
+          s.setRemixGallerySource(snapshot.remixGallerySource)
+          s.setStylePreset(snapshot.stylePreset)
+          setActiveCustomStyleCard(snapshot.activeCustomStyleCard)
+          setActiveCameraCard(snapshot.activeCameraCard)
+          if (snapshot.previewUrl) {
+            s.setPreviewUrl(snapshot.previewUrl)
+          }
+          applyRecipe(snapshot.recipe)
+        },
+      },
+    })
+  }
+
+  const renderCanvasStyleCard = (sizeClass: string) => (
+    <motion.button
+      type="button"
+      whileHover={prefersReduced ? undefined : { scale: 1.05, y: -4 }}
+      whileTap={prefersReduced ? undefined : { scale: 0.97 }}
+      transition={MOTION_SPRING_CRISP}
+      onClick={() => s.openStylePicker('all')}
+      aria-label={
+        activeCustomStyleCard
+          ? `更换画风（当前：${activeCustomStyleCard.title}）`
+          : s.stylePreset !== 'none'
+            ? `更换画风（当前：${s.viewfinderStyleLabel}）`
+            : '当前未指定画风，点击打开画风图鉴选用画风'
+      }
+      className={cn(
+        'group relative flex shrink-0 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-2xl transition-colors',
+        sizeClass,
+        s.stylePreset !== 'none' || activeCustomStyleCard
+          ? 'border-2 border-[#E5A918]/80 bg-card shadow-xl'
+          : 'border border-dashed border-foreground/25 bg-card/65 hover:border-[#E5A918]/70 dark:bg-white/[0.05]'
+      )}
+    >
+      {activeCustomStyleCard ? (
+        activeCustomStyleCard.previewUrl ? (
+          <>
+            <img
+              src={activeCustomStyleCard.previewUrl}
+              alt={activeCustomStyleCard.title}
+              className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
+            />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-2 pt-5 pb-2 text-center">
+              <span className="block truncate text-xs font-bold text-[#F5C443]">
+                {activeCustomStyleCard.title}
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
+            <WandSparklesIcon className="size-5 text-[#E5A918]" />
+            <span className="line-clamp-2 text-xs font-bold text-foreground">
+              {activeCustomStyleCard.title}
+            </span>
+          </div>
+        )
+      ) : s.stylePreset !== 'none' && s.styleVisual.preview ? (
+        <>
+          <img
+            src={s.styleVisual.preview}
+            alt={s.viewfinderStyleLabel}
+            className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
+          />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-2 pt-5 pb-2 text-center">
+            <span className="block truncate text-xs font-bold text-[#F5C443]">
+              {s.styleVisual.shortLabel}
+            </span>
+          </div>
+        </>
+      ) : s.stylePreset !== 'none' ? (
+        <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
+          <WandSparklesIcon className="size-5 text-[#E5A918]" />
+          <span className="text-xs font-bold text-foreground">{s.styleVisual.shortLabel}</span>
+        </div>
+      ) : (
+        <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
+          <LayersIcon className="size-5 text-muted-foreground transition-colors group-hover:text-[#E5A918]" />
+          <span className="text-xs font-semibold text-foreground">自由画风</span>
+          <span className="text-xs text-muted-foreground">点此挑选</span>
+        </div>
+      )}
+    </motion.button>
+  )
+
   return (
-    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#F3F0EA] text-foreground dark:bg-[#17171C] dark:text-[#F6F4F0]">
+    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#F3F0EA] text-foreground dark:bg-[#121110] dark:text-[#F6F4F0]">
       {/* ====================================================================
        * 1. 全屏温润影棚画布（日间暖光画室 / 暗间暖炭灰暗房，抽屉悬浮其上绝不挤压成品图）
        * ==================================================================== */}
@@ -322,19 +462,17 @@ export function ClassicStudioLayout({
           )}
         </AnimatePresence>
 
-        {/* 极细光学四角取景标线 */}
-        <span aria-hidden="true" className="pointer-events-none absolute top-4 left-4 size-4 border-t border-l border-[#855B00]/30 sm:top-5 sm:left-6 dark:border-[#E5A918]/40" />
-        <span aria-hidden="true" className="pointer-events-none absolute top-4 right-4 size-4 border-t border-r border-[#855B00]/30 sm:top-5 sm:right-6 dark:border-[#E5A918]/40" />
-        <span aria-hidden="true" className="pointer-events-none absolute bottom-4 left-4 size-4 border-b border-l border-[#855B00]/22 sm:bottom-5 sm:left-6 dark:border-[#E5A918]/30" />
-        <span aria-hidden="true" className="pointer-events-none absolute right-4 bottom-4 size-4 border-r border-b border-[#855B00]/22 sm:right-6 sm:bottom-5 dark:border-[#E5A918]/30" />
-
-        {/* 顶部极简单行悬浮 HUD：仅在有任务/成片/参考时呈现状态，空态保持绝对通透 */}
-        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-between gap-2 sm:inset-x-6 sm:top-4">
+        {/* 顶部极简单行悬浮 HUD：左右边缘与顶栏 1420px 基准线严格对齐 */}
+        <div className="pointer-events-none absolute inset-x-0 top-3 z-20 px-3 sm:top-4 sm:px-5 lg:px-7">
+          <div className="mx-auto flex w-full max-w-[1420px] items-center justify-between gap-2">
           <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
             {showStatusPill && (
               <span
                 className={cn(
-                  'atelier-glass inline-flex h-8 shrink-0 items-center gap-2 rounded-full px-3 font-mono text-xs font-semibold tabular-nums',
+                  'atelier-glass h-8 shrink-0 items-center gap-2 rounded-full px-3 font-mono text-xs font-semibold tabular-nums',
+                  !s.showGeneratingState && !s.generationError && s.previewUrl
+                    ? 'hidden sm:inline-flex'
+                    : 'inline-flex',
                   s.showGeneratingState
                     ? 'border-[#E5A918]/50 text-[#855B00] dark:text-[#F5C443]'
                     : s.generationError
@@ -350,20 +488,22 @@ export function ClassicStudioLayout({
                     'size-1.5 rounded-full',
                     s.showGeneratingState
                       ? 'animate-pulse bg-[#E5A918] motion-reduce:animate-none'
-                      : s.previewUrl
-                        ? 'bg-[#19857B] dark:bg-[#2DD4BF]'
-                        : 'bg-[#D9381E]'
+                      : s.generationError
+                        ? 'bg-destructive'
+                        : s.previewUrl
+                          ? 'bg-[#19857B] dark:bg-[#2DD4BF]'
+                          : 'bg-[#D9381E]'
                   )}
                 />
                 <span>
                   {s.showForegroundQueued
                     ? `排队 #${s.foregroundJob?.queueInfo?.position ?? 1}`
                     : s.showGeneratingState
-                      ? `显影 · ${s.elapsedSeconds}s`
+                      ? `绘制中 · ${s.elapsedSeconds}s`
                       : s.generationError
                         ? '生成中断'
                         : s.previewUrl
-                          ? `${s.previewResult?.resolution ? `${s.previewResult.resolution} · ` : ''}已显影`
+                          ? `${s.previewResult?.resolution ? `${s.previewResult.resolution} · ` : ''}已完成`
                           : `参考 · ${totalAssetsCount}`}
                 </span>
               </span>
@@ -394,21 +534,10 @@ export function ClassicStudioLayout({
                 )}
               </button>
             )}
-
-            {!s.user && s.bootstrapLoaded && s.platform.allowRegistration && s.platform.registerBonusCredits > 0 && (
-              <button
-                type="button"
-                onClick={() => s.openAuthModal('register')}
-                className="atelier-glass hidden h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border-[#D9381E]/45 px-3 text-xs font-semibold text-[#C42F16] transition-colors hover:border-[#D9381E] md:inline-flex dark:text-[#FFB4A6]"
-              >
-                <LogInIcon className="size-3.5 text-[#D9381E]" />
-                <span>注册赠 {s.platform.registerBonusCredits} 积分</span>
-              </button>
-            )}
           </div>
 
           <div className="pointer-events-auto flex shrink-0 items-center justify-end gap-1.5">
-            {!s.showGeneratingState && !s.showFailedStage && s.previewUrl && (
+            {!s.showGeneratingState && !s.showDeliveryScene && !s.showFailedStage && s.previewUrl && (
               <motion.div
                 initial={prefersReduced ? false : { opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -420,37 +549,39 @@ export function ClassicStudioLayout({
                     <button
                       type="button"
                       onClick={() => s.setShareGalleryJob(s.previewResult!)}
-                      className="skin-accent-btn inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold sm:px-3"
+                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-foreground px-2.5 text-xs font-semibold text-background transition-opacity hover:opacity-90 sm:px-3"
                     >
                       <Share2Icon className="size-3.5" />
-                      <KineticRollText text="分享画廊" className="hidden sm:inline" />
+                      <span className="hidden sm:inline">分享画廊</span>
                     </button>
-                    <button
-                      type="button"
-                      title="对比参考与成片"
-                      aria-label="对比参考与成片"
-                      onClick={() => s.setComparisonResult(s.previewResult!)}
-                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground xl:px-2.5"
-                    >
-                      <EyeIcon className="size-3.5" />
-                      <span className="hidden xl:inline">对比</span>
-                    </button>
+                    {previewHasRefs && (
+                      <button
+                        type="button"
+                        title="对比参考与成片"
+                        aria-label="对比参考与成片"
+                        onClick={() => s.setComparisonResult(s.previewResult!)}
+                        className="hidden h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground md:inline-flex xl:px-2.5"
+                      >
+                        <EyeIcon className="size-3.5" />
+                        <span className="hidden xl:inline">对比</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       title="以这张成片作为参考图继续转绘"
-                      aria-label="设为参考附图"
+                      aria-label="设为参考图"
                       onClick={() => s.handleUseImageAsExtraRef(s.previewResult!)}
-                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground xl:px-2.5"
+                      className="hidden h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground md:inline-flex xl:px-2.5"
                     >
                       <ImagePlusIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
-                      <span className="hidden xl:inline">设为附图</span>
+                      <span className="hidden xl:inline">设为参考</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => s.setDetailWorkItem(s.previewResult!)}
                       aria-label="查看作品详情"
                       title="作品详情"
-                      className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground"
+                      className="hidden size-7 cursor-pointer items-center justify-center rounded-full text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground sm:inline-flex"
                     >
                       <InfoIcon className="size-3.5" />
                     </button>
@@ -458,28 +589,23 @@ export function ClassicStudioLayout({
                 )}
                 <button
                   type="button"
-                  aria-pressed={irisDialOpen}
-                  aria-label="机械光圈拨盘"
-                  title="机械光圈拨盘"
+                  aria-label="局部改图"
+                  title="局部改图"
                   onClick={() => {
                     playBrassDialTick()
-                    setIrisDialOpen((v) => !v)
+                    s.openLocalInpaintModal()
                   }}
-                  className={cn(
-                    'inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-xs font-medium transition-colors',
-                    irisDialOpen
-                      ? 'bg-[#E5A918]/25 text-[#855B00] dark:text-[#F5C443]'
-                      : 'text-foreground/85 hover:bg-foreground/10 hover:text-foreground'
-                  )}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-semibold text-[#D9381E] transition-colors hover:bg-[#D9381E]/12 dark:text-[#FF7A63]"
                 >
-                  <ApertureIcon className="size-3.5" />
+                  <MapPinIcon className="size-3.5" />
+                  <span className="hidden sm:inline">局部改图</span>
                 </button>
                 <button
                   type="button"
                   aria-label="放大查看原图"
                   title="放大查看原图"
                   onClick={() => s.setZoomImageUrl(s.previewUrl)}
-                  className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground"
+                  className="hidden size-7 cursor-pointer items-center justify-center rounded-full text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground sm:inline-flex"
                 >
                   <ZoomInIcon className="size-3.5" />
                 </button>
@@ -492,29 +618,121 @@ export function ClassicStudioLayout({
                 >
                   <DownloadIcon className="size-3.5" />
                 </a>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="更多作品操作与衍生创作"
+                      title="更多操作"
+                      className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground"
+                    >
+                      <MoreHorizontalIcon className="size-3.5" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" sideOffset={8} className="w-44 rounded-2xl p-1.5">
+                    {s.previewResult && (
+                      <>
+                        {previewHasRefs && (
+                          <DropdownMenuItem
+                            onSelect={() => s.setComparisonResult(s.previewResult!)}
+                            className="cursor-pointer rounded-xl text-xs font-medium md:hidden"
+                          >
+                            <EyeIcon className="size-3.5" />
+                            <span>对比参考</span>
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem
+                          onSelect={() => s.handleUseImageAsExtraRef(s.previewResult!)}
+                          className="cursor-pointer rounded-xl text-xs font-medium md:hidden"
+                        >
+                          <ImagePlusIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                          <span>设为参考图</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={() => s.setDetailWorkItem(s.previewResult!)}
+                          className="cursor-pointer rounded-xl text-xs font-medium sm:hidden"
+                        >
+                          <InfoIcon className="size-3.5" />
+                          <span>作品详情</span>
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                    <DropdownMenuItem
+                      onSelect={() => s.setZoomImageUrl(s.previewUrl)}
+                      className="cursor-pointer rounded-xl text-xs font-medium sm:hidden"
+                    >
+                      <ZoomInIcon className="size-3.5" />
+                      <span>放大查看原图</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator className="md:hidden" />
+                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                      <Link
+                        to="/character-sheet"
+                        search={{ source: s.previewUrl }}
+                        className="flex items-center gap-2"
+                      >
+                        <UsersIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                        <span>角色设定</span>
+                      </Link>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                      <Link
+                        to="/two-shot"
+                        search={{ source: s.previewUrl }}
+                        className="flex items-center gap-2"
+                      >
+                        <UsersRoundIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
+                        <span>多人合影</span>
+                      </Link>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                      <Link
+                        to="/stickers"
+                        search={{ source: s.previewUrl }}
+                        className="flex items-center gap-2"
+                      >
+                        <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                        <span>表情包</span>
+                      </Link>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                      <Link
+                        to="/extract"
+                        search={{ source: s.previewUrl }}
+                        className="flex items-center gap-2"
+                      >
+                        <ScissorsIcon className="size-3.5 text-muted-foreground" />
+                        <span>灵感拆图</span>
+                      </Link>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border/80" />
+                <button
+                  type="button"
+                  aria-label="收起画布预览"
+                  title="收起预览（作品保留在作品集）"
+                  onClick={() => {
+                    playBrassDialTick()
+                    s.dismissPreview()
+                  }}
+                  className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground/75 transition-colors hover:bg-foreground/10 hover:text-foreground"
+                >
+                  <XIcon className="size-3.5" />
+                </button>
               </motion.div>
             )}
-
-            <button
-              type="button"
-              onClick={s.openLocalToolsModal}
-              title="本地图片工具"
-              aria-label="本地图片工具"
-              className="atelier-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 sm:px-3"
-            >
-              <WrenchIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
-              <span className="hidden xl:inline">工具</span>
-            </button>
 
             <button
               type="button"
               aria-label={s.studioMuted ? '开启工作台交互音效' : '静音工作台交互音效'}
               title={s.studioMuted ? '开启音效' : '静音'}
               onClick={s.toggleStudioMute}
-              className="atelier-glass flex size-8 cursor-pointer items-center justify-center rounded-full text-foreground transition-colors hover:border-foreground/30"
+              className="atelier-glass flex size-8 cursor-pointer items-center justify-center rounded-full text-foreground transition-colors hover:border-foreground/30 dark:border-white/20 dark:bg-white/[0.08] dark:text-foreground/90 dark:hover:border-white/35 dark:hover:text-white"
             >
-              {s.studioMuted ? <VolumeXIcon className="size-3.5 text-muted-foreground" /> : <Volume2Icon className="size-3.5" />}
+              {s.studioMuted ? <VolumeXIcon className="size-3.5 text-muted-foreground dark:text-foreground/75" /> : <Volume2Icon className="size-3.5" />}
             </button>
+          </div>
           </div>
         </div>
 
@@ -540,211 +758,104 @@ export function ClassicStudioLayout({
                   variant={isDark ? 'darkroom' : 'lookbook'}
                 />
               </div>
-
-              <MachinedIrisAperture
-                revealKey={s.previewUrl}
-                skipIntro={s.skipResultIntro}
-                hidden={s.showDeliveryScene}
-                dialOpen={irisDialOpen}
-                onDialOpenChange={setIrisDialOpen}
-              />
             </div>
           ) : !s.showGeneratingState && !s.showFailedStage ? (
-            s.coreCount === 0 ? (
-              <div className="relative flex w-full max-w-[680px] flex-col items-center gap-5 text-center">
-                <div className="relative flex items-center justify-center gap-5">
-                  <div className="relative flex size-28 items-center justify-center rounded-full border border-[#E5A918]/45 bg-gradient-to-br from-white via-[#F4F0E6] to-[#E9E3D6] shadow-[0_20px_50px_rgba(20,18,14,0.14)] sm:size-30 dark:from-[#2C2C35] dark:via-[#1E1E24] dark:to-[#16161B] dark:shadow-[inset_0_2px_16px_rgba(0,0,0,0.65),0_20px_48px_rgba(0,0,0,0.48)]">
-                    <span aria-hidden="true" className="size-20 rounded-full border border-dashed border-[#855B00]/30 dark:border-[#E5A918]/35" />
-                    <span aria-hidden="true" className="absolute size-11 rounded-full border border-border bg-gradient-to-tr from-[#D9381E]/18 via-transparent to-[#E5A918]/24" />
-                    <WandSparklesIcon className="absolute size-5 text-[#855B00] dark:text-[#F5C443]" />
-                  </div>
-
-                  <div aria-hidden="true" className="relative flex w-8 shrink-0 items-center justify-center">
-                    <div className="h-[1px] w-full border-t border-dashed border-[#855B00]/35 dark:border-[#E5A918]/45" />
-                    <ArrowRightIcon className="relative z-10 size-3.5 rounded-full bg-[#F3F0EA] text-[#855B00] dark:bg-[#17171C] dark:text-[#E5A918]" />
-                  </div>
-
-                  <motion.button
-                    type="button"
-                    whileHover={prefersReduced ? undefined : { scale: 1.05, y: -4 }}
-                    whileTap={prefersReduced ? undefined : { scale: 0.97 }}
-                    transition={MOTION_SPRING_CRISP}
-                    onClick={() => s.openStylePicker('all')}
-                    aria-label={
-                      s.stylePreset !== 'none'
-                        ? `更换画风（当前：${s.viewfinderStyleLabel}）`
-                        : '当前未指定画风，点击打开画风图鉴选用画风'
-                    }
-                    className={cn(
-                      'group relative flex h-[132px] w-[100px] shrink-0 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-2xl transition-colors',
-                      s.stylePreset !== 'none'
-                        ? 'border-2 border-[#E5A918]/80 bg-card shadow-xl'
-                        : 'border border-dashed border-foreground/25 bg-card/65 hover:border-[#E5A918]/70 dark:bg-white/[0.05]'
-                    )}
-                  >
-                    {s.stylePreset !== 'none' && s.styleVisual.preview ? (
-                      <>
-                        <img
-                          src={s.styleVisual.preview}
-                          alt={s.viewfinderStyleLabel}
-                          className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
-                        />
-                        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-2 pt-5 pb-2 text-center">
-                          <span className="block truncate text-xs font-bold text-[#F5C443]">
-                            {s.styleVisual.shortLabel}
-                          </span>
-                        </div>
-                      </>
-                    ) : s.stylePreset !== 'none' ? (
-                      <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
-                        <WandSparklesIcon className="size-5 text-[#E5A918]" />
-                        <span className="text-xs font-bold text-foreground">{s.styleVisual.shortLabel}</span>
-                      </div>
-                    ) : (
-                      <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
-                        <LayersIcon className="size-5 text-muted-foreground transition-colors group-hover:text-[#E5A918]" />
-                        <span className="text-xs font-semibold text-foreground">自由画风</span>
-                        <span className="text-xs text-muted-foreground">点此挑选</span>
-                      </div>
-                    )}
-                  </motion.button>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="font-mono text-sm font-bold text-foreground">
-                    <span className="text-[#855B00] dark:text-[#F5C443]">
-                      {s.extraImages.length > 0 ? '参考转绘画室' : '自由创作画室'}
-                    </span>
-                    <span className="mx-2 opacity-30">·</span>
-                    <span>{s.aspectRatio}</span>
-                    {s.activeResolution ? ` · ${s.activeResolution}` : ''}
-                  </div>
+            !s.hasAnyRef ? (
+              <div className="relative flex w-full max-w-[520px] flex-col items-center gap-4 text-center">
+                <div className="space-y-2">
+                  <h2 className="ed-display-serif text-2xl text-foreground sm:text-[32px]">
+                    写下画面，或拖入参考图
+                  </h2>
                   <p className="line-clamp-2 max-w-md text-xs leading-relaxed text-muted-foreground">
                     {s.userPrompt.trim()
                       ? `「${s.userPrompt.trim()}」`
-                      : '点下方起手灵感直接试画，或拖入 / Ctrl+V 粘贴参考图'}
+                      : '支持中英文描述、粘贴截图，或直接挑选参考素材'}
                   </p>
                 </div>
 
-                {/* 一键起手灵感卡片 + 随机参考配方入口：消除空画布冷场 */}
-                <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-3">
-                  {STUDIO_EMPTY_STARTERS.map((starter) => {
-                    const active = s.userPrompt.trim() === starter.prompt
-                    return (
-                      <button
-                        key={starter.id}
-                        type="button"
-                        onClick={() => {
-                          playBrassDialTick()
-                          s.setUserPrompt(starter.prompt)
-                        }}
-                        className={cn(
-                          'group/starter atelier-glass flex cursor-pointer flex-col items-start gap-1 rounded-2xl px-3.5 py-2.5 text-left transition-[transform,border-color,background-color] duration-200 ease-[var(--ease-out)] hover:-translate-y-0.5',
-                          active
-                            ? 'border-[#E5A918]/75 shadow-[0_10px_28px_-14px_rgba(229,169,24,0.45)]'
-                            : 'hover:border-[#E5A918]/45'
-                        )}
-                      >
-                        <div className="flex w-full items-center justify-between gap-2">
-                          <span className="font-mono text-xs font-semibold text-[#855B00] dark:text-[#F5C443]">
-                            {starter.tag}
-                          </span>
-                          <ArrowUpRightIcon className="size-3.5 text-muted-foreground/70 transition-transform duration-200 group-hover/starter:translate-x-0.5 group-hover/starter:-translate-y-0.5 group-hover/starter:text-foreground" />
-                        </div>
-                        <span className="text-xs font-semibold text-foreground">{starter.title}</span>
-                      </button>
-                    )
-                  })}
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playBrassDialTick()
+                      setOpenTray(null)
+                      setInspirationDrawerOpen(true)
+                    }}
+                    className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-4 text-xs font-medium text-foreground/90 transition-colors hover:border-[#C79326]/60 hover:bg-card hover:text-foreground"
+                  >
+                    <SparklesIcon className="size-3.5 text-[#C79326] dark:text-[#E5A918]" />
+                    <span>浏览灵感词库</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={s.randomizingAll}
+                    onClick={() => void s.handleRandom()}
+                    className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-4 text-xs font-medium text-muted-foreground transition-colors hover:border-[#C79326]/60 hover:bg-card hover:text-foreground disabled:opacity-50"
+                  >
+                    <DicesIcon className={cn('size-3.5 text-[#D9381E]', s.randomizingAll && 'animate-spin')} />
+                    <span>随机组合参考图</span>
+                  </button>
                 </div>
-
-                <button
-                  type="button"
-                  disabled={s.randomizingAll}
-                  onClick={() => void s.handleRandom()}
-                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/65 px-3.5 text-xs font-medium text-muted-foreground transition-colors hover:border-[#E5A918]/55 hover:text-foreground disabled:opacity-50"
-                >
-                  <DicesIcon className={cn('size-3.5 text-[#D9381E]', s.randomizingAll && 'animate-spin')} />
-                  <span>随机抽取姿势 · 服装 · 人像直接开画</span>
-                </button>
               </div>
             ) : (
-              <div className="relative flex max-w-lg flex-col items-center gap-5 text-center">
-                <div className="relative flex max-w-full items-center justify-center gap-4 sm:gap-6">
+              <div className="relative flex w-full max-w-lg flex-col items-center gap-5 text-center">
+                <div className="relative flex max-w-full items-center justify-center gap-3 sm:gap-6">
                   <InteractiveRecipeFan
-                    cards={s.recipeFanCards.map((c) => ({
-                      ...c,
-                      onClick: () => {
-                        if (c.imageUrl) s.setZoomImageUrl(c.imageUrl)
-                      },
-                    }))}
+                    cards={
+                      s.coreCount > 0
+                        ? s.recipeFanCards.map((c) => ({
+                            ...c,
+                            onClick: () => {
+                              if (c.key === 'pose' && s.recipe.pose) {
+                                s.setZoomImageUrl(referenceImageUrl(poseImagePath(s.recipe.pose)))
+                              } else if (c.key === 'costume' && s.recipe.costume) {
+                                s.setZoomImageUrl(
+                                  referenceImageUrl(
+                                    s.recipe.costume.预览图 || s.recipe.costume.原图 || s.recipe.costume.缩略图
+                                  )
+                                )
+                              } else if (c.key === 'portrait' && s.recipe.portrait) {
+                                s.setZoomImageUrl(
+                                  referenceImageUrl(s.recipe.portrait.原图 || s.recipe.portrait.缩略图)
+                                )
+                              } else if (c.imageUrl) {
+                                s.setZoomImageUrl(c.imageUrl)
+                              }
+                            },
+                          }))
+                        : s.extraImages.slice(0, 3).map((extra, idx) => {
+                            const url = referenceImageUrl(extra.url)
+                            return {
+                              key: `extra-${extra.id}`,
+                              label: s.extraImages.length > 1 ? `图${idx + 1}` : (extra.name || '参考图'),
+                              subtitle: s.extraImages.length > 1 ? extra.name : undefined,
+                              imageUrl: url,
+                              onClick: () => s.setZoomImageUrl(url),
+                            }
+                          })
+                    }
                     shuffleTick={s.allDiceSpin}
                     variant={isDark ? 'darkroom' : 'lookbook'}
-                    size="lg"
+                    size={s.isMobile ? 'sm' : 'lg'}
                   />
 
                   <div aria-hidden="true" className="relative hidden w-10 shrink-0 items-center justify-center sm:flex">
                     <div className="h-[1px] w-full border-t border-dashed border-[#855B00]/35 dark:border-[#E5A918]/45" />
-                    <ArrowRightIcon className="relative z-10 size-3.5 rounded-full bg-[#F3F0EA] text-[#855B00] dark:bg-[#17171C] dark:text-[#E5A918]" />
+                    <ArrowRightIcon className="relative z-10 size-3.5 rounded-full bg-[#F3F0EA] text-[#855B00] dark:bg-[#121110] dark:text-[#E5A918]" />
                   </div>
 
-                  <motion.button
-                    type="button"
-                    whileHover={prefersReduced ? undefined : { scale: 1.05, y: -4 }}
-                    whileTap={prefersReduced ? undefined : { scale: 0.97 }}
-                    transition={MOTION_SPRING_CRISP}
-                    onClick={() => s.openStylePicker('all')}
-                    aria-label={`更换画风（当前：${s.viewfinderStyleLabel}）`}
-                    className="group relative flex h-[142px] w-[106px] shrink-0 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-[#E5A918]/80 bg-card shadow-xl"
-                  >
-                    {s.styleVisual.preview ? (
-                      <>
-                        <img
-                          src={s.styleVisual.preview}
-                          alt={s.viewfinderStyleLabel}
-                          className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
-                        />
-                        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-2 pt-5 pb-2 text-center">
-                          <span className="block truncate text-xs font-bold text-[#F5C443]">
-                            {s.styleVisual.shortLabel}
-                          </span>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
-                        <WandSparklesIcon className="size-5 text-[#E5A918]" />
-                        <span className="text-xs font-bold text-foreground">{s.styleVisual.shortLabel}</span>
-                      </div>
-                    )}
-                  </motion.button>
+                  {renderCanvasStyleCard('h-[116px] w-[86px] sm:h-[142px] sm:w-[106px]')}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
-                  {[
-                    {
-                      label: s.recipe.pose
-                        ? `姿势(${s.recipe.pose.角度 ? `${s.recipe.pose.角度}·` : ''}${s.recipe.pose.useDepth ? '深度' : '白模'})`
-                        : '选姿势',
-                      to: '/poses' as const,
-                      ok: Boolean(s.recipe.pose),
-                    },
-                    { label: s.recipe.costume ? '已选服装' : '选服装', to: '/costumes' as const, ok: Boolean(s.recipe.costume) },
-                    { label: s.recipe.portrait ? '已选人像' : '选人像', to: '/portraits' as const, ok: Boolean(s.recipe.portrait) },
-                  ].map((item) => (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-full border px-3 py-1 font-medium transition-colors',
-                        item.ok
-                          ? 'border-[#19857B]/40 bg-[#19857B]/16 text-[#116E65] dark:text-[#5EEAD4]'
-                          : 'border-border bg-card/70 text-muted-foreground hover:border-foreground/30 hover:text-foreground'
-                      )}
-                    >
-                      {item.ok && <CheckCircle2Icon className="size-3" />}
-                      {item.label}
-                    </Link>
-                  ))}
-                </div>
+                {s.userPrompt.trim() ? (
+                  <p className="line-clamp-2 max-w-md text-xs leading-relaxed text-muted-foreground">
+                    「{s.userPrompt.trim()}」
+                  </p>
+                ) : s.coreCount === 0 ? (
+                  <p className="line-clamp-2 max-w-md text-xs leading-relaxed text-muted-foreground">
+                    已载入 {s.extraImages.length} 张参考图，输入修改描述或直接生成
+                  </p>
+                ) : null}
               </div>
             )
           ) : null}
@@ -770,51 +881,53 @@ export function ClassicStudioLayout({
          * ==================================================================== */}
         {s.recentHistory.length > 0 && (
           <div className="z-20 mx-auto mb-2 flex w-full max-w-[940px] items-center gap-2 px-3 sm:px-4">
-            <div className="ed-fade-mask-x no-scrollbar flex min-w-0 flex-1 items-center justify-center gap-1.5 overflow-x-auto py-0.5 pr-4">
-              {s.recentHistory.slice(0, 12).map((h, idx) => {
-                const active = h.imageUrl === s.previewUrl
-                return (
-                  <motion.button
-                    key={h.id}
-                    type="button"
-                    whileHover={prefersReduced ? undefined : { y: -3, scale: 1.06 }}
-                    whileTap={prefersReduced ? undefined : { scale: 0.95 }}
-                    transition={MOTION_SPRING_CRISP}
-                    aria-label={`切换到成图：${h.recipeSummary}`}
-                    onClick={() => {
-                      playBrassDialTick()
-                      s.selectHistoryPreview(h)
-                    }}
-                    className={cn(
-                      'group relative h-11 w-9 shrink-0 cursor-pointer overflow-hidden rounded-[8px] border transition-all',
-                      active
-                        ? 'border-[#E5A918] ring-2 ring-[#E5A918]/45'
-                        : 'border-border/90 opacity-75 hover:opacity-100'
-                    )}
-                  >
-                    <img src={h.imageUrl} alt={h.recipeSummary} className="size-full object-cover" />
-                    <span
+            <div className="ed-fade-mask-x no-scrollbar min-w-0 flex-1 overflow-x-auto py-0.5 pr-4">
+              <div className="mx-auto flex w-max items-center gap-1.5">
+                {s.recentHistory.map((h, idx) => {
+                  const active = h.imageUrl === s.previewUrl
+                  return (
+                    <motion.button
+                      key={h.id}
+                      type="button"
+                      whileHover={prefersReduced ? undefined : { y: -3, scale: 1.06 }}
+                      whileTap={prefersReduced ? undefined : { scale: 0.95 }}
+                      transition={MOTION_SPRING_CRISP}
+                      aria-label={`切换到成图：${h.recipeSummary}`}
+                      onClick={() => {
+                        playBrassDialTick()
+                        s.selectHistoryPreview(h)
+                      }}
                       className={cn(
-                        'pointer-events-none absolute top-0.5 left-0.5 rounded px-1 font-mono text-xs font-bold leading-none',
-                        active ? 'bg-[#D9381E] text-white' : 'bg-black/70 text-[#E5A918]'
+                        'group relative h-11 w-9 shrink-0 cursor-pointer overflow-hidden rounded-[8px] border transition-[opacity,border-color]',
+                        active
+                          ? 'border-[#E5A918] ring-2 ring-[#E5A918]/45'
+                          : 'border-border/90 opacity-75 hover:opacity-100'
                       )}
                     >
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-                  </motion.button>
-                )
-              })}
-              <button
-                type="button"
-                onClick={s.openGalleryModal}
-                className="atelier-glass inline-flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-[8px] px-2.5 text-xs font-semibold text-foreground transition-colors hover:border-[#E5A918]/50"
-              >
-                <span>全部</span>
-                <span className="font-mono text-[#855B00] tabular-nums dark:text-[#F5C443]">{s.history.length}</span>
-              </button>
-              {s.recentHistory.length > 1 && (
-                <span className="hidden pl-1 font-mono text-xs text-muted-foreground/60 xl:inline">← →</span>
-              )}
+                      <img src={h.imageUrl} alt={h.recipeSummary} className="size-full object-cover" />
+                      <span
+                        className={cn(
+                          'pointer-events-none absolute top-0.5 left-0.5 rounded px-1 font-mono text-xs font-bold leading-none',
+                          active ? 'bg-[#D9381E] text-white' : 'bg-black/70 text-[#E5A918]'
+                        )}
+                      >
+                        {String(idx + 1).padStart(2, '0')}
+                      </span>
+                    </motion.button>
+                  )
+                })}
+                <button
+                  type="button"
+                  onClick={s.openGalleryModal}
+                  className="atelier-glass inline-flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-[8px] px-2.5 text-xs font-semibold text-foreground transition-colors hover:border-[#E5A918]/50"
+                >
+                  <span>全部</span>
+                  <span className="font-mono text-[#855B00] tabular-nums dark:text-[#F5C443]">{s.history.length}</span>
+                </button>
+                {s.recentHistory.length > 1 && (
+                  <span className="hidden pl-1 font-mono text-xs text-muted-foreground/60 xl:inline">← →</span>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -827,49 +940,44 @@ export function ClassicStudioLayout({
           className="relative z-30 mx-auto w-full max-w-[940px] shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4"
         >
           {/* 绝对定位向上浮出的参数抽屉：锚定指令坞顶部并覆盖在成品图上方，成品图尺寸 100% 纹丝不动 */}
-          <AnimatePresence mode="wait">
+          <AnimatePresence>
             {effectiveTray && (
               <motion.div
                 key={effectiveTray}
-                initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 14, scale: 0.985 }}
+                initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.985 }}
                 animate={prefersReduced ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
-                exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.985 }}
-                transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
-                className="atelier-glass @container/controls absolute inset-x-3 bottom-full z-40 mb-2.5 max-h-[min(58dvh,430px)] overflow-y-auto overscroll-contain rounded-[22px] p-3.5 shadow-[0_-18px_60px_rgba(0,0,0,0.28)] sm:inset-x-4 sm:p-4 dark:shadow-[0_-18px_64px_rgba(0,0,0,0.68)]"
+                exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.985 }}
+                transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
+                className="@container/controls absolute inset-x-3 bottom-full z-40 mb-2.5 max-h-[min(58dvh,430px)] origin-bottom overflow-y-auto overscroll-contain rounded-[22px] border border-border/90 bg-card/96 p-3.5 shadow-[0_-18px_60px_rgba(0,0,0,0.22)] backdrop-blur-xl sm:inset-x-4 sm:p-4 dark:border-white/14 dark:bg-[#191815]/96 dark:shadow-[0_-18px_64px_rgba(0,0,0,0.68)]"
               >
                 <div className="mb-3 flex items-center justify-between gap-2 border-b border-border/80 pb-2">
                   <span className="text-xs font-bold tracking-tight text-foreground">
                     {effectiveTray === 'assets'
-                      ? '参考素材托盘（拖入、粘贴或从图库挑选）'
+                      ? '参考素材'
                       : effectiveTray === 'brush'
-                        ? 'AI小画家与实体画笔'
+                        ? '选择画笔'
                         : effectiveTray === 'style'
-                          ? '成图画风与光学镜头机位'
-                          : '画幅比例、清晰度与图转文'}
+                          ? '画风与镜头'
+                          : s.activeProfileResolutions.length >= 2
+                            ? '画幅与清晰度'
+                            : '画幅比例'}
                   </span>
                   <div className="flex items-center gap-1.5">
                     {effectiveTray === 'assets' && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={s.randomizingAll}
-                          onClick={() => void s.handleRandom()}
-                          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/60 px-2.5 text-xs font-semibold text-foreground transition-colors hover:border-[#E5A918]/50 disabled:opacity-50"
-                        >
-                          <DicesIcon className={cn('size-3 text-[#D9381E]', s.randomizingAll && 'animate-spin')} />
-                          <span>随机参考</span>
-                        </button>
-                        {s.hasAnyRef && (
-                          <button
-                            type="button"
-                            onClick={s.handleOpenStitchModal}
-                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/60 px-2.5 text-xs font-medium text-foreground hover:border-foreground/30"
-                          >
-                            <LayoutGridIcon className="size-3" />
-                            <span>拼图</span>
-                          </button>
-                        )}
-                      </>
+                      <button
+                        type="button"
+                        disabled={s.randomizingAll}
+                        onClick={() => void s.handleRandom()}
+                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/60 px-2.5 text-xs font-semibold text-foreground transition-colors hover:border-[#E5A918]/50 disabled:opacity-50"
+                      >
+                        <DicesIcon className={cn('size-3 text-[#D9381E]', s.randomizingAll && 'animate-spin')} />
+                        <span>随机参考</span>
+                      </button>
+                    )}
+                    {effectiveTray === 'ratio' && (
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {s.displayRatio.hint} · {s.displayRatioDims.label}
+                      </span>
                     )}
                     <button
                       type="button"
@@ -887,7 +995,10 @@ export function ClassicStudioLayout({
                     <StudioUnifiedAssetRail s={s} />
                     {s.remixGallerySource?.mode === 'redraw_own' && s.extraImages.length === 0 && (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#19857B]/35 bg-[#19857B]/12 px-3 py-2 text-xs text-[#116E65] dark:text-[#5EEAD4]">
-                        <span>已载入同款灵感描述：点上方「传图」、拖入或 Ctrl+V 粘贴参考图即可转绘。</span>
+                        <span>
+                          已载入同款灵感描述：点上方「传图」、拖入或 {formatShortcut('V')}{' '}
+                          粘贴参考图即可转绘。
+                        </span>
                         <button
                           type="button"
                           onClick={s.triggerExtraFileUpload}
@@ -933,8 +1044,6 @@ export function ClassicStudioLayout({
                       onAllowFaceStyleShiftChange={s.setAllowFaceStyleShift}
                       onAllowPoseStyleShiftChange={s.setAllowPoseStyleShift}
                       onOpenBrowser={s.openStylePicker}
-                      collapsible={false}
-                      enabled
                       showReferenceLocks={s.coreCount > 0}
                     />
                     <div className="border-t border-border/80 pt-2">
@@ -947,13 +1056,8 @@ export function ClassicStudioLayout({
                   <div className="space-y-3">
                     <StudioAspectResolutionControls
                       s={s}
-                      showMorphPreview
-                      compactMorph
                       layoutIdPrefix="canvas-dock"
                     />
-                    <div className="border-t border-border/80 pt-2">
-                      <StudioTextFallbackSwitch s={s} layoutIdPrefix="canvas-dock" />
-                    </div>
                   </div>
                 )}
               </motion.div>
@@ -967,28 +1071,36 @@ export function ClassicStudioLayout({
               s.showGeneratingState && 'opacity-70 hover:opacity-100'
             )}
           >
-            {/* 内联迷你参考缩略图条 + 同款来源标记 */}
+            {/* 内联迷你参考缩略图条 + 同款来源标记（移动端单行顺滑横滚，绝不折行撑高指令坞） */}
             {(inlineRefThumbs.length > 0 || s.remixGallerySource) && (
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border/75 px-1 pb-2">
-                <div className="flex flex-wrap items-center gap-1.5">
+              <div className="mb-2 flex items-center justify-between gap-2 border-b border-border/75 px-1 pb-2">
+                <div className="max-sm:ed-fade-mask-x no-scrollbar flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain pr-4 sm:flex-wrap sm:overflow-visible sm:pr-0">
                   {inlineRefThumbs.map((thumb) => (
                     <div
                       key={thumb.key}
                       className={cn(
-                        'group/thumb relative flex h-10 items-center gap-1.5 rounded-xl border bg-secondary/50 pr-6 pl-1',
+                        'group/thumb relative flex h-9 shrink-0 items-center gap-1 rounded-xl border bg-secondary/50 pr-5 pl-1 sm:h-10 sm:gap-1.5 sm:pr-6',
                         thumb.accentClass
                       )}
                     >
                       <button
                         type="button"
-                        onClick={() => s.setZoomImageUrl(thumb.src)}
+                        onClick={() => s.setZoomImageUrl(thumb.fullSrc)}
                         title={`查看大图：${thumb.label}`}
-                        className="h-8 w-6.5 shrink-0 cursor-zoom-in overflow-hidden rounded-lg bg-black/20"
+                        className={cn(
+                          'h-7 w-5.5 shrink-0 cursor-zoom-in overflow-hidden rounded-lg sm:h-8 sm:w-6.5',
+                          thumb.contain ? 'bg-[#F5F2EB] dark:bg-[#DFDCD4]' : 'bg-muted'
+                        )}
                       >
                         <img
                           src={thumb.src}
                           alt={thumb.label}
-                          className={cn('size-full', thumb.contain ? 'object-contain' : 'object-cover object-top')}
+                          className={cn(
+                            'size-full',
+                            thumb.contain
+                              ? 'object-contain dark:brightness-[0.88] dark:contrast-[0.96]'
+                              : 'object-cover object-top'
+                          )}
                         />
                       </button>
                       <span className="max-w-[64px] truncate text-xs font-medium text-foreground">
@@ -1008,7 +1120,7 @@ export function ClassicStudioLayout({
                     <button
                       type="button"
                       onClick={() => toggleTray('assets')}
-                      className="inline-flex h-10 cursor-pointer items-center rounded-xl border border-border bg-secondary/60 px-2.5 font-mono text-xs text-[#855B00] hover:border-foreground/30 dark:text-[#F5C443]"
+                      className="inline-flex h-10 shrink-0 cursor-pointer items-center rounded-xl border border-border bg-secondary/60 px-2.5 font-mono text-xs text-[#855B00] hover:border-foreground/30 dark:text-[#F5C443]"
                     >
                       +{s.extraImages.length - 4}
                     </button>
@@ -1019,14 +1131,14 @@ export function ClassicStudioLayout({
                       onClick={() => toggleTray('assets')}
                       aria-label="添加或管理更多参考图"
                       title="添加或管理更多参考图"
-                      className="inline-flex size-10 cursor-pointer items-center justify-center rounded-xl border border-dashed border-foreground/25 text-muted-foreground transition-colors hover:border-[#E5A918]/70 hover:text-[#855B00] dark:hover:text-[#F5C443]"
+                      className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-dashed border-foreground/25 text-muted-foreground transition-colors hover:border-[#E5A918]/70 hover:text-[#855B00] dark:hover:text-[#F5C443]"
                     >
                       <PlusIcon className="size-4" />
                     </button>
                   )}
 
                   {s.remixGallerySource && (
-                    <span className="inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-[#E5A918]/40 bg-[#E5A918]/14 px-2.5 py-1 text-xs font-semibold text-[#855B00] dark:text-[#F5C443]">
+                    <span className="inline-flex max-w-[240px] shrink-0 items-center gap-1.5 rounded-full border border-[#E5A918]/40 bg-[#E5A918]/14 px-2.5 py-1 text-xs font-semibold text-[#855B00] dark:text-[#F5C443]">
                       <SparklesIcon className="size-3 shrink-0" />
                       <span className="truncate">
                         {s.remixGallerySource.mode === 'redraw_own'
@@ -1045,18 +1157,13 @@ export function ClassicStudioLayout({
                   )}
                 </div>
 
-                {(s.userPrompt.trim().length > 0 || s.hasAnyRef) && (
+                {hasClearableContent && (
                   <TactileHoldButton
                     label="长按清空"
                     holdingLabel="松开取消…"
                     icon={<Trash2Icon className="size-3" />}
-                    onConfirm={() => {
-                      s.setUserPrompt('')
-                      s.setSceneNote('')
-                      s.setRemixGallerySource(null)
-                      if (s.hasAnyRef) s.clearRecipe()
-                    }}
-                    className="h-7 px-2.5 text-xs"
+                    onConfirm={handleClearCanvasAll}
+                    className="h-7 shrink-0 px-2.5 text-xs dark:border-white/20 dark:bg-white/[0.06] dark:text-foreground/85 dark:hover:text-white"
                   />
                 )}
               </div>
@@ -1087,46 +1194,26 @@ export function ClassicStudioLayout({
                   }}
                   placeholder={
                     totalAssetsCount > 0
-                      ? '补充光影、情绪或构图细节（留空可直接按参考生成 · ⌘/Ctrl+Enter）…'
-                      : '描述你想看到的画面，或直接拖入 / Ctrl+V 粘贴参考图（⌘/Ctrl+Enter 生成）…'
+                      ? '补充细节描述，留空可按参考直接生成…'
+                      : '描述你想生成的画面，或拖入 / 粘贴参考图…'
                   }
-                  className="max-h-[112px] min-h-[46px] resize-none border-0 bg-transparent px-2 py-1.5 text-sm leading-relaxed text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0"
+                  className="max-h-[112px] min-h-[46px] resize-none border-0 bg-transparent px-2 py-1.5 text-base leading-relaxed text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0 sm:text-sm"
                 />
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                <MagneticControl foley="tick" maxOffset={3}>
-                  <button
-                    type="button"
-                    onClick={handleRollInspiration}
-                    title="随机填入一条画面灵感"
-                    aria-label="随机填入一条画面灵感"
-                    className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-secondary/60 text-[#855B00] transition-colors hover:border-[#E5A918]/55 hover:bg-secondary dark:text-[#F5C443]"
-                  >
-                    <motion.span
-                      animate={{ rotate: inspirationSpinCount * 360 }}
-                      transition={{ duration: 0.26, ease: MOTION_EASE_OUT }}
-                      className="inline-flex items-center"
-                    >
-                      <DicesIcon className="size-4" />
-                    </motion.span>
-                  </button>
-                </MagneticControl>
-
-                <div className="min-w-0 flex-1 sm:w-auto sm:min-w-[200px] sm:flex-initial">
-                  <StudioGeneratePrimaryButton s={s} compact className="ks-keycap h-10" />
-                </div>
+              <div className="shrink-0 sm:min-w-[200px]">
+                <StudioGeneratePrimaryButton s={s} compact className="h-10 w-full justify-between" />
               </div>
             </div>
 
-            {/* 底部单行仪器参数触发胶囊 */}
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-border/75 pt-2">
-              <div className="flex flex-wrap items-center gap-1.5">
+            {/* 底部单行仪器参数触发胶囊（移动端单行横滚防折行，桌面端左右对齐） */}
+            <div className="max-sm:ed-fade-mask-x no-scrollbar mt-2 flex flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain border-t border-border/75 pt-2 pr-5 sm:flex-wrap sm:justify-between sm:overflow-visible sm:pr-0">
+              <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:flex-wrap">
                 <button
                   type="button"
                   onClick={() => toggleTray('assets')}
                   className={cn(
-                    'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors',
+                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors',
                     effectiveTray === 'assets'
                       ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                       : totalAssetsCount > 0
@@ -1141,12 +1228,17 @@ export function ClassicStudioLayout({
                 <button
                   type="button"
                   data-artist-sprite-target={
-                    effectiveTray === 'brush' ? undefined : (s.awayProviderIds[0] ?? s.selectedProvider)
+                    effectiveTray === 'brush'
+                      ? undefined
+                      : (s.deliveryState?.providerId ??
+                          (s.showGeneratingState
+                            ? s.runningArtistId
+                            : s.awayProviderIds[0] ?? s.selectedProvider))
                   }
                   title={activeBrushName}
                   onClick={() => toggleTray('brush')}
                   className={cn(
-                    'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors',
+                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors',
                     effectiveTray === 'brush'
                       ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                       : selectedPainterAway
@@ -1162,32 +1254,36 @@ export function ClassicStudioLayout({
                     )}
                     style={{ backgroundColor: activeBrushColor }}
                   />
-                  <span className="max-w-[190px] truncate">{activeBrushName}</span>
+                  <span className="max-w-[140px] truncate sm:max-w-[190px]">{activeBrushName}</span>
                 </button>
 
                 <button
                   type="button"
+                  title={resolvedStyleChipTitle}
                   onClick={() => toggleTray('style')}
                   className={cn(
-                    'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors',
+                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors',
                     effectiveTray === 'style'
                       ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
-                      : s.stylePreset !== 'none'
+                      : hasAnyStyleOrCamera
                         ? 'border-[#E5A918]/45 bg-[#E5A918]/12 text-[#855B00] dark:text-[#F5C443]'
                         : 'border-border bg-secondary/50 text-foreground/85 hover:border-foreground/30 hover:text-foreground'
                   )}
                 >
-                  <PaletteIcon className="size-3.5" />
-                  <span className="max-w-[110px] truncate">
-                    {s.stylePreset !== 'none' ? s.styleVisual.shortLabel : '画风 · 镜头'}
-                  </span>
+                  <PaletteIcon className="size-3.5 shrink-0" />
+                  <span className="max-w-[110px] truncate">{resolvedStyleChipLabel}</span>
+                  {activeCameraCard && hasActiveStyle && (
+                    <span className="shrink-0 rounded-full bg-[#19857B]/18 px-1.5 py-0.5 text-xs font-semibold leading-none text-[#116E65] dark:text-[#5EEAD4]">
+                      +镜头
+                    </span>
+                  )}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => toggleTray('ratio')}
                   className={cn(
-                    'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 font-mono text-xs font-medium transition-colors',
+                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 font-mono text-xs font-medium whitespace-nowrap transition-colors',
                     effectiveTray === 'ratio'
                       ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                       : 'border-border bg-secondary/50 text-foreground/85 hover:border-foreground/30 hover:text-foreground'
@@ -1201,17 +1297,38 @@ export function ClassicStudioLayout({
                 </button>
               </div>
 
-              <Link
-                to="/gallery"
-                className="hidden h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground sm:inline-flex"
-              >
-                <span>逛画廊找灵感</span>
-                <ArrowUpRightIcon className="size-3.5" />
-              </Link>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {inlineRefThumbs.length === 0 && !s.remixGallerySource && hasClearableContent && (
+                  <TactileHoldButton
+                    label="长按清空"
+                    holdingLabel="松开取消…"
+                    icon={<Trash2Icon className="size-3" />}
+                    onConfirm={handleClearCanvasAll}
+                    className="h-8 shrink-0 px-2.5 text-xs dark:border-white/20 dark:bg-white/[0.06] dark:text-foreground/85 dark:hover:text-white"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    playBrassDialTick()
+                    setOpenTray(null)
+                    setInspirationDrawerOpen(true)
+                  }}
+                  className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-secondary/50 px-3 text-xs font-medium whitespace-nowrap text-foreground/85 transition-colors hover:border-[#E5A918]/55 hover:text-foreground"
+                >
+                  <SparklesIcon className="size-3.5 text-[#E5A918]" />
+                  <span>灵感词库</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
       </div>
+
+      <StudioInspirationDrawer
+        open={inspirationDrawerOpen}
+        onOpenChange={setInspirationDrawerOpen}
+      />
     </div>
   )
 }

@@ -1,7 +1,6 @@
-import { useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
+import { useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { motion } from 'motion/react'
-import { CheckIcon, ImageOffIcon, LayersIcon, PlusIcon } from 'lucide-react'
-import { getCostumeAccent } from '@/lib/cardAccents'
+import { CheckIcon, ImageOffIcon, LayersIcon, PlusIcon, RotateCwIcon } from 'lucide-react'
 import { isContainCostumeSource } from '@/lib/costumeSources'
 import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
 import { referenceImageUrl } from '@/lib/recipeImages'
@@ -13,6 +12,7 @@ export interface FashionCardProps {
   item: CostumeItem
   index?: number
   aspect?: '2/3' | '3/4'
+  pickMode?: 'recipe' | 'redraw'
   picked: boolean
   eager?: boolean
   onTogglePick: () => void
@@ -21,8 +21,8 @@ export interface FashionCardProps {
 
 export function FashionCard({
   item,
-  index = 0,
   aspect = '2/3',
+  pickMode = 'recipe',
   picked,
   eager = false,
   onTogglePick,
@@ -30,16 +30,25 @@ export function FashionCard({
 }: FashionCardProps) {
   const cardRef = useRef<HTMLDivElement>(null)
   const rimRef = useRef<HTMLSpanElement>(null)
-  const foilRef = useRef<HTMLDivElement>(null)
   const rectRef = useRef<DOMRect | null>(null)
-  const [imgError, setImgError] = useState(false)
+  const [srcIndex, setSrcIndex] = useState(0)
+  const [retryTick, setRetryTick] = useState(0)
 
   const isShisei = item.source === 'shisei'
-  const isMio = item.source === 'mio'
-  const isOutfitDb = item.source === 'outfit-db'
+  const isHotlink = item.source === 'charadb' || item.source === 'gia-anime'
+  const isRedraw = pickMode === 'redraw'
   const viewCount = item.views?.length || 0
-  const accent = getCostumeAccent(item.分类, item.一级分类, index)
-  const thumbUrl = referenceImageUrl(item.缩略图)
+  const imageCandidates = useMemo(() => {
+    const urls: string[] = []
+    for (const raw of [item.缩略图, item.预览图, item.原图]) {
+      if (!raw) continue
+      const resolved = referenceImageUrl(raw)
+      if (resolved && !urls.includes(resolved)) urls.push(resolved)
+    }
+    return urls
+  }, [item.缩略图, item.预览图, item.原图])
+  const imgError = srcIndex >= imageCandidates.length
+  const activeSrc = !imgError ? imageCandidates[srcIndex]! : ''
   const isMixedShisei = isShisei && aspect === '2/3'
   const useContain = isMixedShisei || (isContainCostumeSource(item.source) && !isShisei)
 
@@ -61,13 +70,6 @@ export function FashionCard({
     rectRef.current = rect
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)))
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)))
-    const rx = (0.5 - ny) * 8
-    const ry = (nx - 0.5) * 9.5
-    el.style.transitionDuration = '75ms'
-    el.style.transform = `perspective(900px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`
-    if (foilRef.current) {
-      foilRef.current.style.transform = `translate3d(${((nx - 0.5) * 44).toFixed(1)}%, 0, 0)`
-    }
     if (rimRef.current) {
       rimRef.current.style.setProperty('--lx', `${(nx * 100).toFixed(1)}%`)
       rimRef.current.style.setProperty('--ly', `${(ny * 100).toFixed(1)}%`)
@@ -77,30 +79,20 @@ export function FashionCard({
 
   const handlePointerLeave = () => {
     rectRef.current = null
-    const el = cardRef.current
-    if (!el) return
-    el.style.transitionDuration = '240ms'
-    el.style.transform = 'perspective(900px) rotateX(0deg) rotateY(0deg)'
-    if (foilRef.current) {
-      foilRef.current.style.transform = 'translate3d(0%, 0, 0)'
-    }
     if (rimRef.current) {
       rimRef.current.style.opacity = '0'
     }
   }
 
   return (
-    <figure
-      style={{ '--enter-index': index } as CSSProperties}
-      className="md-tile-enter group select-none transition-transform duration-150 active:scale-[0.985]"
-    >
+    <figure className="md-tile-enter group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.985] motion-reduce:transform-none">
       <div
         ref={cardRef}
         onPointerEnter={handlePointerEnter}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
         className={cn(
-          'relative flex w-full flex-col overflow-hidden rounded-[14px] border bg-card transition-[transform,border-color] duration-220 ease-[var(--ease-out)] group-hover:shadow-[0_14px_30px_rgba(10,10,10,0.09)] dark:group-hover:shadow-[0_16px_36px_rgba(0,0,0,0.65)]',
+          'relative flex w-full flex-col overflow-hidden rounded-[14px] border bg-card transition-[border-color,box-shadow] duration-200 ease-[var(--ease-out)] group-hover:shadow-[0_14px_30px_rgba(10,10,10,0.09)] dark:group-hover:shadow-[0_16px_36px_rgba(0,0,0,0.65)]',
           picked
             ? 'border-[#D9381E] ring-2 ring-[#D9381E]/35'
             : 'border-border/90 group-hover:border-foreground/30'
@@ -127,52 +119,50 @@ export function FashionCard({
             aspect === '3/4' ? 'aspect-[3/4]' : 'aspect-[2/3]',
             isMixedShisei
               ? 'bg-[#E6E6E8]'
-              : isMio
-                ? 'bg-[#DFDFE2] dark:bg-[#232328]'
-                : isOutfitDb
-                  ? 'bg-[#181715] dark:bg-[#141416]'
-                  : 'bg-muted/35'
+              : 'bg-muted/35'
           )}
         >
-          <button
-            type="button"
-            aria-label={`查看服装详情：${item.服装名称}`}
-            onClick={onOpenViewer}
-            className="relative block size-full cursor-zoom-in overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-inset"
-          >
-            {imgError ? (
-              <div className="flex size-full flex-col items-center justify-center gap-1.5 bg-muted/60 px-3 text-center text-muted-foreground">
-                <ImageOffIcon className="size-5 opacity-60" />
-                <span className="text-xs">外链图片暂不可用</span>
-              </div>
-            ) : (
+          {imgError ? (
+            <div className="flex size-full flex-col items-center justify-center gap-2 bg-muted/60 px-3 text-center text-muted-foreground">
+              <ImageOffIcon className="size-5 opacity-60" />
+              <span className="text-xs">{isHotlink ? '外链图片暂不可用' : '图片暂不可用'}</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setSrcIndex(0)
+                  setRetryTick((t) => t + 1)
+                }}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <RotateCwIcon className="size-3" />
+                <span>重试</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              aria-label={`查看服装详情：${item.服装名称}`}
+              onClick={onOpenViewer}
+              className="relative block size-full cursor-zoom-in overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-inset"
+            >
               <img
-                src={thumbUrl}
+                key={`${activeSrc}-${retryTick}`}
+                src={activeSrc}
                 alt={item.服装名称}
                 loading={eager ? 'eager' : 'lazy'}
                 fetchPriority={eager ? 'high' : undefined}
                 decoding="async"
-                onError={() => setImgError(true)}
+                onError={() => setSrcIndex((idx) => idx + 1)}
                 className={cn(
-                  'block size-full transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none',
+                  'block size-full transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none dark:brightness-[0.9] dark:contrast-[1.03]',
                   useContain ? 'object-contain' : 'object-cover'
                 )}
               />
-            )}
-          </button>
+            </button>
+          )}
 
-          {/* 细腻金箔光学微光层（纯 transform 合成层位移，避免父级继承变量重算） */}
-          <div
-            ref={foilRef}
-            aria-hidden="true"
-            className="pointer-events-none absolute -inset-x-1/4 inset-y-0 z-[2] opacity-0 mix-blend-soft-light transition-opacity duration-220 group-hover:opacity-55 dark:mix-blend-screen dark:group-hover:opacity-35"
-            style={{
-              background:
-                'linear-gradient(125deg, transparent 22%, rgba(229,169,24,0.2) 40%, rgba(255,250,240,0.3) 50%, rgba(217,56,30,0.1) 64%, transparent 88%)',
-            }}
-          />
-
-          {viewCount > 1 && (
+          {picked && viewCount > 1 && (
             <div className="pointer-events-none absolute bottom-2 left-2 z-[4] opacity-0 transition-opacity duration-200 group-hover:opacity-100">
               <span className="ks-liquid-glass-dark inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-xs font-medium">
                 <LayersIcon className="size-3" />
@@ -183,12 +173,28 @@ export function FashionCard({
 
           <button
             type="button"
-            title={picked ? '已在角色配方中（点击移除）' : '锁入角色配方'}
-            aria-label={picked ? '从配方移除' : '锁入角色配方'}
+            title={
+              isRedraw
+                ? picked
+                  ? '当前换装参考'
+                  : '选为参考'
+                : picked
+                  ? '已选入（点击移除）'
+                  : '加入配方'
+            }
+            aria-label={
+              isRedraw
+                ? picked
+                  ? '当前换装参考'
+                  : '选为参考'
+                : picked
+                  ? '从配方移除'
+                  : '加入配方'
+            }
             aria-pressed={picked}
             onClick={handleTogglePick}
             className={cn(
-              'absolute top-1 right-1 z-[4] flex size-11 cursor-pointer items-center justify-center rounded-full transition-[transform,opacity] duration-150 ease-[var(--ease-out)] active:scale-90 sm:top-2.5 sm:right-2.5 sm:size-7.5',
+              'absolute top-1 right-1 z-[4] flex size-11 cursor-pointer items-center justify-center rounded-full transition-[transform,scale,translate,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.95] sm:top-2.5 sm:right-2.5 sm:size-7.5',
               picked
                 ? 'opacity-100'
                 : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
@@ -205,8 +211,8 @@ export function FashionCard({
               <motion.span
                 key={picked ? 'checked' : 'plus'}
                 initial={false}
-                animate={picked ? { scale: [0.65, 1.22, 1] } : { scale: 1 }}
-                transition={{ duration: 0.22, ease: MOTION_EASE_OUT }}
+                animate={picked ? { scale: [0.8, 1.12, 1] } : { scale: 1 }}
+                transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
                 className="inline-flex items-center justify-center"
               >
                 {picked ? <CheckIcon className="size-3.5 stroke-[2.5]" /> : <PlusIcon className="size-3.5" />}
@@ -217,20 +223,21 @@ export function FashionCard({
 
         <button
           type="button"
+          title={item.服装名称}
           onClick={onOpenViewer}
           className="w-full cursor-zoom-in border-t border-border/80 bg-card px-3 py-2 text-left transition-colors hover:bg-muted/35"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className={cn('size-1.5 shrink-0 rounded-full', picked ? 'bg-[#D9381E]' : accent.dot)} />
+            <div className="flex min-w-0 items-center gap-1.5">
+              {picked && <span className="size-1.5 shrink-0 rounded-full bg-[#D9381E]" />}
               <span className="line-clamp-1 text-xs font-medium tracking-tight text-foreground">
                 {item.服装名称}
               </span>
             </div>
             {picked ? (
-              <span className="shrink-0 font-mono text-xs font-semibold text-[#D9381E]">已选</span>
+              <span className="shrink-0 text-xs font-semibold text-[#C42F16] dark:text-[#FF7A63]">已选</span>
             ) : viewCount > 1 ? (
-              <span className="shrink-0 font-mono text-xs text-muted-foreground">{viewCount}图</span>
+              <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">{viewCount}视角</span>
             ) : null}
           </div>
         </button>

@@ -1,3 +1,6 @@
+import type { PublicToolCatalog, ToolPromptTemplatesConfig } from './characterKit'
+export type { PublicToolCatalog, ToolPromptTemplatesConfig } from './characterKit'
+
 export type ImageProviderId = 'gemini' | 'gpt' | 'grok' | 'muse' | 'seedream'
 export type ImagePassMode = 'url' | 'base64'
 export type UserRole = 'user' | 'admin'
@@ -8,10 +11,11 @@ export type CreditLedgerType =
   | 'admin_adjust'
   | 'generate_deduct'
   | 'generate_refund'
+  | 'daily_checkin'
 export type GenerationStatus = 'queued' | 'processing' | 'succeeded' | 'failed' | 'cancelled'
 
 export interface PoseItem {
-  source?: 'upload' | 'mio' | 'x-community'
+  source?: 'upload' | 'x-community'
   useDepth?: boolean
   r2Key?: string
   来源?: string
@@ -51,7 +55,7 @@ export interface CostumeView {
 }
 
 export interface CostumeItem {
-  source?: 'upload' | 'charadb' | 'gia-anime' | 'shisei' | 'mio' | 'outfit-db' | 'x-community'
+  source?: 'upload' | 'charadb' | 'gia-anime' | 'shisei' | 'x-community'
   r2Key?: string
   views?: CostumeView[]
   selectedView?: string
@@ -582,6 +586,89 @@ export const PROVIDER_META: Record<
   },
 }
 
+/** 用户端精灵与选择器统一公开的模型系列名（严禁暴露画师花名与底层技术 modelId） */
+export const PROVIDER_MODEL_LABELS: Record<
+  ImageProviderId,
+  {
+    /** 窄卡片精灵脚下短名（单行等宽，不换行） */
+    shortName: string
+    /** 完整模型系列名（与画廊 GalleryModelBadge 保持一致） */
+    familyName: string
+  }
+> = {
+  gpt: { shortName: 'GPT', familyName: 'GPT Image' },
+  grok: { shortName: 'Grok', familyName: 'Grok Imagine' },
+  gemini: { shortName: 'Banana', familyName: 'Nano Banana' },
+  muse: { shortName: 'Muse', familyName: 'Muse' },
+  seedream: { shortName: 'Seedream', familyName: 'Seedream' },
+}
+
+export function getProviderModelShortName(providerId: ImageProviderId): string {
+  return PROVIDER_MODEL_LABELS[providerId]?.shortName ?? PROVIDER_META[providerId]?.shortName ?? providerId
+}
+
+export function getProviderModelFamilyName(providerId: ImageProviderId): string {
+  return PROVIDER_MODEL_LABELS[providerId]?.familyName ?? PROVIDER_META[providerId]?.name ?? providerId
+}
+
+/** 构造积分流水的模型/画笔标签（优先展示画笔名，避免重复拼接或暴露旧花名） */
+export function formatGenerationLedgerLabel(
+  providerId: ImageProviderId,
+  profileName?: string | null,
+  resolution?: string | null
+): string {
+  const brush = profileName?.trim() || getProviderModelFamilyName(providerId)
+  return [brush, resolution?.trim() || null].filter(Boolean).join(' · ')
+}
+
+const LEGACY_ARTIST_PERSONA_TO_FAMILY: ReadonlyArray<readonly [string, string]> = [
+  ['白匣造物主', 'GPT Image'],
+  ['星舰造像师', 'Grok Imagine'],
+  ['蕉糖幻想家', 'Nano Banana'],
+  ['缪斯织梦师', 'Muse'],
+  ['旋梦造境师', 'Seedream'],
+]
+
+const RESOLUTION_SEGMENT_RE = /^(?:0\.5K|1K|1\.5K|2K|4K|HD|SD|\d+x\d+)$/i
+
+/** 清洗历史 D1 积分流水 note 中的旧画师花名（有具体画笔名时直接去重，无画笔名时映射为标准模型系列名） */
+export function sanitizeCreditLedgerNote(note: string | null | undefined): string {
+  const raw = (note || '').trim()
+  if (!raw) return ''
+  const parts = raw.split(' · ')
+  if (parts.length > 1) {
+    const cleaned: string[] = []
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i]!.trim()
+      const legacy = LEGACY_ARTIST_PERSONA_TO_FAMILY.find(([oldName]) => oldName === seg)
+      if (legacy) {
+        const nextSeg = parts[i + 1]?.trim() ?? ''
+        // 紧随其后的是具体画笔名（非分辨率档位）时，直接省略旧花名段避免「Nano Banana · Nano Banana 2.1」复读
+        if (nextSeg && !RESOLUTION_SEGMENT_RE.test(nextSeg)) {
+          continue
+        }
+        cleaned.push(legacy[1])
+        continue
+      }
+      let replaced = seg
+      for (const [oldName, familyName] of LEGACY_ARTIST_PERSONA_TO_FAMILY) {
+        if (replaced.includes(oldName)) {
+          replaced = replaced.replaceAll(oldName, familyName)
+        }
+      }
+      if (replaced) cleaned.push(replaced)
+    }
+    return cleaned.join(' · ')
+  }
+  let result = raw
+  for (const [oldName, familyName] of LEGACY_ARTIST_PERSONA_TO_FAMILY) {
+    if (result.includes(oldName)) {
+      result = result.replaceAll(oldName, familyName)
+    }
+  }
+  return result
+}
+
 export const DEFAULT_PROVIDER_PARAMS: ProviderParamsMap = {
   gpt: {
     endpointMode: 'images_edits_json',
@@ -636,35 +723,35 @@ export interface StudioArtistPersona {
 export const STUDIO_ARTISTS: StudioArtistPersona[] = [
   {
     id: 'gpt',
-    name: '白匣造物主',
+    name: 'GPT Image',
     specialty: '',
     bio: '',
     accent: '#19857B',
   },
   {
     id: 'grok',
-    name: '星舰造像师',
+    name: 'Grok Imagine',
     specialty: '',
     bio: '',
     accent: '#6366F1',
   },
   {
     id: 'gemini',
-    name: '蕉糖幻想家',
+    name: 'Nano Banana',
     specialty: '',
     bio: '',
     accent: '#E5A918',
   },
   {
     id: 'muse',
-    name: '缪斯织梦师',
+    name: 'Muse',
     specialty: '',
     bio: '',
     accent: '#0064E0',
   },
   {
     id: 'seedream',
-    name: '旋梦造境师',
+    name: 'Seedream',
     specialty: '',
     bio: '',
     accent: '#06B6D4',
@@ -678,24 +765,24 @@ export function formatUserFacingGenerationError(
 ): string {
   const raw = (rawMessage || '').trim()
   if (!raw) {
-    return '灵感星云暂时飘散了，积分已原路退还'
+    return '本次生成未能完成，积分已全额退还'
   }
   if (/429|rate.?limit|too many|busy|排期|繁忙|overload/i.test(raw)) {
-    return 'AI小画家排队打盹中，积分已退还，换支画笔或稍后再试吧！'
+    return '当前画笔繁忙排队中，积分已全额退还，换支画笔或稍后再试'
   }
   if (/401|403|key|unauthorized|forbidden|尚未.*配置|暂未开放/i.test(raw)) {
-    return 'AI小画家暂时开小差啦，积分已飞回口袋，换支画笔或换位AI小画家试试！'
+    return '当前画笔暂不可用，积分已全额退还，请更换画笔或切换其他模型'
   }
   if (/safety|prohibited|content_policy|moderation|blocked|policy|nsfw|sexual/i.test(raw)) {
-    return '这条幻想被安全星环拦下啦，积分已退还，调整描述后再试试吧！'
+    return '画面描述或参考图触发了内容安全限制，积分已全额退还，调整后再试'
   }
   if (/超时|timeout|network|fetch|internal error|502|503|504|500|连接|网络/i.test(raw)) {
-    return '星际传画信号波动超时，积分已全额退还，请再试一次！'
+    return '生成响应超时，积分已全额退还，请稍后重试'
   }
   if (/400|422|unsupported|does not support|invalid|格式|解析|未解析/i.test(raw)) {
-    return '灵感调色盘不太对味，积分已退还，请换支画笔或调整参考图重试！'
+    return '当前参考图或参数与所选画笔不兼容，积分已全额退还，请更换画笔或调整参考图重试'
   }
-  return '灵感信号飘走啦，积分已全额退还，再试一次吧！'
+  return '本次生成未能完成，积分已全额退还，请重试或切换其他画笔'
 }
 
 export function getStudioArtist(id: ImageProviderId): StudioArtistPersona {
@@ -2163,13 +2250,23 @@ export function buildTextToImagePrompt(
     styleCategories?: StyleCategoryItem[]
     styleSubcategories?: StyleSubcategoryItem[]
     hasReferenceImages?: boolean
+    cameraDirective?: string
+    customStyleDirective?: string
   }
 ): string {
   const cleanUserPrompt = userPrompt.replace(/\r\n?/g, '\n').trim()
+  const cleanCamera = (options?.cameraDirective || '').replace(/\r\n?/g, '\n').trim()
+  const cleanCustomStyle = (options?.customStyleDirective || '').replace(/\r\n?/g, '\n').trim()
   const parts: string[] = []
   if (cleanUserPrompt) {
     parts.push(cleanUserPrompt)
   }
+  if (cleanCamera) {
+    parts.push(
+      `Camera & Optical Lens (apply optical camera angle, focal length, and environmental perspective while keeping human anatomy and limbs completely intact and naturally connected): ${cleanCamera}`
+    )
+  }
+  let hasPresetStyle = false
   if (stylePreset && stylePreset !== 'none') {
     const styleInfo = resolveStyleInfo(stylePreset, {
       stylePresets: options?.stylePresets,
@@ -2178,8 +2275,12 @@ export function buildTextToImagePrompt(
     })
     const stylePrompt = (styleInfo.prompt || '').trim()
     if (stylePrompt) {
+      hasPresetStyle = true
       parts.push(`Visual Style: ${stylePrompt}`)
     }
+  }
+  if (!hasPresetStyle && cleanCustomStyle) {
+    parts.push(`Visual Style: ${cleanCustomStyle}`)
   }
   return parts.join('\n\n')
 }
@@ -2194,6 +2295,8 @@ export function buildRecipePrompt(
     negativePrompt?: string
     stylePrompt?: string
     styleNegativePrompt?: string
+    cameraDirective?: string
+    customStyleDirective?: string
     allowFaceStyleShift?: boolean
     allowPoseStyleShift?: boolean
     /** 为 true 且存在 >=2 张参考图时，生成“单张左中右编号拼合参考图 <IMAGE_0>”专属提示词 */
@@ -2380,6 +2483,7 @@ export function buildRecipePrompt(
     bullets.push(`• 补充参考：结合以下附加参考画面细节与氛围描写自然融入画面：${mergedExtras}`)
   }
 
+  const rawCustomStyle = (promptOverrides?.customStyleDirective || '').replace(/\r\n?/g, '\n').trim()
   if (effectiveStylePrompt) {
     const styleParts = [ensureSentenceEnd(effectiveStylePrompt)]
     const adaptiveSuffix = tpl.adaptiveStyleSuffix.replace(/\r\n?/g, '\n').trim()
@@ -2391,6 +2495,18 @@ export function buildRecipePrompt(
       styleParts.push(ensureSentenceEnd(adaptivePoseSuffix))
     }
     bullets.push(`• 风格：${styleParts.join('')}`)
+  } else if (rawCustomStyle) {
+    bullets.push(`• 风格：${ensureSentenceEnd(rawCustomStyle)}`)
+  }
+
+  const rawCameraDirective = (promptOverrides?.cameraDirective || '').replace(/\r\n?/g, '\n').trim()
+  if (rawCameraDirective) {
+    // 镜头与机位透视置于约束与负向词之前，但明确把光学畸变限定在空间/背景透视上，严禁破坏人体肢体连贯性
+    bullets.push(
+      hasAnyPose
+        ? `• 镜头与构图（核心拍摄机位与光学透视）：保留人物的动作姿态与自然人体解剖结构（四肢、手脚与关节必须连贯完整，严禁肢体断裂、悬浮分离或额外伸手），通过改变相机机位、焦段与背景空间透视呈现以下镜头效果：${rawCameraDirective}`
+        : `• 镜头与构图（核心拍摄机位与光学透视）：保持人体解剖结构与四肢关节自然连贯完整，严格按以下相机机位、焦段、景别与空间透视拍摄构图：${rawCameraDirective}`
+    )
   }
 
   const rawSceneNote = (promptOverrides?.sceneNote || '').replace(/\r\n?/g, '\n').trim()
@@ -2488,7 +2604,7 @@ export function referenceImageUrl(src: string): string {
 
 export function hasPoseDepthMap(pose?: Pick<PoseItem, 'source' | '缩略图'> | null): boolean {
   if (!pose) return false
-  if (pose.source === 'upload' || pose.source === 'mio') return false
+  if (pose.source === 'upload') return false
   const raw = pose.缩略图 || ''
   return !/^(data:|https?:\/\/)/i.test(raw)
 }
@@ -2709,11 +2825,11 @@ export function resolveProfileConcurrencyLimit(
 
 /** 活跃执行器心跳间隔与失联回收阈值（毫秒） */
 export const JOB_HEARTBEAT_INTERVAL_MS = 12_000
-export const JOB_HEARTBEAT_STALE_MS = 60_000
+export const JOB_HEARTBEAT_STALE_MS = 90_000
 
 /**
  * 按画师/协议分层计算单任务有效执行超时上限（秒）：
- * - 同步直连 API（GPT / Gemini / Grok）：封顶 150s，避免被 Dreamina/Muse 的 360s 长超时拖累
+ * - 同步直连 API（GPT / Gemini / Grok）：封顶 240s（覆盖 GPT 135s / Grok 95s 单次请求及跨渠道容灾切换，避免中途被回收）
  * - 异步轮询（Muse）：封顶 270s（覆盖 muse2api 250s 轮询 + 存图余量）
  * - WaveSpeed 异步轮询：封顶 180s
  * - Dreamina 浏览器桥 / 其余 Seedream 渠道：沿用全局 processingTimeoutSec（默认 360s）
@@ -2738,7 +2854,7 @@ export function resolveEffectiveProcessingTimeoutSec(
     return globalMax
   }
   // gpt / gemini / grok 同步直连画师
-  return Math.min(globalMax, 150)
+  return Math.min(globalMax, 240)
 }
 
 export interface GenerationQueueInfo {
@@ -2760,12 +2876,17 @@ export interface GenerationQueueInfo {
 
 export interface PlatformConfig {
   registerBonusCredits: number
+  dailyCheckinCredits?: number
+  maintenanceMode?: boolean
+  maintenanceMessage?: string
   allowRegistration: boolean
   defaultStylePreset: string
   defaultPromptPrefix: string
   defaultPromptSuffix: string
   defaultNegativePrompt: string
   promptTemplate?: PromptTemplateConfig
+  toolPrompts?: ToolPromptTemplatesConfig
+  toolCatalog?: PublicToolCatalog
   poseSanitize?: PoseSanitizeConfig
   visionFallback?: VisionFallbackConfig
   textFallbackEnabled?: boolean
@@ -2780,6 +2901,9 @@ export interface PlatformConfig {
 
 export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
   registerBonusCredits: 50,
+  dailyCheckinCredits: 10,
+  maintenanceMode: false,
+  maintenanceMessage: '',
   allowRegistration: true,
   defaultStylePreset: 'none',
   defaultPromptPrefix: '',
@@ -3435,7 +3559,7 @@ export interface RedeemCodeItem {
 
 export interface GenerationSnapshot {
   generationMode?: StudioGenerationMode
-  sourceKind?: 'studio' | 'canvas' | 'extract'
+  sourceKind?: 'studio' | 'canvas' | 'extract' | 'kit'
   userPrompt?: string
   remixGalleryItemId?: string
   recipe: RecipeState
@@ -3446,6 +3570,9 @@ export interface GenerationSnapshot {
   aspectRatio: GenerationAspectRatio
   resolution?: StudioResolution
   sceneNote?: string
+  cameraDirective?: string
+  customStyleDirective?: string
+  directorDirectives?: string
   textFallbackOnly?: boolean
   provider: ImageProviderId
   profileId?: string
@@ -3752,49 +3879,6 @@ export interface AdminJobsStatsSummary {
   queued?: number
   cancelled?: number
   retried: number
-}
-
-export interface MioSyncStatus {
-  synced: boolean
-  generated: string | null
-  syncedAt: number | null
-  checkedAt: number | null
-  poseCount: number
-  costumeCount: number
-  poseVolumeCount: number
-  costumeVolumeCount: number
-  sourceSha256: string | null
-  lastError: string | null
-  archiveUrl: string
-  dataUrl: string
-  authorName: string
-  authorHandle: string
-  authorUrl: string
-}
-
-export interface MioGalleryPayload extends MioSyncStatus {
-  poses: PoseItem[]
-  costumes: CostumeItem[]
-}
-
-export interface OutfitDbSyncStatus {
-  synced: boolean
-  updated: string | null
-  syncedAt: number | null
-  checkedAt: number | null
-  costumeCount: number
-  familyCount: number
-  sourceSha256: string | null
-  lastError: string | null
-  archiveUrl: string
-  dataUrl: string
-  authorName: string
-  authorHandle: string
-  authorUrl: string
-}
-
-export interface OutfitDbGalleryPayload extends OutfitDbSyncStatus {
-  costumes: CostumeItem[]
 }
 
 export const GALLERY_CATEGORIES = [
@@ -4193,9 +4277,9 @@ export const PUBLIC_CAMERA_PRESETS: readonly PublicCameraPreset[] = [
     angle: 'eye',
     angleLabel: '直面聚焦',
     lensLabel: '105mm · 极浅景深',
-    summary: '画面紧贴眉眼与面部神态，极浅景深将背景完全融化，情绪冲击力极强',
+    summary: '画面紧贴眉眼与神态，极浅景深将背景完全融化，情绪极具冲击力',
     tags: ['极近特写', '105mm 微距', '背景融化'],
-    focalBadge: '105mm · CLOSE',
+    focalBadge: '105mm · 1:1',
     promptPayload:
       'Intimate tight close-up portrait crop filling the frame with face and eyes, 105mm telephoto macro lens perspective, razor-sharp iris focus with completely melted soft bokeh background',
   },
@@ -4221,11 +4305,11 @@ export const PUBLIC_CAMERA_PRESETS: readonly PublicCameraPreset[] = [
     angle: 'low',
     angleLabel: '近距强畸变',
     lensLabel: '16mm · 球面鱼眼',
-    summary: '超近距离 16mm 鱼眼镜头，手脚前景显著放大、边缘建筑呈戏剧弧形弯曲',
-    tags: ['16mm 鱼眼', '强透视畸变', '潮流大片'],
+    summary: '16mm 球面鱼眼广角，背景建筑与地平线弧形弯曲，空间张力强烈',
+    tags: ['16mm 鱼眼', '桶状广角', '潮流大片'],
     focalBadge: '16mm · FISH',
     promptPayload:
-      'Extreme ultra-wide 16mm fisheye lens close-range perspective, bold barrel distortion curving background architecture around the frame edges, dramatic foreshortened foreground hands or stance, edgy editorial impact',
+      '16mm spherical fisheye lens photograph with strong optical barrel distortion curving the horizon, ground plane, and surrounding background architecture smoothly toward the frame edges, expansive ultra-wide spherical field of view, preserving intact natural human anatomy and seamlessly connected limbs',
   },
   {
     id: 'cam-over-shoulder',
@@ -4233,13 +4317,13 @@ export const PUBLIC_CAMERA_PRESETS: readonly PublicCameraPreset[] = [
     shotSize: 'halfbody',
     shotLabel: '框式窥视',
     angle: 'eye',
-    angleLabel: '越肩 / 前景框',
+    angleLabel: '前景框遮挡',
     lensLabel: '50mm · 双层虚化',
-    summary: '边缘带有大幅虚化前景遮挡，形成前-中-后三层极强的电影偷拍叙事感',
+    summary: '边缘带虚化环境前景遮挡，形成三层纵深的电影偷拍叙事感',
     tags: ['前景遮挡', '三层纵深', '电影叙事'],
     focalBadge: '50mm · FRAME',
     promptPayload:
-      'Cinematic voyeuristic over-the-shoulder or foreground-framed perspective with prominent out-of-focus foreground silhouette framing the edges, 50mm lens, rich three-layer foreground-midground-background depth',
+      'Cinematic foreground-framed perspective with soft out-of-focus environmental foreground elements (doorframe, glass edge, or foliage) framing the edges without adding any extra person, 50mm lens, rich three-layer foreground-midground-background depth',
   },
   {
     id: 'cam-135mm-compress',
@@ -4249,9 +4333,9 @@ export const PUBLIC_CAMERA_PRESETS: readonly PublicCameraPreset[] = [
     angle: 'eye',
     angleLabel: '远距长焦压缩',
     lensLabel: '135mm · f/1.8 压缩',
-    summary: '远距离长焦拉近背景建筑与光斑，带来强烈空气压缩感与奶油状大光斑',
+    summary: '远距离长焦拉近背景建筑与光斑，带来强烈空气压缩与奶油虚化',
     tags: ['135mm 长焦', '空间压缩', '大光斑虚化'],
-    focalBadge: '135mm · f/1.8',
+    focalBadge: '135mm · TELE',
     promptPayload:
       'Long-distance 135mm f/1.8 telephoto portrait shot with strong optical spatial compression pulling distant background lights and architecture close, large creamy circular bokeh, crisp subject isolation',
   },
@@ -4270,3 +4354,102 @@ export const PUBLIC_CAMERA_PRESETS: readonly PublicCameraPreset[] = [
       'Grand wide establishing shot with strict Wes-Anderson central symmetry and powerful one-point architectural perspective lines, 28mm wide lens, small centered figure anchored in expansive monumental environment',
   },
 ] as const
+
+export interface GenerationStatsSummary {
+  totalSucceeded: number
+  monthSucceeded: number
+  todaySucceeded: number
+  totalCreditsSpent: number
+}
+
+export interface DailyCheckinStatusDTO {
+  checkedInToday: boolean
+  todayDate: string
+  streakDays: number
+  totalCheckins: number
+  rewardCredits: number
+  recentDates: string[]
+}
+
+export type AnnouncementCategory = 'system_update' | 'service_notice'
+
+export interface AnnouncementDTO {
+  id: string
+  category: AnnouncementCategory
+  title: string
+  content: string
+  pinned: boolean
+  published: boolean
+  read?: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export type FeedbackCategory = 'feature' | 'bug'
+export type FeedbackStatus = 'open' | 'replied' | 'closed'
+
+export interface UserFeedbackDTO {
+  id: string
+  userId: string
+  username?: string
+  displayName?: string
+  category: FeedbackCategory
+  title: string
+  content: string
+  status: FeedbackStatus
+  adminReply: string | null
+  repliedAt: number | null
+  replyReadAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export type NotificationKind = 'system_update' | 'service_notice' | 'feedback_reply'
+
+export interface NotificationItemDTO {
+  id: string
+  kind: NotificationKind
+  title: string
+  content: string
+  pinned: boolean
+  read: boolean
+  createdAt: number
+  feedbackId?: string
+  feedbackTitle?: string
+}
+
+export type PublicStatusRange = '24h' | '7d' | '30d'
+
+export interface PublicStatusTrendPoint {
+  label: string
+  succeeded: number
+  failed: number
+  avgDurationSec: number | null
+}
+
+export interface PublicServiceStatusDTO {
+  range: PublicStatusRange
+  updatedAt: number
+  maintenance: {
+    active: boolean
+    message: string
+  }
+  kpis: {
+    totalUsers: number
+    totalSucceeded: number
+    rangeSucceeded: number
+    rangeFailed: number
+    rangeCancelled: number
+    successRate: number | null
+    avgDurationSec: number | null
+    activeQueueCount: number
+  }
+  trend: PublicStatusTrendPoint[]
+  notices: Array<{
+    id: string
+    title: string
+    content: string
+    pinned: boolean
+    createdAt: number
+  }>
+}

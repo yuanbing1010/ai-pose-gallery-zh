@@ -28,7 +28,7 @@ import { isContainCostumeSource } from '@/lib/costumeSources'
 import { toast } from '@/lib/notifications'
 import { hasPoseDepthMap, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { playMechanicalSwitch, playTypewriterKey } from '@/lib/tactileFoley'
-import { cn } from '@/lib/utils'
+import { cn, formatShortcut } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import type { CostumeItem, PortraitItem, PoseGroup } from '@/types/gallery'
 import { COMMAND_PALETTE_OPEN_EVENT, NAV_ITEMS } from './nav'
@@ -51,9 +51,9 @@ interface PaletteCommand {
 const GROUP_LABELS: Record<PaletteCommand['group'], string> = {
   nav: '页面导航',
   action: '快捷指令',
-  pose: '动作姿势库匹配',
+  pose: '姿势库匹配',
   costume: '服装库匹配',
-  portrait: '人像颜值库匹配',
+  portrait: '人像库匹配',
 }
 
 export function CommandPalette() {
@@ -150,7 +150,7 @@ export function CommandPalette() {
         qc.ensureQueryData(portraitsQuery),
       ])
       randomizeRecipe({ poses: posesRes.items, costumes, portraits })
-      toast.success('已随机装配一套三合一角色配方')
+      toast.success('已随机抽取一套参考素材')
     } catch {
       toast.error('素材库加载失败，请稍后重试')
     }
@@ -187,7 +187,7 @@ export function CommandPalette() {
         group: 'nav',
         code: 'AD',
         label: '管理控制台',
-        subtitle: '进入独立瑞士极简管理后台',
+        subtitle: '前往管理后台',
         keywords: 'admin 管理后台 控制台 运维',
         icon: <TerminalSquareIcon className="size-4" />,
         onSelect: () => closeAndRun(() => void navigate({ to: '/admin' })),
@@ -196,11 +196,29 @@ export function CommandPalette() {
 
     // 2. 快捷指令
     list.push({
+      id: 'action:toggle-theme',
+      group: 'action',
+      label: resolvedTheme === 'dark' ? '切换至日间浅色模式' : '切换至暗间深色模式',
+      subtitle: '切换日间暖纸或暗间深色界面',
+      keywords: 'theme dark light 主题 日间 暗房 浅色 深色',
+      icon:
+        resolvedTheme === 'dark' ? (
+          <SunIcon className="size-4 text-[#E5A918]" />
+        ) : (
+          <MoonIcon className="size-4" />
+        ),
+      onSelect: () =>
+        closeAndRun(() => {
+          setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')
+        }),
+    })
+
+    list.push({
       id: 'action:random-recipe',
       group: 'action',
-      label: '随机抽一套角色配方',
-      subtitle: '从姿势、服装与人像库各随机挑选 1 张参考卡',
-      keywords: 'random 随机 抽卡 盲盒 配方',
+      label: '随机抽取参考素材',
+      subtitle: '从姿势、服装与人像库各随机挑选 1 张参考图',
+      keywords: 'random 随机 抽卡 盲盒 配方 素材',
       icon: <DicesIcon className="size-4 text-[#E5A918]" />,
       onSelect: () => void handleRandomRecipe(),
     })
@@ -209,8 +227,8 @@ export function CommandPalette() {
       list.push({
         id: 'action:clear-recipe',
         group: 'action',
-        label: '清空当前角色配方',
-        subtitle: '移除已选的姿势、服装、人像与附图槽位',
+        label: '清空当前配方',
+        subtitle: '移除已选的姿势、服装、人像与附图',
         keywords: 'clear 清空 重置 配方',
         icon: <Trash2Icon className="size-4 text-destructive" />,
         onSelect: () =>
@@ -224,32 +242,14 @@ export function CommandPalette() {
     list.push({
       id: 'action:toggle-depth',
       group: 'action',
-      label: poseDepthMode ? '切换姿势默认底图为「素体白模」' : '切换姿势默认底图为「深度图」',
-      subtitle: `当前默认底图：${poseDepthMode ? '深度图' : '素体白模'}`,
-      keywords: 'depth white 深度图 素体 白模 姿势',
+      label: poseDepthMode ? '姿势默认显示原图' : '姿势默认显示深度图',
+      subtitle: `当前姿势预览：${poseDepthMode ? '深度图' : '姿势原图'}`,
+      keywords: 'depth white 深度图 姿势 原图',
       icon: <LayersIcon className="size-4 text-[#D9381E]" />,
       onSelect: () =>
         closeAndRun(() => {
           setPoseDepthMode(!poseDepthMode)
-          toast.success(`已切换为${!poseDepthMode ? '深度图' : '素体白模'}模式`)
-        }),
-    })
-
-    list.push({
-      id: 'action:toggle-theme',
-      group: 'action',
-      label: resolvedTheme === 'dark' ? '切换至日间和纸画廊模式' : '切换至暗房黑曜石模式',
-      subtitle: '支持原生圆形视图过渡切换明暗视觉',
-      keywords: 'theme dark light 主题 日间 暗房 浅色 深色',
-      icon:
-        resolvedTheme === 'dark' ? (
-          <SunIcon className="size-4 text-[#E5A918]" />
-        ) : (
-          <MoonIcon className="size-4" />
-        ),
-      onSelect: () =>
-        closeAndRun(() => {
-          setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')
+          toast.success(`已切换为${!poseDepthMode ? '深度图' : '姿势原图'}预览`)
         }),
     })
 
@@ -326,11 +326,11 @@ export function CommandPalette() {
             thumbUrl: referenceImageUrl(poseThumbPath(item, useDepth)),
             thumbContain: true,
             picked,
-            badge: picked ? '已锁入' : '锁入姿势',
+            badge: picked ? '已选入' : '加入配方',
             icon: <PersonStandingIcon className="size-4 text-[#D9381E]" />,
             onSelect: () => {
               togglePose({ ...item, useDepth })
-              toast.success(picked ? `已移出姿势：${g.name}` : `已锁入姿势：${g.name}`)
+              toast.success(picked ? `已移出姿势：${g.name}` : `已加入配方：${g.name}`)
               setOpen(false)
             },
           })
@@ -357,11 +357,11 @@ export function CommandPalette() {
             thumbUrl: referenceImageUrl(c.缩略图),
             thumbContain: isContainCostumeSource(c.source),
             picked,
-            badge: picked ? '已锁入' : '锁入服装',
+            badge: picked ? '已选入' : '加入配方',
             icon: <ShirtIcon className="size-4 text-[#19857B]" />,
             onSelect: () => {
               toggleCostume(c)
-              toast.success(picked ? `已移出服装：${c.服装名称}` : `已锁入服装：${c.服装名称}`)
+              toast.success(picked ? `已移出服装：${c.服装名称}` : `已加入配方：${c.服装名称}`)
               setOpen(false)
             },
           })
@@ -387,11 +387,11 @@ export function CommandPalette() {
             keywords: p.标题 || p.发型名称,
             thumbUrl: referenceImageUrl(p.缩略图),
             picked,
-            badge: picked ? '已锁入' : '锁入人像',
+            badge: picked ? '已选入' : '加入配方',
             icon: <UserRoundIcon className="size-4 text-[#E5A918]" />,
             onSelect: () => {
               togglePortrait(p)
-              toast.success(picked ? `已移出人像：${p.发型名称}` : `已锁入人像：${p.发型名称}`)
+              toast.success(picked ? `已移出人像：${p.发型名称}` : `已加入配方：${p.发型名称}`)
               setOpen(false)
             },
           })
@@ -452,9 +452,11 @@ export function CommandPalette() {
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
+        instant
         showCloseButton={false}
-        overlayClassName="duration-0 data-open:animate-none data-closed:animate-none bg-black/45 supports-backdrop-filter:backdrop-blur-none"
-        className="ks-obsidian-stage dark top-[13%] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-[22px] border border-[#E5A918]/32 p-0 text-[#F5F1E8] shadow-[0_32px_90px_rgba(0,0,0,0.68)] duration-0 data-open:animate-none data-closed:animate-none"
+        aria-describedby={undefined}
+        overlayClassName="bg-black/45"
+        className="atelier-glass top-[13%] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-[22px] border border-border bg-popover p-0 text-popover-foreground shadow-2xl"
       >
         <span
           aria-hidden="true"
@@ -462,9 +464,9 @@ export function CommandPalette() {
         />
         <DialogTitle className="sr-only">全局快捷指令与跨库检索面板</DialogTitle>
 
-        {/* 顶部黑曜石检索输入槽 */}
-        <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3.5">
-          <SearchIcon className="size-4 shrink-0 text-[#E5A918]" />
+        {/* 顶部检索输入槽 */}
+        <div className="flex items-center gap-3 border-b border-border/80 px-4 py-3.5">
+          <SearchIcon className="size-4 shrink-0 text-[#B88300] dark:text-[#E5A918]" />
           <input
             ref={inputRef}
             type="text"
@@ -501,7 +503,7 @@ export function CommandPalette() {
               }
             }}
             placeholder="输入页面、指令，或直接检索姿势 / 服装 / 人像（如 站姿、和服、短发）…"
-            className="w-full bg-transparent text-sm text-white placeholder:text-[#9C9486] focus:outline-none"
+            className="w-full bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-sm"
           />
           {query && (
             <button
@@ -513,12 +515,12 @@ export function CommandPalette() {
                 setActiveIndex(0)
                 inputRef.current?.focus()
               }}
-              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/12 text-[#D8D0C2] hover:bg-white/20 hover:text-white"
+              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-secondary text-muted-foreground hover:text-foreground"
             >
               <XIcon className="size-3.5" />
             </button>
           )}
-          <kbd className="hidden shrink-0 rounded-md border border-white/15 bg-gradient-to-b from-[#2A2824] to-[#171614] px-2 py-0.5 font-mono text-xs text-[#D6CEC0] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_2px_0_rgba(0,0,0,0.6)] sm:inline-block">
+          <kbd className="hidden shrink-0 rounded-md border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-muted-foreground sm:inline-block">
             ESC
           </kbd>
         </div>
@@ -533,16 +535,16 @@ export function CommandPalette() {
         >
           {commands.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-              <SparklesIcon className="size-5 text-[#E5A918]/75" />
-              <div className="text-xs font-medium text-white">未找到与「{query}」匹配的页面或参考图</div>
-              <div className="text-xs text-[#A9A192]">试试换个动作、服装品类或发型关键词</div>
+              <SparklesIcon className="size-5 text-[#B88300]/75 dark:text-[#E5A918]/75" />
+              <div className="text-xs font-medium text-foreground">未找到与「{query}」匹配的页面或参考图</div>
+              <div className="text-xs text-muted-foreground">试试换个动作、服装品类或发型关键词</div>
             </div>
           ) : (
             <div className="space-y-2">
               {grouped.map((section) => (
                 <div key={section.group}>
-                  <div className="flex items-center justify-between px-2.5 py-1.5 font-mono text-xs font-semibold text-[#A9A192]">
-                    <span>[ {GROUP_LABELS[section.group]} ]</span>
+                  <div className="flex items-center justify-between px-2.5 py-1.5 text-xs font-semibold text-muted-foreground">
+                    <span>{GROUP_LABELS[section.group]}</span>
                     {section.group !== 'nav' && section.group !== 'action' && (
                       <button
                         type="button"
@@ -557,7 +559,7 @@ export function CommandPalette() {
                             void navigate({ to, search: { q: query.trim() } })
                           })
                         }
-                        className="inline-flex cursor-pointer items-center gap-0.5 font-mono text-xs text-[#F5C443] hover:underline"
+                        className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-semibold text-[#855B00] hover:underline dark:text-[#F5C443]"
                       >
                         <span>在图库查看全部</span>
                         <ArrowRightIcon className="size-3" />
@@ -578,14 +580,14 @@ export function CommandPalette() {
                           onMouseEnter={() => setActiveIndex(index)}
                           onClick={cmd.onSelect}
                           className={cn(
-                            'relative flex w-full cursor-pointer items-center gap-3 overflow-hidden rounded-xl px-3 py-2 text-left',
-                            active ? 'text-white' : 'text-[#D8D0C2] hover:text-white'
+                            'relative flex w-full cursor-pointer items-center gap-3 overflow-hidden rounded-xl px-3 py-2 text-left transition-colors',
+                            active ? 'text-foreground' : 'text-foreground/80 hover:text-foreground'
                           )}
                         >
                           {active && (
                             <span
                               aria-hidden="true"
-                              className="pointer-events-none absolute inset-0 rounded-xl border border-[#E5A918]/35 bg-white/[0.08]"
+                              className="pointer-events-none absolute inset-0 rounded-xl border border-[#E5A918]/40 bg-secondary/85"
                             />
                           )}
 
@@ -595,7 +597,7 @@ export function CommandPalette() {
                                 src={cmd.thumbUrl}
                                 alt={cmd.label}
                                 className={cn(
-                                  'h-10 w-8 rounded-lg border border-white/15 bg-[#1B1916]',
+                                  'h-10 w-8 rounded-lg border border-border bg-secondary',
                                   cmd.thumbContain ? 'bg-white object-contain p-0.5' : 'object-cover object-top'
                                 )}
                               />
@@ -603,8 +605,8 @@ export function CommandPalette() {
                               <div className={cn(
                                 'flex size-8 items-center justify-center rounded-lg border',
                                 active
-                                  ? 'border-[#E5A918]/45 bg-[#E5A918]/15 text-[#F5C443]'
-                                  : 'border-white/12 bg-white/[0.04] text-[#C8C0B2]'
+                                  ? 'border-[#E5A918]/45 bg-[#E5A918]/15 text-[#855B00] dark:text-[#F5C443]'
+                                  : 'border-border/80 bg-secondary/60 text-muted-foreground'
                               )}>
                                 {cmd.icon}
                               </div>
@@ -614,7 +616,7 @@ export function CommandPalette() {
                           <div className="relative z-10 min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
                               {cmd.code && (
-                                <span className="font-mono text-xs font-semibold text-[#E5A918]/85">
+                                <span className="font-mono text-xs font-semibold text-[#855B00] dark:text-[#E5A918]">
                                   {cmd.code}
                                 </span>
                               )}
@@ -623,7 +625,7 @@ export function CommandPalette() {
                               </span>
                             </div>
                             {cmd.subtitle && (
-                              <div className="truncate text-xs text-[#A9A192]">
+                              <div className="truncate text-xs text-muted-foreground">
                                 {cmd.subtitle}
                               </div>
                             )}
@@ -633,10 +635,10 @@ export function CommandPalette() {
                             {cmd.badge && (
                               <span
                                 className={cn(
-                                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-xs font-medium',
+                                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium',
                                   cmd.picked
-                                    ? 'border-[#2DD4BF]/45 bg-[#19857B]/25 text-[#5EEAD4]'
-                                    : 'border-white/15 bg-white/[0.06] text-[#D8D0C2]'
+                                    ? 'border-[#19857B]/45 bg-[#19857B]/15 text-[#116E65] dark:text-[#5EEAD4]'
+                                    : 'border-border bg-secondary text-muted-foreground'
                                 )}
                               >
                                 {cmd.thumbUrl &&
@@ -649,7 +651,7 @@ export function CommandPalette() {
                               </span>
                             )}
                             {active && (
-                              <CornerDownLeftIcon className="size-3.5 text-[#E5A918]" />
+                              <CornerDownLeftIcon className="size-3.5 text-[#855B00] dark:text-[#E5A918]" />
                             )}
                           </div>
                         </button>
@@ -662,31 +664,35 @@ export function CommandPalette() {
           )}
         </div>
 
-        {/* 底部机械键帽操作图例（集中暴露全站常用快捷键） */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-black/40 px-4 py-2.5 font-mono text-xs text-[#B5AEA2]">
+        {/* 底部快捷键图例 */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/80 bg-secondary/45 px-4 py-2.5 text-xs text-muted-foreground">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5">
-              <kbd className="rounded border border-white/15 bg-gradient-to-b from-[#2A2824] to-[#171614] px-1.5 py-0.5 text-xs text-[#F5F1E8] shadow-[0_1.5px_0_rgba(0,0,0,0.7)]">↑↓</kbd>
+              <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">↑↓</kbd>
               <span>选择</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <kbd className="rounded border border-white/15 bg-gradient-to-b from-[#2A2824] to-[#171614] px-1.5 py-0.5 text-xs text-[#F5F1E8] shadow-[0_1.5px_0_rgba(0,0,0,0.7)]">↵</kbd>
-              <span>执行 / 锁卡</span>
+              <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">↵</kbd>
+              <span>执行</span>
             </span>
             <span className="hidden items-center gap-1.5 sm:inline-flex">
-              <kbd className="rounded border border-white/15 bg-gradient-to-b from-[#2A2824] to-[#171614] px-1.5 py-0.5 text-xs text-[#F5F1E8] shadow-[0_1.5px_0_rgba(0,0,0,0.7)]">/</kbd>
+              <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">/</kbd>
               <span>搜图</span>
             </span>
             <span className="hidden items-center gap-1.5 sm:inline-flex">
-              <kbd className="rounded border border-white/15 bg-gradient-to-b from-[#2A2824] to-[#171614] px-1.5 py-0.5 text-xs text-[#F5F1E8] shadow-[0_1.5px_0_rgba(0,0,0,0.7)]">F</kbd>
+              <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">F</kbd>
               <span>筛选</span>
             </span>
             <span className="hidden items-center gap-1.5 md:inline-flex">
-              <kbd className="rounded border border-white/15 bg-gradient-to-b from-[#2A2824] to-[#171614] px-1.5 py-0.5 text-xs text-[#F5F1E8] shadow-[0_1.5px_0_rgba(0,0,0,0.7)]">⌘↵</kbd>
-              <span>工作台生图</span>
+              <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">
+                {formatShortcut('↵')}
+              </kbd>
+              <span>创作台生图</span>
             </span>
           </div>
-          <span className="text-[#F5C443]">CASTDECK · ⌘K</span>
+          <span className="font-mono text-[#855B00] dark:text-[#F5C443]">
+            CASTDECK · {formatShortcut('K')}
+          </span>
         </div>
       </DialogContent>
     </Dialog>

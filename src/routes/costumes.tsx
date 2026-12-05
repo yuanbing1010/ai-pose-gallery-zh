@@ -1,6 +1,6 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
-import { ShirtIcon, XIcon } from 'lucide-react'
+import { XIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { costumesQuery } from '@/api/gallery'
 import { FashionCard } from '@/components/cards/FashionCard'
@@ -21,12 +21,18 @@ import {
   CostumeFilterModal,
   type CostumeSourceFilter,
 } from '@/components/costumes/CostumeFilterModal'
-import { CostumeGarmentRail } from '@/components/costumes/CostumeGarmentRail'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
+  COSTUME_COLOR_PRESETS,
   COSTUME_STYLE_TABS,
+  type CostumeColorId,
   type CostumeStyleTab,
+  findSimilarCostumes,
+  interleaveCostumes,
+  isCostumeColorId,
+  matchCostumeColor,
   matchCostumeStyle,
+  normalizeCostumeCategory,
 } from '@/lib/costumeFrame'
 import {
   aggregateMaterialSources,
@@ -45,6 +51,7 @@ export interface CostumesSearchParams {
   source?: CostumeSourceFilter
   category?: string
   tag?: string
+  color?: CostumeColorId
   q?: string
   pickFor?: 'redraw'
 }
@@ -60,27 +67,37 @@ export const Route = createFileRoute('/costumes')({
       const normalized = normalizeMaterialSourceParam(raw.source)
       if (normalized) out.source = normalized
     }
-    if (typeof raw.category === 'string' && raw.category.trim()) out.category = raw.category.trim()
+    if (typeof raw.category === 'string' && raw.category.trim()) {
+      out.category = normalizeCostumeCategory(raw.category)
+    }
     if (typeof raw.tag === 'string' && raw.tag.trim() && raw.tag !== 'all') out.tag = raw.tag.trim()
+    if (isCostumeColorId(raw.color)) out.color = raw.color
     if (typeof raw.q === 'string' && raw.q) out.q = raw.q
     if (raw.pickFor === 'redraw') out.pickFor = 'redraw'
     return out
   },
   loader: ({ context }) => context.queryClient.ensureQueryData(costumesQuery),
   pendingComponent: () => (
-    <div className="space-y-5">
-      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-        <div className="space-y-2">
-          <Skeleton className="h-4 w-32 rounded-full" />
-          <Skeleton className="h-9 w-44 rounded-xl" />
-          <Skeleton className="h-4 w-60 rounded-full" />
+    <div className="space-y-4">
+      <div className="flex flex-col justify-between gap-3 border-b border-border/80 pb-4 lg:flex-row lg:items-center">
+        <div className="flex items-center gap-3">
+          <Skeleton className="h-9 w-28 rounded-xl" />
+          <Skeleton className="h-6 w-20 rounded-full" />
         </div>
-        <Skeleton className="h-14 w-80 rounded-xl" />
+        <div className="flex items-center gap-2.5">
+          <Skeleton className="h-10 w-64 rounded-full" />
+          <Skeleton className="h-10 w-24 rounded-full" />
+          <Skeleton className="h-10 w-40 rounded-full" />
+        </div>
       </div>
-      <Skeleton className="h-10 w-full rounded-xl" />
+      <div className="flex items-center justify-between gap-3">
+        <Skeleton className="h-10 w-96 rounded-full" />
+        <Skeleton className="hidden h-9 w-64 rounded-full lg:block" />
+      </div>
+      <Skeleton className="h-9 w-full rounded-xl" />
       <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
         {Array.from({ length: 10 }).map((_, idx) => (
-          <Skeleton key={idx} className="aspect-[2/3] rounded-[20px]" />
+          <Skeleton key={idx} className="aspect-[2/3] rounded-[14px]" />
         ))}
       </div>
     </div>
@@ -105,6 +122,7 @@ function CostumesPage() {
   const sourceFilter: CostumeSourceFilter = search.source ?? 'all'
   const category = search.category ?? ''
   const tag = search.tag ?? 'all'
+  const colorFilter: CostumeColorId | undefined = search.color
   const query = search.q ?? ''
 
   const updateSearch = (patch: Partial<CostumesSearchParams>) => {
@@ -115,6 +133,7 @@ function CostumesPage() {
         if (!next.source || next.source === 'all') delete next.source
         if (!next.category) delete next.category
         if (!next.tag || next.tag === 'all') delete next.tag
+        if (!next.color) delete next.color
         if (!next.q) delete next.q
         if (!next.pickFor) delete next.pickFor
         return next
@@ -123,17 +142,14 @@ function CostumesPage() {
     })
   }
 
-  const setStyleTab = (next: CostumeStyleTab) =>
-    updateSearch({ style: next === 'all' ? undefined : next })
   const setSourceFilter = (next: CostumeSourceFilter) =>
     updateSearch({ source: next === 'all' ? undefined : next })
-  const setCategory = (next: string) => updateSearch({ category: next || undefined })
   const setTag = (next: string) => updateSearch({ tag: next === 'all' ? undefined : next })
+  const setColorFilter = (next?: CostumeColorId) => updateSearch({ color: next })
   const setQuery = (next: string) => updateSearch({ q: next || undefined })
 
   const [desktopCols, setDesktopCols] = useGalleryDesktopCols()
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('public')
-  const [showRail, setShowRail] = useState(true)
   const [view, setView] = useState({ itemId: '', id: 'front' })
   const [shown, setShown] = useState(60)
   const [filterOpen, setFilterOpen] = useState(false)
@@ -142,7 +158,7 @@ function CostumesPage() {
     dir: 1,
   })
   const [viewerOpen, setViewerOpen] = useState(false)
-  const [viewerStageMode, setViewerStageMode] = useState<'3d' | 'stack' | 'zoom'>('3d')
+  const [viewerStageMode, setViewerStageMode] = useState<'frame' | 'zoom'>('frame')
 
   const viewerIndex = viewerNav.index
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -151,8 +167,6 @@ function CostumesPage() {
     setViewerNav({ index: idx, dir: 1 })
     setViewerOpen(true)
   }
-
-  const activeCategory = category
 
   const styleCounts = useMemo<Record<CostumeStyleTab, number>>(
     () => ({
@@ -177,15 +191,20 @@ function CostumesPage() {
   const categoryOptions = useMemo(() => {
     const map = new Map<string, number>()
     for (const item of baseCostumes) {
-      map.set(item.分类, (map.get(item.分类) || 0) + 1)
+      const cat = normalizeCostumeCategory(item.分类)
+      if (!cat) continue
+      map.set(cat, (map.get(cat) || 0) + 1)
     }
     return [...map.entries()].map(([label, count]) => ({ label, count }))
   }, [baseCostumes])
 
+  const activeCategory =
+    category && categoryOptions.some((c) => c.label === category) ? category : ''
+
   const tagOptions = useMemo(() => {
     const map = new Map<string, number>()
     for (const item of baseCostumes) {
-      if (activeCategory && item.分类 !== activeCategory) continue
+      if (activeCategory && normalizeCostumeCategory(item.分类) !== activeCategory) continue
       for (const t of item.标签 || []) {
         map.set(t, (map.get(t) || 0) + 1)
       }
@@ -213,26 +232,53 @@ function CostumesPage() {
   )
 
   const activeTag =
-    tag === 'all' || baseCostumes.some((x) => (!activeCategory || x.分类 === activeCategory) && (x.标签 || []).includes(tag))
+    tag === 'all' ||
+    baseCostumes.some(
+      (x) =>
+        (!activeCategory || normalizeCostumeCategory(x.分类) === activeCategory) &&
+        (x.标签 || []).includes(tag)
+    )
       ? tag
       : 'all'
 
-  const q = query.trim().toLowerCase()
+  const queryTokens = useMemo(
+    () => query.trim().toLowerCase().split(/\s+/).filter(Boolean),
+    [query]
+  )
 
-  const filtered = useMemo(() => {
+  const preColorCostumes = useMemo(() => {
     return baseCostumes.filter((item) => {
-      if (activeCategory && item.分类 !== activeCategory) return false
+      const normalizedCat = normalizeCostumeCategory(item.分类)
+      if (activeCategory && normalizedCat !== activeCategory) return false
       if (activeTag !== 'all' && !(item.标签 || []).includes(activeTag)) return false
-      if (q && !item.检索.toLowerCase().includes(q)) return false
+      if (queryTokens.length > 0) {
+        const haystack = `${item.检索} ${normalizedCat}`.toLowerCase()
+        if (!queryTokens.every((tok) => haystack.includes(tok))) return false
+      }
       return true
     })
-  }, [baseCostumes, activeCategory, activeTag, q])
+  }, [baseCostumes, activeCategory, activeTag, queryTokens])
+
+  const colorOptions = useMemo(() => {
+    return COSTUME_COLOR_PRESETS.map((preset) => ({
+      ...preset,
+      count: preColorCostumes.filter((item) => matchCostumeColor(item, preset.id)).length,
+    })).filter((c) => c.count > 0 || c.id === colorFilter)
+  }, [preColorCostumes, colorFilter])
+
+  const filtered = useMemo(() => {
+    const matched = colorFilter
+      ? preColorCostumes.filter((item) => matchCostumeColor(item, colorFilter))
+      : preColorCostumes
+    return interleaveCostumes(matched)
+  }, [preColorCostumes, colorFilter])
 
   const activeFilterCount =
     (styleTab !== 'all' ? 1 : 0) +
     (sourceFilter !== 'all' ? 1 : 0) +
     (activeCategory ? 1 : 0) +
-    (activeTag !== 'all' ? 1 : 0)
+    (activeTag !== 'all' ? 1 : 0) +
+    (colorFilter ? 1 : 0)
 
   const hasActiveFilters = Boolean(activeFilterCount > 0 || query.trim())
 
@@ -241,16 +287,20 @@ function CostumesPage() {
     ? selectCostumeView(viewedItem, view.itemId === viewedItem.id ? view.id : 'front')
     : null
 
+  const similarCostumes = useMemo(
+    () => (currentItem ? findSimilarCostumes(currentItem, filtered, 4) : []),
+    [currentItem, filtered]
+  )
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (viewerOpen && viewerIndex !== null && filtered.length) {
         if (viewerStageMode === 'zoom') return
-        if (e.key === 'ArrowRight') {
-          setViewerNav({ index: (viewerIndex + 1) % filtered.length, dir: 1 })
-          return
-        }
-        if (e.key === 'ArrowLeft') {
-          setViewerNav({ index: (viewerIndex - 1 + filtered.length) % filtered.length, dir: -1 })
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          if (filtered.length <= 1) return
+          e.preventDefault()
+          const dir: 1 | -1 = e.key === 'ArrowRight' ? 1 : -1
+          setViewerNav({ index: (viewerIndex + dir + filtered.length) % filtered.length, dir })
           return
         }
         if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && currentItem?.views?.length && currentItem.views.length > 1) {
@@ -275,57 +325,79 @@ function CostumesPage() {
         return
       }
 
-      if ((e.key === 'f' || e.key === 'F') && !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !viewerOpen) {
+      if (
+        (e.key === 'f' || e.key === 'F') &&
+        libraryScope === 'public' &&
+        !typing &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !viewerOpen
+      ) {
         e.preventDefault()
         setFilterOpen((prev) => !prev)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [viewerOpen, viewerIndex, viewerStageMode, filtered.length, currentItem])
+  }, [viewerOpen, viewerIndex, viewerStageMode, filtered.length, currentItem, libraryScope])
 
   const resetFilters = () => {
     void navigate({ search: isRedrawPick ? { pickFor: 'redraw' } : {}, replace: true })
     setShown(60)
   }
 
-  const handlePickCostume = (item: (typeof costumes)[number]) => {
+  const handlePickCostume = (item: (typeof costumes)[number], fromListing = false) => {
     if (isRedrawPick) {
+      const baseLabel = item.服装名称 || item.分类 || '服装参考'
+      const viewEntry =
+        item.views && item.views.length > 1 && item.selectedView && item.selectedView !== 'front'
+          ? item.views.find((v) => v.id === item.selectedView)
+          : undefined
       applyLibraryRedrawSwap({
         kind: 'costume',
         itemId: String(item.id),
-        label: item.服装名称 || item.分类 || '服装参考',
+        label: viewEntry ? `${baseLabel}·${viewEntry.label}` : baseLabel,
         url: referenceImageUrl(item.原图 || item.缩略图),
       })
       setViewerOpen(false)
       void navigate({ to: '/studio' })
       return
     }
+    if (fromListing && recipe.costume?.id === item.id) {
+      // 列表与挂衣杆无法切换视角，点击已选态时直接按已选视角移除，避免先切回正面需要点两次
+      toggleCostume(recipe.costume)
+      return
+    }
     toggleCostume(item)
   }
+
+  const useInlineTagStrip = categoryOptions.length <= 1 && tagOptions.length > 0
 
   return (
     <div className="space-y-5">
       {isRedrawPick && <RedrawPickBanner kind="costume" />}
       <LibraryPageHeader
         title="服装库"
-        tabsLabel="服装分类板块"
+        tabsLabel="风格板块"
         tabs={COSTUME_STYLE_TABS.map((tab) => ({
           id: tab.id,
           label: tab.label,
           count: styleCounts[tab.id],
           active: styleTab === tab.id,
           onClick: () => {
-            setStyleTab(tab.id)
-            setSourceFilter('all')
-            setCategory('')
-            setTag('all')
+            updateSearch({
+              style: tab.id === 'all' ? undefined : tab.id,
+              source: undefined,
+              category: undefined,
+              tag: undefined,
+            })
             setShown(60)
             setViewerOpen(false)
           },
         }))}
         searchValue={query}
-        searchPlaceholder="搜索款式、材质或颜色…"
+        searchPlaceholder={libraryScope === 'private' ? '搜索我的服装素材…' : '搜索款式、材质或颜色…'}
         searchInputRef={searchInputRef}
         onSearchChange={(val) => {
           setQuery(val)
@@ -336,35 +408,85 @@ function CostumesPage() {
         hasActiveFilters={hasActiveFilters}
         filteredCount={filtered.length}
         onResetFilters={resetFilters}
+        hideFilterControls={libraryScope === 'private'}
         extraControls={
           <>
             <LibraryScopeToggle value={libraryScope} onChange={setLibraryScope} />
-            <button
-              type="button"
-              aria-pressed={showRail}
-              onClick={() => setShowRail((v) => !v)}
-              className={cn(
-                'inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
-                showRail
-                  ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                  : 'border-border bg-card text-foreground hover:border-foreground/30 hover:bg-secondary/60'
-              )}
-            >
-              <ShirtIcon className="size-3.5" />
-              <span>挂衣杆</span>
-            </button>
-            <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
+            {libraryScope === 'public' && (
+              <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
+            )}
           </>
+        }
+        tabsRightSlot={
+          colorOptions.length > 0 ? (
+            <div
+              role="group"
+              aria-label="按色系筛选"
+              className="no-scrollbar hidden max-w-full shrink-0 items-center gap-1.5 overflow-x-auto rounded-full border border-border bg-card/90 px-2.5 py-1.5 lg:inline-flex"
+            >
+              <span className="shrink-0 pr-0.5 text-xs text-muted-foreground">色系</span>
+              {colorOptions.map((c) => {
+                const active = colorFilter === c.id
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    aria-label={`${c.label}（${c.count} 套）`}
+                    aria-pressed={active}
+                    title={`${c.label}（${c.count} 套）`}
+                    onClick={() => {
+                      setColorFilter(active ? undefined : c.id)
+                      setShown(60)
+                    }}
+                    className={cn(
+                      'relative inline-flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 ease-[var(--ease-out)] hover:scale-110 active:scale-95',
+                      active && 'ring-2 ring-foreground ring-offset-1 ring-offset-card dark:ring-[#E5A918]'
+                    )}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        backgroundColor: c.swatch,
+                        boxShadow: c.border ? `inset 0 0 0 1px ${c.border}` : undefined,
+                      }}
+                      className={cn(
+                        'size-4 rounded-full',
+                        !c.border && 'ring-1 ring-inset ring-black/15 dark:ring-white/25'
+                      )}
+                    />
+                  </button>
+                )
+              })}
+              {colorFilter && (
+                <button
+                  type="button"
+                  aria-label="清除色系筛选"
+                  title="清除色系筛选"
+                  onClick={() => {
+                    setColorFilter(undefined)
+                    setShown(60)
+                  }}
+                  className="ml-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors hover:bg-foreground hover:text-background"
+                >
+                  <XIcon className="size-3" />
+                </button>
+              )}
+            </div>
+          ) : null
         }
       />
 
       {libraryScope === 'private' ? (
-        <PrivateAssetLibraryPanel dimension="costume" isRedrawPick={isRedrawPick} />
+        <PrivateAssetLibraryPanel
+          dimension="costume"
+          isRedrawPick={isRedrawPick}
+          searchQuery={query}
+          desktopCols={desktopCols}
+        />
       ) : (
       <>
-      {/* 单行横向轻盈分类胶囊 */}
-      <div className="space-y-3">
-        <HorizontalFilterStrip>
+      {/* 单行横向轻盈分类 / 标签胶囊（单一分类板块如中国历代直接展示朝代与性别标签） */}
+      <HorizontalFilterStrip>
           {sourceFilter !== 'all' && (
             <button
               type="button"
@@ -372,87 +494,121 @@ function CostumesPage() {
                 setSourceFilter('all')
                 setShown(60)
               }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-foreground/25 bg-muted/75 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted dark:border-[#E5A918]/45 dark:bg-[#E5A918]/14 dark:text-[#F5C443]"
             >
               <span>来源：{allCostumeSources.find((s) => s.id === sourceFilter)?.label || sourceFilter}</span>
-              <XIcon className="size-3" />
+              <XIcon className="size-3 text-muted-foreground dark:text-[#F5C443]" />
             </button>
           )}
 
-          {activeTag !== 'all' && (
+          {!useInlineTagStrip && activeTag !== 'all' && (
             <button
               type="button"
               onClick={() => {
                 setTag('all')
                 setShown(60)
               }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-foreground/25 bg-muted/75 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted dark:border-[#E5A918]/45 dark:bg-[#E5A918]/14 dark:text-[#F5C443]"
             >
               <span>#{activeTag}</span>
-              <XIcon className="size-3" />
+              <XIcon className="size-3 text-muted-foreground dark:text-[#F5C443]" />
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setCategory('')
-              setTag('all')
-              setShown(60)
-            }}
-            className={cn(
-              'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
-              activeCategory === ''
-                ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
-                : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
-            )}
-          >
-            全部分类
-          </button>
+          {(sourceFilter !== 'all' || (!useInlineTagStrip && activeTag !== 'all')) && (
+            <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border" />
+          )}
 
-          {categoryOptions.map((c) => {
-            const isActive = activeCategory === c.label
-            return (
+          {useInlineTagStrip ? (
+            <>
               <button
-                key={c.label}
                 type="button"
                 onClick={() => {
-                  setCategory(isActive ? '' : c.label)
-                  setTag('all')
+                  updateSearch({ category: undefined, tag: undefined })
                   setShown(60)
                 }}
                 className={cn(
-                  'shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
-                  isActive
+                  'shrink-0 cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                  activeTag === 'all'
                     ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                     : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
                 )}
               >
-                {c.label}
-                <span className={cn('ml-1.5 font-mono text-xs', isActive ? 'opacity-80' : 'text-muted-foreground')}>
-                  {c.count}
-                </span>
+                全部标签
               </button>
-            )
-          })}
+
+              {tagOptions.slice(0, 16).map((t) => {
+                const isActive = activeTag === t.label
+                return (
+                  <button
+                    key={t.label}
+                    type="button"
+                    onClick={() => {
+                      updateSearch({ tag: isActive ? undefined : t.label })
+                      setShown(60)
+                    }}
+                    className={cn(
+                      'shrink-0 cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                      isActive
+                        ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
+                        : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
+                    )}
+                  >
+                    {t.label}
+                    <span className={cn('ml-1.5 font-mono text-xs tabular-nums', isActive ? 'opacity-80' : 'text-muted-foreground')}>
+                      {t.count}
+                    </span>
+                  </button>
+                )
+              })}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  updateSearch({ category: undefined, tag: undefined })
+                  setShown(60)
+                }}
+                className={cn(
+                  'shrink-0 cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                  activeCategory === ''
+                    ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
+                    : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
+                )}
+              >
+                全部分类
+              </button>
+
+              {categoryOptions.map((c) => {
+                const isActive = activeCategory === c.label
+                return (
+                  <button
+                    key={c.label}
+                    type="button"
+                    onClick={() => {
+                      updateSearch({ category: isActive ? undefined : c.label, tag: undefined })
+                      setShown(60)
+                    }}
+                    className={cn(
+                      'shrink-0 cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                      isActive
+                        ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
+                        : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
+                    )}
+                  >
+                    {c.label}
+                    <span className={cn('ml-1.5 font-mono text-xs tabular-nums', isActive ? 'opacity-80' : 'text-muted-foreground')}>
+                      {c.count}
+                    </span>
+                  </button>
+                )
+              })}
+            </>
+          )}
         </HorizontalFilterStrip>
-      </div>
 
-      {/* 实体拉丝金属挂衣杆陈列台（可一键显隐，下方保留完整筛选瀑布流） */}
-      {showRail && filtered.length >= 3 && (
-        <CostumeGarmentRail
-          items={filtered}
-          isPicked={(item) =>
-            isRedrawPick
-              ? activeRedrawCostumeId === `lib_swap_costume_${item.id}`
-              : recipe.costume?.id === item.id
-          }
-          onTogglePick={handlePickCostume}
-          onOpenViewer={openViewer}
-        />
-      )}
-
-      {/* 对齐架构网格：无黑底、无裁切、与姿势库统一的底部色条铭牌 */}
+      {/* 对齐架构网格：无黑底、无裁切 */}
       {filtered.length === 0 ? (
         <EmptyState
           title="没有找到匹配的服装"
@@ -462,7 +618,7 @@ function CostumesPage() {
               <button
                 type="button"
                 onClick={resetFilters}
-                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95"
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95"
               >
                 <span>重置全部筛选</span>
               </button>
@@ -477,13 +633,14 @@ function CostumesPage() {
               item={item}
               index={idx % 60}
               aspect={styleTab === 'historical' ? '3/4' : '2/3'}
+              pickMode={isRedrawPick ? 'redraw' : 'recipe'}
               picked={
                 isRedrawPick
                   ? activeRedrawCostumeId === `lib_swap_costume_${item.id}`
                   : recipe.costume?.id === item.id
               }
               eager={idx < 6}
-              onTogglePick={() => handlePickCostume(item)}
+              onTogglePick={() => handlePickCostume(item, true)}
               onOpenViewer={() => openViewer(idx)}
             />
           ))}
@@ -497,9 +654,14 @@ function CostumesPage() {
         onLoadMore={() => setShown((s) => s + 60)}
       />
 
-      {/* 底部来源说明（随当前库中实际来源动态生成，兼容任意 X / Linux.do / 公开站点创作者） */}
-      <footer className="space-y-1 rounded-2xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
-        {allCostumeSources.map((entry) => (
+      {/* 底部轻盈画册版底来源说明（按当前板块与来源筛选动态收拢，避免无关来源堆砌） */}
+      <footer className="space-y-1 border-t border-border/75 pt-4 text-xs text-muted-foreground">
+        {(sourceFilter !== 'all'
+          ? allCostumeSources.filter((s) => s.id === sourceFilter)
+          : sourceOptions.length > 1
+            ? sourceOptions.filter((s) => s.id !== 'all')
+            : allCostumeSources
+        ).map((entry) => (
           <p key={entry.id}>
             {entry.url ? (
               <a
@@ -523,23 +685,29 @@ function CostumesPage() {
         onOpenChange={setFilterOpen}
         styleTab={styleTab}
         onSelectStyle={(next) => {
-          setStyleTab(next)
-          setSourceFilter('all')
-          setCategory('')
-          setTag('all')
+          updateSearch({
+            style: next === 'all' ? undefined : next,
+            source: undefined,
+            category: undefined,
+            tag: undefined,
+          })
           setShown(60)
         }}
         sourceFilter={sourceFilter}
         onSelectSource={(next) => {
-          setSourceFilter(next)
-          setCategory('')
-          setTag('all')
+          updateSearch({
+            source: next === 'all' ? undefined : next,
+            category: undefined,
+            tag: undefined,
+          })
           setShown(60)
         }}
         category={activeCategory}
         onSelectCategory={(next) => {
-          setCategory(next)
-          setTag('all')
+          updateSearch({
+            category: next || undefined,
+            tag: undefined,
+          })
           setShown(60)
         }}
         tag={activeTag}
@@ -547,10 +715,16 @@ function CostumesPage() {
           setTag(next)
           setShown(60)
         }}
+        colorFilter={colorFilter}
+        onSelectColor={(next) => {
+          setColorFilter(next)
+          setShown(60)
+        }}
         styleCounts={styleCounts}
         sourceOptions={sourceOptions}
         categoryOptions={categoryOptions}
         tagOptions={tagOptions}
+        colorOptions={colorOptions}
         resultCount={filtered.length}
         onReset={resetFilters}
       />
@@ -560,18 +734,19 @@ function CostumesPage() {
           open={viewerOpen}
           onOpenChange={(o) => {
             setViewerOpen(o)
-            if (!o) setViewerStageMode('3d')
+            if (!o) setViewerStageMode('frame')
           }}
           stageMode={viewerStageMode}
           onStageModeChange={setViewerStageMode}
           item={currentItem}
+          activeTag={activeTag !== 'all' ? activeTag : undefined}
+          isRedrawPick={isRedrawPick}
           picked={
             isRedrawPick
               ? activeRedrawCostumeId === `lib_swap_costume_${currentItem.id}`
               : recipe.costume?.id === currentItem.id &&
                 (recipe.costume.selectedView || 'front') === (currentItem.selectedView || 'front')
           }
-          pickLabel={isRedrawPick ? '选为转绘换装素材' : undefined}
           onTogglePick={() => handlePickCostume(currentItem)}
           onSelectTag={(t) => {
             setTag(t)
@@ -579,6 +754,14 @@ function CostumesPage() {
           }}
           selectedViewId={currentItem.selectedView || 'front'}
           onSelectView={(nextId) => setView({ itemId: currentItem.id, id: nextId })}
+          similarItems={similarCostumes}
+          onSelectSimilar={(nextIdx) =>
+            setViewerNav({ index: nextIdx, dir: nextIdx >= viewerIndex ? 1 : -1 })
+          }
+          onGoStudio={() => {
+            setViewerOpen(false)
+            void navigate({ to: '/studio' })
+          }}
           currentIndex={viewerIndex}
           totalCount={filtered.length}
           direction={viewerNav.dir}

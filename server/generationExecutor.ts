@@ -181,6 +181,8 @@ export function buildGenerationPromptVariants(params: {
   recipe: RecipeState
   stylePreset: string
   sceneNote: string
+  cameraDirective?: string
+  customStyleDirective?: string
   allowFaceStyleShift: boolean
   allowPoseStyleShift: boolean
   primaryUsesStitchedSingle: boolean
@@ -194,6 +196,8 @@ export function buildGenerationPromptVariants(params: {
     promptTemplate: params.platform.promptTemplate,
     poseSanitize: params.platform.poseSanitize,
     sceneNote: params.sceneNote,
+    ...(params.cameraDirective ? { cameraDirective: params.cameraDirective } : {}),
+    ...(params.customStyleDirective ? { customStyleDirective: params.customStyleDirective } : {}),
     allowFaceStyleShift: params.allowFaceStyleShift,
     allowPoseStyleShift: params.allowPoseStyleShift,
     stylePresets: params.platform.stylePresets,
@@ -530,7 +534,7 @@ export async function executeGenerationJob(
           .filter((item) => Boolean(item.description))
 
         if (!poseDesc && !costumeDesc && !portraitDesc && extraDescItems.length === 0) {
-          throw new Error('参考图转文字未能提取有效描述，请调整参考图或换位小画家重试')
+          throw new Error('参考图转文字未能提取有效描述，请调整参考图或更换画笔重试')
         }
 
         const firstVisionModel =
@@ -1009,7 +1013,7 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
     .bind(job.provider)
     .first<ProviderRow>()
   if (!providerRow || providerRow.enabled !== 1) {
-    await refundFailedJob(env.DB, jobId, '所选 AI 小画家已停用，系统已自动退还积分')
+    await refundFailedJob(env.DB, jobId, '所选生图模型已停用，系统已自动退还积分')
     return
   }
 
@@ -1117,16 +1121,26 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
       ? snapshot.allowPoseStyleShift
       : resolvedStyleInfo.poseMode === 'adaptive'
   const sceneNote = snapshot.sceneNote || ''
+  const cameraDirective = (snapshot.cameraDirective || '').trim()
+  const customStyleDirective = (snapshot.customStyleDirective || '').trim()
+  const legacyDirectorDirectives =
+    !cameraDirective && !customStyleDirective ? (snapshot.directorDirectives || '').trim() : ''
+  const appendLegacyDirector = (base: string) =>
+    legacyDirectorDirectives ? `${base}\n\n${legacyDirectorDirectives}` : base
 
   const promptVariants =
     generationMode === 'prompt'
       ? (() => {
-          const t2iPrompt = buildTextToImagePrompt(userPrompt, job.style_preset, {
-            stylePresets: platform.stylePresets,
-            styleCategories: platform.styleCategories,
-            styleSubcategories: platform.styleSubcategories,
-            hasReferenceImages: extractedSources.refs.length > 0,
-          })
+          const t2iPrompt = appendLegacyDirector(
+            buildTextToImagePrompt(userPrompt, job.style_preset, {
+              stylePresets: platform.stylePresets,
+              styleCategories: platform.styleCategories,
+              styleSubcategories: platform.styleSubcategories,
+              hasReferenceImages: extractedSources.refs.length > 0,
+              cameraDirective,
+              customStyleDirective,
+            })
+          )
           return {
             promptBuildOptions: {
               prefix: '',
@@ -1135,6 +1149,8 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
               promptTemplate: platform.promptTemplate,
               poseSanitize: platform.poseSanitize,
               sceneNote: '',
+              ...(cameraDirective ? { cameraDirective } : {}),
+              ...(customStyleDirective ? { customStyleDirective } : {}),
               allowFaceStyleShift: false,
               allowPoseStyleShift: false,
               stylePresets: platform.stylePresets,
@@ -1145,17 +1161,26 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
             stitchedSinglePrompt: t2iPrompt,
           }
         })()
-      : buildGenerationPromptVariants({
-          platform,
-          recipe: snapshot.recipe,
-          stylePreset: job.style_preset,
-          sceneNote,
-          allowFaceStyleShift,
-          allowPoseStyleShift,
-          primaryUsesStitchedSingle,
-          hasStitchedSheet: Boolean(extractedSources.stitched),
-          refCount: extractedSources.refs.length,
-        })
+      : (() => {
+          const built = buildGenerationPromptVariants({
+            platform,
+            recipe: snapshot.recipe,
+            stylePreset: job.style_preset,
+            sceneNote,
+            cameraDirective,
+            customStyleDirective,
+            allowFaceStyleShift,
+            allowPoseStyleShift,
+            primaryUsesStitchedSingle,
+            hasStitchedSheet: Boolean(extractedSources.stitched),
+            refCount: extractedSources.refs.length,
+          })
+          return {
+            promptBuildOptions: built.promptBuildOptions,
+            multiPrompt: appendLegacyDirector(built.multiPrompt),
+            stitchedSinglePrompt: appendLegacyDirector(built.stitchedSinglePrompt),
+          }
+        })()
   const { promptBuildOptions, multiPrompt, stitchedSinglePrompt } = promptVariants
 
   const startedAt = job.started_at ?? Date.now()

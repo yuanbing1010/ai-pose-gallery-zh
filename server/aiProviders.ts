@@ -3453,7 +3453,7 @@ export async function runServerGeneration(params: {
   // 1. OpenAI GPT Image（含 OpenAI Codex OAuth Responses SSE）
   // ===========================================================================
   else if (provider === 'gpt') {
-    const gptTimeoutMs = 90_000
+    const gptTimeoutMs = 135_000
     const isCodexOAuth =
       channel.supplierAuthMode === 'oauth_openai_codex' ||
       /chatgpt\.com\/backend-api\/codex/i.test(baseUrl)
@@ -3787,7 +3787,7 @@ export async function runServerGeneration(params: {
   // 2. Google Gemini（原生协议 + 中转站全协议兼容）
   // ===========================================================================
   else if (provider === 'gemini') {
-    const geminiTimeoutMs = 90_000
+    const geminiTimeoutMs = 110_000
     const { leadInstruction, geminiPrompt } = prepareGeminiInputs(
       prompt,
       resolvedAll,
@@ -3955,6 +3955,7 @@ export async function runServerGeneration(params: {
   // 3. xAI Grok Imagine (grok-imagine-image-2.0 · 兼容 xAI Grok OAuth)
   // ===========================================================================
   else if (provider === 'grok') {
+    const grokTimeoutMs = 95_000
     const v1 = normalizeV1Base(baseUrl)
     const isXaiOAuth =
       channel.supplierAuthMode === 'oauth_xai' || /cli-chat-proxy\.grok\.com/i.test(baseUrl)
@@ -4008,6 +4009,7 @@ export async function runServerGeneration(params: {
         headers: grokHeaders('application/json'),
         body: JSON.stringify(payload),
         auditParams: payload,
+        timeoutMs: grokTimeoutMs,
       }))
     } else if (grokCfg.endpointMode === 'openai_edits_json') {
       const payload: Record<string, unknown> = {
@@ -4025,6 +4027,7 @@ export async function runServerGeneration(params: {
         headers: grokHeaders('application/json'),
         body: JSON.stringify(payload),
         auditParams: payload,
+        timeoutMs: grokTimeoutMs,
       }))
     } else if (grokCfg.endpointMode === 'openai_edits' && refsLimited.length === 0) {
       const payload: Record<string, unknown> = {
@@ -4039,6 +4042,7 @@ export async function runServerGeneration(params: {
         headers: grokHeaders('application/json'),
         body: JSON.stringify(payload),
         auditParams: payload,
+        timeoutMs: grokTimeoutMs,
       }))
     } else if (grokCfg.endpointMode === 'openai_edits') {
       const fd = new FormData()
@@ -4059,6 +4063,7 @@ export async function runServerGeneration(params: {
         headers: grokHeaders(),
         body: fd,
         auditParams: summary,
+        timeoutMs: grokTimeoutMs,
       }))
     } else {
       const grokOutputHints = [
@@ -4081,6 +4086,7 @@ export async function runServerGeneration(params: {
         headers: grokHeaders('application/json'),
         body: JSON.stringify(payload),
         auditParams: payload,
+        timeoutMs: grokTimeoutMs,
       }))
     }
   }
@@ -4496,8 +4502,17 @@ export async function describeLoadedImageViaVision(args: {
 
   let lastErr: unknown = null
   const geoBlockedSuppliers = new Set<string>()
+  const hasNonCoolingTarget = targets.some(
+    (t) => !isSupplierRecentlyGeoBlocked(t.supplierId) && !isVisionTargetCooling(t)
+  )
   for (const target of targets) {
     if (geoBlockedSuppliers.has(target.supplierId)) continue
+    if (
+      hasNonCoolingTarget &&
+      (isSupplierRecentlyGeoBlocked(target.supplierId) || isVisionTargetCooling(target))
+    ) {
+      continue
+    }
     try {
       // 不显式传递 temperature，兼容仅支持默认温度的 GPT/推理模型与 Gemini 思考模型
       if (target.endpointMode === 'gemini_native') {
@@ -4530,6 +4545,7 @@ export async function describeLoadedImageViaVision(args: {
         )
 
         if (!res.ok) {
+          markVisionTargetHttpError(target, res.status)
           throw new Error(summarizeUpstreamError(json, res.status))
         }
         const text = extractVisionTextFromResponse(json, 'gemini_native')
@@ -4579,6 +4595,7 @@ export async function describeLoadedImageViaVision(args: {
           { parseSse: true }
         )
         if (!res.ok) {
+          markVisionTargetHttpError(target, res.status)
           throw new Error(summarizeUpstreamError(json, res.status))
         }
         const text = extractTextFromResponsesOutput(json)
@@ -4625,6 +4642,7 @@ export async function describeLoadedImageViaVision(args: {
         45_000
       )
       if (!res.ok) {
+        markVisionTargetHttpError(target, res.status)
         throw new Error(summarizeUpstreamError(json, res.status))
       }
       const text = extractVisionTextFromResponse(json, 'openai_chat')
@@ -4669,6 +4687,35 @@ function isSupplierRecentlyGeoBlocked(supplierId: string): boolean {
 
 function markSupplierRecentlyGeoBlocked(supplierId: string): void {
   geoBlockedSupplierUntil.set(supplierId, Date.now() + GEO_BLOCKED_SUPPLIER_TTL_MS)
+}
+
+const VISION_TARGET_429_COOLDOWN_MS = 5 * 60 * 1000
+const VISION_TARGET_HARD_ERR_COOLDOWN_MS = 15 * 60 * 1000
+const visionTargetCooldownUntil = new Map<string, number>()
+
+function visionTargetKey(target: VisionFallbackTarget): string {
+  return `${target.supplierId}:${target.model}`
+}
+
+function isVisionTargetCooling(target: VisionFallbackTarget): boolean {
+  const until = visionTargetCooldownUntil.get(visionTargetKey(target))
+  if (!until) return false
+  if (Date.now() >= until) {
+    visionTargetCooldownUntil.delete(visionTargetKey(target))
+    return false
+  }
+  return true
+}
+
+function markVisionTargetHttpError(target: VisionFallbackTarget, status: number): void {
+  if (status === 429) {
+    visionTargetCooldownUntil.set(visionTargetKey(target), Date.now() + VISION_TARGET_429_COOLDOWN_MS)
+  } else if (status === 404 || status === 401 || status === 403) {
+    visionTargetCooldownUntil.set(
+      visionTargetKey(target),
+      Date.now() + VISION_TARGET_HARD_ERR_COOLDOWN_MS
+    )
+  }
 }
 
 const GEMINI_VISION_SAFETY_SETTINGS = [
@@ -4719,10 +4766,17 @@ export async function runMultiImageVisionPrompt(args: {
 
   let lastErr: unknown = null
   const geoBlockedSuppliers = new Set<string>()
-  const hasNonGeoBlockedTarget = targets.some((t) => !isSupplierRecentlyGeoBlocked(t.supplierId))
+  const hasNonCoolingTarget = targets.some(
+    (t) => !isSupplierRecentlyGeoBlocked(t.supplierId) && !isVisionTargetCooling(t)
+  )
   for (const target of targets) {
     if (geoBlockedSuppliers.has(target.supplierId)) continue
-    if (hasNonGeoBlockedTarget && isSupplierRecentlyGeoBlocked(target.supplierId)) continue
+    if (
+      hasNonCoolingTarget &&
+      (isSupplierRecentlyGeoBlocked(target.supplierId) || isVisionTargetCooling(target))
+    ) {
+      continue
+    }
     try {
       if (target.endpointMode === 'gemini_native') {
         const { url, headers } = buildGeminiNativeAuthRequest(
@@ -4749,10 +4803,6 @@ export async function runMultiImageVisionPrompt(args: {
         if (args.responseJson) {
           generationConfig.responseMimeType = 'application/json'
         }
-        // Gemini 2.5 Flash 默认开启思考链会额外消耗 10~20s；结构化解析关闭思考可提速 4~6 倍
-        if (/gemini-2\.5-flash/i.test(target.model)) {
-          generationConfig.thinkingConfig = { thinkingBudget: 0 }
-        }
 
         const { res, json } = await fetchUpstream(
           url,
@@ -4770,6 +4820,7 @@ export async function runMultiImageVisionPrompt(args: {
           timeoutMs
         )
         if (!res.ok) {
+          markVisionTargetHttpError(target, res.status)
           throw new Error(summarizeUpstreamError(json, res.status))
         }
         const text = extractVisionTextFromResponse(json, 'gemini_native')
@@ -4823,6 +4874,7 @@ export async function runMultiImageVisionPrompt(args: {
           { parseSse: true }
         )
         if (!res.ok) {
+          markVisionTargetHttpError(target, res.status)
           throw new Error(summarizeUpstreamError(json, res.status))
         }
         const text = extractTextFromResponsesOutput(json)
@@ -4888,6 +4940,7 @@ export async function runMultiImageVisionPrompt(args: {
         }
       }
       if (!res.ok) {
+        markVisionTargetHttpError(target, res.status)
         throw new Error(summarizeUpstreamError(json, res.status))
       }
       const text = extractVisionTextFromResponse(json, 'openai_chat')

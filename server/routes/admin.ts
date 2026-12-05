@@ -2,6 +2,10 @@ import { Hono, type Context } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { adminGalleryRoutes } from './adminGallery'
 import {
+  createDefaultToolPromptTemplates,
+  mergeToolPromptTemplates,
+} from '../../shared/characterKit'
+import {
   DEFAULT_PROVIDER_PARAMS,
   PROVIDER_META,
   PROVIDER_ORDER,
@@ -97,12 +101,6 @@ import {
   requireAdmin,
   setAdminSessionCookie,
 } from '../middleware'
-import {
-  getMioSyncStatus,
-  getOutfitDbSyncStatus,
-  syncMioArchive,
-  syncOutfitDbArchive,
-} from '../externalSync'
 import {
   buildGeminiNativeEndpoint,
   buildSourceFromPreviewPath,
@@ -522,7 +520,7 @@ adminRoutes.get('/overview', async (c) => {
     ).first<{ total: number; active_total: number | null }>(),
     c.env.DB.prepare(
       `SELECT
-         COALESCE(SUM(CASE WHEN type IN ('register_bonus', 'redeem_code', 'admin_adjust') AND delta > 0 THEN delta ELSE 0 END), 0) AS issued,
+         COALESCE(SUM(CASE WHEN type IN ('register_bonus', 'redeem_code', 'admin_adjust', 'daily_checkin') AND delta > 0 THEN delta ELSE 0 END), 0) AS issued,
          COALESCE(SUM(CASE WHEN type = 'generate_deduct' THEN -delta ELSE 0 END), 0) -
          COALESCE(SUM(CASE WHEN type = 'generate_refund' THEN delta ELSE 0 END), 0) AS net_consumed
        FROM credit_ledger`
@@ -825,8 +823,6 @@ async function probeVertexSupplierApiKey(
         'gemini-3.5-flash',
         'gemini-3-flash',
         'gemini-3-flash-preview',
-        'gemini-2.5-flash',
-        'gemini-2.5-pro',
       ]
         .map((m) => m.trim())
         .filter(Boolean)
@@ -2870,6 +2866,23 @@ adminRoutes.put('/settings', async (c) => {
     return c.json({ error: { message: '新用户注册赠送积分必须为 0~100000 的整数' } }, 400)
   }
 
+  const dailyCheckinCredits =
+    body.dailyCheckinCredits !== undefined
+      ? parseIntSafe(body.dailyCheckinCredits, 0, 10_000)
+      : (current.dailyCheckinCredits ?? 10)
+  if (dailyCheckinCredits === null) {
+    return c.json({ error: { message: '每日签到奖励积分必须为 0~10000 的整数' } }, 400)
+  }
+
+  const maintenanceMode =
+    typeof body.maintenanceMode === 'boolean'
+      ? body.maintenanceMode
+      : Boolean(current.maintenanceMode)
+  const maintenanceMessage =
+    typeof body.maintenanceMessage === 'string'
+      ? body.maintenanceMessage.trim().slice(0, 500)
+      : (current.maintenanceMessage ?? '')
+
   const sanitizedCategories =
     body.styleCategories !== undefined ? sanitizeStyleCategoriesInput(body.styleCategories) : null
   if (body.styleCategories !== undefined && sanitizedCategories === null) {
@@ -2963,6 +2976,9 @@ adminRoutes.put('/settings', async (c) => {
 
   const next: PlatformConfig = {
     registerBonusCredits: bonus,
+    dailyCheckinCredits,
+    maintenanceMode,
+    maintenanceMessage,
     allowRegistration:
       typeof body.allowRegistration === 'boolean' ? body.allowRegistration : current.allowRegistration,
     defaultStylePreset,
@@ -2982,6 +2998,10 @@ adminRoutes.put('/settings', async (c) => {
       body.promptTemplate !== undefined
         ? mergePromptTemplate(body.promptTemplate)
         : current.promptTemplate ?? mergePromptTemplate(null),
+    toolPrompts:
+      body.toolPrompts !== undefined
+        ? mergeToolPromptTemplates(body.toolPrompts)
+        : current.toolPrompts ?? createDefaultToolPromptTemplates(),
     poseSanitize:
       validatedPoseSanitize ?? current.poseSanitize ?? mergePoseSanitizeConfig(null),
     visionFallback:
@@ -3504,7 +3524,7 @@ adminRoutes.get('/ledger', async (c) => {
   if (
     type &&
     type !== 'all' &&
-    ['register_bonus', 'redeem_code', 'admin_adjust', 'generate_deduct', 'generate_refund'].includes(type)
+    ['register_bonus', 'redeem_code', 'admin_adjust', 'generate_deduct', 'generate_refund', 'daily_checkin'].includes(type)
   ) {
     clauses.push('l.type = ?')
     bindings.push(type)
@@ -3911,40 +3931,6 @@ adminRoutes.get('/generations/:id', async (c) => {
   return c.json({ job: mapJobRow(row, { isAdmin: true, queueInfo }) })
 })
 
-adminRoutes.get('/sync/mio', async (c) => {
-  const status = await getMioSyncStatus(c.env.BUCKET)
-  c.header('Cache-Control', 'no-store')
-  return c.json(status)
-})
-
-adminRoutes.post('/sync/mio', async (c) => {
-  try {
-    const status = await syncMioArchive(c.env, { throwOnError: true })
-    c.header('Cache-Control', 'no-store')
-    return c.json(status)
-  } catch (err) {
-    const message = err instanceof Error ? err.message : '同步上游档案失败'
-    return c.json({ error: { message } }, 502)
-  }
-})
-
-adminRoutes.get('/sync/outfit-db', async (c) => {
-  const status = await getOutfitDbSyncStatus(c.env.BUCKET)
-  c.header('Cache-Control', 'no-store')
-  return c.json(status)
-})
-
-adminRoutes.post('/sync/outfit-db', async (c) => {
-  try {
-    const status = await syncOutfitDbArchive(c.env, { throwOnError: true })
-    c.header('Cache-Control', 'no-store')
-    return c.json(status)
-  } catch (err) {
-    const message = err instanceof Error ? err.message : '同步上游服装档案失败'
-    return c.json({ error: { message } }, 502)
-  }
-})
-
 const VALID_DESC_KINDS = new Set<ReferenceDescriptionKind>([
   'pose',
   'costume',
@@ -4116,6 +4102,277 @@ adminRoutes.delete('/reference-descriptions/:id', async (c) => {
   if (!ok) {
     return c.json({ error: { message: '未找到该参考图描述记录' } }, 404)
   }
+  c.header('Cache-Control', 'no-store')
+  return c.json({ ok: true })
+})
+
+adminRoutes.get('/announcements', async (c) => {
+  const res = await c.env.DB.prepare(
+    `SELECT id, category, title, content, pinned, published, created_at, updated_at
+     FROM announcements
+     ORDER BY pinned DESC, created_at DESC
+     LIMIT 100`
+  ).all<{
+    id: string
+    category: 'system_update' | 'service_notice'
+    title: string
+    content: string
+    pinned: number
+    published: number
+    created_at: number
+    updated_at: number
+  }>()
+
+  c.header('Cache-Control', 'no-store')
+  return c.json({
+    items: (res.results || []).map((row) => ({
+      id: row.id,
+      category: row.category,
+      title: row.title,
+      content: row.content,
+      pinned: row.pinned === 1,
+      published: row.published === 1,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })),
+  })
+})
+
+adminRoutes.post('/announcements', async (c) => {
+  const admin = c.get('user')!
+  let body: Record<string, unknown>
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: { message: '请求体格式错误' } }, 400)
+  }
+
+  const category = body.category === 'service_notice' ? 'service_notice' : 'system_update'
+  const title = typeof body.title === 'string' ? body.title.trim() : ''
+  const content = typeof body.content === 'string' ? body.content.trim() : ''
+  const pinned = body.pinned === true ? 1 : 0
+  const published = body.published === false ? 0 : 1
+
+  if (title.length < 2 || title.length > 160) {
+    return c.json({ error: { message: '公告标题长度需在 2~160 字之间' } }, 400)
+  }
+  if (content.length < 2 || content.length > 5000) {
+    return c.json({ error: { message: '公告正文长度需在 2~5000 字之间' } }, 400)
+  }
+
+  const id = crypto.randomUUID()
+  const now = Date.now()
+  await c.env.DB.prepare(
+    `INSERT INTO announcements (id, category, title, content, pinned, published, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(id, category, title, content, pinned, published, admin.id, now, now)
+    .run()
+
+  c.header('Cache-Control', 'no-store')
+  return c.json(
+    {
+      item: {
+        id,
+        category,
+        title,
+        content,
+        pinned: pinned === 1,
+        published: published === 1,
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+    201
+  )
+})
+
+adminRoutes.patch('/announcements/:id', async (c) => {
+  const id = c.req.param('id')
+  let body: Record<string, unknown>
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: { message: '请求体格式错误' } }, 400)
+  }
+
+  const existing = await c.env.DB.prepare(
+    `SELECT id, category, title, content, pinned, published, created_at, updated_at
+     FROM announcements WHERE id = ?`
+  )
+    .bind(id)
+    .first<{
+      id: string
+      category: 'system_update' | 'service_notice'
+      title: string
+      content: string
+      pinned: number
+      published: number
+      created_at: number
+      updated_at: number
+    }>()
+  if (!existing) {
+    return c.json({ error: { message: '公告不存在' } }, 404)
+  }
+
+  const category =
+    body.category === 'service_notice' || body.category === 'system_update'
+      ? body.category
+      : existing.category
+  const title = typeof body.title === 'string' ? body.title.trim() : existing.title
+  const content = typeof body.content === 'string' ? body.content.trim() : existing.content
+  const pinned = typeof body.pinned === 'boolean' ? (body.pinned ? 1 : 0) : existing.pinned
+  const published =
+    typeof body.published === 'boolean' ? (body.published ? 1 : 0) : existing.published
+
+  if (title.length < 2 || title.length > 160) {
+    return c.json({ error: { message: '公告标题长度需在 2~160 字之间' } }, 400)
+  }
+  if (content.length < 2 || content.length > 5000) {
+    return c.json({ error: { message: '公告正文长度需在 2~5000 字之间' } }, 400)
+  }
+
+  const now = Date.now()
+  await c.env.DB.prepare(
+    `UPDATE announcements
+     SET category = ?, title = ?, content = ?, pinned = ?, published = ?, updated_at = ?
+     WHERE id = ?`
+  )
+    .bind(category, title, content, pinned, published, now, id)
+    .run()
+
+  c.header('Cache-Control', 'no-store')
+  return c.json({
+    item: {
+      id,
+      category,
+      title,
+      content,
+      pinned: pinned === 1,
+      published: published === 1,
+      createdAt: existing.created_at,
+      updatedAt: now,
+    },
+  })
+})
+
+adminRoutes.delete('/announcements/:id', async (c) => {
+  const id = c.req.param('id')
+  const res = await c.env.DB.prepare(`DELETE FROM announcements WHERE id = ?`).bind(id).run()
+  if (!res.meta.changes) {
+    return c.json({ error: { message: '公告不存在' } }, 404)
+  }
+  c.header('Cache-Control', 'no-store')
+  return c.json({ ok: true })
+})
+
+adminRoutes.get('/feedback', async (c) => {
+  const status = (c.req.query('status') || 'all').trim()
+  const where =
+    status === 'open' || status === 'replied' || status === 'closed'
+      ? `WHERE f.status = ?`
+      : ''
+  const stmt = c.env.DB.prepare(
+    `SELECT f.*, u.username, u.display_name
+     FROM user_feedback f
+     LEFT JOIN users u ON u.id = f.user_id
+     ${where}
+     ORDER BY CASE WHEN f.status = 'open' THEN 0 ELSE 1 END, f.created_at DESC
+     LIMIT 100`
+  )
+  const res = await (where ? stmt.bind(status) : stmt).all<{
+    id: string
+    user_id: string
+    username: string | null
+    display_name: string | null
+    category: 'feature' | 'bug'
+    title: string
+    content: string
+    status: 'open' | 'replied' | 'closed'
+    admin_reply: string | null
+    replied_at: number | null
+    reply_read_at: number | null
+    created_at: number
+    updated_at: number
+  }>()
+
+  c.header('Cache-Control', 'no-store')
+  return c.json({
+    items: (res.results || []).map((row) => ({
+      id: row.id,
+      userId: row.user_id,
+      username: row.username ?? undefined,
+      displayName: row.display_name ?? undefined,
+      category: row.category,
+      title: row.title,
+      content: row.content,
+      status: row.status,
+      adminReply: row.admin_reply ?? null,
+      repliedAt: row.replied_at ?? null,
+      replyReadAt: row.reply_read_at ?? null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })),
+  })
+})
+
+adminRoutes.post('/feedback/:id/reply', async (c) => {
+  const admin = c.get('user')!
+  const id = c.req.param('id')
+  let body: Record<string, unknown>
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: { message: '请求体格式错误' } }, 400)
+  }
+
+  const reply = typeof body.reply === 'string' ? body.reply.trim() : ''
+  if (reply.length < 1 || reply.length > 5000) {
+    return c.json({ error: { message: '回复内容需在 1~5000 字之间' } }, 400)
+  }
+
+  const now = Date.now()
+  const res = await c.env.DB.prepare(
+    `UPDATE user_feedback
+     SET admin_reply = ?, replied_by = ?, replied_at = ?, reply_read_at = NULL, status = 'replied', updated_at = ?
+     WHERE id = ?`
+  )
+    .bind(reply, admin.id, now, now, id)
+    .run()
+
+  if (!res.meta.changes) {
+    return c.json({ error: { message: '未找到该条用户反馈' } }, 404)
+  }
+
+  c.header('Cache-Control', 'no-store')
+  return c.json({ ok: true, repliedAt: now })
+})
+
+adminRoutes.patch('/feedback/:id/status', async (c) => {
+  const id = c.req.param('id')
+  let body: Record<string, unknown>
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: { message: '请求体格式错误' } }, 400)
+  }
+
+  const status = body.status
+  if (status !== 'open' && status !== 'replied' && status !== 'closed') {
+    return c.json({ error: { message: '无效的反馈状态' } }, 400)
+  }
+
+  const now = Date.now()
+  const res = await c.env.DB.prepare(
+    `UPDATE user_feedback SET status = ?, updated_at = ? WHERE id = ?`
+  )
+    .bind(status, now, id)
+    .run()
+
+  if (!res.meta.changes) {
+    return c.json({ error: { message: '未找到该条用户反馈' } }, 404)
+  }
+
   c.header('Cache-Control', 'no-store')
   return c.json({ ok: true })
 })

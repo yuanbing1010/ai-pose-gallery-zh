@@ -7,7 +7,6 @@ import {
   reconcileQueueViaCoordinator,
 } from './server/generationQueue'
 import { withSession } from './server/middleware'
-import { syncMioArchive, syncOutfitDbArchive } from './server/externalSync'
 import { syncScheduledStaticSites } from './server/galleryAiParser'
 import { logError } from './server/logger'
 import { accountRoutes } from './server/routes/account'
@@ -15,6 +14,7 @@ import { adminRoutes } from './server/routes/admin'
 import { assetRoutes } from './server/routes/assets'
 import { authRoutes } from './server/routes/auth'
 import { canvasRoutes } from './server/routes/canvas'
+import { communityRoutes } from './server/routes/community'
 import { galleryRoutes, promptGalleryRoutes } from './server/routes/gallery'
 import { generationRoutes } from './server/routes/generations'
 import { uploadRoutes } from './server/routes/uploads'
@@ -81,6 +81,14 @@ export class UsEgressRelay extends DurableObject<Env> {
     })
 
     const hasBody = method !== 'GET' && method !== 'HEAD'
+    // 用可取消的 AbortController 替代 AbortSignal.timeout，避免上游返回后残留定时器将 DO 计费拖满 timeoutMs
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+
     // 直接流式转发 request.body，避免在 DO 侧二次 arrayBuffer() 拷贝放大 128MB 内存压力
     let upRes: Response
     try {
@@ -89,7 +97,7 @@ export class UsEgressRelay extends DurableObject<Env> {
         headers,
         body: hasBody ? request.body : undefined,
         redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: controller.signal,
       })
 
       // 仅对 GET/HEAD 手动跟随并逐跳重检 SSRF 目标（最多 3 跳）
@@ -119,17 +127,20 @@ export class UsEgressRelay extends DurableObject<Env> {
             method,
             headers,
             redirect: 'manual',
-            signal: AbortSignal.timeout(timeoutMs),
+            signal: controller.signal,
           })
         }
       }
     } catch (err) {
-      const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')
+      const isTimeout =
+        timedOut || (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'))
       logError('us_relay.upstream_error', { host: currentUrl.hostname, method, isTimeout }, err)
       return Response.json(
         { error: { message: isTimeout ? '出站中继请求超时' : '出站中继连接上游失败' } },
         { status: isTimeout ? 504 : 502 }
       )
+    } finally {
+      clearTimeout(timer)
     }
 
     const resHeaders = new Headers()
@@ -200,6 +211,7 @@ app.get('/api/health', (c) => {
 })
 
 app.route('/api', authRoutes)
+app.route('/api', communityRoutes)
 app.route('/api/account', accountRoutes)
 app.route('/api/assets', assetRoutes)
 app.route('/api/canvas', canvasRoutes)
@@ -220,23 +232,11 @@ export { GenerationJobRunner, GenerationQueueCoordinator }
 
 export default {
   fetch: app.fetch,
-  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-    // 高频轻量 cron 仅执行公开作品站增量同步（无新作品时零 AI 消耗，有历史积压时自动分批排空）
-    if (controller.cron === '*/20 * * * *') {
-      ctx.waitUntil(
-        syncScheduledStaticSites(env).catch((err) => {
-          logError('cron.task_failed', { task: 'syncScheduledStaticSites' }, err)
-        })
-      )
-      return
-    }
-
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     const taskNames = [
       'reapStaleProcessingJobs',
       'reconcileQueueViaCoordinator',
       'cleanupExpiredSessionsAndOauth',
-      'syncMioArchive',
-      'syncOutfitDbArchive',
       'syncScheduledStaticSites',
     ] as const
     ctx.waitUntil(
@@ -244,8 +244,6 @@ export default {
         reapStaleProcessingJobs(env.DB),
         reconcileQueueViaCoordinator(env),
         cleanupExpiredSessionsAndOauth(env.DB),
-        syncMioArchive(env),
-        syncOutfitDbArchive(env),
         syncScheduledStaticSites(env),
       ]).then((results) => {
         results.forEach((res, idx) => {

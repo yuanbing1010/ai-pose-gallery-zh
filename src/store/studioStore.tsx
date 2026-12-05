@@ -2,6 +2,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { toast } from '@/lib/notifications'
+import { tryAutoSaveJobImage } from '@/lib/autoSaveLocal'
 import { LIBRARY_SWAP_TEMPLATES, type LibrarySwapKind } from '@/lib/studioPromptChips'
 
 function arrayMove<T>(list: readonly T[], from: number, to: number): T[] {
@@ -34,6 +35,7 @@ import {
   DEFAULT_PLATFORM_CONFIG,
   DEFAULT_WECHAT_LOGIN_INFO,
   PROVIDER_ORDER,
+  PUBLIC_CAMERA_PRESETS,
   getEffectiveProfileCreditCost,
   getEffectiveStyleCatalog,
   getProfileModeCompatibility,
@@ -49,6 +51,7 @@ import type {
   GalleryItemDTO,
   GenerationAspectRatio,
   GenerationHistoryItem,
+  GenerationStatsSummary,
   GenerationStatus,
   ImageProviderId,
   PlatformConfig,
@@ -66,6 +69,25 @@ import type {
 
 const PREFS_KEY = 'pose_atlas_client_prefs_v4'
 const RECIPE_KEY = 'pose_atlas_recipe_v4'
+const PREVIEW_DISMISSED_KEY = 'castdeck_studio_preview_dismissed_v1'
+
+function readPreviewDismissed(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(PREVIEW_DISMISSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writePreviewDismissed(dismissed: boolean) {
+  try {
+    if (typeof window === 'undefined') return
+    if (dismissed) window.localStorage.setItem(PREVIEW_DISMISSED_KEY, '1')
+    else window.localStorage.removeItem(PREVIEW_DISMISSED_KEY)
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export type AuthModalTab = 'login' | 'register'
 export type AccountModalTab = 'overview' | 'redeem' | 'ledger' | 'security'
@@ -89,6 +111,8 @@ interface ClientPrefs {
   selectedProfileByProvider: Partial<Record<ImageProviderId, string>>
   selectedResolutionByProfile: Record<string, StudioResolution>
   stylePreset: string
+  activeCustomStyleCard: ActiveCustomStyleCard | null
+  activeCameraCard: ActiveCameraCard | null
   allowFaceStyleShift: boolean
   poseAdaptOverride: PoseAdaptOverride | null
   aspectRatio: StudioAspectRatio
@@ -104,6 +128,8 @@ const DEFAULT_PREFS: ClientPrefs = {
   selectedProfileByProvider: {},
   selectedResolutionByProfile: {},
   stylePreset: 'none',
+  activeCustomStyleCard: null,
+  activeCameraCard: null,
   allowFaceStyleShift: false,
   poseAdaptOverride: null,
   aspectRatio: '3:4',
@@ -163,11 +189,55 @@ function sanitizeResolutionMap(raw: unknown): Record<string, StudioResolution> {
   return out
 }
 
+function sanitizeActiveCameraCard(raw: unknown): ActiveCameraCard | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.id !== 'string' || !rec.id.trim() || typeof rec.promptPayload !== 'string' || !rec.promptPayload.trim()) {
+    return null
+  }
+  const builtIn = PUBLIC_CAMERA_PRESETS.find((c) => c.id === rec.id)
+  if (builtIn) {
+    return {
+      id: builtIn.id,
+      title: builtIn.title,
+      tags: [builtIn.shotLabel, builtIn.angleLabel, builtIn.lensLabel],
+      focalBadge: builtIn.focalBadge,
+      promptPayload: builtIn.promptPayload,
+      source: 'public',
+    }
+  }
+  return {
+    id: rec.id.trim(),
+    title: typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : '自定义镜头',
+    tags: Array.isArray(rec.tags) ? rec.tags.filter((x): x is string => typeof x === 'string') : [],
+    ...(typeof rec.focalBadge === 'string' && rec.focalBadge.trim() ? { focalBadge: rec.focalBadge.trim() } : {}),
+    promptPayload: rec.promptPayload.trim(),
+    source: rec.source === 'private' ? 'private' : 'public',
+  }
+}
+
+function sanitizeActiveCustomStyleCard(raw: unknown): ActiveCustomStyleCard | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.id !== 'string' || !rec.id.trim() || typeof rec.promptPayload !== 'string' || !rec.promptPayload.trim()) {
+    return null
+  }
+  return {
+    id: rec.id.trim(),
+    title: typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : '自定义画风',
+    tags: Array.isArray(rec.tags) ? rec.tags.filter((x): x is string => typeof x === 'string') : [],
+    palette: Array.isArray(rec.palette) ? rec.palette.filter((x): x is string => typeof x === 'string') : [],
+    previewUrl: typeof rec.previewUrl === 'string' ? rec.previewUrl : null,
+    promptPayload: rec.promptPayload.trim(),
+  }
+}
+
 const initialPrefs = (): ClientPrefs => {
   try {
     const raw = localStorage.getItem(PREFS_KEY)
     if (!raw) return DEFAULT_PREFS
     const parsed = JSON.parse(raw) as Partial<ClientPrefs>
+    const activeCustomStyleCard = sanitizeActiveCustomStyleCard(parsed.activeCustomStyleCard)
     return {
       studioMode: parsed.studioMode === 'recipe' ? 'recipe' : 'prompt',
       userPrompt: typeof parsed.userPrompt === 'string' ? parsed.userPrompt : DEFAULT_PREFS.userPrompt,
@@ -177,10 +247,13 @@ const initialPrefs = (): ClientPrefs => {
           : DEFAULT_PREFS.selectedProvider,
       selectedProfileByProvider: sanitizeProfileMap(parsed.selectedProfileByProvider),
       selectedResolutionByProfile: sanitizeResolutionMap(parsed.selectedResolutionByProfile),
-      stylePreset:
-        typeof parsed.stylePreset === 'string' && parsed.stylePreset.trim()
+      stylePreset: activeCustomStyleCard
+        ? 'none'
+        : typeof parsed.stylePreset === 'string' && parsed.stylePreset.trim()
           ? parsed.stylePreset
           : DEFAULT_PREFS.stylePreset,
+      activeCustomStyleCard,
+      activeCameraCard: sanitizeActiveCameraCard(parsed.activeCameraCard),
       allowFaceStyleShift:
         typeof parsed.allowFaceStyleShift === 'boolean'
           ? parsed.allowFaceStyleShift
@@ -208,17 +281,29 @@ const initialPrefs = (): ClientPrefs => {
   }
 }
 
+// 丢弃已下线外部图源（sleepyzone.online），防止本地草稿继续带着 404 外链生图
+const isRetiredExternalAsset = (item: { source?: string; 缩略图?: string; 原图?: string; url?: string } | null | undefined) => {
+  if (!item) return false
+  if (item.source === 'mio' || item.source === 'outfit-db') return true
+  return /sleepyzone\.online\/(?:mio-design-archive|outfit-db-cn)\//i.test(
+    `${item.缩略图 || ''} ${item.原图 || ''} ${item.url || ''}`
+  )
+}
+
+const sanitizeHydratedRecipe = (raw: Partial<RecipeState> | null | undefined): RecipeState => ({
+  portrait: raw?.portrait ?? null,
+  costume: isRetiredExternalAsset(raw?.costume) ? null : (raw?.costume ?? null),
+  pose: isRetiredExternalAsset(raw?.pose) ? null : (raw?.pose ?? null),
+  extraImages: Array.isArray(raw?.extraImages)
+    ? raw.extraImages.filter((item) => !isRetiredExternalAsset(item))
+    : [],
+})
+
 const initialRecipe = (): RecipeState => {
   try {
     const raw = localStorage.getItem(RECIPE_KEY)
     if (!raw) return { portrait: null, costume: null, pose: null, extraImages: [] }
-    const parsed = JSON.parse(raw)
-    return {
-      portrait: parsed.portrait ?? null,
-      costume: parsed.costume ?? null,
-      pose: parsed.pose ?? null,
-      extraImages: Array.isArray(parsed.extraImages) ? parsed.extraImages : [],
-    }
+    return sanitizeHydratedRecipe(JSON.parse(raw))
   } catch {
     return { portrait: null, costume: null, pose: null, extraImages: [] }
   }
@@ -322,6 +407,7 @@ interface StudioZustandStore {
   promptAspectRatio: StudioAspectRatio
   promptResolutionEnabled: boolean
   history: GenerationHistoryItem[]
+  historyStats: GenerationStatsSummary | null
   poseDepthMode: boolean
   poseFrontOnly: boolean
   sceneNote: string
@@ -367,6 +453,7 @@ interface StudioZustandStore {
   setPromptAspectRatio: (val: StudioAspectRatio) => void
   setPromptResolutionEnabled: (enabled: boolean) => void
   setHistory: (updater: Updater<GenerationHistoryItem[]>) => void
+  setHistoryStats: (stats: GenerationStatsSummary | null) => void
   setPoseDepthModeState: (updater: Updater<boolean>) => void
   setPoseFrontOnly: (updater: Updater<boolean>) => void
   setSceneNote: (updater: Updater<string>) => void
@@ -375,6 +462,7 @@ interface StudioZustandStore {
   setUserPrompt: (updater: Updater<string>) => void
   setRemixGallerySource: (source: RemixGallerySource | null) => void
   setPreviewUrl: (updater: Updater<string>) => void
+  dismissPreview: () => void
   setIsSubmitting: (val: boolean) => void
   setSubmittingMeta: (provider: ImageProviderId | null, profileId: string | null) => void
   setSubmittingProgress: (val: StreamGenerationProgress | null) => void
@@ -386,6 +474,49 @@ interface StudioZustandStore {
   setAuthModalTab: (tab: AuthModalTab) => void
   setAccountModalOpen: (open: boolean) => void
   setAccountModalTab: (tab: AccountModalTab) => void
+}
+
+function isSameUser(a: PublicUser | null, b: PublicUser | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.id === b.id &&
+    a.username === b.username &&
+    a.email === b.email &&
+    a.displayName === b.displayName &&
+    a.avatarUrl === b.avatarUrl &&
+    a.hasPassword === b.hasPassword &&
+    a.wechatBound === b.wechatBound &&
+    a.wechatNickname === b.wechatNickname &&
+    a.role === b.role &&
+    a.creditBalance === b.creditBalance &&
+    a.status === b.status &&
+    a.createdAt === b.createdAt &&
+    a.lastLoginAt === b.lastLoginAt
+  )
+}
+
+function isSameHistoryList(a: GenerationHistoryItem[], b: GenerationHistoryItem[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]!
+    const y = b[i]!
+    if (
+      x.id !== y.id ||
+      x.status !== y.status ||
+      x.imageUrl !== y.imageUrl ||
+      x.errorMessage !== y.errorMessage ||
+      x.creditsRefunded !== y.creditsRefunded ||
+      x.liveProgress?.stage !== y.liveProgress?.stage ||
+      x.liveProgress?.percent !== y.liveProgress?.percent ||
+      x.queueInfo?.position !== y.queueInfo?.position ||
+      x.queueInfo?.aheadCount !== y.queueInfo?.aheadCount
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 // oxlint-disable-next-line react/only-export-components
@@ -404,8 +535,8 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
     selectedProfileByProvider: prefs.selectedProfileByProvider,
     selectedResolutionByProfile: prefs.selectedResolutionByProfile,
     stylePreset: prefs.stylePreset,
-    activeCustomStyleCard: null,
-    activeCameraCard: null,
+    activeCustomStyleCard: prefs.activeCustomStyleCard,
+    activeCameraCard: prefs.activeCameraCard,
     promptStyleEnabled: false,
     promptStylePreset: 'none',
     allowFaceStyleShift: prefs.allowFaceStyleShift,
@@ -420,6 +551,7 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
     promptAspectRatio: '3:4',
     promptResolutionEnabled: false,
     history: [],
+    historyStats: null,
     poseDepthMode: Boolean(rec.pose?.useDepth),
     poseFrontOnly: prefs.poseFrontOnly,
     sceneNote: prefs.sceneNote,
@@ -442,7 +574,10 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
     accountModalOpen: false,
     accountModalTab: 'overview',
     setUser: (updater) =>
-      set((s) => ({ user: typeof updater === 'function' ? updater(s.user) : updater })),
+      set((s) => {
+        const nextUser = typeof updater === 'function' ? updater(s.user) : updater
+        return isSameUser(s.user, nextUser) ? s : { user: nextUser }
+      }),
     setBootstrapLoaded: (bootstrapLoaded) => set({ bootstrapLoaded }),
     setProvidersLoaded: (providersLoaded) => set({ providersLoaded }),
     setPlatform: (platform) =>
@@ -469,12 +604,12 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
       set({ selectedResolutionByProfile }),
     setStylePreset: (stylePreset) =>
       set((s) => {
-        if (s.stylePreset === stylePreset && (stylePreset === 'none' || !s.activeCustomStyleCard)) {
+        if (s.stylePreset === stylePreset && !s.activeCustomStyleCard) {
           return {}
         }
         return {
           stylePreset,
-          ...(stylePreset !== 'none' ? { activeCustomStyleCard: null } : {}),
+          activeCustomStyleCard: null,
           poseAdaptOverride: null,
           allowPoseStyleShift: resolveEffectivePoseAdapt(s.platform, stylePreset, null),
         }
@@ -519,6 +654,7 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
     setPromptResolutionEnabled: (promptResolutionEnabled) => set({ promptResolutionEnabled }),
     setHistory: (updater) =>
       set((s) => ({ history: typeof updater === 'function' ? updater(s.history) : updater })),
+    setHistoryStats: (historyStats) => set({ historyStats }),
     setPoseDepthModeState: (updater) =>
       set((s) => ({ poseDepthMode: typeof updater === 'function' ? updater(s.poseDepthMode) : updater })),
     setPoseFrontOnly: (updater) =>
@@ -532,7 +668,15 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
       set((s) => ({ userPrompt: typeof updater === 'function' ? updater(s.userPrompt) : updater })),
     setRemixGallerySource: (remixGallerySource) => set({ remixGallerySource }),
     setPreviewUrl: (updater) =>
-      set((s) => ({ previewUrl: typeof updater === 'function' ? updater(s.previewUrl) : updater })),
+      set((s) => {
+        const next = typeof updater === 'function' ? updater(s.previewUrl) : updater
+        if (next) writePreviewDismissed(false)
+        return { previewUrl: next }
+      }),
+    dismissPreview: () => {
+      writePreviewDismissed(true)
+      set({ previewUrl: '' })
+    },
     setIsSubmitting: (isSubmitting) => set({ isSubmitting }),
     setSubmittingMeta: (submittingProvider, submittingProfileId) =>
       set({ submittingProvider, submittingProfileId }),
@@ -586,6 +730,7 @@ interface StudioContextValue {
   promptAspectRatio: StudioAspectRatio
   promptResolutionEnabled: boolean
   history: GenerationHistoryItem[]
+  historyStats: GenerationStatsSummary | null
   poseDepthMode: boolean
   poseFrontOnly: boolean
   sceneNote: string
@@ -655,6 +800,7 @@ interface StudioContextValue {
   }) => void
   toggleRecipePoseDepth: () => void
   setPreviewUrl: (url: string) => void
+  dismissPreview: () => void
   sendForegroundToBackground: () => void
   focusJobInMonitor: (jobId: string) => void
   cancelQueuedJob: (jobId: string) => Promise<boolean>
@@ -668,7 +814,7 @@ interface StudioContextValue {
   togglePortrait: (item: PortraitItem) => void
   toggleCostume: (item: CostumeItem) => void
   togglePose: (item: PoseItem) => void
-  addExtraImage: (item: { name: string; url: string; r2Key?: string }) => void
+  addExtraImage: (item: { name: string; url: string; r2Key?: string; silent?: boolean }) => void
   removeExtraImage: (id: string) => void
   updateExtraImageName: (id: string, name: string) => void
   reorderExtraImages: (activeId: string, overId: string) => void
@@ -717,6 +863,7 @@ export type StudioActionsValue = Pick<
   | 'applyLibraryRedrawSwap'
   | 'toggleRecipePoseDepth'
   | 'setPreviewUrl'
+  | 'dismissPreview'
   | 'sendForegroundToBackground'
   | 'focusJobInMonitor'
   | 'cancelQueuedJob'
@@ -770,6 +917,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     promptAspectRatio,
     promptResolutionEnabled,
     history,
+    historyStats,
     poseDepthMode,
     poseFrontOnly,
     sceneNote,
@@ -823,6 +971,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setUserPrompt,
     setRemixGallerySource,
     setPreviewUrl,
+    dismissPreview,
     setIsSubmitting,
     setSubmittingMeta,
     setSubmittingProgress,
@@ -843,11 +992,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const sseActiveJobIdsRef = useRef<Set<string>>(new Set())
   const sseLiveProgressRef = useRef<Map<string, StreamGenerationProgress>>(new Map())
   const lastBootstrapAtRef = useRef(0)
+  const lastHistoryAtRef = useRef(0)
+  const bootstrapInFlightRef = useRef<Promise<void> | null>(null)
+  const historyInFlightRef = useRef<Promise<void> | null>(null)
   const prevActiveStatusRef = useRef<Map<string, GenerationStatus>>(new Map())
   const bootAutoFocusDoneRef = useRef(false)
   const bootPreviewInitializedRef = useRef(false)
 
   const refreshHistory = useCallback(async () => {
+    if (historyInFlightRef.current) return historyInFlightRef.current
+    const task = (async () => {
+    lastHistoryAtRef.current = Date.now()
     try {
       const res = await fetchGenerationsApi(60, 0)
       const prevMap = prevActiveStatusRef.current
@@ -897,7 +1052,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       }
       prevActiveStatusRef.current = nextActiveMap
 
-      setHistory(nextHistory)
+      setHistory((prev) => (isSameHistoryList(prev, nextHistory) ? prev : nextHistory))
+      if (res.stats) {
+        useStudioStore.getState().setHistoryStats(res.stats)
+      }
       setUser((prev) => (prev ? { ...prev, creditBalance: res.creditBalance } : prev))
 
       let curFg = useStudioStore.getState().foregroundJobId
@@ -933,6 +1091,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
       let previewUpdated = false
       for (const finished of finishedJobs) {
+        void tryAutoSaveJobImage(finished)
         const wasForeground = finished.id === liveState.foregroundJobId
         if (wasForeground || !isForegroundBusyForOther(finished.id)) {
           setPreviewUrl(finished.imageUrl)
@@ -940,7 +1099,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           previewUpdated = true
           toast.success(
             wasForeground
-              ? '云端角色作品已生成并保存到作品集'
+              ? '作品已生成并保存到云端作品集'
               : '后台绘制完成！已自动展示并保存到云端作品集'
           )
         } else {
@@ -981,9 +1140,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         if (allowInitialBackfill) {
           bootPreviewInitializedRef.current = true
         }
+        const shouldBackfillLatest = allowInitialBackfill && !readPreviewDismissed()
         setPreviewUrl((prev) => {
           if (prev && res.items.some((x) => x.imageUrl === prev)) return prev
-          if (allowInitialBackfill) {
+          if (shouldBackfillLatest) {
             return res.items.find((x) => x.status === 'succeeded' && x.imageUrl)?.imageUrl || ''
           }
           return ''
@@ -992,6 +1152,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore if logged out
     }
+    })().finally(() => {
+      historyInFlightRef.current = null
+    })
+    historyInFlightRef.current = task
+    return task
   }, [
     setForegroundJobId,
     setGenerationError,
@@ -1001,6 +1166,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   ])
 
   const refreshBootstrap = useCallback(async () => {
+    if (bootstrapInFlightRef.current) return bootstrapInFlightRef.current
+    const task = (async () => {
     lastBootstrapAtRef.current = Date.now()
     try {
       const data = await fetchBootstrap()
@@ -1078,6 +1245,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     } finally {
       setBootstrapLoaded(true)
     }
+    })().finally(() => {
+      bootstrapInFlightRef.current = null
+    })
+    bootstrapInFlightRef.current = task
+    return task
   }, [
     refreshHistory,
     setBootstrapLoaded,
@@ -1147,18 +1319,22 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, [setAccountModalOpen, setAccountModalTab])
 
   useEffect(() => {
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'hidden') return
-      refreshBootstrapIfStale(10_000)
-      if (useStudioStore.getState().user && !isSubmittingRef.current) {
+    // 仅在切回标签页且数据已过期时静默刷新，避免任意窗口焦点切换触发频繁重拉与界面闪烁
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      refreshBootstrapIfStale(60_000)
+      if (
+        useStudioStore.getState().user &&
+        !isSubmittingRef.current &&
+        now - lastHistoryAtRef.current >= 15_000
+      ) {
         void refreshHistory()
       }
     }
-    window.addEventListener('focus', onFocusOrVisible)
-    document.addEventListener('visibilitychange', onFocusOrVisible)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
-      window.removeEventListener('focus', onFocusOrVisible)
-      document.removeEventListener('visibilitychange', onFocusOrVisible)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [refreshBootstrapIfStale, refreshHistory])
 
@@ -1169,15 +1345,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       .then((savedRecipe) => {
         if (!active) return
         if (savedRecipe) {
-          if (savedRecipe.pose?.useDepth !== undefined) {
-            setPoseDepthModeState(Boolean(savedRecipe.pose.useDepth))
+          const cleanRecipe = sanitizeHydratedRecipe(savedRecipe)
+          if (cleanRecipe.pose?.useDepth !== undefined) {
+            setPoseDepthModeState(Boolean(cleanRecipe.pose.useDepth))
           }
-          setRecipe({
-            portrait: savedRecipe.portrait ?? null,
-            costume: savedRecipe.costume ?? null,
-            pose: savedRecipe.pose ?? null,
-            extraImages: Array.isArray(savedRecipe.extraImages) ? savedRecipe.extraImages : [],
-          })
+          setRecipe(cleanRecipe)
         }
         setIdbHydrated(true)
       })
@@ -1208,6 +1380,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           selectedProfileByProvider,
           selectedResolutionByProfile,
           stylePreset,
+          activeCustomStyleCard,
+          activeCameraCard,
           allowFaceStyleShift,
           poseAdaptOverride,
           aspectRatio,
@@ -1224,6 +1398,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     selectedProfileByProvider,
     selectedResolutionByProfile,
     stylePreset,
+    activeCustomStyleCard,
+    activeCameraCard,
     allowFaceStyleShift,
     poseAdaptOverride,
     aspectRatio,
@@ -1233,16 +1409,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   ])
 
   // 轮询未完成的云端任务（queued 排队位次/晋升 + processing 后台或重连任务）
+  const activeUserId = user?.id ?? null
   const hasActiveCloudJobs = history.some(
     (item) => item.status === 'processing' || item.status === 'queued'
   )
   useEffect(() => {
-    if (!user || !hasActiveCloudJobs) return
+    if (!activeUserId || !hasActiveCloudJobs) return
     const timer = window.setInterval(() => {
       void refreshHistory()
-    }, 2000)
+    }, 2500)
     return () => window.clearInterval(timer)
-  }, [user, hasActiveCloudJobs, refreshHistory])
+  }, [activeUserId, hasActiveCloudJobs, refreshHistory])
 
   useEffect(() => {
     const streams = activeStreamsRef.current
@@ -1435,18 +1612,24 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   )
 
   const addExtraImage = useCallback(
-    (item: { name: string; url: string; r2Key?: string }) => {
+    (item: { name: string; url: string; r2Key?: string; silent?: boolean }) => {
       const newImg: ExtraReferenceImage = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: item.name || '附加参考',
         url: item.url,
         r2Key: item.r2Key,
       }
-      setRecipe((r) => ({
-        ...r,
-        extraImages: [...(r.extraImages || []), newImg],
-      }))
-      toast.success('已添加附加参考图')
+      setRecipe((r) => {
+        const list = r.extraImages || []
+        const exists = list.some((x) => x.url === item.url)
+        return {
+          ...r,
+          extraImages: exists
+            ? list.map((x) => (x.url === item.url ? { ...x, name: newImg.name, r2Key: item.r2Key ?? x.r2Key } : x))
+            : [...list, newImg],
+        }
+      })
+      if (!item.silent) toast.success('已添加附加参考图')
     },
     [setRecipe]
   )
@@ -1810,7 +1993,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       allowPoseStyleShift: boolean
       aspectRatio: GenerationAspectRatio
       sceneNote: string
-      directorDirectives?: string
+      cameraDirective?: string
+      customStyleDirective?: string
       recipe: RecipeState
       providerMeta: ProviderPublicInfo
       mode: 'regular' | 'text_fallback' | 'prompt'
@@ -1949,7 +2133,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             allowPoseStyleShift: params.allowPoseStyleShift,
             aspectRatio: params.aspectRatio,
             sceneNote: params.sceneNote,
-            ...(params.directorDirectives ? { directorDirectives: params.directorDirectives } : {}),
+            ...(params.cameraDirective ? { cameraDirective: params.cameraDirective } : {}),
+            ...(params.customStyleDirective ? { customStyleDirective: params.customStyleDirective } : {}),
             recipe: uploadedRecipe,
             ...(stitchedR2Key ? { stitchedR2Key } : {}),
             ...(isTextFallback ? { textFallbackOnly: true } : {}),
@@ -2039,6 +2224,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         releaseSubmitSlotIfOwner()
         setUser((prev) => (prev ? { ...prev, creditBalance: result.creditBalance } : prev))
         setHistory((prev) => [result.job, ...prev.filter((x) => x.id !== result.job.id)])
+        void tryAutoSaveJobImage(result.job)
 
         const live = useStudioStore.getState()
         const isMyForeground = live.foregroundJobId === result.job.id
@@ -2049,7 +2235,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           setForegroundJobId(null)
           setGenerationError('')
           setPreviewUrl(result.job.imageUrl)
-          toast.success('角色作品已生成并保存到云端作品集')
+          toast.success('作品已生成并保存到云端作品集')
         } else if (!isForegroundBusy) {
           setGenerationError('')
           setPreviewUrl(result.job.imageUrl)
@@ -2095,6 +2281,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
               sseLiveProgressRef.current.delete(latest.job.id)
               prevActiveStatusRef.current.delete(latest.job.id)
               setHistory((prev) => [latest.job, ...prev.filter((x) => x.id !== latest.job.id)])
+              void tryAutoSaveJobImage(latest.job)
               const live = useStudioStore.getState()
               const isMyForeground = live.foregroundJobId === latest.job.id
               const isForegroundBusy =
@@ -2105,7 +2292,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
                 setPreviewUrl(latest.job.imageUrl)
                 toast.success(
                   isMyForeground
-                    ? '角色作品已在云端生成并保存'
+                    ? '作品已在云端生成并保存'
                     : '后台绘制完成！已自动展示并保存到云端作品集'
                 )
               } else {
@@ -2230,7 +2417,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const providerId = live.selectedProvider
       const providerMeta = live.providers.find((p) => p.providerId === providerId)
       if (!providerMeta || !providerMeta.enabled || !providerMeta.configured) {
-        toast.error('这位AI小画家外出采风啦，请轻点另一位出马！')
+        toast.error('当前模型暂未开放，请切换其他模型试试')
         return
       }
 
@@ -2239,7 +2426,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         live.selectedProfileByProvider[providerId]
       )
       if (providerMeta.models.length > 0 && (!activeProfile || !activeProfile.enabled || !activeProfile.configured)) {
-        toast.error('这支画笔墨水耗尽啦，换支画笔或换位AI小画家试试！')
+        toast.error('当前画笔暂不可用，请更换画笔或切换其他模型')
         return
       }
 
@@ -2285,24 +2472,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         )
         return
       }
-      const directorParts: string[] = []
-      if (live.activeCustomStyleCard?.promptPayload) {
-        directorParts.push(
-          `[Visual Style & Rendering Medium]: ${live.activeCustomStyleCard.promptPayload}`
-        )
-      }
-      if (live.activeCameraCard?.promptPayload) {
-        if (hasCoreSlots && live.recipe.pose) {
-          directorParts.push(
-            `[Optical Camera Lens (strictly preserve the reference pose angle and body posture; apply ONLY focal length, depth of field, and subtle framing feel)]: ${live.activeCameraCard.promptPayload}`
-          )
-        } else {
-          directorParts.push(
-            `[Optical Camera & Composition]: ${live.activeCameraCard.promptPayload}`
-          )
-        }
-      }
-      const directorDirectives = directorParts.join('\n')
+      const customStyleDirective = (live.activeCustomStyleCard?.promptPayload || '').trim() || undefined
+      const liveBuiltInCamera = live.activeCameraCard
+        ? PUBLIC_CAMERA_PRESETS.find((c) => c.id === live.activeCameraCard?.id)
+        : undefined
+      const cameraDirective =
+        (liveBuiltInCamera?.promptPayload || live.activeCameraCard?.promptPayload || '').trim() ||
+        undefined
 
       if (isPromptRoute) {
         await runGenerationTask({
@@ -2315,7 +2491,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           allowPoseStyleShift: false,
           aspectRatio: live.aspectRatio,
           sceneNote: '',
-          directorDirectives,
+          cameraDirective,
+          customStyleDirective,
           recipe: { portrait: null, costume: null, pose: null, extraImages },
           providerMeta,
           mode: 'prompt',
@@ -2335,7 +2512,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         toast.error(
           !featureEnabled
             ? '当前暂未开启图转文生图功能'
-            : '当前画笔暂不支持图转文纯文生图模式，请换支画笔或换位AI小画家试试'
+            : '当前画笔暂不支持图转文纯文生图模式，请更换画笔或切换其他模型'
         )
         return
       }
@@ -2351,7 +2528,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         allowPoseStyleShift: live.allowPoseStyleShift,
         aspectRatio: live.aspectRatio,
         sceneNote: cleanPrompt,
-        directorDirectives,
+        cameraDirective,
+        customStyleDirective,
         recipe: live.recipe,
         providerMeta,
         mode: effectiveTextMode ? 'text_fallback' : 'regular',
@@ -2594,6 +2772,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       applyLibraryRedrawSwap,
       toggleRecipePoseDepth,
       setPreviewUrl,
+    dismissPreview,
       sendForegroundToBackground,
       focusJobInMonitor,
       cancelQueuedJob,
@@ -2654,6 +2833,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       applyLibraryRedrawSwap,
       toggleRecipePoseDepth,
       setPreviewUrl,
+    dismissPreview,
       sendForegroundToBackground,
       focusJobInMonitor,
       cancelQueuedJob,
@@ -2704,6 +2884,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       promptAspectRatio,
       promptResolutionEnabled,
       history,
+      historyStats,
       poseDepthMode,
       poseFrontOnly,
       sceneNote,
@@ -2750,6 +2931,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       promptAspectRatio,
       promptResolutionEnabled,
       history,
+      historyStats,
       poseDepthMode,
       poseFrontOnly,
       sceneNote,

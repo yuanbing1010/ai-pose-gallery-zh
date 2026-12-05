@@ -524,13 +524,29 @@ function SpriteTravelActor({
       }
     }
 
+    let targetDirty = false
+    const markTargetDirty = () => {
+      targetDirty = true
+    }
+    const targetRo =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(markTargetDirty) : null
+    if (targetRo && cachedTargetEl) targetRo.observe(cachedTargetEl)
+    window.addEventListener('resize', markTargetDirty, { passive: true })
+    window.addEventListener('scroll', markTargetDirty, { capture: true, passive: true })
+
     let rafId = 0
     const step = (now: number) => {
-      // 实时追踪终点槽位坐标（避免排队横幅展开、失败态切换或窗口细微排布变化导致到达瞬间移位）
+      // 仅在目标节点重连、尺寸变化或窗口滚动/缩放时刷新终点坐标，避免每帧强制同步重排
       if (!cachedTargetEl || !cachedTargetEl.isConnected) {
         cachedTargetEl = document.querySelector<HTMLElement>(targetSelector)
+        if (targetRo && cachedTargetEl) {
+          targetRo.disconnect()
+          targetRo.observe(cachedTargetEl)
+        }
+        targetDirty = true
       }
-      if (cachedTargetEl) {
+      if (targetDirty && cachedTargetEl) {
+        targetDirty = false
         const liveRect = cachedTargetEl.getBoundingClientRect()
         if (liveRect.width > 0 && liveRect.height > 0) {
           syncTargetCoords(
@@ -663,7 +679,12 @@ function SpriteTravelActor({
     }
 
     rafId = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(rafId)
+    return () => {
+      cancelAnimationFrame(rafId)
+      targetRo?.disconnect()
+      window.removeEventListener('resize', markTargetDirty)
+      window.removeEventListener('scroll', markTargetDirty, { capture: true })
+    }
   }, [task])
 
   if (prefersReducedMotionNow()) return null

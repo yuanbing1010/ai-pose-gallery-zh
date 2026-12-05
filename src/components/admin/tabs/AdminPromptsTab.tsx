@@ -9,6 +9,7 @@ import {
   Trash2Icon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -23,6 +24,21 @@ import type {
   PromptConstraintItem,
   PromptTemplateConfig,
 } from '@/types/gallery'
+import {
+  EXTRACT_PRESET_META,
+  SHEET_ADDONS,
+  SHEET_LAYOUTS,
+  SHEET_POSE_SPECS,
+  STICKER_STYLES,
+  createDefaultToolPromptTemplates,
+  mergeToolPromptTemplates,
+  type ExtractPresetId,
+  type SheetAddonId,
+  type SheetLayoutId,
+  type SheetPoseSpecId,
+  type StickerStyleId,
+  type ToolPromptTemplatesConfig,
+} from '../../../../shared/characterKit'
 import {
   NONE_STYLE_PRESET,
   PROMPT_CONSTRAINT_CONDITION_OPTIONS,
@@ -66,6 +82,9 @@ export function AdminPromptsTab({
   const [platformCfg, setPlatformCfg] = useState<PlatformConfig | null>(null)
   const [savedPlatformJson, setSavedPlatformJson] = useState('')
   const [savingPlatform, setSavingPlatform] = useState(false)
+  const [activePromptSection, setActivePromptSection] = useState<
+    'recipe' | 'sheet' | 'stickers' | 'extract'
+  >('recipe')
 
   const [previewStyleKey, setPreviewStyleKey] = useState<string>('')
   const [previewAllowFaceStyleShift, setPreviewAllowFaceStyleShift] = useState(false)
@@ -208,6 +227,7 @@ export function AdminPromptsTab({
         defaultPromptSuffix: platformCfg.defaultPromptSuffix,
         defaultNegativePrompt: platformCfg.defaultNegativePrompt,
         promptTemplate: platformCfg.promptTemplate,
+        toolPrompts: platformCfg.toolPrompts,
       })
       setPlatformCfg(res.platform)
       setSavedPlatformJson(JSON.stringify(res.platform))
@@ -223,6 +243,16 @@ export function AdminPromptsTab({
   const tpl = mergePromptTemplate(platformCfg.promptTemplate, {
     preserveWhitespace: true,
   })
+  const toolTpl = mergeToolPromptTemplates(platformCfg.toolPrompts, {
+    preserveWhitespace: true,
+  })
+
+  const updateToolTpl = (next: ToolPromptTemplatesConfig) => {
+    setPlatformCfg({
+      ...platformCfg,
+      toolPrompts: next,
+    })
+  }
 
   const updateTplField = (key: PromptTemplateStringKey, value: string) => {
     setPlatformCfg({
@@ -406,10 +436,39 @@ export function AdminPromptsTab({
       <AdminPageHeader
         eyebrow="SECTION 07 // PROMPT TEMPLATES"
         title="提示词模板"
-        description="统一管理全局前后置提示词、负面提示词、动态结构化模板（含跨画风面部自适应条款）与实时指令预览。"
+        description="统一管理创作台、角色设定、表情包与灵感拆图的服务端提示词模板，修改保存后立即生效且不下发至前端。"
       />
 
-      <AdminPanel
+      <div className="flex flex-wrap border-b border-zinc-200 dark:border-zinc-800">
+        {(
+          [
+            ['recipe', '创作台配方'],
+            ['sheet', '角色设定'],
+            ['stickers', '表情包'],
+            ['extract', '灵感拆图'],
+          ] as const
+        ).map(([secId, secLabel]) => {
+          const active = activePromptSection === secId
+          return (
+            <button
+              key={secId}
+              type="button"
+              onClick={() => setActivePromptSection(secId)}
+              className={`-mb-px cursor-pointer border-b-2 px-4 py-2.5 text-xs font-bold tracking-wider transition-colors ${
+                active
+                  ? 'border-zinc-950 text-zinc-950 dark:border-zinc-50 dark:text-zinc-50'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              {secLabel}
+            </button>
+          )
+        })}
+      </div>
+
+      {activePromptSection === 'recipe' && (
+        <>
+          <AdminPanel
         title="全局默认前后置与负面提示词"
         subtitle="自动注入到每次生图指令的首尾及负面排除项中。"
       >
@@ -635,29 +694,6 @@ export function AdminPromptsTab({
             )}
           </div>
         </div>
-
-        <div className="sticky bottom-3 z-10 mt-4 flex flex-wrap items-center justify-between gap-3 border border-zinc-300 bg-white/95 px-4 py-2.5 shadow-sm backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-950/95">
-          <div className="flex items-center gap-2 text-xs">
-            {platformDirty ? (
-              <AdminBadge tone="warning">有未保存的提示词模板更改</AdminBadge>
-            ) : (
-              <span className="text-zinc-500">提示词与约束配置已同步至线上</span>
-            )}
-          </div>
-          <Button
-            size="sm"
-            className={ADMIN_BTN_CLS}
-            disabled={savingPlatform}
-            onClick={() => void handleSavePrompts()}
-          >
-            {savingPlatform ? (
-              <LoaderCircleIcon className="size-3.5 animate-spin" />
-            ) : (
-              <CheckIcon className="size-3.5" />
-            )}
-            保存全部提示词与模板配置
-          </Button>
-        </div>
       </AdminPanel>
 
       <AdminPanel
@@ -739,6 +775,894 @@ export function AdminPromptsTab({
           {samplePrompt}
         </pre>
       </AdminPanel>
+        </>
+      )}
+
+      {activePromptSection === 'sheet' && (
+        <div className="space-y-6">
+          <AdminPanel
+            title="角色设定公共指令"
+            subtitle="服务端编译角色设定图时注入的首尾与一致性约束。"
+            headerRight={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={ADMIN_BTN_SM_CLS}
+                onClick={() =>
+                  onConfirm({
+                    title: '恢复默认角色设定提示词？',
+                    description: '将角色设定公共指令、视图骨架、站姿与特写前缀恢复为默认安全版本（需点击底部保存生效）。',
+                    confirmLabel: '确认恢复默认',
+                    destructive: true,
+                    run: async () => {
+                      updateToolTpl({
+                        ...toolTpl,
+                        characterSheet: createDefaultToolPromptTemplates().characterSheet,
+                      })
+                      toast.info('已填入默认角色设定提示词，请点击底部保存按钮')
+                    },
+                  })
+                }
+              >
+                <RotateCcwIcon className="size-3" />
+                恢复默认
+              </Button>
+            }
+          >
+            <div className="grid gap-3.5 sm:grid-cols-2">
+              {(
+                [
+                  ['headerPrompt', '头部总指令（支持 {{ratio}} 自动替换画幅比例）', 2, true],
+                  ['fullBodyIdentityClause', '全身一致性约束', 2, false],
+                  ['bustIdentityClause', '半身一致性约束', 2, false],
+                  ['blueprintGuideClause', '参考图 2 版面约束', 3, true],
+                  ['footerPrompt', '尾部画质与白底约束', 2, true],
+                ] as const
+              ).map(([fieldKey, label, rows, span2]) => (
+                <div key={fieldKey} className={`space-y-1 ${span2 ? 'sm:col-span-2' : ''}`}>
+                  <label className="text-xs font-bold">{label}</label>
+                  <Textarea
+                    rows={rows}
+                    value={toolTpl.characterSheet[fieldKey]}
+                    onChange={(e) =>
+                      updateToolTpl({
+                        ...toolTpl,
+                        characterSheet: {
+                          ...toolTpl.characterSheet,
+                          [fieldKey]: e.target.value,
+                        },
+                      })
+                    }
+                    className="rounded-none font-mono text-xs leading-relaxed"
+                  />
+                </div>
+              ))}
+            </div>
+          </AdminPanel>
+
+          <AdminPanel
+            title="视图与站姿选项配置"
+            subtitle="配置前台显示的选项名称、说明、启用开关及服务端英文指令。"
+          >
+            <div className="space-y-5">
+              <div className="grid gap-4 sm:grid-cols-2">
+                {SHEET_LAYOUTS.map((layout) => {
+                  const id = layout.id as SheetLayoutId
+                  const meta = toolTpl.characterSheet.layoutMeta[id]
+                  return (
+                    <div
+                      key={id}
+                      className="space-y-2 border border-zinc-200 p-3 dark:border-zinc-800"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-bold text-zinc-500">{id}</span>
+                        <label className="inline-flex items-center gap-1.5 text-xs">
+                          <span>启用</span>
+                          <Switch
+                            className="rounded-none"
+                            checked={meta.enabled}
+                            onCheckedChange={(checked) =>
+                              updateToolTpl({
+                                ...toolTpl,
+                                characterSheet: {
+                                  ...toolTpl.characterSheet,
+                                  layoutMeta: {
+                                    ...toolTpl.characterSheet.layoutMeta,
+                                    [id]: { ...meta, enabled: checked },
+                                  },
+                                },
+                              })
+                            }
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Input
+                          value={meta.label}
+                          onChange={(e) =>
+                            updateToolTpl({
+                              ...toolTpl,
+                              characterSheet: {
+                                ...toolTpl.characterSheet,
+                                layoutMeta: {
+                                  ...toolTpl.characterSheet.layoutMeta,
+                                  [id]: { ...meta, label: e.target.value },
+                                },
+                              },
+                            })
+                          }
+                          placeholder="选项名称"
+                          className="h-8 rounded-none text-xs"
+                        />
+                        <Input
+                          value={meta.subtitle}
+                          onChange={(e) =>
+                            updateToolTpl({
+                              ...toolTpl,
+                              characterSheet: {
+                                ...toolTpl.characterSheet,
+                                layoutMeta: {
+                                  ...toolTpl.characterSheet.layoutMeta,
+                                  [id]: { ...meta, subtitle: e.target.value },
+                                },
+                              },
+                            })
+                          }
+                          placeholder="副标"
+                          className="h-8 rounded-none text-xs"
+                        />
+                      </div>
+                      <Textarea
+                        rows={3}
+                        value={toolTpl.characterSheet.layouts[id]}
+                        onChange={(e) =>
+                          updateToolTpl({
+                            ...toolTpl,
+                            characterSheet: {
+                              ...toolTpl.characterSheet,
+                              layouts: {
+                                ...toolTpl.characterSheet.layouts,
+                                [id]: e.target.value,
+                              },
+                            },
+                          })
+                        }
+                        className="rounded-none font-mono text-xs leading-relaxed"
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+
+              <div className="grid gap-4 border-t border-zinc-200 pt-4 sm:grid-cols-3 dark:border-zinc-800">
+                {SHEET_POSE_SPECS.map((pose) => {
+                  const id = pose.id as SheetPoseSpecId
+                  const meta = toolTpl.characterSheet.poseMeta[id]
+                  return (
+                    <div
+                      key={id}
+                      className="space-y-2 border border-zinc-200 p-3 dark:border-zinc-800"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-bold text-zinc-500">{id}</span>
+                        <label className="inline-flex items-center gap-1.5 text-xs">
+                          <span>启用</span>
+                          <Switch
+                            className="rounded-none"
+                            checked={meta.enabled}
+                            onCheckedChange={(checked) =>
+                              updateToolTpl({
+                                ...toolTpl,
+                                characterSheet: {
+                                  ...toolTpl.characterSheet,
+                                  poseMeta: {
+                                    ...toolTpl.characterSheet.poseMeta,
+                                    [id]: { ...meta, enabled: checked },
+                                  },
+                                },
+                              })
+                            }
+                          />
+                        </label>
+                      </div>
+                      <Input
+                        value={meta.label}
+                        onChange={(e) =>
+                          updateToolTpl({
+                            ...toolTpl,
+                            characterSheet: {
+                              ...toolTpl.characterSheet,
+                              poseMeta: {
+                                ...toolTpl.characterSheet.poseMeta,
+                                [id]: { ...meta, label: e.target.value },
+                              },
+                            },
+                          })
+                        }
+                        placeholder="站姿名称"
+                        className="h-8 rounded-none text-xs"
+                      />
+                      <Input
+                        value={meta.hint}
+                        onChange={(e) =>
+                          updateToolTpl({
+                            ...toolTpl,
+                            characterSheet: {
+                              ...toolTpl.characterSheet,
+                              poseMeta: {
+                                ...toolTpl.characterSheet.poseMeta,
+                                [id]: { ...meta, hint: e.target.value },
+                              },
+                            },
+                          })
+                        }
+                        placeholder="说明"
+                        className="h-8 rounded-none text-xs"
+                      />
+                      <Textarea
+                        rows={3}
+                        value={toolTpl.characterSheet.poses[id]}
+                        onChange={(e) =>
+                          updateToolTpl({
+                            ...toolTpl,
+                            characterSheet: {
+                              ...toolTpl.characterSheet,
+                              poses: {
+                                ...toolTpl.characterSheet.poses,
+                                [id]: e.target.value,
+                              },
+                            },
+                          })
+                        }
+                        className="rounded-none font-mono text-xs leading-relaxed"
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </AdminPanel>
+
+          <AdminPanel
+            title="附带特写模块与子选项配置"
+            subtitle="前台不再提供自由输入，用户直接从以下后台配置的子选项中勾选；英文提示词仅在服务端编译，绝不下发前端。"
+          >
+            <div className="space-y-5">
+              {SHEET_ADDONS.map((addon) => {
+                const id = addon.id as SheetAddonId
+                const meta = toolTpl.characterSheet.addonMeta[id]
+                const subOpts = toolTpl.characterSheet.addonOptions[id] ?? []
+                return (
+                  <div
+                    key={id}
+                    className="space-y-3 border border-zinc-200 p-3.5 dark:border-zinc-800"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="size-2.5 shrink-0"
+                          style={{ backgroundColor: addon.accentHex }}
+                        />
+                        <Input
+                          value={meta.label}
+                          onChange={(e) =>
+                            updateToolTpl({
+                              ...toolTpl,
+                              characterSheet: {
+                                ...toolTpl.characterSheet,
+                                addonMeta: {
+                                  ...toolTpl.characterSheet.addonMeta,
+                                  [id]: { ...meta, label: e.target.value },
+                                },
+                              },
+                            })
+                          }
+                          className="h-8 w-40 rounded-none text-xs font-bold"
+                        />
+                        <span className="font-mono text-xs text-zinc-500">{id}</span>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <label className="inline-flex items-center gap-1.5 text-xs">
+                          <span>启用模块</span>
+                          <Switch
+                            className="rounded-none"
+                            checked={meta.enabled}
+                            onCheckedChange={(checked) =>
+                              updateToolTpl({
+                                ...toolTpl,
+                                characterSheet: {
+                                  ...toolTpl.characterSheet,
+                                  addonMeta: {
+                                    ...toolTpl.characterSheet.addonMeta,
+                                    [id]: { ...meta, enabled: checked },
+                                  },
+                                },
+                              })
+                            }
+                          />
+                        </label>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={ADMIN_BTN_SM_CLS}
+                          onClick={() =>
+                            updateToolTpl({
+                              ...toolTpl,
+                              characterSheet: {
+                                ...toolTpl.characterSheet,
+                                addonOptions: {
+                                  ...toolTpl.characterSheet.addonOptions,
+                                  [id]: [
+                                    ...subOpts,
+                                    {
+                                      id: `${id}_${crypto.randomUUID().slice(0, 6)}`,
+                                      label: '',
+                                      promptEn: '',
+                                      defaultSelected: false,
+                                    },
+                                  ],
+                                },
+                              },
+                            })
+                          }
+                        >
+                          <PlusIcon className="size-3" />
+                          新增子选项
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-xs text-zinc-500">模块前缀指令</label>
+                      <Textarea
+                        rows={2}
+                        value={toolTpl.characterSheet.addonPrefixes[id]}
+                        onChange={(e) =>
+                          updateToolTpl({
+                            ...toolTpl,
+                            characterSheet: {
+                              ...toolTpl.characterSheet,
+                              addonPrefixes: {
+                                ...toolTpl.characterSheet.addonPrefixes,
+                                [id]: e.target.value,
+                              },
+                            },
+                          })
+                        }
+                        className="rounded-none font-mono text-xs leading-relaxed"
+                      />
+                    </div>
+
+                    <div className="space-y-2 border-t border-zinc-200 pt-2.5 dark:border-zinc-800">
+                      <div className="grid grid-cols-[120px_1fr_72px_36px] gap-2 text-xs text-zinc-500">
+                        <span>子选项名称</span>
+                        <span>服务端英文提示词</span>
+                        <span>默认选</span>
+                        <span />
+                      </div>
+                      {subOpts.map((opt, optIdx) => (
+                        <div
+                          key={opt.id}
+                          className="grid grid-cols-[120px_1fr_72px_36px] items-center gap-2"
+                        >
+                          <Input
+                            value={opt.label}
+                            onChange={(e) => {
+                              const next = subOpts.map((o, i) =>
+                                i === optIdx ? { ...o, label: e.target.value } : o
+                              )
+                              updateToolTpl({
+                                ...toolTpl,
+                                characterSheet: {
+                                  ...toolTpl.characterSheet,
+                                  addonOptions: {
+                                    ...toolTpl.characterSheet.addonOptions,
+                                    [id]: next,
+                                  },
+                                },
+                              })
+                            }}
+                            placeholder="中文名"
+                            className="h-8 rounded-none text-xs"
+                          />
+                          <Input
+                            value={opt.promptEn}
+                            onChange={(e) => {
+                              const next = subOpts.map((o, i) =>
+                                i === optIdx ? { ...o, promptEn: e.target.value } : o
+                              )
+                              updateToolTpl({
+                                ...toolTpl,
+                                characterSheet: {
+                                  ...toolTpl.characterSheet,
+                                  addonOptions: {
+                                    ...toolTpl.characterSheet.addonOptions,
+                                    [id]: next,
+                                  },
+                                },
+                              })
+                            }}
+                            placeholder="English prompt phrase..."
+                            className="h-8 rounded-none font-mono text-xs"
+                          />
+                          <div className="flex justify-center">
+                            <Switch
+                              className="rounded-none"
+                              checked={Boolean(opt.defaultSelected)}
+                              onCheckedChange={(checked) => {
+                                const next = subOpts.map((o, i) =>
+                                  i === optIdx ? { ...o, defaultSelected: checked } : o
+                                )
+                                updateToolTpl({
+                                  ...toolTpl,
+                                  characterSheet: {
+                                    ...toolTpl.characterSheet,
+                                    addonOptions: {
+                                      ...toolTpl.characterSheet.addonOptions,
+                                      [id]: next,
+                                    },
+                                  },
+                                })
+                              }}
+                            />
+                          </div>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            aria-label="删除子选项"
+                            disabled={subOpts.length <= 1}
+                            onClick={() => {
+                              const next = subOpts.filter((_, i) => i !== optIdx)
+                              updateToolTpl({
+                                ...toolTpl,
+                                characterSheet: {
+                                  ...toolTpl.characterSheet,
+                                  addonOptions: {
+                                    ...toolTpl.characterSheet.addonOptions,
+                                    [id]: next,
+                                  },
+                                },
+                              })
+                            }}
+                            className="size-8 rounded-none text-zinc-500 hover:text-destructive"
+                          >
+                            <Trash2Icon className="size-3.5" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </AdminPanel>
+        </div>
+      )}
+
+      {activePromptSection === 'stickers' && (
+        <div className="space-y-6">
+          <AdminPanel
+            title="表情包网格与单格重画模板"
+            subtitle="支持变量：{{rows}} {{cols}} {{count}} {{style}}。"
+            headerRight={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={ADMIN_BTN_SM_CLS}
+                onClick={() =>
+                  onConfirm({
+                    title: '恢复默认表情包配置？',
+                    description: '将表情包网格模板、画风选项与主题预设全部恢复为默认版本（需点击底部保存生效）。',
+                    confirmLabel: '确认恢复默认',
+                    destructive: true,
+                    run: async () => {
+                      updateToolTpl({
+                        ...toolTpl,
+                        stickers: createDefaultToolPromptTemplates().stickers,
+                      })
+                      toast.info('已填入默认表情包配置，请点击底部保存按钮')
+                    },
+                  })
+                }
+              >
+                <RotateCcwIcon className="size-3" />
+                恢复默认
+              </Button>
+            }
+          >
+            <div className="grid gap-3.5 sm:grid-cols-2">
+              {(
+                [
+                  ['gridHeaderTemplate', '网格头部模板（支持 {{rows}} {{cols}} {{count}} {{style}}）', 3],
+                  ['gridRulesClause', '网格公共约束（一致性、白底、无文字）', 3],
+                  ['singleCellHeaderTemplate', '单格 1:1 重画头部（支持 {{style}}）', 2],
+                  ['singleCellRulesClause', '单格重画公共约束', 2],
+                ] as const
+              ).map(([fieldKey, label, rows]) => (
+                <div key={fieldKey} className="space-y-1">
+                  <label className="text-xs font-bold">{label}</label>
+                  <Textarea
+                    rows={rows}
+                    value={toolTpl.stickers[fieldKey]}
+                    onChange={(e) =>
+                      updateToolTpl({
+                        ...toolTpl,
+                        stickers: {
+                          ...toolTpl.stickers,
+                          [fieldKey]: e.target.value,
+                        },
+                      })
+                    }
+                    className="rounded-none font-mono text-xs leading-relaxed"
+                  />
+                </div>
+              ))}
+            </div>
+          </AdminPanel>
+
+          <AdminPanel
+            title="表情包画风选项配置"
+            subtitle="可修改前台显示的画风名称、简介、启用开关与注入 {{style}} 的英文指令。"
+          >
+            <div className="grid gap-4 sm:grid-cols-2">
+              {STICKER_STYLES.map((st) => {
+                const id = st.id as StickerStyleId
+                const meta = toolTpl.stickers.styleMeta[id]
+                return (
+                  <div
+                    key={id}
+                    className="space-y-2 border border-zinc-200 p-3 dark:border-zinc-800"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-bold text-zinc-500">{id}</span>
+                      <label className="inline-flex items-center gap-1.5 text-xs">
+                        <span>启用</span>
+                        <Switch
+                          className="rounded-none"
+                          checked={meta.enabled}
+                          onCheckedChange={(checked) =>
+                            updateToolTpl({
+                              ...toolTpl,
+                              stickers: {
+                                ...toolTpl.stickers,
+                                styleMeta: {
+                                  ...toolTpl.stickers.styleMeta,
+                                  [id]: { ...meta, enabled: checked },
+                                },
+                              },
+                            })
+                          }
+                        />
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        value={meta.label}
+                        onChange={(e) =>
+                          updateToolTpl({
+                            ...toolTpl,
+                            stickers: {
+                              ...toolTpl.stickers,
+                              styleMeta: {
+                                ...toolTpl.stickers.styleMeta,
+                                [id]: { ...meta, label: e.target.value },
+                              },
+                            },
+                          })
+                        }
+                        placeholder="画风名称"
+                        className="h-8 rounded-none text-xs"
+                      />
+                      <Input
+                        value={meta.hint}
+                        onChange={(e) =>
+                          updateToolTpl({
+                            ...toolTpl,
+                            stickers: {
+                              ...toolTpl.stickers,
+                              styleMeta: {
+                                ...toolTpl.stickers.styleMeta,
+                                [id]: { ...meta, hint: e.target.value },
+                              },
+                            },
+                          })
+                        }
+                        placeholder="简介"
+                        className="h-8 rounded-none text-xs"
+                      />
+                    </div>
+                    <Textarea
+                      rows={3}
+                      value={toolTpl.stickers.styles[id]}
+                      onChange={(e) =>
+                        updateToolTpl({
+                          ...toolTpl,
+                          stickers: {
+                            ...toolTpl.stickers,
+                            styles: {
+                              ...toolTpl.stickers.styles,
+                              [id]: e.target.value,
+                            },
+                          },
+                        })
+                      }
+                      className="rounded-none font-mono text-xs leading-relaxed"
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          </AdminPanel>
+
+          <AdminPanel
+            title="表情包主题与预设格配置"
+            subtitle="管理前台可选主题及其默认 12 格配字与动作描述。"
+            headerRight={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={ADMIN_BTN_SM_CLS}
+                onClick={() =>
+                  updateToolTpl({
+                    ...toolTpl,
+                    stickers: {
+                      ...toolTpl.stickers,
+                      themes: [
+                        ...toolTpl.stickers.themes,
+                        {
+                          id: `theme_${crypto.randomUUID().slice(0, 6)}`,
+                          label: '新主题',
+                          cells: Array.from({ length: 9 }, (_, i) => ({
+                            caption: `表情${i + 1}`,
+                            action: '',
+                          })),
+                        },
+                      ],
+                    },
+                  })
+                }
+              >
+                <PlusIcon className="size-3" />
+                新增主题
+              </Button>
+            }
+          >
+            <div className="space-y-4">
+              {toolTpl.stickers.themes.map((theme, tIdx) => (
+                <div
+                  key={theme.id}
+                  className="space-y-3 border border-zinc-200 p-3.5 dark:border-zinc-800"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={theme.label}
+                        onChange={(e) => {
+                          const next = toolTpl.stickers.themes.map((t, i) =>
+                            i === tIdx ? { ...t, label: e.target.value } : t
+                          )
+                          updateToolTpl({
+                            ...toolTpl,
+                            stickers: { ...toolTpl.stickers, themes: next },
+                          })
+                        }}
+                        placeholder="主题名"
+                        className="h-8 w-36 rounded-none text-xs font-bold"
+                      />
+                      <span className="font-mono text-xs text-zinc-500">
+                        {theme.cells.length} 格
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className={ADMIN_BTN_SM_CLS}
+                        onClick={() => {
+                          const next = toolTpl.stickers.themes.map((t, i) =>
+                            i === tIdx
+                              ? { ...t, cells: [...t.cells, { caption: '', action: '' }] }
+                              : t
+                          )
+                          updateToolTpl({
+                            ...toolTpl,
+                            stickers: { ...toolTpl.stickers, themes: next },
+                          })
+                        }}
+                      >
+                        <PlusIcon className="size-3" />
+                        加一格
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={toolTpl.stickers.themes.length <= 1}
+                        onClick={() => {
+                          const next = toolTpl.stickers.themes.filter((_, i) => i !== tIdx)
+                          updateToolTpl({
+                            ...toolTpl,
+                            stickers: { ...toolTpl.stickers, themes: next },
+                          })
+                        }}
+                        className="h-7 rounded-none px-2 text-xs text-zinc-500 hover:text-destructive"
+                      >
+                        <Trash2Icon className="size-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {theme.cells.map((cell, cIdx) => (
+                      <div
+                        key={`${theme.id}-${cIdx}`}
+                        className="space-y-1.5 border border-zinc-200 p-2 dark:border-zinc-800"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-xs text-zinc-500">
+                            #{String(cIdx + 1).padStart(2, '0')}
+                          </span>
+                          <Input
+                            value={cell.caption}
+                            onChange={(e) => {
+                              const nextThemes = toolTpl.stickers.themes.map((t, i) =>
+                                i === tIdx
+                                  ? {
+                                      ...t,
+                                      cells: t.cells.map((c, j) =>
+                                        j === cIdx ? { ...c, caption: e.target.value } : c
+                                      ),
+                                    }
+                                  : t
+                              )
+                              updateToolTpl({
+                                ...toolTpl,
+                                stickers: { ...toolTpl.stickers, themes: nextThemes },
+                              })
+                            }}
+                            placeholder="配字"
+                            className="h-7 rounded-none text-xs"
+                          />
+                          <button
+                            type="button"
+                            aria-label="删除此格"
+                            disabled={theme.cells.length <= 1}
+                            onClick={() => {
+                              const nextThemes = toolTpl.stickers.themes.map((t, i) =>
+                                i === tIdx
+                                  ? { ...t, cells: t.cells.filter((_, j) => j !== cIdx) }
+                                  : t
+                              )
+                              updateToolTpl({
+                                ...toolTpl,
+                                stickers: { ...toolTpl.stickers, themes: nextThemes },
+                              })
+                            }}
+                            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center text-zinc-400 hover:text-destructive disabled:opacity-30"
+                          >
+                            <Trash2Icon className="size-3" />
+                          </button>
+                        </div>
+                        <Input
+                          value={cell.action}
+                          onChange={(e) => {
+                            const nextThemes = toolTpl.stickers.themes.map((t, i) =>
+                              i === tIdx
+                                ? {
+                                    ...t,
+                                    cells: t.cells.map((c, j) =>
+                                      j === cIdx ? { ...c, action: e.target.value } : c
+                                    ),
+                                  }
+                                : t
+                            )
+                            updateToolTpl({
+                              ...toolTpl,
+                              stickers: { ...toolTpl.stickers, themes: nextThemes },
+                            })
+                          }}
+                          placeholder="动作描述"
+                          className="h-7 rounded-none text-xs text-zinc-600 dark:text-zinc-300"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </AdminPanel>
+        </div>
+      )}
+
+      {activePromptSection === 'extract' && (
+        <AdminPanel
+          title="灵感拆图预设指令"
+          subtitle="对应 /extract 的 4 维 10 项拆图输出形态，服务端按预设 ID 实时读取。"
+          headerRight={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={ADMIN_BTN_SM_CLS}
+              onClick={() =>
+                onConfirm({
+                  title: '恢复默认灵感拆图提示词？',
+                  description: '将全部 10 项拆图预设指令重置为系统默认版本（需点击底部保存生效）。',
+                  confirmLabel: '确认恢复默认',
+                  destructive: true,
+                  run: async () => {
+                    updateToolTpl({
+                      ...toolTpl,
+                      extract: createDefaultToolPromptTemplates().extract,
+                    })
+                    toast.info('已填入默认灵感拆图提示词，请点击底部保存按钮')
+                  },
+                })
+              }
+            >
+              <RotateCcwIcon className="size-3" />
+              恢复默认
+            </Button>
+          }
+        >
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            {EXTRACT_PRESET_META.map((item) => (
+              <div key={item.id} className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold">
+                    {item.channelLabel} · {item.label}
+                  </label>
+                  <span className="font-mono text-xs text-zinc-500">{item.id}</span>
+                </div>
+                <Textarea
+                  rows={4}
+                  value={toolTpl.extract[item.id as ExtractPresetId]}
+                  onChange={(e) =>
+                    updateToolTpl({
+                      ...toolTpl,
+                      extract: {
+                        ...toolTpl.extract,
+                        [item.id]: e.target.value,
+                      },
+                    })
+                  }
+                  className="rounded-none font-mono text-xs leading-relaxed"
+                />
+              </div>
+            ))}
+          </div>
+        </AdminPanel>
+      )}
+
+      <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 border border-zinc-300 bg-white/95 px-4 py-2.5 shadow-sm backdrop-blur-xs dark:border-zinc-700 dark:bg-zinc-950/95">
+        <div className="flex items-center gap-2 text-xs">
+          {platformDirty ? (
+            <AdminBadge tone="warning">有未保存的提示词模板更改</AdminBadge>
+          ) : (
+            <span className="text-zinc-500">提示词与模板配置已同步至线上</span>
+          )}
+        </div>
+        <Button
+          size="sm"
+          className={ADMIN_BTN_CLS}
+          disabled={savingPlatform}
+          onClick={() => void handleSavePrompts()}
+        >
+          {savingPlatform ? (
+            <LoaderCircleIcon className="size-3.5 animate-spin" />
+          ) : (
+            <CheckIcon className="size-3.5" />
+          )}
+          保存全部提示词与模板配置
+        </Button>
+      </div>
     </div>
   )
 }

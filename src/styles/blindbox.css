@@ -56,8 +56,8 @@
     transform-style: preserve-3d;
 }
 
-.hp-held .hp-pack,
-.hp-tug .hp-pack {
+.hp-pack.hp-held,
+.hp-pack.hp-tug {
     will-change: transform;
 }
 
@@ -162,7 +162,7 @@
     position: absolute;
     right: 9%;
     top: 17.5%;
-    font: 600 calc(var(--pw) * 0.036) / 1 system-ui, sans-serif;
+    font: 600 max(12px, calc(var(--pw) * 0.036)) / 1 system-ui, sans-serif;
     letter-spacing: 0.14em;
     text-transform: uppercase;
     color: rgba(255, 255, 255, 0.74);
@@ -171,7 +171,7 @@
 .hp-foot {
     position: absolute;
     bottom: calc(var(--crimp) + 3.4%);
-    font: 500 calc(var(--pw) * 0.042) / 1 system-ui, sans-serif;
+    font: 500 max(12px, calc(var(--pw) * 0.042)) / 1 system-ui, sans-serif;
     color: rgba(255, 255, 255, 0.8);
 }
 
@@ -195,7 +195,7 @@
     top: 42%;
     margin: 0;
     text-align: center;
-    font: 500 calc(var(--pw) * 0.044) / 1.5 system-ui, sans-serif;
+    font: 500 max(12px, calc(var(--pw) * 0.044)) / 1.5 system-ui, sans-serif;
     color: rgba(255, 255, 255, 0.85);
 }
 
@@ -232,9 +232,9 @@
     transition: opacity 0.12s, transform 0.2s var(--ease-out);
 }
 
-.hp-orb-rest b { font-size: max(12px, calc(var(--pw) * 0.13)); line-height: 1; }
-.hp-orb-rest small { font: 700 calc(var(--pw) * 0.036) / 1 ui-monospace, monospace; letter-spacing: 0.12em; }
-.hp-orb-ouch { opacity: 0; transform: scale(0.6); font: 900 calc(var(--pw) * 0.08) / 1 ui-monospace, monospace; }
+.hp-orb-rest b { font-size: max(14px, calc(var(--pw) * 0.13)); line-height: 1; }
+.hp-orb-rest small { font: 700 max(12px, calc(var(--pw) * 0.036)) / 1 ui-monospace, monospace; letter-spacing: 0.12em; }
+.hp-orb-ouch { opacity: 0; transform: scale(0.6); font: 900 max(12px, calc(var(--pw) * 0.08)) / 1 ui-monospace, monospace; }
 
 @keyframes hp-tremble {
     0% { transform: scale(1.06, 0.92) translate3d(-1px, 0, 0); }
@@ -394,5 +394,10 @@
 @media (prefers-reduced-motion: reduce) {
     .hp-held .hp-orb {
         animation: none;
+    }
+    .hp-orb,
+    .hp-orb-rest,
+    .hp-orb-ouch {
+        transition: opacity 150ms ease;
     }
 }

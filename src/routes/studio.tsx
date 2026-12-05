@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import type { DragEndEvent } from '@dnd-kit/core'
-import { DownloadIcon, LayersIcon } from 'lucide-react'
+import { LayersIcon } from 'lucide-react'
 import {
   Suspense,
   lazy,
@@ -34,9 +34,9 @@ const ImageViewer = lazy(() =>
 const CloudWorksDialog = lazy(() =>
   import('@/components/studio/CloudWorksDialog').then((m) => ({ default: m.CloudWorksDialog }))
 )
-const LocalImageToolsDialog = lazy(() =>
-  import('@/components/studio/LocalImageToolsDialog').then((m) => ({
-    default: m.LocalImageToolsDialog,
+const LocalInpaintDialog = lazy(() =>
+  import('@/components/canvas/CanvasInpaintDialog').then((m) => ({
+    default: m.LocalInpaintDialog,
   }))
 )
 const StyleBrowserPanel = lazy(() =>
@@ -60,7 +60,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { uploadReferenceFileApi } from '@/lib/apiClient'
 import {
@@ -71,6 +70,7 @@ import {
 } from '@/lib/artists'
 import { getBrushPalette } from '@/lib/brushPalettes'
 import { isContainCostumeSource } from '@/lib/costumeSources'
+import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import type { RandomScope, ReferenceSlot } from '@/lib/randomRecipe'
 import { poseThumbPath, referenceImageUrl, uploadedReferences } from '@/lib/recipeImages'
 import {
@@ -86,10 +86,10 @@ import { getStyleVisualMeta } from '@/lib/stylePresets'
 import {
   dataUrlToBlob,
   fileToDataUrl,
-  stitchRecipeCanvas,
 } from '@/services/aiGenerator'
 import {
   NONE_STYLE_PRESET,
+  PUBLIC_CAMERA_PRESETS,
   getEffectiveProfileCreditCost,
   getEffectiveStyleCatalog,
   getProfileModeCompatibility,
@@ -105,10 +105,10 @@ import {
 import type { GenerationHistoryItem } from '@/types/gallery'
 
 export const Route = createFileRoute('/studio')({
-  staticData: { title: 'AI 视觉创作台' },
-  validateSearch: (search: Record<string, unknown>): { mode?: 'prompt' | 'recipe' } => ({
+  staticData: { title: '创作台' },
+  validateSearch: (search: Record<string, unknown>): { mode?: 'prompt' | 'recipe' | 'edit' } => ({
     mode:
-      search.mode === 'prompt' || search.mode === 'recipe'
+      search.mode === 'prompt' || search.mode === 'recipe' || search.mode === 'edit'
         ? search.mode
         : undefined,
   }),
@@ -132,6 +132,8 @@ function StudioPage() {
     setSelectedResolutionForProfile,
     stylePreset,
     setStylePreset,
+    setActiveCustomStyleCard,
+    setActiveCameraCard,
     promptStyleEnabled,
     setPromptStyleEnabled,
     allowFaceStyleShift,
@@ -147,6 +149,7 @@ function StudioPage() {
     history,
     previewUrl,
     setPreviewUrl,
+    dismissPreview: dismissStorePreview,
     isSubmitting,
     submittingProvider,
     submittingProfileId,
@@ -166,7 +169,6 @@ function StudioPage() {
     setUserPrompt,
     remixGallerySource,
     setRemixGallerySource,
-    refreshBootstrap,
     refreshHistory,
     startGeneration,
     cancelGeneration,
@@ -214,7 +216,7 @@ function StudioPage() {
   const [pendingDeleteHistoryItem, setPendingDeleteHistoryItem] = useState<GenerationHistoryItem | null>(null)
   const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null)
   const [promptChipsOpen, setPromptChipsOpen] = useState(false)
-  const [localToolsOpen, setLocalToolsOpen] = useState(false)
+  const [localInpaintOpen, setLocalInpaintOpen] = useState(false)
   const previewResult = history.find((item) => item.imageUrl === previewUrl)
   const qc = useQueryClient()
   const { data: posesData } = useQuery({
@@ -379,15 +381,12 @@ function StudioPage() {
     activeResolution
   )
 
-  const [extraUrlInput, setExtraUrlInput] = useState('')
-  const [urlModalOpen, setUrlModalOpen] = useState(false)
-  const [stitchModalUrl, setStitchModalUrl] = useState<string | null>(null)
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null)
   // 懒加载弹窗首次打开后保持挂载并缓存上一帧载荷，确保 Radix 130ms 退场动效不被 0ms 卸载打断
   const [galleryModalMounted, setGalleryModalMounted] = useState(false)
   if (galleryModalOpen && !galleryModalMounted) setGalleryModalMounted(true)
-  const [localToolsMounted, setLocalToolsMounted] = useState(false)
-  if (localToolsOpen && !localToolsMounted) setLocalToolsMounted(true)
+  const [localInpaintMounted, setLocalInpaintMounted] = useState(false)
+  if (localInpaintOpen && !localInpaintMounted) setLocalInpaintMounted(true)
   const [lastDetailWorkItem, setLastDetailWorkItem] = useState<GenerationHistoryItem | null>(null)
   if (detailWorkItem && detailWorkItem !== lastDetailWorkItem) setLastDetailWorkItem(detailWorkItem)
   const [lastShareGalleryJob, setLastShareGalleryJob] = useState<GenerationHistoryItem | null>(null)
@@ -473,10 +472,14 @@ function StudioPage() {
   const rawProgressPercent = isDrawingStage
     ? Math.max(effectiveProgress?.percent ?? 32, smoothWaitPercent)
     : effectiveProgress?.percent ?? (liveStageOrder === 0 ? 18 : 88)
+  if (!showGeneratingState && progressHighWater !== 0) {
+    setProgressHighWater(0)
+  } else if (showGeneratingState && rawProgressPercent > progressHighWater) {
+    setProgressHighWater(rawProgressPercent)
+  }
   const barWidth = showGeneratingState ? Math.max(progressHighWater, rawProgressPercent) : 0
 
   useEffect(() => {
-    void refreshBootstrap()
     if (user && !isSubmitting) {
       void refreshHistory()
     }
@@ -485,18 +488,9 @@ function StudioPage() {
 
   useEffect(() => {
     if (!showGeneratingState) return
-    setNowTick(Date.now())
     const timer = window.setInterval(() => setNowTick(Date.now()), 500)
     return () => window.clearInterval(timer)
   }, [showGeneratingState])
-
-  useEffect(() => {
-    if (!showGeneratingState) {
-      setProgressHighWater(0)
-      return
-    }
-    setProgressHighWater((prev) => (rawProgressPercent > prev ? rawProgressPercent : prev))
-  }, [showGeneratingState, rawProgressPercent])
 
   // 1. 开始绘画时，小精灵以各自性格动效从左栏底座移动到画图舞台中心
   useEffect(() => {
@@ -517,8 +511,7 @@ function StudioPage() {
       entranceStartedRef.current = true
       dispatched = true
 
-      const reduceMotion =
-        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+      const reduceMotion = prefersReducedMotionNow()
       if (reduceMotion) {
         setEntranceDone(true)
         return
@@ -584,6 +577,26 @@ function StudioPage() {
     runningBrushGlowHex,
   ])
 
+  const [prevGeneratingForDelivery, setPrevGeneratingForDelivery] = useState(showGeneratingState)
+  const [prevPreviewForDelivery, setPrevPreviewForDelivery] = useState(previewUrl)
+  const [pendingDeliveryUrl, setPendingDeliveryUrl] = useState<string | null>(null)
+  if (prevGeneratingForDelivery !== showGeneratingState || prevPreviewForDelivery !== previewUrl) {
+    if (
+      prevGeneratingForDelivery &&
+      !showGeneratingState &&
+      !generationError &&
+      previewUrl &&
+      previewUrl !== prevPreviewForDelivery &&
+      !prefersReducedMotionNow()
+    ) {
+      setPendingDeliveryUrl(previewUrl)
+    } else if (showGeneratingState && pendingDeliveryUrl !== null) {
+      setPendingDeliveryUrl(null)
+    }
+    setPrevGeneratingForDelivery(showGeneratingState)
+    setPrevPreviewForDelivery(previewUrl)
+  }
+
   const wasGeneratingRef = useRef(showGeneratingState)
   const lastRevealedUrlRef = useRef<string | null>(previewUrl)
 
@@ -610,13 +623,13 @@ function StudioPage() {
         setStageResumeTick(0)
 
         if (enteringFailedStage) {
+          setPendingDeliveryUrl(null)
           setEntranceDone(true)
           return
         }
 
         setEntranceDone(false)
-        const reduceMotion =
-          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+        const reduceMotion = prefersReducedMotionNow()
 
         if (shouldDeliver && previewUrl && snap && !reduceMotion) {
           setSkipResultIntro(false)
@@ -627,8 +640,12 @@ function StudioPage() {
             brushHex: snap.brushHex,
             brushGlow: snap.brushGlow,
           })
-        } else if (shouldDeliver) {
-          playMonitorReveal()
+          setPendingDeliveryUrl(null)
+        } else {
+          setPendingDeliveryUrl(null)
+          if (shouldDeliver) {
+            playMonitorReveal()
+          }
         }
       })
       return () => cancelAnimationFrame(raf)
@@ -721,8 +738,9 @@ function StudioPage() {
   }, [deliveryState, resultImgLoadedUrl])
 
   const isEnteringMonitor = showGeneratingState && !entranceDone
-  const showDeliveryScene = Boolean(deliveryState)
-  const showFailedStage = !showGeneratingState && !deliveryState && Boolean(generationError)
+  const showDeliveryScene =
+    Boolean(deliveryState) || (pendingDeliveryUrl !== null && pendingDeliveryUrl === previewUrl)
+  const showFailedStage = !showGeneratingState && !showDeliveryScene && Boolean(generationError)
 
   const failedStageArtist = useMemo(() => {
     if (!showFailedStage) return null
@@ -766,8 +784,7 @@ function StudioPage() {
       frustrated?: boolean
       fromRect?: { left: number; top: number; width: number; height: number } | null
     }) => {
-      const reduceMotion =
-        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+      const reduceMotion = prefersReducedMotionNow()
       if (reduceMotion) {
         setArtistReturnTick((n) => n + 1)
         return
@@ -900,12 +917,17 @@ function StudioPage() {
     const cleanName = rawName.replace(/\.[^.]+$/, '').slice(0, 24) || '参考图'
     if (slot === 'extra') {
       if (user) {
-        const uploaded = await uploadReferenceFileApi({
-          file: dataUrlToBlob(dataUrl),
-          filename: `${cleanName}.png`,
-          purpose: 'extra',
-        })
-        addExtraImage({ name: cleanName, url: uploaded.url, r2Key: uploaded.r2Key })
+        setUploadingSlot('extra')
+        try {
+          const uploaded = await uploadReferenceFileApi({
+            file: dataUrlToBlob(dataUrl),
+            filename: `${cleanName}.png`,
+            purpose: 'extra',
+          })
+          addExtraImage({ name: cleanName, url: uploaded.url, r2Key: uploaded.r2Key })
+        } finally {
+          setUploadingSlot(null)
+        }
       } else {
         addExtraImage({ name: cleanName, url: dataUrl })
       }
@@ -962,6 +984,7 @@ function StudioPage() {
   const processFiles = async (files: File[]) => {
     const imgFiles = files.filter((f) => f.type.startsWith('image/'))
     if (!imgFiles.length) return
+    setUploadingSlot('extra')
     try {
       for (const file of imgFiles) {
         const dataUrl = await fileToDataUrl(file)
@@ -979,6 +1002,8 @@ function StudioPage() {
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '图片上传失败')
+    } finally {
+      setUploadingSlot(null)
     }
   }
 
@@ -1085,27 +1110,6 @@ function StudioPage() {
     await processFiles(files)
   }
 
-  const handleAddUrl = () => {
-    const trimmed = extraUrlInput.trim()
-    if (!trimmed) return
-    if (!/^https:\/\//i.test(trimmed)) {
-      toast.error('出于安全限制，外部附图链接必须以 https:// 开头')
-      return
-    }
-    addExtraImage({ name: '外部参考图', url: trimmed })
-    setExtraUrlInput('')
-    setUrlModalOpen(false)
-  }
-
-  const handleOpenStitchModal = async () => {
-    try {
-      const url = await stitchRecipeCanvas(recipe)
-      setStitchModalUrl(url)
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '拼图失败')
-    }
-  }
-
   const handleApplyHistoryRecipe = (item: GenerationHistoryItem, opts?: { silent?: boolean }) => {
     if (!item.snapshot?.recipe) {
       toast.info('该作品未保存配方快照')
@@ -1140,6 +1144,41 @@ function StudioPage() {
     } else if (snap.generationMode === 'prompt') {
       setStylePreset('none')
     }
+    setActiveCustomStyleCard(
+      snap.customStyleDirective
+        ? {
+            id: 'restored-custom-style',
+            title: '作品自定义画风',
+            tags: [],
+            palette: [],
+            previewUrl: null,
+            promptPayload: snap.customStyleDirective,
+          }
+        : null
+    )
+    if (snap.cameraDirective) {
+      const matchedCam = PUBLIC_CAMERA_PRESETS.find((c) => c.promptPayload === snap.cameraDirective)
+      setActiveCameraCard(
+        matchedCam
+          ? {
+              id: matchedCam.id,
+              title: matchedCam.title,
+              tags: [matchedCam.shotLabel, matchedCam.angleLabel, matchedCam.lensLabel],
+              focalBadge: matchedCam.focalBadge,
+              promptPayload: matchedCam.promptPayload,
+              source: 'public',
+            }
+          : {
+              id: 'restored-camera',
+              title: '作品原镜头',
+              tags: [],
+              promptPayload: snap.cameraDirective,
+              source: 'public',
+            }
+      )
+    } else {
+      setActiveCameraCard(null)
+    }
     if (typeof snap.textFallbackOnly === 'boolean') {
       setTextToImageMode(snap.textFallbackOnly)
     }
@@ -1165,7 +1204,9 @@ function StudioPage() {
     }
     setGalleryModalOpen(false)
     if (!opts?.silent) {
-      toast.success('已套用该作品的角色配方')
+      toast.success(
+        snap.generationMode === 'prompt' ? '已套用该作品的创作参数' : '已套用该作品的参考组合'
+      )
     }
     return true
   }
@@ -1182,9 +1223,43 @@ function StudioPage() {
     })
   }
 
+  const estimateRegenerateCost = useCallback(
+    (item: GenerationHistoryItem): number => {
+      const snap = item.snapshot
+      if (snap?.provider) {
+        const targetProv = providers.find((p) => p.providerId === snap.provider && p.enabled)
+        if (targetProv) {
+          const targetProf = snap.profileId
+            ? targetProv.models.find((m) => m.profileId === snap.profileId && m.enabled)
+            : resolveActiveProviderProfile(targetProv, selectedProfileByProvider[snap.provider])
+          if (targetProf) {
+            const targetRes =
+              snap.resolution && targetProf.resolutions.some((r) => r.resolution === snap.resolution)
+                ? snap.resolution
+                : resolveActiveProfileResolution(
+                    targetProf,
+                    selectedResolutionByProfile[targetProf.profileId]
+                  )
+            return getEffectiveProfileCreditCost(targetProf, targetRes)
+          }
+          return targetProv.creditCost
+        }
+      }
+      return activeCost
+    },
+    [activeCost, providers, selectedProfileByProvider, selectedResolutionByProfile]
+  )
+
   const handleRegenerateFromHistory = (item: GenerationHistoryItem) => {
     const applied = handleApplyHistoryRecipe(item, { silent: true })
     if (!applied) return
+    setDeliveryState(null)
+    setHomeworkThrowTask(null)
+    if (showFailedStage) {
+      setEntranceDone(false)
+      entranceStartedRef.current = false
+    }
+    setShutterTick((n) => n + 1)
     void startGeneration(item.snapshot?.sceneNote ?? '', {
       textToImage: Boolean(item.snapshot?.textFallbackOnly),
     })
@@ -1201,7 +1276,7 @@ function StudioPage() {
       return
     }
     if (userQueueFull) {
-      void startGeneration(sceneNote, opts)
+      void startGeneration(cleanPrompt, opts)
       return
     }
     if (!activeProfileModeCompatible) {
@@ -1214,6 +1289,8 @@ function StudioPage() {
       toast.error('请输入画面描述，或在下方选择 / 上传至少 1 张参考图')
       return
     }
+    setDeliveryState(null)
+    setHomeworkThrowTask(null)
     if (showFailedStage && failedStageArtist?.providerId === selectedProvider) {
       unlockStudioAudio()
       setShutterTick((n) => n + 1)
@@ -1381,13 +1458,12 @@ function StudioPage() {
     handleTogglePoseFrontOnly,
     handleRandom,
     handleRandomSlot,
-    handleOpenStitchModal,
     triggerSlotUpload: (slot) => {
       uploadSlotRef.current = slot
       slotInputRef.current?.click()
     },
     triggerExtraFileUpload: () => fileInputRef.current?.click(),
-    openUrlModal: () => setUrlModalOpen(true),
+    uploadExtraFiles: processFiles,
     updateExtraImageName,
     removeExtraImage,
     handleExtraDragEnd,
@@ -1474,8 +1550,15 @@ function StudioPage() {
     handleCancelForegroundQueued,
     clearFailedAndPreview: () => {
       setGenerationError('')
-      setPreviewUrl('')
     },
+    dismissPreview: () => {
+      setDeliveryState(null)
+      setHomeworkThrowTask(null)
+      setPendingDeliveryUrl(null)
+      setGenerationError('')
+      dismissStorePreview()
+    },
+    setPreviewUrl,
     selectHistoryPreview: (h) => {
       setDeliveryState(null)
       setHomeworkThrowTask(null)
@@ -1490,7 +1573,7 @@ function StudioPage() {
     setShareGalleryJob,
     handleUseImageAsExtraRef,
     openGalleryModal: () => setGalleryModalOpen(true),
-    openLocalToolsModal: () => setLocalToolsOpen(true),
+    openLocalInpaintModal: () => setLocalInpaintOpen(true),
     openAuthModal,
     studioMuted,
     toggleStudioMute,
@@ -1523,7 +1606,10 @@ function StudioPage() {
         onChange={handleUploadFiles}
       />
 
-      <ClassicStudioLayout s={layoutProps} initialSlotsOpen={routeMode === 'recipe'} />
+      <ClassicStudioLayout
+        s={layoutProps}
+        initialSlotsOpen={routeMode === 'recipe' || routeMode === 'edit'}
+      />
 
       {/* 云端作品集（按需懒加载，避免拉大工作台首屏包体积；首次打开后保活以完整播放退场动效） */}
       {galleryModalMounted && (
@@ -1538,10 +1624,9 @@ function StudioPage() {
             onOpenDetail={(item) => setDetailWorkItem(item)}
             onFocusMonitor={focusJobInMonitor}
             onCancelQueued={cancelQueuedJob}
-            onCompare={(item) => setComparisonResult(item)}
             onApplyRecipe={(item) => handleApplyHistoryRecipe(item)}
             onRegenerate={(item) => handleRegenerateFromHistory(item)}
-            onUseAsExtraRef={(item) => handleUseImageAsExtraRef(item)}
+            estimateRegenerateCost={estimateRegenerateCost}
             onRequestDelete={(item) => setPendingDeleteHistoryItem(item)}
             onBatchDelete={removeHistoryItems}
           />
@@ -1577,6 +1662,7 @@ function StudioPage() {
               onCompare={(item) => setComparisonResult(item)}
               onApplyRecipe={(item) => handleApplyHistoryRecipe(item)}
               onRegenerate={(item) => handleRegenerateFromHistory(item)}
+              regenerateCreditCost={estimateRegenerateCost(activeDetail)}
               onUseAsExtraRef={(item) => handleUseImageAsExtraRef(item)}
               onShareToGallery={(item) => setShareGalleryJob(item)}
               onFocusMonitor={focusJobInMonitor}
@@ -1599,41 +1685,76 @@ function StudioPage() {
         </Suspense>
       )}
 
-      {localToolsMounted && (
+      {localInpaintMounted && (
         <Suspense fallback={null}>
-          <LocalImageToolsDialog
-            open={localToolsOpen}
-            onOpenChange={setLocalToolsOpen}
-            currentMonitorUrl={previewUrl || undefined}
-            onApplyToSlot={(slot, dataUrl, fileName) => {
-              void applyDataUrlToSlot(slot, dataUrl, fileName).catch((err) => {
-                toast.error(err instanceof Error ? err.message : '载入参考槽位失败')
+          <LocalInpaintDialog
+            imageUrl={previewUrl || null}
+            title="成品局部改图"
+            open={localInpaintOpen}
+            isAuthenticated={Boolean(user)}
+            creditCost={activeCost}
+            secondaryLabel="填入创作台微调"
+            primaryLabel="立即局部重绘"
+            onRequireAuth={() => {
+              setLocalInpaintOpen(false)
+              openAuthModal('login')
+            }}
+            onOpenChange={setLocalInpaintOpen}
+            onSubmit={(res) => {
+              if (!previewUrl) return
+              const origR2Key = previewUrl.startsWith('/api/files/')
+                ? previewUrl.slice('/api/files/'.length)
+                : undefined
+              const nextExtras = [
+                {
+                  id: `inpaint_orig_${Date.now()}`,
+                  name: '待修改原图',
+                  url: previewUrl,
+                  ...(origR2Key ? { r2Key: origR2Key } : {}),
+                },
+                ...(res.maskAssetUrl
+                  ? [
+                      {
+                        id: `inpaint_mask_${Date.now() + 1}`,
+                        name: res.pinCount > 0 ? '编号图钉标注图' : '红色涂抹标注图',
+                        url: res.maskAssetUrl,
+                        ...(res.maskR2Key ? { r2Key: res.maskR2Key } : {}),
+                      },
+                    ]
+                  : []),
+              ]
+              if (res.autoRun) {
+                if (!user) {
+                  openAuthModal('login')
+                  return
+                }
+                if (user.creditBalance < activeCost) {
+                  toast.error(`积分不足（需要 ${activeCost} 积分，当前 ${user.creditBalance} 积分）`)
+                  openAccountModal('redeem')
+                  return
+                }
+              }
+
+              applyRecipe({
+                portrait: null,
+                costume: null,
+                pose: null,
+                extraImages: nextExtras,
               })
+              setStudioMode('prompt')
+              setRemixGallerySource(null)
+              setUserPrompt(res.instruction)
+
+              if (!res.autoRun) {
+                toast.success('已将原图、标注图与局部修改指令填入创作台')
+                return
+              }
+              setShutterTick((n) => n + 1)
+              void startGeneration(res.instruction)
             }}
           />
         </Suspense>
       )}
-
-      {/* URL 添加附图弹窗 */}
-      <Dialog open={urlModalOpen} onOpenChange={setUrlModalOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base">通过图片 URL 添加附图</DialogTitle>
-          </DialogHeader>
-          <div className="flex items-center gap-2 pt-2">
-            <Input
-              value={extraUrlInput}
-              onChange={(e) => setExtraUrlInput(e.target.value)}
-              placeholder="粘贴 https://... 图片地址"
-              className="rounded-xl bg-background font-mono text-xs"
-              onKeyDown={(e) => e.key === 'Enter' && handleAddUrl()}
-            />
-            <Button size="sm" className="rounded-xl text-xs" onClick={handleAddUrl}>
-              添加
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
 
       {(comparisonResult ?? lastComparisonResult) !== null && (
         <Suspense fallback={null}>
@@ -1700,27 +1821,6 @@ function StudioPage() {
           />
         </Suspense>
       )}
-
-      <Dialog open={Boolean(stitchModalUrl)} onOpenChange={(o) => !o && setStitchModalUrl(null)}>
-        <DialogContent className="max-h-[90dvh] w-[95vw] max-w-3xl overflow-y-auto p-4 sm:max-w-3xl">
-          <DialogHeader className="flex flex-row flex-wrap items-center justify-between gap-3 pr-8">
-            <DialogTitle className="text-base">参考图拼合卡片</DialogTitle>
-            {stitchModalUrl && (
-              <Button size="sm" variant="outline" asChild>
-                <a href={stitchModalUrl} download="reference-sheet.jpg">
-                  <DownloadIcon className="size-3.5" />
-                  下载拼图
-                </a>
-              </Button>
-            )}
-          </DialogHeader>
-          {stitchModalUrl && (
-            <div className="mt-2 flex items-center justify-center overflow-hidden rounded-xl bg-muted p-2">
-              <img src={stitchModalUrl} alt="参考拼图" className="max-h-[70dvh] w-auto rounded-lg object-contain" />
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
 
       {/* 画风图鉴弹窗（移动端选风 + 桌面端放大浏览） */}
       <Dialog open={styleModalOpen} onOpenChange={setStyleModalOpen}>

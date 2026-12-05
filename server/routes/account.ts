@@ -1,5 +1,12 @@
 import { Hono } from 'hono'
-import { claimRedeemCode, getUserWithOAuthById, mapLedgerRow, mapUserRow } from '../db'
+import {
+  claimDailyCheckin,
+  claimRedeemCode,
+  getDailyCheckinStatus,
+  getUserWithOAuthById,
+  mapLedgerRow,
+  mapUserRow,
+} from '../db'
 import { requireAuth } from '../middleware'
 import {
   clearRateLimits,
@@ -128,4 +135,45 @@ accountRoutes.post('/wechat/unbind', async (c) => {
     ok: true,
     user: fresh ? mapUserRow(fresh) : null,
   })
+})
+
+accountRoutes.get('/checkin-status', async (c) => {
+  const user = c.get('user')!
+  const status = await getDailyCheckinStatus(c.env.DB, user.id)
+  c.header('Cache-Control', 'no-store')
+  return c.json(status)
+})
+
+accountRoutes.post('/checkin', async (c) => {
+  const user = c.get('user')!
+  const now = Date.now()
+  const rlDescriptors: RateLimitDescriptor[] = [
+    {
+      scope: 'daily_checkin_user',
+      identifier: user.id,
+      maxAttempts: 10,
+      windowMs: 10 * 60 * 1000,
+      lockMs: 5 * 60 * 1000,
+    },
+  ]
+  const rlState = await inspectRateLimits(c.env.DB, rlDescriptors, now)
+  if (rlState.blocked) {
+    c.header('Retry-After', String(rlState.retryAfterSec))
+    return c.json(
+      { error: { message: `操作过于频繁，请 ${formatRetryWait(rlState.retryAfterSec)} 后再试` } },
+      429
+    )
+  }
+
+  try {
+    const result = await claimDailyCheckin(c.env.DB, user.id)
+    await clearRateLimits(c.env.DB, rlState.keys)
+    c.header('Cache-Control', 'no-store')
+    return c.json({ ok: true, ...result })
+  } catch (err) {
+    await recordRateLimitHit(c.env.DB, rlDescriptors, rlState, now)
+    const msg = err instanceof Error ? err.message : '签到失败'
+    const isDup = msg.includes('今日已签到')
+    return c.json({ error: { message: msg } }, isDup ? 409 : 400)
+  }
 })

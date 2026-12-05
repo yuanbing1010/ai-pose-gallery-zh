@@ -184,7 +184,7 @@ function ZoomSurface({
     const now = performance.now()
     if (now - lastTickSoundAt.current >= 65) {
       lastTickSoundAt.current = now
-      playBrassDialTick()
+      playBrassDialTick(true)
     }
     if (loupePos.current) {
       syncLoupeDom(loupePos.current.x, loupePos.current.y, next)
@@ -194,7 +194,7 @@ function ZoomSurface({
   const toggleLoupe = () => {
     if (!canUseLoupe) return
     const next = !loupeOn
-    playMechanicalSwitch(next ? 1.08 : 0.92)
+    playMechanicalSwitch(next ? 1.08 : 0.92, true)
     onLoupeOnChange(next)
     if (!next) {
       loupePos.current = null
@@ -286,7 +286,7 @@ function ZoomSurface({
             )}
           >
             <SearchIcon className="size-4" />
-            <span>黄铜放大镜</span>
+            <span>放大镜</span>
           </Button>
           {loupeActive && (
             <Button
@@ -303,7 +303,7 @@ function ZoomSurface({
         </div>
       )}
     </div>
-    <div ref={viewport} tabIndex={0} role="region" aria-label={`${alt}；加减键缩放，方向键移动，0 键复位，L 键开关黄铜放大镜`}
+    <div ref={viewport} tabIndex={0} role="region" aria-label={`${alt}；加减键缩放，方向键移动，0 键复位，L 键开关放大镜`}
       className="relative min-h-0 flex-1 overflow-hidden rounded-lg bg-muted/60 outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
       style={{
         touchAction: 'none',
@@ -502,7 +502,7 @@ function ZoomSurface({
       {loupeActive
         ? '移动检视细节 · 滚轮调节倍率（2×–6×）· 按 L 退出放大镜'
         : canUseLoupe
-          ? '滚轮或双指缩放 · 放大后拖动 · 按 L 开启黄铜放大镜'
+          ? '滚轮或双指缩放 · 放大后拖动 · 按 L 开启放大镜'
           : '滚轮或双指缩放 · 放大后拖动 · 100% 为适应窗口'}
     </p>
   </div>

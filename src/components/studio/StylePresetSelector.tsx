@@ -1,27 +1,123 @@
-import { memo, useCallback, useMemo, useState } from 'react'
-import { Link } from '@tanstack/react-router'
-import { motion } from 'motion/react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { motion, useReducedMotion } from 'motion/react'
 import {
   CheckIcon,
-  ChevronDownIcon,
   DicesIcon,
   LayersIcon,
   LoaderCircleIcon,
   LockIcon,
   LockOpenIcon,
   RotateCcwIcon,
-  ScissorsIcon,
 } from 'lucide-react'
-import { StyleOrbitCarousel } from '@/components/studio/Style3DShowcase'
-import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { fetchUserAssetsApi } from '@/lib/apiClient'
-import { MOTION_EASE_OUT } from '@/lib/motionTokens'
+import { MOTION_EASE_OUT, MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { getVisualStylePresets, type VisualStyleItem } from '@/lib/stylePresets'
 import { playBrassDialTick, playInkStamp, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { NONE_STYLE_PRESET, resolveStyleInfo, type UserAssetDTO } from '../../../shared/studio'
+
+function StyleSwatchStrip({
+  items,
+  value,
+  paletteByKey,
+  onSelect,
+  onHoverChange,
+}: {
+  items: VisualStyleItem[]
+  value: string
+  paletteByKey?: Record<string, string[]>
+  onSelect: (key: string) => void
+  onHoverChange?: (key: string | null) => void
+}) {
+  const railRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const el = railRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 2) return
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+      e.preventDefault()
+      el.scrollLeft += e.deltaY
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [items.length])
+
+  return (
+    <div
+      ref={railRef}
+      role="radiogroup"
+      aria-label="选择画风预设"
+      onPointerLeave={() => onHoverChange?.(null)}
+      className="ed-fade-mask-x no-scrollbar flex flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain py-1 pr-6 pl-0.5"
+    >
+      {items.map((item, idx) => {
+        const selected = item.key === value
+        const palette = paletteByKey?.[item.key]
+        const fallbackPalette =
+          palette && palette.length > 0 ? palette : ['#E5A918', '#D9381E', '#19857B', '#EAE7DF']
+
+        return (
+          <button
+            key={item.key}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            title={item.tagline ? `${item.label} · ${item.tagline}` : item.label}
+            onPointerEnter={(e) => {
+              if (e.pointerType === 'mouse') onHoverChange?.(item.key)
+            }}
+            onFocus={() => onHoverChange?.(item.key)}
+            onClick={(e) => {
+              playBrassDialTick()
+              onSelect(item.key)
+              e.currentTarget.scrollIntoView({
+                behavior: 'smooth',
+                inline: 'nearest',
+                block: 'nearest',
+              })
+            }}
+            className={cn(
+              'group relative flex h-[104px] w-[86px] shrink-0 cursor-pointer flex-col overflow-hidden rounded-xl border bg-[#E8E3D9] text-left transition-[transform,border-color] duration-150 ease-[var(--ease-out)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring sm:h-[110px] sm:w-[92px] dark:bg-[#23211D]',
+              selected
+                ? 'border-[#D9381E] ring-1 ring-[#D9381E]/45'
+                : 'border-border/80 hover:-translate-y-0.5 hover:border-foreground/40'
+            )}
+          >
+            {item.preview ? (
+              <img
+                src={item.preview}
+                alt={item.label}
+                loading={idx < 12 ? 'eager' : 'lazy'}
+                decoding="async"
+                className="size-full object-cover transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-[1.04]"
+              />
+            ) : (
+              <div className="flex size-full flex-col">
+                {fallbackPalette.map((hex, i) => (
+                  <span key={`${hex}_${i}`} style={{ backgroundColor: hex }} className="flex-1" />
+                ))}
+              </div>
+            )}
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-1.5 pt-5 pb-1 text-center">
+              <span className="block truncate text-xs font-semibold text-white">
+                {item.shortLabel || item.label}
+              </span>
+            </div>
+            {selected && (
+              <span className="pointer-events-none absolute top-1.5 right-1.5 flex size-4.5 items-center justify-center rounded-full bg-[#D9381E] text-white shadow-xs">
+                <CheckIcon className="size-3" />
+              </span>
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
 
 export const StylePresetSelector = memo(function StylePresetSelector({
   value,
@@ -31,9 +127,6 @@ export const StylePresetSelector = memo(function StylePresetSelector({
   onAllowFaceStyleShiftChange,
   onAllowPoseStyleShiftChange,
   onOpenBrowser,
-  collapsible = false,
-  enabled = true,
-  onEnabledChange,
   showReferenceLocks = true,
 }: {
   value: string
@@ -43,11 +136,9 @@ export const StylePresetSelector = memo(function StylePresetSelector({
   onAllowFaceStyleShiftChange: (val: boolean) => void
   onAllowPoseStyleShiftChange: (val: boolean) => void
   onOpenBrowser: (initialCategoryId?: string) => void
-  collapsible?: boolean
-  enabled?: boolean
-  onEnabledChange?: (val: boolean) => void
   showReferenceLocks?: boolean
 }) {
+  const prefersReduced = useReducedMotion()
   const { platform, user, activeCustomStyleCard } = useStudioShallow((s) => ({
     platform: s.platform,
     user: s.user,
@@ -73,7 +164,6 @@ export const StylePresetSelector = memo(function StylePresetSelector({
     }
   }, [user])
 
-  const isExpanded = !collapsible || enabled
   const visualStyles = useMemo(() => getVisualStylePresets(platform), [platform])
   const myVisualStyles = useMemo<VisualStyleItem[]>(
     () =>
@@ -116,9 +206,7 @@ export const StylePresetSelector = memo(function StylePresetSelector({
     ? '我的画风'
     : !isNone && resolved.categoryLabel && resolved.subcategoryLabel
       ? `${resolved.categoryLabel} · ${resolved.subcategoryLabel}`
-      : collapsible
-        ? '点选下方画风生效'
-        : '默认直出'
+      : '默认直出'
 
   const displayVisual = hoveredVisual ?? activeVisual
   const displayKey = hoveredVisual ? `hover-${hoveredVisual.key}` : effectiveKey
@@ -150,16 +238,19 @@ export const StylePresetSelector = memo(function StylePresetSelector({
     })
   }
 
-  const handleToggleEnabled = (next: boolean) => {
-    playMechanicalSwitch(next ? 1.06 : 0.94)
-    if (!next) setHoveredKey(null)
-    onEnabledChange?.(next)
-  }
-
   const pickRandomStyle = () => {
+    if (styleTab === 'mine' && myVisualStyles.length > 0) {
+      const candidates = myVisualStyles.map((s) => s.key).filter((k) => k !== effectiveKey)
+      const pool = candidates.length > 0 ? candidates : myVisualStyles.map((s) => s.key)
+      playBrassDialTick()
+      setDiceSpin((s) => s + 1)
+      handleSelectMyStyleKey(pool[Math.floor(Math.random() * pool.length)])
+      return
+    }
     const candidates = visualStyles.map((s) => s.key).filter((k) => k !== effectiveKey)
     const pool = candidates.length > 0 ? candidates : visualStyles.map((s) => s.key)
     if (!pool.length) return
+    if (styleTab !== 'public') setStyleTab('public')
     playBrassDialTick()
     setDiceSpin((s) => s + 1)
     onChange(pool[Math.floor(Math.random() * pool.length)])
@@ -167,69 +258,66 @@ export const StylePresetSelector = memo(function StylePresetSelector({
 
   return (
     <div className="space-y-1">
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 @[620px]/controls:flex-nowrap">
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          <span className="text-xs font-extrabold tracking-tight text-foreground sm:text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 @[620px]/controls:flex-nowrap">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="text-xs font-medium text-muted-foreground">
             画风
           </span>
 
-          {collapsible && (
-            <Switch
-              size="sm"
-              checked={isExpanded}
-              onCheckedChange={handleToggleEnabled}
-              aria-label={isExpanded ? '关闭画风预设并折叠' : '启用画风预设并展开'}
-            />
-          )}
-
-          {isExpanded && (
-            <>
-              <div className="inline-flex h-7 items-center rounded-full border border-border/80 bg-secondary/45 p-0.5">
+          <div
+            role="tablist"
+            aria-label="画风来源"
+            className="inline-flex h-7 items-center rounded-full border border-border/80 bg-secondary/45 p-0.5"
+          >
+            {(
+              [
+                { id: 'public', label: '精选' },
+                { id: 'mine', label: '我的' },
+              ] as const
+            ).map((tab) => {
+              const active = styleTab === tab.id
+              return (
                 <button
+                  key={tab.id}
                   type="button"
+                  role="tab"
+                  aria-selected={active}
                   onClick={() => {
-                    playBrassDialTick()
-                    setStyleTab('public')
-                    setHoveredKey(null)
-                  }}
-                  className={cn(
-                    'h-full cursor-pointer rounded-full px-2.5 text-xs font-semibold transition-colors',
-                    styleTab === 'public'
-                      ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  精选
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!user) {
+                    if (tab.id === 'mine' && !user) {
                       openAuthModal('login')
                       return
                     }
                     playBrassDialTick()
-                    setStyleTab('mine')
+                    setStyleTab(tab.id)
                     setHoveredKey(null)
-                    void loadMyStyles()
+                    if (tab.id === 'mine') void loadMyStyles()
                   }}
                   className={cn(
-                    'h-full cursor-pointer rounded-full px-2.5 text-xs font-semibold transition-colors',
-                    styleTab === 'mine'
-                      ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
+                    'relative h-full cursor-pointer rounded-full px-2.5 text-xs font-semibold transition-colors',
+                    active
+                      ? 'text-background dark:text-[#F5C443]'
                       : 'text-muted-foreground hover:text-foreground'
                   )}
                 >
-                  我的
+                  {active && (
+                    <motion.span
+                      layoutId="studio-style-tab-pill"
+                      transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
+                      className="pointer-events-none absolute inset-0 rounded-full bg-foreground shadow-xs dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
                 </button>
-              </div>
+              )
+            })}
+          </div>
 
               <button
                 type="button"
                 onClick={() => onOpenBrowser('all')}
                 title="更换画风（打开全部画风图鉴）"
                 aria-label="更换画风（打开全部画风图鉴）"
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2.5 text-xs font-medium text-muted-foreground transition-[transform,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/40 hover:text-foreground active:scale-[0.97] dark:bg-muted/40"
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2.5 text-xs font-medium text-foreground/80 transition-[transform,scale,translate,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/40 hover:text-foreground active:scale-[0.97] dark:border-white/18 dark:bg-white/[0.08] dark:text-foreground/90 dark:hover:border-white/35 dark:hover:text-white"
               >
                 <LayersIcon className="size-3 text-[var(--skin-accent)]" />
                 <span>全部</span>
@@ -238,10 +326,10 @@ export const StylePresetSelector = memo(function StylePresetSelector({
               <button
                 type="button"
                 onClick={pickRandomStyle}
-                disabled={visualStyles.length === 0}
+                disabled={styleTab === 'mine' ? myVisualStyles.length === 0 && visualStyles.length === 0 : visualStyles.length === 0}
                 title="盲选：随机切换一种画风"
                 aria-label="随机切换一种画风"
-                className="inline-flex h-9 items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2.5 text-xs font-medium text-muted-foreground transition-[transform,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/70 hover:text-foreground active:scale-[0.97] disabled:opacity-40 sm:h-6.5 sm:px-2 dark:bg-muted/40"
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2.5 text-xs font-medium text-foreground/80 transition-[transform,scale,translate,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/70 hover:text-foreground active:scale-[0.97] disabled:opacity-40 dark:border-white/18 dark:bg-white/[0.08] dark:text-foreground/90 dark:hover:border-[#E5A918]/70 dark:hover:text-white"
               >
                 <motion.span
                   animate={{ rotate: diceSpin * 360 }}
@@ -264,7 +352,7 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                     }}
                     title="清除已选画风，恢复无预设画风"
                     aria-label="清除已选画风，恢复无预设画风"
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2.5 text-xs font-medium text-muted-foreground transition-[transform,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/40 hover:text-foreground active:scale-[0.97] dark:bg-muted/40"
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2.5 text-xs font-medium text-muted-foreground transition-[transform,scale,translate,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/40 hover:text-foreground active:scale-[0.97] dark:bg-muted/40"
                   >
                     <RotateCcwIcon className="size-3" />
                     <span>清除</span>
@@ -272,7 +360,7 @@ export const StylePresetSelector = memo(function StylePresetSelector({
 
                   {showReferenceLocks && (
                     <>
-                      <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-border/80" />
+                      <span aria-hidden="true" className="mx-0.5 hidden h-3.5 w-px shrink-0 bg-border/80 sm:inline-block" />
 
                       <Tooltip>
                         <TooltipTrigger asChild>
@@ -289,7 +377,7 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                                 : '已解锁外貌，点击锁定参考图外貌'
                             }
                             className={cn(
-                              'inline-flex h-9 items-center gap-1 rounded-full border px-2.5 text-xs transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-6.5',
+                              'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs transition-[transform,scale,translate,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
                               faceLocked
                                 ? 'border-[#C42F16] bg-[#C42F16] font-bold text-white shadow-xs hover:bg-[#B22812]'
                                 : 'border-border/80 bg-secondary/55 font-medium text-muted-foreground hover:border-foreground/45 hover:text-foreground dark:bg-muted/40'
@@ -325,7 +413,7 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                                 : '已解锁姿势，点击锁定参考图姿势'
                             }
                             className={cn(
-                              'inline-flex h-9 items-center gap-1 rounded-full border px-2.5 text-xs transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-6.5',
+                              'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs transition-[transform,scale,translate,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
                               poseLocked
                                 ? 'border-[#116E65] bg-[#116E65] font-bold text-white shadow-xs hover:bg-[#0E5C54]'
                                 : 'border-border/80 bg-secondary/55 font-medium text-muted-foreground hover:border-foreground/45 hover:text-foreground dark:bg-muted/40'
@@ -349,41 +437,26 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                   )}
                 </>
               )}
-            </>
-          )}
         </div>
 
-        {!isExpanded ? (
-          <button
-            type="button"
-            aria-expanded={false}
-            onClick={() => handleToggleEnabled(true)}
-            title="点击启用并展开画风预设"
-            className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/45 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-foreground/35 hover:text-foreground dark:bg-muted/40"
-          >
-            <span className="truncate">未启用 · 按提示词直出</span>
-            <ChevronDownIcon className="size-3.5 shrink-0 opacity-75" />
-          </button>
-        ) : (
-          <motion.div
-            key={displayKey}
-            initial={{ opacity: 0, y: 2 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.14 }}
-            data-style-caption="true"
-            title={`${displayTitle} · ${displayDetail}`}
-            className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-secondary/55 px-2.5 py-0.5 text-xs dark:bg-muted/50"
-          >
-            <span className="max-w-[10rem] shrink-0 truncate font-semibold text-foreground">
-              {displayTitle}
-            </span>
-            <span className="shrink-0 text-muted-foreground/50">·</span>
-            <span className="truncate text-muted-foreground">{displayDetail}</span>
-          </motion.div>
-        )}
+        <motion.div
+          key={displayKey}
+          initial={{ opacity: 0, y: 2 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.14 }}
+          data-style-caption="true"
+          title={`${displayTitle} · ${displayDetail}`}
+          className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-secondary/55 px-2.5 py-0.5 text-xs dark:bg-muted/50"
+        >
+          <span className="max-w-[10rem] shrink-0 truncate font-semibold text-foreground">
+            {displayTitle}
+          </span>
+          <span className="shrink-0 text-muted-foreground/50">·</span>
+          <span className="truncate text-muted-foreground">{displayDetail}</span>
+        </motion.div>
       </div>
 
-      {/* 精选 3D 风格轮盘 / 我的收藏风格（统一融合在同一处） */}
+      {/* 精选画风 / 我的收藏风格（统一清晰横向色卡条，零 3D 透视变形） */}
       {styleTab === 'mine' ? (
         <div className="pt-1">
           {loadingMyStyles ? (
@@ -394,98 +467,33 @@ export const StylePresetSelector = memo(function StylePresetSelector({
           ) : myVisualStyles.length === 0 ? (
             <div className="flex h-[108px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-border/80 bg-secondary/25 px-4 text-center">
               <span className="text-xs text-muted-foreground">
-                还没有收藏个人画风，去「灵感拆图」勾选「画风」即可生成同款标准样图
+                还没有已收藏的个人画风，可先在「精选画风」中选择风格预设
               </span>
-              <Link
-                to="/extract"
-                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-foreground px-3.5 text-xs font-semibold text-background hover:opacity-90 dark:border dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]"
+              <button
+                type="button"
+                onClick={() => {
+                  playBrassDialTick()
+                  setStyleTab('public')
+                }}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-3.5 text-xs font-semibold text-background hover:opacity-90 dark:border dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]"
               >
-                <ScissorsIcon className="size-3.5" />
-                <span>去灵感拆图提取画风</span>
-              </Link>
+                <span>查看精选画风</span>
+              </button>
             </div>
-          ) : myVisualStyles.length >= 3 ? (
-            <StyleOrbitCarousel
+          ) : (
+            <StyleSwatchStrip
               items={myVisualStyles}
               value={effectiveKey}
+              paletteByKey={Object.fromEntries(
+                myStyleAssets.map((a) => [`custom:${a.id}`, a.palette])
+              )}
               onSelect={handleSelectMyStyleKey}
               onHoverChange={setHoveredKey}
             />
-          ) : (
-            <div className="flex items-center gap-2.5 overflow-x-auto py-1">
-              {myStyleAssets.map((asset) => {
-                const selected = activeCustomStyleCard?.id === asset.id
-                return (
-                  <button
-                    key={asset.id}
-                    type="button"
-                    onClick={() => handleSelectMyStyleKey(asset.id)}
-                    className={cn(
-                      'group relative flex h-[102px] w-[96px] shrink-0 cursor-pointer flex-col overflow-hidden rounded-xl border transition-colors',
-                      selected
-                        ? 'border-[#D9381E] ring-1 ring-[#D9381E]/40'
-                        : 'border-border/85 hover:border-foreground/40'
-                    )}
-                  >
-                    {asset.imageUrl ? (
-                      <img
-                        src={asset.imageUrl}
-                        alt={asset.title}
-                        className="size-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex size-full flex-col">
-                        {(asset.palette.length > 0
-                          ? asset.palette
-                          : ['#E5A918', '#D9381E', '#19857B', '#EAE7DF']
-                        ).map((hex, i) => (
-                          <span key={`${hex}_${i}`} style={{ backgroundColor: hex }} className="flex-1" />
-                        ))}
-                      </div>
-                    )}
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-1.5 pt-4 pb-1 text-center">
-                      <span className="block truncate text-xs font-semibold text-white">
-                        {asset.title}
-                      </span>
-                    </div>
-                    {selected && (
-                      <span className="absolute top-1.5 right-1.5 flex size-5 items-center justify-center rounded-full bg-[#D9381E] text-white">
-                        <CheckIcon className="size-3" />
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-              <Link
-                to="/extract"
-                className="flex h-[102px] w-[92px] shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-border/85 bg-secondary/30 px-2 text-center text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/35 hover:text-foreground"
-              >
-                <ScissorsIcon className="size-4 text-[#D9381E]" />
-                <span>提取更多</span>
-              </Link>
-            </div>
           )}
         </div>
-      ) : collapsible ? (
-        <div
-          data-open={isExpanded ? 'true' : 'false'}
-          aria-hidden={!isExpanded}
-          inert={!isExpanded}
-          className="ks-accordion-grid"
-        >
-          <div className="ks-accordion-inner">
-            <div className="pt-0.5">
-              <StyleOrbitCarousel
-                items={visualStyles}
-                value={effectiveKey}
-                onSelect={onChange}
-                onHoverChange={setHoveredKey}
-              />
-            </div>
-          </div>
-        </div>
       ) : (
-        <StyleOrbitCarousel
+        <StyleSwatchStrip
           items={visualStyles}
           value={effectiveKey}
           onSelect={onChange}

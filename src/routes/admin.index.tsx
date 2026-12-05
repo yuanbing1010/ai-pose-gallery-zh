@@ -28,6 +28,11 @@ const AdminRedeemTab = lazy(() =>
 const AdminGalleryTab = lazy(() =>
   import('@/components/admin/tabs/AdminGalleryTab').then((m) => ({ default: m.AdminGalleryTab }))
 )
+const AdminCommunityTab = lazy(() =>
+  import('@/components/admin/tabs/AdminCommunityTab').then((m) => ({
+    default: m.AdminCommunityTab,
+  }))
+)
 const AdminSuppliersTab = lazy(() =>
   import('@/components/admin/tabs/AdminSuppliersTab').then((m) => ({
     default: m.AdminSuppliersTab,
@@ -261,6 +266,14 @@ function AdminHomePage() {
 
           {tab === 'gallery' && (
             <AdminGalleryTab
+              reloadTick={reloadTick}
+              onLoadingChange={setLoading}
+              onConfirm={setConfirmAction}
+            />
+          )}
+
+          {tab === 'community' && (
+            <AdminCommunityTab
               reloadTick={reloadTick}
               onLoadingChange={setLoading}
               onConfirm={setConfirmAction}

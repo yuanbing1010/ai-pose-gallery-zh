@@ -3,11 +3,11 @@ import { motion } from 'motion/react'
 import {
   EyeIcon,
   GlobeIcon,
-  LayersIcon,
   PersonStandingIcon,
   SearchIcon,
   SparklesIcon,
   TagIcon,
+  XIcon,
 } from 'lucide-react'
 import { ANGLES } from '@/api/gallery'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils'
 
 export type PoseSourceFilter = string
 
-type SectionKey = 'all' | 'line' | 'source' | 'category' | 'angle' | 'depth'
+type SectionKey = 'all' | 'line' | 'source' | 'category' | 'angle'
 
 export interface PoseFilterModalProps {
   open: boolean
@@ -29,8 +29,6 @@ export interface PoseFilterModalProps {
   onSelectCategory: (cat: string) => void
   angle: string
   onSelectAngle: (angle: string) => void
-  poseDepthMode: boolean
-  onSetDepthMode: (depth: boolean) => void
   totalCount: number
   lineOptions: Array<{ label: string; count: number }>
   categoryOptions: Array<{ label: string; count: number }>
@@ -39,13 +37,12 @@ export interface PoseFilterModalProps {
   onReset: () => void
 }
 
-const RAIL_ITEMS: Array<{ id: SectionKey; label: string; icon: typeof LayersIcon }> = [
+const RAIL_ITEMS: Array<{ id: SectionKey; label: string; icon: typeof EyeIcon }> = [
   { id: 'all', label: '全部维度', icon: SparklesIcon },
   { id: 'line', label: '姿势体系', icon: PersonStandingIcon },
   { id: 'source', label: '素材来源', icon: GlobeIcon },
   { id: 'category', label: '动作分类', icon: TagIcon },
   { id: 'angle', label: '拍摄视角', icon: EyeIcon },
-  { id: 'depth', label: '参考底图', icon: LayersIcon },
 ]
 
 export function PoseFilterModal({
@@ -60,8 +57,6 @@ export function PoseFilterModal({
   onSelectCategory,
   angle,
   onSelectAngle,
-  poseDepthMode,
-  onSetDepthMode,
   totalCount,
   lineOptions,
   categoryOptions,
@@ -99,17 +94,25 @@ export function PoseFilterModal({
   const showSource = (section === 'all' || section === 'source') && filteredSources.length > 0
   const showCategory = (section === 'all' || section === 'category') && filteredCategories.length > 0
   const showAngle = (section === 'all' || section === 'angle') && filteredAngles.length > 0
-  const showDepth =
-    (section === 'all' || section === 'depth') &&
-    (!q || '素体白模深度图depth'.includes(q))
+
+  const hasActiveFilters = Boolean(
+    line || sourceFilter !== 'all' || category !== 'all' || angle
+  )
+  const activeBySection: Partial<Record<SectionKey, boolean>> = {
+    line: Boolean(line),
+    source: sourceFilter !== 'all',
+    category: category !== 'all',
+    angle: Boolean(angle),
+  }
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) setFilterSearch(''); onOpenChange(next) }}>
       <DialogContent
         showCloseButton={false}
+        aria-describedby={undefined}
         className="w-[94vw] max-w-[680px] gap-0 overflow-hidden rounded-[22px] border border-border bg-popover p-0 text-popover-foreground shadow-[0_24px_70px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.7)] sm:max-w-[680px]"
       >
-        <DialogTitle className="sr-only">筛选姿势参考库</DialogTitle>
+        <DialogTitle className="sr-only">筛选姿势库</DialogTitle>
 
         <div className="flex items-center gap-3 border-b border-border px-4 py-3.5">
           <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -118,12 +121,22 @@ export function PoseFilterModal({
             value={filterSearch}
             onChange={(e) => setFilterSearch(e.target.value)}
             placeholder="搜索姿势体系、素材来源、动作分类或视角…"
-            className="h-6 w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+            className="h-7 w-full bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:h-6 sm:text-sm"
           />
+          {filterSearch && (
+            <button
+              type="button"
+              aria-label="清空筛选项搜索"
+              onClick={() => setFilterSearch('')}
+              className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <XIcon className="size-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onOpenChange(false)}
-            className="shrink-0 rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground transition-[transform,color] duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-[0.96]"
+            className="shrink-0 rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground transition-[transform,scale,translate,color] duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-[0.96]"
           >
             esc
           </button>
@@ -133,6 +146,7 @@ export function PoseFilterModal({
           <aside className="no-scrollbar flex min-w-0 shrink-0 gap-1 overflow-x-auto border-b border-border p-2.5 sm:flex-col sm:border-r sm:border-b-0">
             {RAIL_ITEMS.map((item) => {
               const active = section === item.id
+              const hasSelection = Boolean(activeBySection[item.id])
               return (
                 <button
                   key={item.id}
@@ -153,7 +167,13 @@ export function PoseFilterModal({
                     />
                   )}
                   <item.icon className="relative z-10 size-3.5 shrink-0 opacity-80" />
-                  <span className="relative z-10">{item.label}</span>
+                  <span className="relative z-10 flex-1">{item.label}</span>
+                  {hasSelection && (
+                    <span
+                      aria-label="已选筛选项"
+                      className="relative z-10 size-1.5 shrink-0 rounded-full bg-[#D9381E]"
+                    />
+                  )}
                 </button>
               )
             })}
@@ -180,7 +200,7 @@ export function PoseFilterModal({
                             'flex size-4 items-center justify-center rounded-full border transition-colors',
                             line === ''
                               ? 'border-primary bg-primary text-primary-foreground'
-                              : 'border-border bg-transparent'
+                              : 'border-foreground/25 bg-transparent'
                           )}
                         >
                           {line === '' && <span className="size-1.5 rounded-full bg-current" />}
@@ -211,7 +231,7 @@ export function PoseFilterModal({
                               'flex size-4 items-center justify-center rounded-full border transition-colors',
                               checked
                                 ? 'border-primary bg-primary text-primary-foreground'
-                                : 'border-border bg-transparent'
+                                : 'border-foreground/25 bg-transparent'
                             )}
                           >
                             {checked && <span className="size-1.5 rounded-full bg-current" />}
@@ -253,7 +273,7 @@ export function PoseFilterModal({
                               'flex size-4 items-center justify-center rounded-full border transition-colors',
                               checked
                                 ? 'border-primary bg-primary text-primary-foreground'
-                                : 'border-border bg-transparent'
+                                : 'border-foreground/25 bg-transparent'
                             )}
                           >
                             {checked && <span className="size-1.5 rounded-full bg-current" />}
@@ -292,7 +312,7 @@ export function PoseFilterModal({
                             'flex size-4 items-center justify-center rounded-full border transition-colors',
                             category === 'all'
                               ? 'border-primary bg-primary text-primary-foreground'
-                              : 'border-border bg-transparent'
+                              : 'border-foreground/25 bg-transparent'
                           )}
                         >
                           {category === 'all' && <span className="size-1.5 rounded-full bg-current" />}
@@ -320,7 +340,7 @@ export function PoseFilterModal({
                               'flex size-4 items-center justify-center rounded-full border transition-colors',
                               checked
                                 ? 'border-primary bg-primary text-primary-foreground'
-                                : 'border-border bg-transparent'
+                                : 'border-foreground/25 bg-transparent'
                             )}
                           >
                             {checked && <span className="size-1.5 rounded-full bg-current" />}
@@ -359,7 +379,7 @@ export function PoseFilterModal({
                             'flex size-4 items-center justify-center rounded-full border transition-colors',
                             angle === ''
                               ? 'border-primary bg-primary text-primary-foreground'
-                              : 'border-border bg-transparent'
+                              : 'border-foreground/25 bg-transparent'
                           )}
                         >
                           {angle === '' && <span className="size-1.5 rounded-full bg-current" />}
@@ -387,7 +407,7 @@ export function PoseFilterModal({
                               'flex size-4 items-center justify-center rounded-full border transition-colors',
                               checked
                                 ? 'border-primary bg-primary text-primary-foreground'
-                                : 'border-border bg-transparent'
+                                : 'border-foreground/25 bg-transparent'
                             )}
                           >
                             {checked && <span className="size-1.5 rounded-full bg-current" />}
@@ -406,49 +426,7 @@ export function PoseFilterModal({
               </section>
             )}
 
-            {showDepth && (
-              <section className="space-y-1.5">
-                <div className="px-2 text-xs font-medium tracking-wider text-muted-foreground uppercase">
-                  参考底图类型
-                </div>
-                <div className="space-y-0.5" role="radiogroup" aria-label="参考底图类型">
-                  {[
-                    { id: false, label: '3D 素体白模' },
-                    { id: true, label: '深度图' },
-                  ].map((opt) => {
-                    const checked = poseDepthMode === opt.id
-                    return (
-                      <button
-                        key={String(opt.id)}
-                        type="button"
-                        role="radio"
-                        aria-checked={checked}
-                        onClick={() => onSetDepthMode(opt.id)}
-                        className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
-                      >
-                        <span className="flex items-center gap-2.5">
-                          <span
-                            className={cn(
-                              'flex size-4 items-center justify-center rounded-full border transition-colors',
-                              checked
-                                ? 'border-primary bg-primary text-primary-foreground'
-                                : 'border-border bg-transparent'
-                            )}
-                          >
-                            {checked && <span className="size-1.5 rounded-full bg-current" />}
-                          </span>
-                          <span className={checked ? 'font-medium text-foreground' : 'text-muted-foreground'}>
-                            {opt.label}
-                          </span>
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </section>
-            )}
-
-            {!showLine && !showSource && !showCategory && !showAngle && !showDepth && (
+            {!showLine && !showSource && !showCategory && !showAngle && (
               <div className="flex h-48 items-center justify-center text-xs text-muted-foreground">
                 没有匹配“{filterSearch}”的筛选项
               </div>
@@ -459,15 +437,16 @@ export function PoseFilterModal({
         <div className="flex items-center justify-end gap-2.5 border-t border-border bg-muted/40 px-4 py-3">
           <button
             type="button"
+            disabled={!hasActiveFilters}
             onClick={onReset}
-            className="h-9 rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97]"
+            className="h-9 rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground transition-[transform,scale,translate,background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
           >
             重置
           </button>
           <button
             type="button"
             onClick={() => onOpenChange(false)}
-            className="h-9 rounded-full bg-primary px-5 text-xs font-semibold text-primary-foreground transition-[transform,opacity] duration-150 hover:opacity-90 active:scale-[0.97]"
+            className="h-9 rounded-full bg-primary px-5 text-xs font-semibold text-primary-foreground transition-[transform,scale,translate,opacity] duration-150 hover:opacity-90 active:scale-[0.97]"
           >
             显示 {resultCount.toLocaleString('zh-CN')} 组
           </button>

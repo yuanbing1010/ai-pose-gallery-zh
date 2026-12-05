@@ -6,19 +6,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import {
-  MIO_ARCHIVE_ORIGIN,
-  MIO_AUTHOR_HANDLE,
-  MIO_AUTHOR_NAME,
-  MIO_AUTHOR_URL,
-} from '../../../shared/mioArchive'
-import {
-  OUTFIT_DB_AUTHOR_HANDLE,
-  OUTFIT_DB_AUTHOR_NAME,
-  OUTFIT_DB_AUTHOR_URL,
-  OUTFIT_DB_ORIGIN,
-  OUTFIT_DB_SOURCE_LABEL,
-} from '../../../shared/outfitDbArchive'
 
 const LEGAL_RULES = [
   {
@@ -77,7 +64,7 @@ export function AttributionDialog({
             <div className="space-y-2.5 rounded-xl border border-border/80 bg-muted/35 p-3.5">
               <p>
                 <strong className="mr-1 text-foreground">ギア（@giaaibusi）：</strong>
-                基础人体动态（白模与深度图）、写实与动漫服装及人像参考源自原作者公开图集并作中文本地化整理；仅限学习与艺术创作参考，严禁将原始图片打包转售或付费分发。
+                基础人体动态、写实与动漫服装及人像参考源自原作者公开图集并作中文本地化整理；仅限学习与艺术创作参考，严禁将原始图片打包转售或付费分发。
               </p>
               <p>
                 <strong className="mr-1 text-foreground">Shisei &amp; CharaDB：</strong>
@@ -100,50 +87,6 @@ export function AttributionDialog({
                   原作者条款
                 </a>
                 ）。
-              </p>
-              <p>
-                <strong className="mr-1 text-foreground">霧島澪 · 设计档案：</strong>
-                扩展人体动态姿势与主题服装源自{' '}
-                <a
-                  className="font-semibold text-foreground underline hover:opacity-80"
-                  href={MIO_ARCHIVE_ORIGIN}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  sleepyzone.online/mio-design-archive
-                </a>
-                ，设计与图片版权归原网站及原作者{' '}
-                <a
-                  className="font-semibold text-foreground underline hover:opacity-80"
-                  href={MIO_AUTHOR_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {MIO_AUTHOR_NAME}（{MIO_AUTHOR_HANDLE}）
-                </a>{' '}
-                所有；图片由原站在线加载，仅限学习与创作参考，禁止二次分发或商业再发布。
-              </p>
-              <p>
-                <strong className="mr-1 text-foreground">{OUTFIT_DB_SOURCE_LABEL}：</strong>
-                精选穿搭（含设计规格板与试穿效果多视角）整理自{' '}
-                <a
-                  className="font-semibold text-foreground underline hover:opacity-80"
-                  href={OUTFIT_DB_ORIGIN}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  sleepyzone.online/outfit-db-cn
-                </a>
-                ，设计与图片版权归原作者{' '}
-                <a
-                  className="font-semibold text-foreground underline hover:opacity-80"
-                  href={OUTFIT_DB_AUTHOR_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {OUTFIT_DB_AUTHOR_NAME}（{OUTFIT_DB_AUTHOR_HANDLE}）
-                </a>{' '}
-                所有；图片由原站在线加载，仅限学习与创作参考，禁止二次分发或商业再发布。
               </p>
             </div>
           </section>

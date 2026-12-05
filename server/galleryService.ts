@@ -216,6 +216,37 @@ export function normalizeGalleryCategory(raw?: string | null): string {
   return '时尚写真'
 }
 
+/** 构造与 normalizeGalleryCategory 完全一致的 SQL 分类条件（兼容历史旧分类与默认回退项） */
+export function buildGalleryCategoryFilterSql(rawCategory: string): {
+  clause: string
+  binds: string[]
+} {
+  const canonical = normalizeGalleryCategory(rawCategory)
+  if (canonical === '时尚写真') {
+    const otherValues: string[] = []
+    for (const cat of VALID_CATEGORIES) {
+      if (cat !== '时尚写真') otherValues.push(cat)
+    }
+    for (const [legacy, target] of Object.entries(LEGACY_CATEGORY_MAP)) {
+      if (target !== '时尚写真') otherValues.push(legacy)
+    }
+    const placeholders = otherValues.map(() => '?').join(', ')
+    return {
+      clause: `(category IS NULL OR category NOT IN (${placeholders}))`,
+      binds: otherValues,
+    }
+  }
+  const matches = [canonical]
+  for (const [legacy, target] of Object.entries(LEGACY_CATEGORY_MAP)) {
+    if (target === canonical) matches.push(legacy)
+  }
+  if (matches.length === 1) {
+    return { clause: `category = ?`, binds: matches }
+  }
+  const placeholders = matches.map(() => '?').join(', ')
+  return { clause: `category IN (${placeholders})`, binds: matches }
+}
+
 export function toGalleryMediaUrl(r2Key: string | null | undefined): string {
   if (!r2Key) return ''
   const filename = r2Key.replace(/^gallery\/public\//, '')

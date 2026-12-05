@@ -6,13 +6,13 @@ import {
   ApertureIcon,
   ArrowUpRightIcon,
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   DicesIcon,
   FolderHeartIcon,
   ImagePlusIcon,
-  Link2Icon,
+  ImagesIcon,
   LoaderCircleIcon,
-  MountainIcon,
-  PackageIcon,
   PaletteIcon,
   ScissorsIcon,
   ShirtIcon,
@@ -20,6 +20,10 @@ import {
   UserRoundIcon,
   XIcon,
 } from 'lucide-react'
+import {
+  ReferenceSourcePickerDialog,
+  type SourcePickerTab,
+} from '@/components/common/ReferenceSourcePickerDialog'
 import { CameraViewfinderDiagram } from '@/components/studio/CameraViewfinderDiagram'
 import type { StudioLayoutProps } from '@/components/studio/layouts/types'
 import {
@@ -29,36 +33,42 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   createUserAssetApi,
   fetchUserAssetsApi,
   uploadReferenceFileApi,
 } from '@/lib/apiClient'
+import { isContainCostumeSource, selectCostumeView } from '@/lib/costumeSources'
 import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import {
   hasPoseDepthMap,
+  poseImagePath,
   poseThumbPath,
   referenceImageUrl,
   uploadedReferences,
 } from '@/lib/recipeImages'
 import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
-import { cn } from '@/lib/utils'
+import { cn, formatShortcut } from '@/lib/utils'
 import { useStudio } from '@/store/studioStore'
 import {
   PUBLIC_CAMERA_PRESETS,
-  type CameraAngleKind,
-  type CameraShotSize,
   type UserAssetDimension,
   type UserAssetDTO,
 } from '../../../shared/studio'
 
-const VAULT_TABS: ReadonlyArray<{ id: 'all' | Exclude<UserAssetDimension, 'camera'>; label: string }> = [
+const VAULT_TABS: ReadonlyArray<{ id: 'all' | Exclude<UserAssetDimension, 'camera' | 'prop'>; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'pose', label: '姿势' },
   { id: 'costume', label: '服装' },
   { id: 'portrait', label: '人像' },
   { id: 'scene', label: '场景' },
-  { id: 'prop', label: '道具' },
   { id: 'style', label: '画风' },
 ]
 
@@ -142,6 +152,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
     setCostume,
     setPortrait,
     addExtraImage,
+    reorderExtraImages,
     setActiveCustomStyleCard,
     setActiveCameraCard,
   } = useStudio()
@@ -152,15 +163,22 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
   const [vaultUploading, setVaultUploading] = useState(false)
   const [vaultAssets, setVaultAssets] = useState<UserAssetDTO[]>([])
   const vaultUploadInputRef = useRef<HTMLInputElement | null>(null)
+  const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
+  const [sourcePickerTab, setSourcePickerTab] = useState<SourcePickerTab>('gallery')
+
+  const recentSucceededWorks = useMemo(
+    () => s.history.filter((h) => h.status === 'succeeded' && Boolean(h.imageUrl)),
+    [s.history]
+  )
 
   const loadVaultAssets = useCallback(async () => {
     if (!user) return
     setVaultLoading(true)
     try {
       const res = await fetchUserAssetsApi()
-      setVaultAssets(res.assets.filter((a) => a.dimension !== 'camera'))
+      setVaultAssets(res.assets.filter((a) => a.dimension !== 'camera' && a.dimension !== 'prop'))
     } catch {
-      toast.error('加载我的收藏失败')
+      toast.error('加载我的素材失败')
     } finally {
       setVaultLoading(false)
     }
@@ -185,12 +203,11 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
       toast.error('请上传图片文件')
       return
     }
-    const uploadDim: Exclude<UserAssetDimension, 'style' | 'camera'> =
+    const uploadDim: Exclude<UserAssetDimension, 'style' | 'camera' | 'prop'> =
       vaultTab === 'pose' ||
       vaultTab === 'costume' ||
       vaultTab === 'portrait' ||
-      vaultTab === 'scene' ||
-      vaultTab === 'prop'
+      vaultTab === 'scene'
         ? vaultTab
         : 'scene'
     setVaultUploading(true)
@@ -272,8 +289,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
     vaultTab === 'pose' ||
     vaultTab === 'costume' ||
     vaultTab === 'portrait' ||
-    vaultTab === 'scene' ||
-    vaultTab === 'prop'
+    vaultTab === 'scene'
 
   const poseItem = s.recipe.pose
   const costumeItem = s.recipe.costume
@@ -282,11 +298,20 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
   const poseThumbUrl = poseItem
     ? referenceImageUrl(poseThumbPath(poseItem, Boolean(poseItem.useDepth && poseHasDepth)))
     : ''
+  const poseFullUrl = poseItem
+    ? referenceImageUrl(poseImagePath(poseItem, Boolean(poseItem.useDepth && poseHasDepth)))
+    : ''
   const costumeThumbUrl = costumeItem
     ? referenceImageUrl(costumeItem.缩略图 || costumeItem.原图)
     : ''
+  const costumeFullUrl = costumeItem
+    ? referenceImageUrl(costumeItem.预览图 || costumeItem.原图 || costumeItem.缩略图)
+    : ''
   const portraitThumbUrl = portraitItem
     ? referenceImageUrl(portraitItem.缩略图 || portraitItem.原图)
+    : ''
+  const portraitFullUrl = portraitItem
+    ? referenceImageUrl(portraitItem.原图 || portraitItem.缩略图)
     : ''
 
   const activeCount =
@@ -371,25 +396,25 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                   <span>{portraitItem ? '换人像' : '选人像'}</span>
                 </Link>
               </motion.div>
-
-              <DockButton onClick={() => openVaultAtTab('scene')}>
-                <MountainIcon className="size-4 text-[#C87D20]" />
-                <span>选场景</span>
-              </DockButton>
-
-              <DockButton onClick={() => openVaultAtTab('prop')}>
-                <PackageIcon className="size-4 text-[#9F4A2B]" />
-                <span>选道具</span>
-              </DockButton>
             </div>
 
             <span aria-hidden="true" className="hidden h-5 w-px bg-border/90 sm:block" />
 
-            {/* 组 2：收藏与本地上传 */}
+            {/* 组 2：画廊/作品选图、我的素材与本地上传 */}
             <div className="flex flex-wrap items-center gap-1.5">
+              <DockButton
+                onClick={() => {
+                  setSourcePickerTab('gallery')
+                  setSourcePickerOpen(true)
+                }}
+              >
+                <ImagesIcon className="size-4 text-[#B88300] dark:text-[#E5A918]" />
+                <span>选参考图</span>
+              </DockButton>
+
               <DockButton onClick={() => openVaultAtTab('all')}>
                 <FolderHeartIcon className="size-4 text-[#D9381E]" />
-                <span>我的收藏</span>
+                <span>我的素材</span>
               </DockButton>
 
               <DockButton
@@ -403,57 +428,72 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                 )}
                 <span>传图</span>
               </DockButton>
-
-              <button
-                type="button"
-                onClick={s.openUrlModal}
-                title="从图片网址添加参考图"
-                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-dashed border-border px-3 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/35 hover:text-foreground"
-              >
-                <Link2Icon className="size-4" />
-                <span className="hidden sm:inline">图链</span>
-              </button>
             </div>
           </div>
 
-          <span className="hidden text-xs font-medium text-muted-foreground lg:inline">
-            {activeCount > 0 ? `已选 ${activeCount} 项参考` : '支持直接拖入或 Ctrl+V 粘贴参考图'}
-          </span>
+          {activeCount === 0 && (
+            <span className="hidden text-xs font-medium text-muted-foreground lg:inline">
+              支持直接拖入或 {formatShortcut('V')} 粘贴参考图
+            </span>
+          )}
         </div>
 
-        {/* 动态平权已选标本条（选了什么才出现对应标本卡，绝不空占位） */}
+        {/* 动态平权已选标本条（自适应等分网格，消除桌面端右侧大留白与标题截断） */}
         {activeCount > 0 && (
-          <div className="flex flex-wrap items-center gap-2.5 border-t border-border/65 pt-2.5">
+          <div className="grid grid-cols-1 gap-2 border-t border-border/65 pt-2.5 sm:grid-cols-2 md:grid-cols-3">
             {poseItem && (
-              <div className="flex h-[68px] max-w-[240px] items-center gap-2.5 rounded-2xl border border-[#D9381E]/35 bg-card p-2 pr-2.5 shadow-2xs">
+              <div className="flex min-h-[68px] w-full items-center gap-2.5 rounded-2xl border border-[#D9381E]/35 bg-card p-2 pr-2.5 shadow-2xs">
                 <button
                   type="button"
-                  onClick={() => s.setZoomImageUrl(poseThumbUrl)}
-                  className="size-13 shrink-0 cursor-zoom-in overflow-hidden rounded-xl bg-muted"
+                  onClick={() => s.setZoomImageUrl(poseFullUrl)}
+                  className={cn(
+                    'size-13 shrink-0 cursor-zoom-in overflow-hidden rounded-xl',
+                    poseItem.useDepth ? 'bg-[#2B2B32]' : 'bg-white dark:bg-[#DFDCD4]'
+                  )}
                 >
                   <img
                     src={poseThumbUrl}
                     alt={poseItem.姿势名称 || '姿势'}
-                    className="size-full object-cover object-top"
+                    className={cn(
+                      'size-full object-contain p-0.5',
+                      !poseItem.useDepth && 'dark:brightness-[0.88] dark:contrast-[0.96]'
+                    )}
                   />
                 </button>
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="rounded-md bg-[#D9381E]/15 px-2 py-0.5 text-xs font-bold text-[#C42F16] dark:text-[#FF8A75]">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="rounded-md bg-[#D9381E]/15 px-1.5 py-0.5 text-xs font-bold text-[#C42F16] dark:text-[#FF8A75]">
                       姿势
                     </span>
-                    {poseHasDepth && (
-                      <button
-                        type="button"
-                        onClick={s.toggleRecipePoseDepth}
-                        className="cursor-pointer rounded-md bg-secondary px-1.5 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-                        title="切换白模 / 深度图"
+                    {s.poseAngles.length > 1 && (
+                      <Select
+                        value={poseItem.角度}
+                        onValueChange={(angleVal) => {
+                          const nextPose = s.poseAngles.find((p) => p.角度 === angleVal)
+                          if (nextPose) {
+                            playBrassDialTick()
+                            s.setPose({ ...nextPose, useDepth: Boolean(poseItem.useDepth) })
+                          }
+                        }}
                       >
-                        {poseItem.useDepth ? '深度' : '白模'}
-                      </button>
+                        <SelectTrigger
+                          size="sm"
+                          aria-label="切换姿势视角"
+                          className="h-5.5 w-auto max-w-[4.5rem] rounded-md border-border/80 bg-secondary/60 px-1.5 text-xs font-medium text-foreground shadow-none"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {s.poseAngles.map((p) => (
+                            <SelectItem key={p.id} value={p.角度} className="text-xs">
+                              {p.角度}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                     )}
                   </div>
-                  <div className="truncate text-xs font-semibold text-foreground">
+                  <div className="truncate text-xs font-semibold text-foreground" title={poseItem.姿势名称 || '姿势参考'}>
                     {poseItem.姿势名称 || '姿势参考'}
                   </div>
                 </div>
@@ -468,34 +508,70 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                   </button>
                   <button
                     type="button"
+                    disabled={s.randomizingAction !== null}
                     aria-label="换一个随机姿势"
                     onClick={() => void s.handleRandomSlot('pose', 'other')}
-                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-45"
                   >
-                    <DicesIcon className="size-3.5" />
+                    <DicesIcon className={cn('size-3.5', s.randomizingAction?.slot === 'pose' && 'animate-spin')} />
                   </button>
                 </div>
               </div>
             )}
 
             {costumeItem && (
-              <div className="flex h-[68px] max-w-[240px] items-center gap-2.5 rounded-2xl border border-[#19857B]/35 bg-card p-2 pr-2.5 shadow-2xs">
+              <div className="flex min-h-[68px] w-full items-center gap-2.5 rounded-2xl border border-[#19857B]/35 bg-card p-2 pr-2.5 shadow-2xs">
                 <button
                   type="button"
-                  onClick={() => s.setZoomImageUrl(costumeThumbUrl)}
+                  onClick={() => s.setZoomImageUrl(costumeFullUrl)}
                   className="size-13 shrink-0 cursor-zoom-in overflow-hidden rounded-xl bg-muted"
                 >
                   <img
                     src={costumeThumbUrl}
                     alt={costumeItem.服装名称 || '服装'}
-                    className="size-full object-cover object-top"
+                    className={cn(
+                      'size-full',
+                      isContainCostumeSource(costumeItem.source)
+                        ? 'bg-[#DFDFE2] object-contain p-0.5 dark:bg-[#232328]'
+                        : 'object-cover object-[50%_15%]'
+                    )}
                   />
                 </button>
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <span className="inline-block rounded-md bg-[#19857B]/15 px-2 py-0.5 text-xs font-bold text-[#116E65] dark:text-[#4FD1C5]">
-                    服装
-                  </span>
-                  <div className="truncate text-xs font-semibold text-foreground">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="inline-block rounded-md bg-[#19857B]/15 px-1.5 py-0.5 text-xs font-bold text-[#116E65] dark:text-[#4FD1C5]">
+                      服装
+                    </span>
+                    {s.costumeViews.length > 1 && (
+                      <Select
+                        value={
+                          s.costumeViews.find((v) => v.id === costumeItem.selectedView)?.id ||
+                          s.costumeViews.find((v) => v.id === 'front')?.id ||
+                          s.costumeViews[0].id
+                        }
+                        onValueChange={(viewId) => {
+                          playBrassDialTick()
+                          s.setCostume(selectCostumeView(costumeItem, viewId))
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          aria-label="切换服装视图"
+                          className="h-5.5 w-auto max-w-[5rem] rounded-md border-border/80 bg-secondary/60 px-1.5 text-xs font-medium text-foreground shadow-none"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {s.costumeViews.map((v) => (
+                            <SelectItem key={v.id} value={v.id} className="text-xs">
+                              {v.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </div>
+                  <div className="truncate text-xs font-semibold text-foreground" title={costumeItem.服装名称 || '服装参考'}>
                     {costumeItem.服装名称 || '服装参考'}
                   </div>
                 </div>
@@ -510,21 +586,22 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                   </button>
                   <button
                     type="button"
+                    disabled={s.randomizingAction !== null}
                     aria-label="换一套随机服装"
                     onClick={() => void s.handleRandomSlot('costume', 'other')}
-                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-45"
                   >
-                    <DicesIcon className="size-3.5" />
+                    <DicesIcon className={cn('size-3.5', s.randomizingAction?.slot === 'costume' && 'animate-spin')} />
                   </button>
                 </div>
               </div>
             )}
 
             {portraitItem && (
-              <div className="flex h-[68px] max-w-[240px] items-center gap-2.5 rounded-2xl border border-[#E5A918]/45 bg-card p-2 pr-2.5 shadow-2xs">
+              <div className="flex min-h-[68px] w-full items-center gap-2.5 rounded-2xl border border-[#E5A918]/45 bg-card p-2 pr-2.5 shadow-2xs">
                 <button
                   type="button"
-                  onClick={() => s.setZoomImageUrl(portraitThumbUrl)}
+                  onClick={() => s.setZoomImageUrl(portraitFullUrl)}
                   className="size-13 shrink-0 cursor-zoom-in overflow-hidden rounded-xl bg-muted"
                 >
                   <img
@@ -534,10 +611,10 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                   />
                 </button>
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <span className="inline-block rounded-md bg-[#E5A918]/18 px-2 py-0.5 text-xs font-bold text-[#855B00] dark:text-[#F4D06F]">
+                  <span className="inline-block rounded-md bg-[#E5A918]/18 px-1.5 py-0.5 text-xs font-bold text-[#855B00] dark:text-[#F4D06F]">
                     人像
                   </span>
-                  <div className="truncate text-xs font-semibold text-foreground">
+                  <div className="truncate text-xs font-semibold text-foreground" title={portraitItem.发型名称 || '人像参考'}>
                     {portraitItem.发型名称 || '人像参考'}
                   </div>
                 </div>
@@ -552,51 +629,90 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                   </button>
                   <button
                     type="button"
+                    disabled={s.randomizingAction !== null}
                     aria-label="换一张随机人像"
                     onClick={() => void s.handleRandomSlot('portrait', 'other')}
-                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-45"
                   >
-                    <DicesIcon className="size-3.5" />
+                    <DicesIcon className={cn('size-3.5', s.randomizingAction?.slot === 'portrait' && 'animate-spin')} />
                   </button>
                 </div>
               </div>
             )}
 
-            {s.extraImages.map((img) => {
+            {s.extraImages.map((img, idx) => {
               const role = parseExtraRole(img.name)
               const imgUrl = referenceImageUrl(img.url)
+              const hasMultipleExtras = s.extraImages.length > 1
               return (
                 <div
                   key={img.id}
-                  className="flex h-[68px] max-w-[240px] items-center gap-2.5 rounded-2xl border border-border/85 bg-card p-2 pr-2.5 shadow-2xs"
+                  className="flex min-h-[68px] w-full items-center gap-2.5 rounded-2xl border border-border/85 bg-card p-2 pr-2 shadow-2xs"
                 >
                   <button
                     type="button"
                     onClick={() => s.setZoomImageUrl(imgUrl)}
-                    className="size-13 shrink-0 cursor-zoom-in overflow-hidden rounded-xl bg-muted"
+                    className="relative size-13 shrink-0 cursor-zoom-in overflow-hidden rounded-xl bg-muted"
                   >
                     <img
                       src={imgUrl}
                       alt={role.cleanTitle}
                       className="size-full object-cover object-top"
                     />
+                    {hasMultipleExtras && (
+                      <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-black/75 px-1 font-mono text-xs font-bold leading-tight text-[#F5C443]">
+                        图{idx + 1}
+                      </span>
+                    )}
                   </button>
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <span className={cn('inline-block rounded-md px-2 py-0.5 text-xs font-bold', role.badgeClass)}>
+                    <span className={cn('inline-block rounded-md px-1.5 py-0.5 text-xs font-bold', role.badgeClass)}>
                       {role.roleLabel}
                     </span>
                     <div className="truncate text-xs font-semibold text-foreground" title={role.cleanTitle}>
                       {role.cleanTitle}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    aria-label={`移出${role.cleanTitle}`}
-                    onClick={() => s.removeExtraImage(img.id)}
-                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
-                  >
-                    <XIcon className="size-4" />
-                  </button>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <button
+                      type="button"
+                      aria-label={`移出${role.cleanTitle}`}
+                      onClick={() => s.removeExtraImage(img.id)}
+                      className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    >
+                      <XIcon className="size-3.5" />
+                    </button>
+                    {hasMultipleExtras && (
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          aria-label={`将图${idx + 1}前移`}
+                          title="前移一位"
+                          onClick={() => {
+                            playBrassDialTick()
+                            reorderExtraImages(img.id, s.extraImages[idx - 1].id)
+                          }}
+                          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+                        >
+                          <ChevronLeftIcon className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === s.extraImages.length - 1}
+                          aria-label={`将图${idx + 1}后移`}
+                          title="后移一位"
+                          onClick={() => {
+                            playBrassDialTick()
+                            reorderExtraImages(img.id, s.extraImages[idx + 1].id)
+                          }}
+                          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+                        >
+                          <ChevronRightIcon className="size-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )
             })}
@@ -613,11 +729,14 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
         className="hidden"
       />
       <Dialog open={vaultOpen} onOpenChange={setVaultOpen}>
-        <DialogContent className="flex max-h-[84vh] flex-col gap-4 overflow-hidden rounded-[24px] p-5 sm:max-w-3xl sm:p-6">
+        <DialogContent
+          aria-describedby={undefined}
+          className="flex max-h-[84vh] flex-col gap-4 overflow-hidden rounded-[24px] p-5 sm:max-w-3xl sm:p-6"
+        >
           <DialogHeader className="flex flex-row items-center justify-between gap-2 space-y-0 border-b border-border/75 pb-3.5">
             <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
               <FolderHeartIcon className="size-5 text-[#D9381E]" />
-              <span>我的收藏</span>
+              <span>我的素材</span>
             </DialogTitle>
             <div className="mr-6 flex items-center gap-2">
               {canDirectUploadInTab && (
@@ -650,9 +769,8 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
           <div className="flex flex-wrap gap-2">
             {VAULT_TABS.map((t) => {
               const active = vaultTab === t.id
-              const nonCamAssets = vaultAssets.filter((a) => a.dimension !== 'camera')
               const count =
-                t.id === 'all' ? nonCamAssets.length : nonCamAssets.filter((a) => a.dimension === t.id).length
+                t.id === 'all' ? vaultAssets.length : vaultAssets.filter((a) => a.dimension === t.id).length
               return (
                 <button
                   key={t.id}
@@ -679,7 +797,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
             {vaultLoading ? (
               <div className="flex h-48 items-center justify-center text-xs text-muted-foreground">
                 <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
-                <span>加载我的收藏中…</span>
+                <span>加载我的素材中…</span>
               </div>
             ) : filteredVault.length === 0 ? (
               <div className="flex h-52 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-border/80 text-center">
@@ -712,7 +830,6 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
                 {filteredVault.map((asset) => {
                   const isPromptCard = asset.assetFormat === 'prompt_card'
-                  const [shot, ang] = (asset.subType || '').split(':')
                   return (
                     <button
                       key={asset.id}
@@ -721,53 +838,42 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                       className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-border/85 bg-card text-left transition-colors hover:border-[#E5A918]"
                     >
                       {isPromptCard ? (
-                        asset.dimension === 'camera' ? (
-                          <div className="p-2.5">
-                            <CameraViewfinderDiagram
-                              shotSize={(shot as CameraShotSize) || 'halfbody'}
-                              angle={(ang as CameraAngleKind) || 'eye'}
-                              badge={asset.tags[0]}
-                              className="aspect-[4/3] w-full"
-                            />
-                          </div>
-                        ) : (
-                          <div className="flex aspect-[4/3] w-full flex-col justify-between gap-2 bg-secondary/45 p-2.5">
-                            {asset.imageUrl ? (
-                              <div className="relative flex-1 overflow-hidden rounded-xl bg-[#141311]">
-                                <img
-                                  src={asset.imageUrl}
-                                  alt={asset.title}
-                                  loading="lazy"
-                                  className="size-full object-cover"
-                                />
-                                <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/72 px-2 py-0.5 text-xs text-white">
-                                  <PaletteIcon className="size-3 text-[#E5A918]" />
-                                  <span>画风</span>
-                                </span>
-                              </div>
-                            ) : (
-                              <div className="relative flex flex-1 overflow-hidden rounded-xl border border-border/60">
-                                {(asset.palette.length > 0
-                                  ? asset.palette
-                                  : ['#E5A918', '#D9381E', '#19857B', '#EAE7DF', '#1B1916']
-                                ).map((hex, idx) => (
-                                  <span key={`${hex}_${idx}`} style={{ backgroundColor: hex }} className="flex-1" />
-                                ))}
-                                <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/72 px-2 py-0.5 text-xs text-white">
-                                  <PaletteIcon className="size-3 text-[#E5A918]" />
-                                  <span>画风色卡</span>
-                                </span>
-                              </div>
-                            )}
-                            {asset.palette.length > 0 && asset.imageUrl && (
-                              <div className="flex h-2.5 shrink-0 overflow-hidden rounded-full border border-border/60">
-                                {asset.palette.map((hex, idx) => (
-                                  <span key={`${hex}_${idx}`} style={{ backgroundColor: hex }} className="flex-1" />
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )
+                        <div className="flex aspect-[4/3] w-full flex-col justify-between gap-2 bg-secondary/45 p-2.5">
+                          {asset.imageUrl ? (
+                            <div className="relative flex-1 overflow-hidden rounded-xl bg-[#141311]">
+                              <img
+                                src={asset.imageUrl}
+                                alt={asset.title}
+                                loading="lazy"
+                                className="size-full object-cover"
+                              />
+                              <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/72 px-2 py-0.5 text-xs text-white">
+                                <PaletteIcon className="size-3 text-[#E5A918]" />
+                                <span>画风</span>
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="relative flex flex-1 overflow-hidden rounded-xl border border-border/60">
+                              {(asset.palette.length > 0
+                                ? asset.palette
+                                : ['#E5A918', '#D9381E', '#19857B', '#EAE7DF', '#1B1916']
+                              ).map((hex, idx) => (
+                                <span key={`${hex}_${idx}`} style={{ backgroundColor: hex }} className="flex-1" />
+                              ))}
+                              <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/72 px-2 py-0.5 text-xs text-white">
+                                <PaletteIcon className="size-3 text-[#E5A918]" />
+                                <span>画风色卡</span>
+                              </span>
+                            </div>
+                          )}
+                          {asset.palette.length > 0 && asset.imageUrl && (
+                            <div className="flex h-2.5 shrink-0 overflow-hidden rounded-full border border-border/60">
+                              {asset.palette.map((hex, idx) => (
+                                <span key={`${hex}_${idx}`} style={{ backgroundColor: hex }} className="flex-1" />
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#141311]">
                           {asset.imageUrl && (
@@ -794,45 +900,34 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
           </div>
         </DialogContent>
       </Dialog>
+
+      <ReferenceSourcePickerDialog
+        open={sourcePickerOpen}
+        activeTab={sourcePickerTab}
+        isLoggedIn={Boolean(user)}
+        recentWorks={recentSucceededWorks}
+        title="选择参考图"
+        onSelectLocalFile={(file) => void s.uploadExtraFiles([file])}
+        onSelectVaultAsset={handlePickAsset}
+        onTabChange={setSourcePickerTab}
+        onOpenChange={setSourcePickerOpen}
+        onSelectImage={(picked) => {
+          const r2Key = picked.imageUrl.startsWith('/api/files/')
+            ? picked.imageUrl.slice('/api/files/'.length)
+            : undefined
+          addExtraImage({
+            name: picked.title || '参考图',
+            url: picked.imageUrl,
+            r2Key,
+          })
+          playInkStamp()
+          toast.success(`已加入参考图：「${picked.title || '参考图'}」`)
+        }}
+        onRequestLogin={() => openAuthModal('login')}
+      />
     </>
   )
 }
-
-const CAMERA_DIAL_SHOTS: ReadonlyArray<{
-  id: CameraShotSize
-  label: string
-  prompt: string
-}> = [
-  { id: 'closeup', label: '极近特写', prompt: 'Tight intimate close-up framing filling the frame with face and shoulders' },
-  { id: 'halfbody', label: '半身中近景', prompt: 'Waist-up medium close-up portrait framing' },
-  { id: 'threequarter', label: '七分身', prompt: 'Three-quarter knee-up framing balancing posture and environment' },
-  { id: 'fullbody', label: '全身', prompt: 'Full-body head-to-toe framing showing full silhouette and stance' },
-  { id: 'wide', label: '大远景', prompt: 'Grand wide establishing shot anchoring the figure inside an expansive scene' },
-]
-
-const CAMERA_DIAL_ANGLES: ReadonlyArray<{
-  id: CameraAngleKind
-  label: string
-  prompt: string
-}> = [
-  { id: 'low', label: '低机位仰拍', prompt: 'low ground-level camera angle looking upward with dynamic heroic elongation' },
-  { id: 'eye', label: '自然平视', prompt: 'clean eye-level horizontal camera perspective' },
-  { id: 'high', label: '高机位俯拍', prompt: 'elevated 40-degree high-angle camera looking down with clear ground perspective' },
-  { id: 'dutch', label: '荷兰倾斜角', prompt: 'unmistakable 12-degree Dutch tilt slanted horizon angle creating kinetic tension' },
-]
-
-const CAMERA_DIAL_LENSES: ReadonlyArray<{
-  id: string
-  label: string
-  badge: string
-  prompt: string
-}> = [
-  { id: '16mm', label: '16mm 鱼眼', badge: '16mm · FISH', prompt: 'ultra-wide 16mm fisheye lens with bold barrel distortion and exaggerated foreground' },
-  { id: '24mm', label: '24mm 广角', badge: '24mm · WIDE', prompt: '24mm wide-angle lens with dramatic converging spatial perspective lines' },
-  { id: '50mm', label: '50mm 标准', badge: '50mm · STD', prompt: '50mm prime lens with natural optical geometry and crisp depth layering' },
-  { id: '85mm', label: '85mm 浅景深', badge: '85mm · f/1.4', prompt: '85mm f/1.4 portrait lens with very shallow depth of field and creamy bokeh separation' },
-  { id: '135mm', label: '135mm 长焦压缩', badge: '135mm · TELE', prompt: '135mm telephoto lens with strong optical spatial compression pulling background close with large bokeh' },
-]
 
 export function StudioCameraAndCustomStyleRow() {
   const {
@@ -842,29 +937,7 @@ export function StudioCameraAndCustomStyleRow() {
   } = useStudio()
 
   const [cameraModalOpen, setCameraModalOpen] = useState(false)
-  const [cameraTab, setCameraTab] = useState<'presets' | 'dial'>('presets')
-  const [dialShot, setDialShot] = useState<CameraShotSize>('fullbody')
-  const [dialAngle, setDialAngle] = useState<CameraAngleKind>('low')
-  const [dialLensId, setDialLensId] = useState<string>('24mm')
-
   const hasPoseSlot = Boolean(recipe.pose)
-  const curShot = CAMERA_DIAL_SHOTS.find((item) => item.id === dialShot) ?? CAMERA_DIAL_SHOTS[3]!
-  const curAngle = CAMERA_DIAL_ANGLES.find((item) => item.id === dialAngle) ?? CAMERA_DIAL_ANGLES[0]!
-  const curLens = CAMERA_DIAL_LENSES.find((item) => item.id === dialLensId) ?? CAMERA_DIAL_LENSES[1]!
-  const customDialTitle = `${curLens.id} ${curAngle.label}·${curShot.label}`
-
-  const handleApplyCustomDial = () => {
-    playBrassDialTick()
-    setActiveCameraCard({
-      id: `dial_${curShot.id}_${curAngle.id}_${curLens.id}`,
-      title: customDialTitle,
-      tags: [curShot.label, curAngle.label, curLens.label],
-      focalBadge: curLens.badge,
-      promptPayload: `${curShot.prompt}, ${curAngle.prompt}, ${curLens.prompt}`,
-      source: 'public',
-    })
-    setCameraModalOpen(false)
-  }
 
   return (
     <div className="space-y-2 py-2">
@@ -872,7 +945,7 @@ export function StudioCameraAndCustomStyleRow() {
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ApertureIcon className="size-4 text-[#19857B]" />
-          <span className="text-xs font-extrabold tracking-tight text-foreground sm:text-sm">
+          <span className="text-xs font-medium text-muted-foreground">
             镜头视角
           </span>
         </div>
@@ -912,227 +985,88 @@ export function StudioCameraAndCustomStyleRow() {
 
       {activeCameraCard && hasPoseSlot && (
         <p className="text-xs text-muted-foreground">
-          已选姿势参考：优先保持原姿势角度，仅复用该镜头的焦段与景深效果。
+          已选姿势参考：将保留人物动作姿态，同时按所选镜头机位与焦段重新取景透视。
         </p>
       )}
 
       <Dialog open={cameraModalOpen} onOpenChange={setCameraModalOpen}>
-        <DialogContent className="flex max-h-[84vh] flex-col gap-4 overflow-hidden rounded-[24px] p-5 sm:max-w-3xl sm:p-6">
-          <DialogHeader className="flex flex-row items-center justify-between gap-2 space-y-0 border-b border-border/75 pb-3.5">
+        <DialogContent
+          aria-describedby={undefined}
+          className="flex max-h-[84vh] flex-col gap-4 overflow-hidden rounded-[24px] p-5 sm:max-w-3xl sm:p-6"
+        >
+          <DialogHeader className="flex flex-row items-center justify-between gap-2 space-y-0 border-b border-border/75 pb-3.5 pr-8">
             <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
               <ApertureIcon className="size-5 text-[#19857B]" />
-              <span>光学镜头机位台</span>
+              <span>镜头视角</span>
             </DialogTitle>
-            <span className="mr-6 text-xs text-muted-foreground">
-              只控制景别、机位与焦段，与画风完全独立
-            </span>
-          </DialogHeader>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              {(
-                [
-                  { id: 'presets', label: `标志机位（${PUBLIC_CAMERA_PRESETS.length}）` },
-                  { id: 'dial', label: '自由组合拨盘' },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    playBrassDialTick()
-                    setCameraTab(t.id)
-                  }}
-                  className={cn(
-                    'h-9 cursor-pointer rounded-full border px-4 text-xs font-semibold transition-colors',
-                    cameraTab === t.id
-                      ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                      : 'border-border/80 bg-card text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
             {activeCameraCard && (
               <button
                 type="button"
                 onClick={() => {
+                  playBrassDialTick()
                   setActiveCameraCard(null)
                   setCameraModalOpen(false)
                 }}
-                className="h-9 cursor-pointer rounded-full px-3 text-xs font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+                className="h-8 cursor-pointer rounded-full px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
                 恢复自动镜头
               </button>
             )}
-          </div>
+          </DialogHeader>
 
-          <div className="min-h-[260px] flex-1 overflow-y-auto pr-1">
-            {cameraTab === 'presets' ? (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {PUBLIC_CAMERA_PRESETS.map((preset) => {
-                  const selected = activeCameraCard?.id === preset.id
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        playBrassDialTick()
-                        setActiveCameraCard({
-                          id: preset.id,
-                          title: preset.title,
-                          tags: [preset.shotLabel, preset.angleLabel, preset.lensLabel],
-                          focalBadge: preset.focalBadge,
-                          promptPayload: preset.promptPayload,
-                          source: 'public',
-                        })
-                        setCameraModalOpen(false)
-                      }}
-                      className={cn(
-                        'flex cursor-pointer gap-3.5 rounded-2xl border p-3.5 text-left transition-colors',
-                        selected
-                          ? 'border-[#19857B] bg-[#19857B]/10'
-                          : 'border-border/80 bg-card hover:border-foreground/35'
-                      )}
-                    >
-                      <CameraViewfinderDiagram
-                        shotSize={preset.shotSize}
-                        angle={preset.angle}
-                        badge={preset.focalBadge}
-                        className="h-[88px] w-[106px]"
-                      />
-                      <div className="flex min-w-0 flex-1 flex-col justify-between gap-1.5">
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="truncate text-sm font-bold text-foreground">
-                            {preset.title}
-                          </span>
-                          {selected && <CheckIcon className="size-4 shrink-0 text-[#19857B]" />}
-                        </div>
-                        <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">
-                          <span className="rounded-md bg-secondary px-2 py-0.5">{preset.shotLabel}</span>
-                          <span className="rounded-md bg-secondary px-2 py-0.5">{preset.angleLabel}</span>
-                        </div>
-                        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                          {preset.summary}
-                        </p>
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
-                {/* 左侧实时光学取景示意图 */}
-                <div className="flex flex-col items-center justify-between gap-3 rounded-2xl border border-border/80 bg-secondary/30 p-4 sm:col-span-4">
-                  <CameraViewfinderDiagram
-                    shotSize={curShot.id}
-                    angle={curAngle.id}
-                    badge={curLens.badge}
-                    className="h-[132px] w-full max-w-[180px]"
-                  />
-                  <div className="w-full space-y-1 text-center">
-                    <div className="text-xs font-extrabold text-foreground">{customDialTitle}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {curShot.label} · {curAngle.label} · {curLens.label}
-                    </div>
-                  </div>
+          <div className="min-h-[260px] flex-1 overflow-y-auto pr-1 pb-1">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {PUBLIC_CAMERA_PRESETS.map((preset) => {
+                const selected = activeCameraCard?.id === preset.id
+                return (
                   <button
+                    key={preset.id}
                     type="button"
-                    onClick={handleApplyCustomDial}
-                    className="skin-accent-btn inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full text-xs font-bold text-white"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      playBrassDialTick()
+                      setActiveCameraCard({
+                        id: preset.id,
+                        title: preset.title,
+                        tags: [preset.shotLabel, preset.angleLabel, preset.lensLabel],
+                        focalBadge: preset.focalBadge,
+                        promptPayload: preset.promptPayload,
+                        source: 'public',
+                      })
+                      setCameraModalOpen(false)
+                    }}
+                    className={cn(
+                      'flex cursor-pointer gap-3.5 rounded-2xl border p-3.5 text-left transition-colors',
+                      selected
+                        ? 'border-[#19857B] bg-[#19857B]/10'
+                        : 'border-border/80 bg-card hover:border-foreground/35'
+                    )}
                   >
-                    <CheckIcon className="size-3.5" />
-                    <span>应用此组合镜头</span>
+                    <CameraViewfinderDiagram
+                      shotSize={preset.shotSize}
+                      angle={preset.angle}
+                      badge={preset.focalBadge}
+                      className="h-[88px] w-[114px]"
+                    />
+                    <div className="flex min-w-0 flex-1 flex-col justify-between gap-1.5">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="truncate text-sm font-bold text-foreground">
+                          {preset.title}
+                        </span>
+                        {selected && <CheckIcon className="size-4 shrink-0 text-[#19857B]" />}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">
+                        <span className="rounded-md bg-secondary px-2 py-0.5">{preset.shotLabel}</span>
+                        <span className="rounded-md bg-secondary px-2 py-0.5">{preset.angleLabel}</span>
+                      </div>
+                      <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                        {preset.summary}
+                      </p>
+                    </div>
                   </button>
-                </div>
-
-                {/* 右侧三排精密光学拨片（景别 × 机位 × 焦段） */}
-                <div className="flex flex-col justify-center gap-4 rounded-2xl border border-border/80 bg-card/70 p-4 sm:col-span-8">
-                  <div className="space-y-2">
-                    <div className="text-xs font-bold text-foreground">01 · 景别范围</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {CAMERA_DIAL_SHOTS.map((item) => {
-                        const active = dialShot === item.id
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              playBrassDialTick()
-                              setDialShot(item.id)
-                            }}
-                            className={cn(
-                              'h-8 cursor-pointer rounded-full border px-3 text-xs font-semibold transition-colors',
-                              active
-                                ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                                : 'border-border/80 bg-secondary/45 text-muted-foreground hover:text-foreground'
-                            )}
-                          >
-                            {item.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="text-xs font-bold text-foreground">02 · 机位角度</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {CAMERA_DIAL_ANGLES.map((item) => {
-                        const active = dialAngle === item.id
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              playBrassDialTick()
-                              setDialAngle(item.id)
-                            }}
-                            className={cn(
-                              'h-8 cursor-pointer rounded-full border px-3 text-xs font-semibold transition-colors',
-                              active
-                                ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                                : 'border-border/80 bg-secondary/45 text-muted-foreground hover:text-foreground'
-                            )}
-                          >
-                            {item.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="text-xs font-bold text-foreground">03 · 焦段与景深</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {CAMERA_DIAL_LENSES.map((item) => {
-                        const active = dialLensId === item.id
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              playBrassDialTick()
-                              setDialLensId(item.id)
-                            }}
-                            className={cn(
-                              'h-8 cursor-pointer rounded-full border px-3 text-xs font-semibold transition-colors',
-                              active
-                                ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                                : 'border-border/80 bg-secondary/45 text-muted-foreground hover:text-foreground'
-                            )}
-                          >
-                            {item.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
+                )
+              })}
+            </div>
           </div>
         </DialogContent>
       </Dialog>

@@ -1,10 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
-import { MIO_POSE_SYSTEM, MIO_SOURCE_LABEL } from '../../shared/mioArchive'
-import { OUTFIT_DB_SOURCE_LABEL } from '../../shared/outfitDbArchive'
 import type {
   CostumeItem,
-  MioGalleryPayload,
-  OutfitDbGalleryPayload,
   PortraitItem,
   PoseGroup,
   PoseItem,
@@ -17,7 +13,7 @@ export const PREFERRED_POSE_LINE_ORDER = [
   '上半身单人',
   '全身单人・性感系',
   '双人缠绵',
-  MIO_POSE_SYSTEM,
+  '姿势参考卡',
 ] as const
 
 export function buildPoseGroups(items: PoseItem[]): { items: PoseItem[]; groups: PoseGroup[]; lines: string[] } {
@@ -100,25 +96,13 @@ function createOverlayLoader<T extends { synced?: boolean }>(endpoint: string): 
   }
 }
 
-const mioOverlay = createOverlayLoader<MioGalleryPayload>('/api/gallery/mio')
-const outfitDbOverlay = createOverlayLoader<OutfitDbGalleryPayload>('/api/gallery/outfit-db')
 const materialCardsOverlay = createOverlayLoader<{
   synced?: boolean
   poses: PoseItem[]
   costumes: CostumeItem[]
 }>('/api/gallery/material-cards')
 
-export function invalidateMioGalleryCache(): void {
-  mioOverlay.invalidate()
-}
-
-export function invalidateOutfitDbGalleryCache(): void {
-  outfitDbOverlay.invalidate()
-}
-
 export function invalidateExternalGalleryCaches(): void {
-  mioOverlay.invalidate()
-  outfitDbOverlay.invalidate()
   materialCardsOverlay.invalidate()
 }
 
@@ -129,26 +113,6 @@ async function fetchStaticJson<T>(url: string, fallback?: T): Promise<T> {
     throw new Error(`加载参考库数据失败: HTTP ${res.status}`)
   }
   return (await res.json()) as T
-}
-
-function resolveEffectiveExternalList<T extends { id: string }>(
-  staticList: T[],
-  staticStamp: string | null,
-  overlayList: T[] | undefined,
-  overlayStamp: string | null | undefined,
-  overlaySynced: boolean | undefined
-): T[] {
-  if (!overlaySynced || !overlayList || overlayList.length === 0) {
-    return staticList
-  }
-  const sStamp = staticStamp || ''
-  const oStamp = overlayStamp || ''
-  const preferOverlay =
-    oStamp > sStamp || (oStamp === sStamp && overlayList.length >= staticList.length)
-  if (preferOverlay) return overlayList
-  const seen = new Set(staticList.map((item) => item.id))
-  const extras = overlayList.filter((item) => !seen.has(item.id))
-  return extras.length > 0 ? [...staticList, ...extras] : staticList
 }
 
 export interface HomePreviewData {
@@ -178,26 +142,12 @@ export const posesQuery = queryOptions({
   queryKey: ['gallery', 'poses', GALLERY_DATA_VERSION],
   staleTime: Infinity,
   queryFn: async () => {
-    const [giaPoses, mioStaticPoses, mioSourceMeta, overlay, materialCards] = await Promise.all([
+    const [giaPoses, materialCards] = await Promise.all([
       fetchStaticJson<PoseItem[]>('/data/pose-zh.json'),
-      fetchStaticJson<PoseItem[]>('/data/pose-mio-zh.json', []),
-      fetchStaticJson<{ generated?: string }>('/data/mio/source.json', {}),
-      mioOverlay.fetch(),
       materialCardsOverlay.fetch(),
     ])
-    const effectiveMio = resolveEffectiveExternalList(
-      mioStaticPoses,
-      mioSourceMeta.generated || null,
-      overlay?.poses,
-      overlay?.generated,
-      overlay?.synced
-    ).map((item) => ({
-      ...item,
-      体系: MIO_POSE_SYSTEM,
-      来源: MIO_SOURCE_LABEL,
-    }))
     const communityPoses = Array.isArray(materialCards?.poses) ? materialCards.poses : []
-    return buildPoseGroups([...giaPoses, ...effectiveMio, ...communityPoses])
+    return buildPoseGroups([...giaPoses, ...communityPoses])
   },
 })
 
@@ -205,61 +155,15 @@ export const costumesQuery = queryOptions({
   queryKey: ['gallery', 'costumes', GALLERY_DATA_VERSION],
   staleTime: Infinity,
   queryFn: async () => {
-    const [
-      giaReal,
-      charadb,
-      giaAnime,
-      shisei,
-      mioStaticCostumes,
-      mioSourceMeta,
-      mioSyncOverlay,
-      outfitDbStaticCostumes,
-      outfitDbSourceMeta,
-      outfitDbSyncOverlay,
-      materialCards,
-    ] = await Promise.all([
+    const [giaReal, charadb, giaAnime, shisei, materialCards] = await Promise.all([
       fetchStaticJson<CostumeItem[]>('/data/costume-zh.json'),
       fetchStaticJson<CostumeItem[]>('/data/costume-anime-zh.json'),
       fetchStaticJson<CostumeItem[]>('/data/costume-gia-anime-zh.json'),
       fetchStaticJson<CostumeItem[]>('/data/costume-shisei-zh.json'),
-      fetchStaticJson<CostumeItem[]>('/data/costume-mio-zh.json', []),
-      fetchStaticJson<{ generated?: string }>('/data/mio/source.json', {}),
-      mioOverlay.fetch(),
-      fetchStaticJson<CostumeItem[]>('/data/costume-outfit-db-zh.json', []),
-      fetchStaticJson<{ updated?: string }>('/data/outfit-db/source.json', {}),
-      outfitDbOverlay.fetch(),
       materialCardsOverlay.fetch(),
     ])
-    const effectiveMio = resolveEffectiveExternalList(
-      mioStaticCostumes,
-      mioSourceMeta.generated || null,
-      mioSyncOverlay?.costumes,
-      mioSyncOverlay?.generated,
-      mioSyncOverlay?.synced
-    ).map((item) => ({
-      ...item,
-      来源: MIO_SOURCE_LABEL,
-    }))
-    const effectiveOutfitDb = resolveEffectiveExternalList(
-      outfitDbStaticCostumes,
-      outfitDbSourceMeta.updated || null,
-      outfitDbSyncOverlay?.costumes,
-      outfitDbSyncOverlay?.updated,
-      outfitDbSyncOverlay?.synced
-    ).map((item) => ({
-      ...item,
-      来源: OUTFIT_DB_SOURCE_LABEL,
-    }))
     const communityCostumes = Array.isArray(materialCards?.costumes) ? materialCards.costumes : []
-    return [
-      ...giaReal,
-      ...charadb,
-      ...giaAnime,
-      ...shisei,
-      ...effectiveMio,
-      ...effectiveOutfitDb,
-      ...communityCostumes,
-    ]
+    return [...giaReal, ...charadb, ...giaAnime, ...shisei, ...communityCostumes]
   },
 })
 

@@ -768,7 +768,7 @@ function drawSurfaceFace(
   }
 }
 
-/** 渲染 3D GPT（高精度六瓣交织陶瓷花结 + 3D 实心挤压侧壁 + 立体瓷球脸 + 双瓷手） */
+/** 渲染 3D GPT（高精度六瓣交织陶瓷花结 + 3D 实心挤压侧壁 + 立体瓷球脸） */
 function drawGpt3D(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -796,17 +796,6 @@ function drawGpt3D(
   const sphereR = 0.425 * s * sphereProj.f
 
   const flowerCenterWorld = xformVec(rot, 0, 0, -0.04)
-
-  // 两个 3D 悬浮小瓷手
-  const handsLocal: Vec3[] = [
-    { x: -0.78, y: 0.54, z: 0.34 },
-    { x: 0.76, y: 0.5, z: 0.36 },
-  ]
-  const handsWorld = handsLocal.map((h) => {
-    const w = xformVec(rot, h.x, h.y, h.z)
-    const p = projectPt(w, cx, cy, s)
-    return { w, p, r: 0.115 * s * p.f }
-  })
 
   // 预投影开放曲线（右侧潜入端保持开放不封口，左侧叠压面精确对齐相邻花瓣接缝）
   const traceLoopAtZ = (
@@ -1103,27 +1092,6 @@ function drawGpt3D(
     }
   }
 
-  const drawHand = (h: { w: Vec3; p: ProjectedPt; r: number }) => {
-    const grad = ctx.createRadialGradient(
-      h.p.x - h.r * 0.32,
-      h.p.y - h.r * 0.34,
-      h.r * 0.1,
-      h.p.x,
-      h.p.y,
-      h.r
-    )
-    grad.addColorStop(0, '#FFFFFF')
-    grad.addColorStop(0.6, '#E6FFFA')
-    grad.addColorStop(1, '#99F6E4')
-    ctx.beginPath()
-    ctx.arc(h.p.x, h.p.y, h.r, 0, Math.PI * 2)
-    ctx.fillStyle = grad
-    ctx.fill()
-    ctx.lineWidth = Math.max(0.8, s * 0.022)
-    ctx.strokeStyle = 'rgba(15, 118, 110, 0.45)'
-    ctx.stroke()
-  }
-
   const drawCoreSphereAndFace = () => {
     const hlX = sphereProj.x + (-0.34 + glare.x * 0.16) * sphereR
     const hlY = sphereProj.y + (-0.36 + glare.y * 0.16) * sphereR
@@ -1161,21 +1129,13 @@ function drawGpt3D(
 
   const sphereInFrontOfFlower = sphereWorld.z >= flowerCenterWorld.z - 0.04
 
-  // 1. 远端手
-  for (const h of handsWorld) {
-    if (h.w.z < flowerCenterWorld.z) drawHand(h)
-  }
-  // 2. 花结与中心瓷球按 3D 前后次序绘制
+  // 花结与中心瓷球按 3D 前后次序绘制
   if (sphereInFrontOfFlower) {
     drawFlowerBody()
     drawCoreSphereAndFace()
   } else {
     drawCoreSphereAndFace()
     drawFlowerBody()
-  }
-  // 3. 近端手
-  for (const h of handsWorld) {
-    if (h.w.z >= flowerCenterWorld.z) drawHand(h)
   }
 }
 
@@ -1297,7 +1257,6 @@ function drawGrok3D(
   scale: number,
   rot: Mat3,
   accretionRad: number,
-  moonletRad: number,
   gyroDeg: number,
   mood: SpriteMood,
   isBlinking: boolean,
@@ -1310,19 +1269,6 @@ function drawGrok3D(
   const sphereProj = projectPt(sphereCenter, cx, cy, scale)
   const screenR = sphereR * scale * sphereProj.f
 
-  const tiltX = 22 * DEG_TO_RAD
-  const tiltZ = -18 * DEG_TO_RAD
-  const cTx = Math.cos(tiltX)
-  const sTx = Math.sin(tiltX)
-  const cTz = Math.cos(tiltZ)
-  const sTz = Math.sin(tiltZ)
-
-  const diskToWorld = (x: number, y: number): Vec3 => {
-    const x1 = x * cTz - y * sTz
-    const y1 = x * sTz + y * cTz
-    return xformVec(rot, x1, y1 * cTx, y1 * sTx)
-  }
-
   // 一体化官方双弧环 + 陀螺翻转支持
   const gRad = gyroDeg * DEG_TO_RAD
   const cg = Math.cos(gRad)
@@ -1331,20 +1277,6 @@ function drawGrok3D(
     const rx = lx * cg + lz * sg
     const rz = -lx * sg + lz * cg
     return xformVec(rot, rx, ly, rz)
-  }
-
-  const satWorld = diskToWorld(Math.cos(moonletRad) * 1.02, Math.sin(moonletRad) * 1.02)
-  const satProj = projectPt(satWorld, cx, cy, scale)
-  const drawSatellite = () => {
-    const r = Math.max(1.8, scale * 0.04 * satProj.f)
-    const glow = ctx.createRadialGradient(satProj.x, satProj.y, 0, satProj.x, satProj.y, r * 2.4)
-    glow.addColorStop(0, '#FFFFFF')
-    glow.addColorStop(0.45, 'rgba(129, 140, 248, 0.72)')
-    glow.addColorStop(1, 'rgba(99, 102, 241, 0)')
-    ctx.beginPath()
-    ctx.arc(satProj.x, satProj.y, r * 2.4, 0, Math.PI * 2)
-    ctx.fillStyle = glow
-    ctx.fill()
   }
 
   const faceNz = cRingToWorld(0, 0, 1).z - sphereCenter.z
@@ -1369,8 +1301,8 @@ function drawGrok3D(
       backPts.push(projectPt(wb, cx, cy, scale))
     }
 
-    const wallDark: [number, number, number] = [38, 43, 74]
-    const wallBright: [number, number, number] = [148, 163, 198]
+    const wallDark: [number, number, number] = [9, 9, 13]
+    const wallBright: [number, number, number] = [68, 70, 82]
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n
       const wB0 = cRingToWorld(pts[i][0], pts[i][1], zB)
@@ -1394,11 +1326,11 @@ function drawGrok3D(
       ctx.closePath()
     }
 
-    // 背面盖帽 -> 3D 挤压侧壁 -> 正面铂银渐变倒角盖帽
+    // 背面盖帽 -> 3D 挤压侧壁 -> 正面黑曜钛金渐变倒角盖帽
     const backCap = facingFront ? backPts : frontPts
     const frontCap = facingFront ? frontPts : backPts
     traceCap(backCap)
-    ctx.fillStyle = '#334155'
+    ctx.fillStyle = '#0B0B0F'
     ctx.fill()
 
     paintQuadPrims(ctx, wallQuads)
@@ -1406,42 +1338,42 @@ function drawGrok3D(
     traceCap(frontCap)
     const gA = projectPt(cRingToWorld(-0.85, -0.85, facingFront ? zF : zB), cx, cy, scale)
     const gB = projectPt(cRingToWorld(0.85, 0.85, facingFront ? zF : zB), cx, cy, scale)
-    const silverGrad = ctx.createLinearGradient(gA.x, gA.y, gB.x, gB.y)
+    const obsidianGrad = ctx.createLinearGradient(gA.x, gA.y, gB.x, gB.y)
     if (facingFront) {
-      silverGrad.addColorStop(0, '#FFFFFF')
-      silverGrad.addColorStop(0.32, '#EEF2FF')
-      silverGrad.addColorStop(0.68, '#CBD5E1')
-      silverGrad.addColorStop(1, '#94A3B8')
+      obsidianGrad.addColorStop(0, '#52525B')
+      obsidianGrad.addColorStop(0.28, '#27272E')
+      obsidianGrad.addColorStop(0.65, '#131318')
+      obsidianGrad.addColorStop(1, '#07070A')
     } else {
-      silverGrad.addColorStop(0, '#CBD5E1')
-      silverGrad.addColorStop(0.55, '#94A3B8')
-      silverGrad.addColorStop(1, '#64748B')
+      obsidianGrad.addColorStop(0, '#27272E')
+      obsidianGrad.addColorStop(0.55, '#141419')
+      obsidianGrad.addColorStop(1, '#060608')
     }
     ctx.save()
     ctx.translate(0, scale * 0.018)
-    ctx.fillStyle = 'rgba(30, 27, 75, 0.22)'
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)'
     ctx.fill()
     ctx.restore()
     traceCap(frontCap)
-    ctx.fillStyle = silverGrad
+    ctx.fillStyle = obsidianGrad
     ctx.fill()
 
-    // 柔和内倒角亮边 + 深岩靛微描边（令白银雕塑在浅米色背景卡面上轮廓利落分明）
+    // 锐利星银内倒角高光 + 冷冽钛银刃边（深空黑曜石在深/浅双主题下都清晰冷冽）
     if (sharpOutline) {
       ctx.save()
       traceCap(frontCap)
       ctx.clip()
-      ctx.lineWidth = Math.max(1.2, scale * 0.044)
+      ctx.lineWidth = Math.max(1.2, scale * 0.046)
       ctx.lineJoin = 'round'
-      ctx.strokeStyle = facingFront ? 'rgba(255, 255, 255, 0.82)' : 'rgba(226, 232, 240, 0.45)'
+      ctx.strokeStyle = facingFront ? 'rgba(241, 245, 249, 0.58)' : 'rgba(148, 163, 184, 0.32)'
       ctx.stroke()
       ctx.restore()
 
       traceCap(frontCap)
-      ctx.lineWidth = Math.max(0.75, scale * 0.021)
+      ctx.lineWidth = Math.max(0.85, scale * 0.024)
       ctx.lineJoin = 'miter'
       ctx.miterLimit = 6
-      ctx.strokeStyle = 'rgba(49, 46, 129, 0.72)'
+      ctx.strokeStyle = 'rgba(203, 213, 225, 0.54)'
       ctx.stroke()
     }
   }
@@ -1451,13 +1383,13 @@ function drawGrok3D(
   const centerShapeA = cRingToWorld(-0.34, -0.06, 0)
   const centerShapeB = cRingToWorld(0.34, 0.06, 0)
 
-  // A. 黑洞底衬暗色深空柔晕，衬托前方一体成型的官方铂银双弧拖尾
-  const auraR = screenR * (2.25 + 0.05 * Math.sin(accretionRad * 2))
-  const auraGrad = ctx.createRadialGradient(sphereProj.x, sphereProj.y, screenR * 0.4, sphereProj.x, sphereProj.y, auraR)
-  auraGrad.addColorStop(0, 'rgba(15, 16, 40, 0.48)')
-  auraGrad.addColorStop(0.45, 'rgba(49, 46, 129, 0.22)')
-  auraGrad.addColorStop(0.76, 'rgba(99, 102, 241, 0.08)')
-  auraGrad.addColorStop(1, 'rgba(99, 102, 241, 0)')
+  // A. 黑洞底衬深空引力井暗晕（纯冷黑宇宙深空色）
+  const auraR = screenR * (2.15 + 0.06 * Math.sin(accretionRad * 2))
+  const auraGrad = ctx.createRadialGradient(sphereProj.x, sphereProj.y, screenR * 0.38, sphereProj.x, sphereProj.y, auraR)
+  auraGrad.addColorStop(0, 'rgba(2, 4, 10, 0.82)')
+  auraGrad.addColorStop(0.5, 'rgba(15, 23, 42, 0.44)')
+  auraGrad.addColorStop(0.8, 'rgba(51, 65, 85, 0.14)')
+  auraGrad.addColorStop(1, 'rgba(51, 65, 85, 0)')
   ctx.beginPath()
   ctx.arc(sphereProj.x, sphereProj.y, auraR, 0, Math.PI * 2)
   ctx.fillStyle = auraGrad
@@ -1472,41 +1404,41 @@ function drawGrok3D(
   for (const item of orderedShapes) {
     if (item.depth < sphereCenter.z) paintUnifiedSculptedShape(item.pts, item.zOff, item.outline)
   }
-  if (satWorld.z < sphereCenter.z) drawSatellite()
 
-  // B. 深邃纯粹的事件视界黑洞内核（中心极暗吞光 + 边缘蓝紫光子散射）
+  // B. 极深邃纯黑事件视界内核（中心纯黑吞光 + 极细冷星白光子环边缘）
   const bodyGrad = ctx.createRadialGradient(
-    sphereProj.x + glare.x * screenR * 0.08,
-    sphereProj.y + glare.y * screenR * 0.08,
+    sphereProj.x + glare.x * screenR * 0.06,
+    sphereProj.y + glare.y * screenR * 0.06,
     screenR * 0.08,
     sphereProj.x,
     sphereProj.y,
-    screenR * 1.04
+    screenR * 1.08
   )
-  bodyGrad.addColorStop(0, '#010104')
-  bodyGrad.addColorStop(0.68, '#04040C')
-  bodyGrad.addColorStop(0.9, '#17153B')
-  bodyGrad.addColorStop(0.97, 'rgba(129, 140, 248, 0.45)')
-  bodyGrad.addColorStop(1, 'rgba(129, 140, 248, 0)')
+  bodyGrad.addColorStop(0, '#000000')
+  bodyGrad.addColorStop(0.76, '#020308')
+  bodyGrad.addColorStop(0.91, '#0F172A')
+  bodyGrad.addColorStop(0.97, 'rgba(226, 232, 240, 0.66)')
+  bodyGrad.addColorStop(1, 'rgba(226, 232, 240, 0)')
 
   ctx.beginPath()
-  ctx.arc(sphereProj.x, sphereProj.y, screenR * 1.04, 0, Math.PI * 2)
+  ctx.arc(sphereProj.x, sphereProj.y, screenR * 1.08, 0, Math.PI * 2)
   ctx.fillStyle = bodyGrad
   ctx.fill()
 
+  // 极微弱星光球面掠射光，不冲淡纯黑内核
   const limbGrad = ctx.createRadialGradient(
-    sphereProj.x + (-0.36 + glare.x * 0.4) * screenR,
-    sphereProj.y + (-0.4 + glare.y * 0.4) * screenR,
+    sphereProj.x + (-0.38 + glare.x * 0.32) * screenR,
+    sphereProj.y + (-0.42 + glare.y * 0.32) * screenR,
     0,
     sphereProj.x,
     sphereProj.y,
-    screenR
+    screenR * 0.92
   )
-  limbGrad.addColorStop(0, 'rgba(199, 210, 254, 0.16)')
-  limbGrad.addColorStop(0.55, 'rgba(99, 102, 241, 0.03)')
-  limbGrad.addColorStop(1, 'rgba(99, 102, 241, 0)')
+  limbGrad.addColorStop(0, 'rgba(226, 232, 240, 0.09)')
+  limbGrad.addColorStop(0.5, 'rgba(148, 163, 184, 0.02)')
+  limbGrad.addColorStop(1, 'rgba(0, 0, 0, 0)')
   ctx.beginPath()
-  ctx.arc(sphereProj.x, sphereProj.y, screenR, 0, Math.PI * 2)
+  ctx.arc(sphereProj.x, sphereProj.y, screenR * 0.92, 0, Math.PI * 2)
   ctx.fillStyle = limbGrad
   ctx.fill()
 
@@ -1528,11 +1460,10 @@ function drawGrok3D(
     0.26
   )
 
-  // D. 前景侧的一体化官方双弧拖尾部件与卫星
+  // D. 前景侧的一体化官方双弧拖尾部件
   for (const item of orderedShapes) {
     if (item.depth >= sphereCenter.z) paintUnifiedSculptedShape(item.pts, item.zOff, item.outline)
   }
-  if (satWorld.z >= sphereCenter.z) drawSatellite()
 }
 
 /** 渲染 3D Gemini（完全贴合官方 Google Gemini 4 色内凹四角星 + 连续倒角 3D 晶体侧壁） */
@@ -2179,74 +2110,8 @@ function drawSeedream3D(
   timeSec: number,
   glare: { x: number; y: number }
 ) {
-  const s = scale * 1.06 * breatheScale * (hovered ? 1.04 : 1)
-
-  // 字节跳动官方 4 根斜切音律柱配置（由左至右：深宝蓝 -> 电光蓝 -> 天青蓝 -> 薄荷青）
-  // 左两柱顶向右下方斜切（\），右两柱镜像向右上斜切（/），排成微微向前拱起的 3D 半弧阵列
-  const bars = [
-    {
-      x0: -0.84,
-      x1: -0.54,
-      yTopL: -0.66,
-      yTopR: -0.52,
-      yBotR: 0.52,
-      yBotL: 0.66,
-      z0: -0.15,
-      z1: 0.11,
-      cTop: [37, 99, 235] as [number, number, number],
-      cBot: [24, 62, 184] as [number, number, number],
-      cSide: [18, 48, 148] as [number, number, number],
-      eyeSide: 0 as const,
-      eyeY: 0,
-    },
-    {
-      x0: -0.38,
-      x1: -0.08,
-      yTopL: -0.08,
-      yTopR: 0.04,
-      yBotR: 0.50,
-      yBotL: 0.62,
-      z0: -0.10,
-      z1: 0.16,
-      cTop: [64, 156, 255] as [number, number, number],
-      cBot: [37, 116, 240] as [number, number, number],
-      cSide: [29, 78, 216] as [number, number, number],
-      eyeSide: -1 as const,
-      eyeY: 0.28,
-    },
-    {
-      x0: 0.08,
-      x1: 0.38,
-      yTopL: -0.18,
-      yTopR: -0.30,
-      yBotR: 0.46,
-      yBotL: 0.34,
-      z0: -0.10,
-      z1: 0.16,
-      cTop: [34, 211, 238] as [number, number, number],
-      cBot: [14, 165, 233] as [number, number, number],
-      cSide: [2, 132, 199] as [number, number, number],
-      eyeSide: 1 as const,
-      eyeY: 0.09,
-    },
-    {
-      x0: 0.54,
-      x1: 0.84,
-      yTopL: -0.56,
-      yTopR: -0.72,
-      yBotR: 0.72,
-      yBotL: 0.56,
-      z0: -0.15,
-      z1: 0.11,
-      cTop: [103, 232, 249] as [number, number, number],
-      cBot: [45, 212, 191] as [number, number, number],
-      cSide: [13, 148, 136] as [number, number, number],
-      eyeSide: 0 as const,
-      eyeY: 0,
-    },
-  ]
-
-  const lightBoost = generating || selected || hovered ? 1.06 : 1.0
+  const s = scale * 1.05 * breatheScale * (hovered ? 1.045 : 1)
+  const lightBoost = generating || selected || hovered ? 1.07 : 1.0
   const blinkAllowed =
     mood !== 'sleep' &&
     mood !== 'cheer' &&
@@ -2256,14 +2121,127 @@ function drawSeedream3D(
     mood !== 'frustrated'
   const eyeScaleY = isBlinking && blinkAllowed ? 0.14 : 1
 
-  // 逐柱计算实时动态跳动偏移：平时每 2 秒四根柱子按序原地小幅度快速上浮并立刻降回原位，形成连续波浪律动
+  // 字节跳动 / Seedream 标志性 4 柱斜切波浪轮廓（\ \ / /），每根柱子塑造成饱满圆润的 3D 果冻软胶囊：
+  // 既保留 0.1 秒一眼认出字节系的绝对品牌辨识度，又具备与 GPT 编织结 / Banana 星 / Muse 胶囊一致的 Q 弹拟物软萌质感
+  const bars = [
+    {
+      x0: -0.84,
+      x1: -0.49,
+      yTopL: -0.7,
+      yTopR: -0.54,
+      yBotR: 0.56,
+      yBotL: 0.72,
+      zOff: -0.08,
+      depth: 0.24,
+      cTop: [96, 165, 250] as [number, number, number],
+      cMid: [37, 99, 235] as [number, number, number],
+      cBot: [29, 78, 216] as [number, number, number],
+      cSide: [23, 58, 168] as [number, number, number],
+      eyeSide: 0 as const,
+      eyeY: 0,
+    },
+    {
+      x0: -0.41,
+      x1: -0.05,
+      yTopL: -0.14,
+      yTopR: 0.01,
+      yBotR: 0.56,
+      yBotL: 0.7,
+      zOff: 0.04,
+      depth: 0.28,
+      cTop: [125, 211, 252] as [number, number, number],
+      cMid: [56, 152, 255] as [number, number, number],
+      cBot: [37, 99, 235] as [number, number, number],
+      cSide: [29, 78, 216] as [number, number, number],
+      eyeSide: -1 as const,
+      eyeY: 0.28,
+    },
+    {
+      x0: 0.05,
+      x1: 0.41,
+      yTopL: -0.18,
+      yTopR: -0.34,
+      yBotR: 0.54,
+      yBotL: 0.4,
+      zOff: 0.04,
+      depth: 0.28,
+      cTop: [103, 232, 249] as [number, number, number],
+      cMid: [34, 211, 238] as [number, number, number],
+      cBot: [14, 165, 233] as [number, number, number],
+      cSide: [2, 132, 199] as [number, number, number],
+      eyeSide: 1 as const,
+      eyeY: 0.14,
+    },
+    {
+      x0: 0.49,
+      x1: 0.84,
+      yTopL: -0.58,
+      yTopR: -0.76,
+      yBotR: 0.74,
+      yBotL: 0.56,
+      zOff: -0.08,
+      depth: 0.24,
+      cTop: [167, 243, 208] as [number, number, number],
+      cMid: [45, 212, 191] as [number, number, number],
+      cBot: [13, 148, 136] as [number, number, number],
+      cSide: [15, 118, 110] as [number, number, number],
+      eyeSide: 0 as const,
+      eyeY: 0,
+    },
+  ]
+
+  // 柔和圆角四边形路径绘制器（用二次贝塞尔平滑折角，彻底告别尖锐 PPT 折线棱角）
+  const traceRoundedQuad = (pts: Array<{ x: number; y: number }>, cornerRatio = 0.34) => {
+    const n = pts.length
+    ctx.beginPath()
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n]
+      const curr = pts[i]
+      const next = pts[(i + 1) % n]
+      const dPrev = Math.hypot(curr.x - prev.x, curr.y - prev.y) || 1
+      const dNext = Math.hypot(next.x - curr.x, next.y - curr.y) || 1
+      const r = Math.min(dPrev, dNext) * cornerRatio
+      const pStart = {
+        x: curr.x - ((curr.x - prev.x) / dPrev) * r,
+        y: curr.y - ((curr.y - prev.y) / dPrev) * r,
+      }
+      const pEnd = {
+        x: curr.x + ((next.x - curr.x) / dNext) * r,
+        y: curr.y + ((next.y - curr.y) / dNext) * r,
+      }
+      if (i === 0) ctx.moveTo(pStart.x, pStart.y)
+      else ctx.lineTo(pStart.x, pStart.y)
+      ctx.quadraticCurveTo(curr.x, curr.y, pEnd.x, pEnd.y)
+    }
+    ctx.closePath()
+  }
+
+  // 底部接地柔影（四柱合为一体的温润托底）
+  const groundPt = projectPt(xformVec(rot, 0, 0.86, 0), cx, cy, s)
+  const groundRx = s * 0.9 * groundPt.f
+  const groundRy = s * 0.18 * groundPt.f
+  const groundGrad = ctx.createRadialGradient(
+    groundPt.x,
+    groundPt.y,
+    groundRx * 0.08,
+    groundPt.x,
+    groundPt.y,
+    groundRx
+  )
+  groundGrad.addColorStop(0, 'rgba(14, 116, 144, 0.34)')
+  groundGrad.addColorStop(0.55, 'rgba(37, 99, 235, 0.14)')
+  groundGrad.addColorStop(1, 'rgba(37, 99, 235, 0)')
+  ctx.beginPath()
+  ctx.ellipse(groundPt.x, groundPt.y, groundRx, groundRy, 0, 0, Math.PI * 2)
+  ctx.fillStyle = groundGrad
+  ctx.fill()
+
+  // 逐柱波浪律动计算
   const WAVE_STAGGER_SEC = 0.115
-  const WAVE_PULSE_SEC = 0.28
+  const WAVE_PULSE_SEC = 0.3
   const WAVE_PEAK_U = 0.36
   const barStates = bars.map((b, idx) => {
-    // 生图创作时化身欢快均衡器跳动
-    const genJump = generating ? -Math.abs(Math.sin(timeSec * 5.6 - idx * 0.92)) * 0.14 : 0
-    // 平时持续动效：每 2 秒触发一轮由左至右、带重叠间隔的原地小幅度快速上浮回落波浪
+    const genJump = generating ? -Math.abs(Math.sin(timeSec * 5.8 - idx * 0.9)) * 0.16 : 0
     let waveDy = 0
     if (!generating && waveClockSec >= 0) {
       const localT = waveClockSec - idx * WAVE_STAGGER_SEC
@@ -2273,271 +2251,257 @@ function drawSeedream3D(
           u <= WAVE_PEAK_U
             ? Math.sin((u / WAVE_PEAK_U) * Math.PI * 0.5)
             : 0.5 * (1 + Math.cos(((u - WAVE_PEAK_U) / (1 - WAVE_PEAK_U)) * Math.PI))
-        waveDy = -0.12 * pulse
+        waveDy = -0.14 * pulse
       }
     }
-    const dy = genJump + waveDy
-
+    const idleBob = Math.sin(timeSec * 2.1 + idx * 0.85) * 0.022
+    const dy = genJump + waveDy + idleBob
+    const zFront = b.zOff + b.depth * 0.5
+    const zBack = b.zOff - b.depth * 0.5
     const mapPt = (lx: number, ly: number, lz: number): Vec3 => xformVec(rot, lx, ly + dy, lz)
-
-    // 8 个局部角点：0..3 前面 (z1) 顺时针 (左上, 右上, 右下, 左下); 4..7 背面 (z0)
-    const cornersW: Vec3[] = [
-      mapPt(b.x0, b.yTopL, b.z1),
-      mapPt(b.x1, b.yTopR, b.z1),
-      mapPt(b.x1, b.yBotR, b.z1),
-      mapPt(b.x0, b.yBotL, b.z1),
-      mapPt(b.x0, b.yTopL, b.z0),
-      mapPt(b.x1, b.yTopR, b.z0),
-      mapPt(b.x1, b.yBotR, b.z0),
-      mapPt(b.x0, b.yBotL, b.z0),
+    const frontW: Vec3[] = [
+      mapPt(b.x0, b.yTopL, zFront),
+      mapPt(b.x1, b.yTopR, zFront),
+      mapPt(b.x1, b.yBotR, zFront),
+      mapPt(b.x0, b.yBotL, zFront),
     ]
-    const zCenter = cornersW.reduce((acc, p) => acc + p.z, 0) / 8
-    return { bar: b, idx, dy, cornersW, zCenter }
+    const backW: Vec3[] = [
+      mapPt(b.x0, b.yTopL, zBack),
+      mapPt(b.x1, b.yTopR, zBack),
+      mapPt(b.x1, b.yBotR, zBack),
+      mapPt(b.x0, b.yBotL, zBack),
+    ]
+    const zCenter =
+      (frontW[0].z + frontW[2].z + backW[0].z + backW[2].z) * 0.25
+    return { bar: b, idx, dy, zFront, frontW, backW, zCenter }
   })
 
-  // 按每根柱子的真实 3D 重心深度由远到近绘制，保证左右转头时的真实前后遮挡
   const sortedBars = [...barStates].sort((a, b) => a.zCenter - b.zCenter)
   const frontNormal = xformVec(rot, 0, 0, 1)
-  const backNormal = xformVec(rot, 0, 0, -1)
-  const leftNormal = xformVec(rot, -1, 0, 0)
-  const rightNormal = xformVec(rot, 1, 0, 0)
-
-  const shadeFace = (rgb: [number, number, number], n: Vec3, bonus = 0): string => {
-    const lit = clamp(0.68 + n.x * -0.16 + n.y * -0.24 + n.z * 0.28 + bonus, 0.36, 1.18) * lightBoost
-    return `rgb(${Math.round(clamp(rgb[0] * lit, 0, 255))},${Math.round(clamp(rgb[1] * lit, 0, 255))},${Math.round(clamp(rgb[2] * lit, 0, 255))})`
-  }
+  const rgbStr = (rgb: [number, number, number], mult = 1) =>
+    `rgb(${Math.round(clamp(rgb[0] * mult, 0, 255))},${Math.round(clamp(rgb[1] * mult, 0, 255))},${Math.round(clamp(rgb[2] * mult, 0, 255))})`
 
   for (const bs of sortedBars) {
-    const { bar, cornersW, dy } = bs
-    const sideQuads: QuadPrim[] = []
+    const { bar, dy, zFront, frontW, backW } = bs
+    const fPts = frontW.map((p) => projectPt(p, cx, cy, s))
+    const bPts = backW.map((p) => projectPt(p, cx, cy, s))
 
-    // 背面
-    if (backNormal.z > -0.1) {
-      sideQuads.push(
-        makeQuadPrim(
-          [cornersW[4], cornersW[5], cornersW[6], cornersW[7]],
-          cx,
-          cy,
-          s,
-          shadeFace(bar.cSide, backNormal, -0.12),
-          0,
-          undefined,
-          0.5
-        )
-      )
-    }
-    // 左侧面
-    if (leftNormal.z > -0.12) {
-      sideQuads.push(
-        makeQuadPrim(
-          [cornersW[4], cornersW[0], cornersW[3], cornersW[7]],
-          cx,
-          cy,
-          s,
-          shadeFace(bar.cSide, leftNormal, 0.04),
-          0,
-          undefined,
-          0.5
-        )
-      )
-    }
-    // 右侧面
-    if (rightNormal.z > -0.12) {
-      sideQuads.push(
-        makeQuadPrim(
-          [cornersW[1], cornersW[5], cornersW[6], cornersW[2]],
-          cx,
-          cy,
-          s,
-          shadeFace(bar.cSide, rightNormal, 0.04),
-          0,
-          undefined,
-          0.5
-        )
-      )
-    }
-    // 斜切顶面（高光提亮，凸显斜切棱角）
-    const topSlopeN = xformVec(rot, (bar.yTopL - bar.yTopR) * 0.4, -1, 0)
-    if (topSlopeN.z > -0.15) {
-      sideQuads.push(
-        makeQuadPrim(
-          [cornersW[4], cornersW[5], cornersW[1], cornersW[0]],
-          cx,
-          cy,
-          s,
-          shadeFace(bar.cTop, topSlopeN, 0.14),
-          0,
-          undefined,
-          0.5
-        )
-      )
-    }
-    // 斜切底面
-    const botSlopeN = xformVec(rot, (bar.yBotR - bar.yBotL) * 0.4, 1, 0)
-    if (botSlopeN.z > -0.15) {
-      sideQuads.push(
-        makeQuadPrim(
-          [cornersW[3], cornersW[2], cornersW[6], cornersW[7]],
-          cx,
-          cy,
-          s,
-          shadeFace(bar.cBot, botSlopeN, -0.15),
-          0,
-          undefined,
-          0.5
-        )
-      )
+    // 1. 柔和外光晕（让 4 根柱子像蓬松软糖/琉璃胶囊一样连成温和整体）
+    ctx.save()
+    traceRoundedQuad(fPts, 0.38)
+    ctx.lineWidth = Math.max(2.6, s * 0.075)
+    ctx.strokeStyle =
+      selected || hovered || generating
+        ? 'rgba(125, 211, 252, 0.34)'
+        : 'rgba(56, 189, 248, 0.18)'
+    ctx.stroke()
+    ctx.restore()
+
+    // 2. 3D 厚实软包背壳与侧壁插值层（3 层微移圆角轮廓，呈现自然立体厚度而非尖锐多边形拼接缝）
+    const layers = 3
+    for (let li = 0; li < layers; li++) {
+      const k = li / layers
+      const interpPts = fPts.map((fp, pi) => ({
+        x: bPts[pi].x + (fp.x - bPts[pi].x) * k,
+        y: bPts[pi].y + (fp.y - bPts[pi].y) * k,
+      }))
+      traceRoundedQuad(interpPts, 0.38)
+      ctx.fillStyle = rgbStr(bar.cSide, (0.76 + k * 0.22) * lightBoost)
+      ctx.fill()
     }
 
-    paintQuadPrims(ctx, sideQuads)
+    // 3. 饱满圆润前正面（琉璃果冻纵向渐变 + 底部薄荷次表面透光 + 左上镜面高光条）
+    const topMidX = (fPts[0].x + fPts[1].x) * 0.5
+    const topMidY = (fPts[0].y + fPts[1].y) * 0.5
+    const botMidX = (fPts[2].x + fPts[3].x) * 0.5
+    const botMidY = (fPts[2].y + fPts[3].y) * 0.5
+    const frontGrad = ctx.createLinearGradient(topMidX, topMidY, botMidX, botMidY)
+    frontGrad.addColorStop(0, rgbStr(bar.cTop, lightBoost))
+    frontGrad.addColorStop(0.45, rgbStr(bar.cMid, lightBoost))
+    frontGrad.addColorStop(1, rgbStr(bar.cBot, lightBoost))
 
-    // 前正面（丝滑渐变琉璃柱面 + 镜面光泽 + 贴面眼睛）
-    if (frontNormal.z > -0.08) {
-      const fPts = [
-        projectPt(cornersW[0], cx, cy, s),
-        projectPt(cornersW[1], cx, cy, s),
-        projectPt(cornersW[2], cx, cy, s),
-        projectPt(cornersW[3], cx, cy, s),
-      ]
-      const gStart = fPts[0]
-      const gEnd = fPts[2]
-      const frontGrad = ctx.createLinearGradient(gStart.x, gStart.y, gEnd.x, gEnd.y)
-      frontGrad.addColorStop(
-        0,
-        `rgb(${Math.round(clamp(bar.cTop[0] * lightBoost, 0, 255))},${Math.round(clamp(bar.cTop[1] * lightBoost, 0, 255))},${Math.round(clamp(bar.cTop[2] * lightBoost, 0, 255))})`
+    ctx.save()
+    traceRoundedQuad(fPts, 0.38)
+    ctx.fillStyle = frontGrad
+    ctx.fill()
+
+    // 柔和内发光轮廓边
+    ctx.lineWidth = Math.max(0.85, s * 0.02)
+    ctx.strokeStyle = 'rgba(224, 249, 255, 0.62)'
+    ctx.stroke()
+
+    ctx.clip()
+
+    // 左上果冻镜面高光胶囊（随指针微微流转）
+    const hlX = fPts[0].x + (fPts[1].x - fPts[0].x) * 0.34 + glare.x * s * 0.08
+    const hlY = fPts[0].y + (fPts[3].y - fPts[0].y) * 0.24 + glare.y * s * 0.08
+    const barH = Math.hypot(botMidX - topMidX, botMidY - topMidY)
+    const barW = Math.hypot(fPts[1].x - fPts[0].x, fPts[1].y - fPts[0].y)
+    const sheenGrad = ctx.createRadialGradient(hlX, hlY, s * 0.01, hlX, hlY, Math.max(barW, barH * 0.45))
+    sheenGrad.addColorStop(0, 'rgba(255, 255, 255, 0.62)')
+    sheenGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.16)')
+    sheenGrad.addColorStop(1, 'rgba(255, 255, 255, 0)')
+    ctx.fillStyle = sheenGrad
+    ctx.fillRect(cx - s * 1.4, cy - s * 1.4, s * 2.8, s * 2.8)
+
+    // 底部次表面青蓝柔和反光
+    const bounceGrad = ctx.createRadialGradient(
+      botMidX,
+      botMidY,
+      s * 0.01,
+      botMidX,
+      botMidY,
+      barW * 1.15
+    )
+    bounceGrad.addColorStop(0, 'rgba(186, 250, 245, 0.48)')
+    bounceGrad.addColorStop(1, 'rgba(186, 250, 245, 0)')
+    ctx.fillStyle = bounceGrad
+    ctx.fillRect(cx - s * 1.4, cy - s * 1.4, s * 2.8, s * 2.8)
+
+    // 4. 中间两根柱子的灵动眼眸 + 粉嫩小脸颊（圆润亲和、与前四位精灵画风高度统一）
+    if (bar.eyeSide !== 0 && frontNormal.z > 0.08) {
+      const eyeCx = (bar.x0 + bar.x1) * 0.5
+      const eyeCy = bar.eyeY + dy
+      const eyeCz = zFront + 0.01
+      const p0 = projectPt(xformVec(rot, eyeCx, eyeCy, eyeCz), cx, cy, s)
+      const eps = 0.05
+      const pu = projectPt(xformVec(rot, eyeCx + eps, eyeCy, eyeCz), cx, cy, s)
+      const pv = projectPt(xformVec(rot, eyeCx, eyeCy + eps, eyeCz), cx, cy, s)
+      const refScale = 1 / (eps * 11)
+      const ux = (pu.x - p0.x) * refScale
+      const uy = (pu.y - p0.y) * refScale
+      const vx = ((pv.x - p0.x) * refScale) * eyeScaleY
+      const vy = ((pv.y - p0.y) * refScale) * eyeScaleY
+
+      const localAlpha = clamp((frontNormal.z - 0.08) / 0.24, 0, 1)
+      const inkColor = '#0F172A'
+
+      // 眼下暖粉小腮红（柔化蓝青冷色调，瞬间有生命温度）
+      const cheekPt = projectPt(
+        xformVec(rot, eyeCx + bar.eyeSide * 0.04, eyeCy + 0.18, eyeCz),
+        cx,
+        cy,
+        s
       )
-      frontGrad.addColorStop(
-        1,
-        `rgb(${Math.round(clamp(bar.cBot[0] * lightBoost, 0, 255))},${Math.round(clamp(bar.cBot[1] * lightBoost, 0, 255))},${Math.round(clamp(bar.cBot[2] * lightBoost, 0, 255))})`
+      const cheekR = s * 0.11 * cheekPt.f
+      const cheekGrad = ctx.createRadialGradient(
+        cheekPt.x,
+        cheekPt.y,
+        cheekR * 0.1,
+        cheekPt.x,
+        cheekPt.y,
+        cheekR
       )
+      cheekGrad.addColorStop(0, `rgba(255, 160, 184, ${(0.58 * localAlpha).toFixed(2)})`)
+      cheekGrad.addColorStop(1, 'rgba(255, 160, 184, 0)')
+      ctx.beginPath()
+      ctx.ellipse(cheekPt.x, cheekPt.y, cheekR * 1.15, cheekR * 0.72, 0, 0, Math.PI * 2)
+      ctx.fillStyle = cheekGrad
+      ctx.fill()
 
       ctx.save()
-      ctx.beginPath()
-      ctx.moveTo(fPts[0].x, fPts[0].y)
-      ctx.lineTo(fPts[1].x, fPts[1].y)
-      ctx.lineTo(fPts[2].x, fPts[2].y)
-      ctx.lineTo(fPts[3].x, fPts[3].y)
-      ctx.closePath()
-      ctx.fillStyle = frontGrad
-      ctx.fill()
-      ctx.lineJoin = 'round'
-      ctx.lineWidth = Math.max(0.8, s * 0.016)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)'
-      ctx.stroke()
-      ctx.clip()
+      ctx.globalAlpha *= localAlpha
+      ctx.transform(ux, uy, vx, vy, p0.x, p0.y)
 
-      // 随指针流动的斜向琉璃反光扫光
-      const midFx = (fPts[0].x + fPts[2].x) * 0.5 + glare.x * s * 0.14
-      const midFy = (fPts[0].y + fPts[2].y) * 0.5 + glare.y * s * 0.14
-      const sheen = ctx.createRadialGradient(midFx, midFy - s * 0.1, s * 0.02, midFx, midFy, s * 0.58)
-      sheen.addColorStop(0, 'rgba(255, 255, 255, 0.28)')
-      sheen.addColorStop(1, 'rgba(255, 255, 255, 0)')
-      ctx.fillStyle = sheen
-      ctx.fillRect(cx - s * 1.4, cy - s * 1.4, s * 2.8, s * 2.8)
-      ctx.restore()
-
-      // 在中间两根柱子（Bar 1 左眼、Bar 2 右眼）上绘制随各自柱子上下同步跳动的贴面灵动眼眸
-      if (bar.eyeSide !== 0 && frontNormal.z > 0.08) {
-        const eyeCx = (bar.x0 + bar.x1) * 0.5
-        const eyeCy = bar.eyeY + dy
-        const eyeCz = bar.z1 + 0.004
-        const p0 = projectPt(xformVec(rot, eyeCx, eyeCy, eyeCz), cx, cy, s)
-        const eps = 0.05
-        const pu = projectPt(xformVec(rot, eyeCx + eps, eyeCy, eyeCz), cx, cy, s)
-        const pv = projectPt(xformVec(rot, eyeCx, eyeCy + eps, eyeCz), cx, cy, s)
-        const refScale = 1 / (eps * 16)
-        const ux = (pu.x - p0.x) * refScale
-        const uy = (pu.y - p0.y) * refScale
-        const vx = ((pv.x - p0.x) * refScale) * eyeScaleY
-        const vy = ((pv.y - p0.y) * refScale) * eyeScaleY
-
-        const localAlpha = clamp((frontNormal.z - 0.08) / 0.24, 0, 1)
-        const inkColor = '#0F172A'
-        ctx.save()
-        ctx.globalAlpha *= localAlpha
-        ctx.transform(ux, uy, vx, vy, p0.x, p0.y)
-
-        if (mood === 'sleep') {
-          ctx.strokeStyle = 'rgba(15, 23, 42, 0.65)'
-          ctx.lineWidth = 0.6
-          ctx.lineCap = 'round'
-          ctx.beginPath()
-          ctx.moveTo(-0.78, 0)
-          ctx.lineTo(0.78, 0)
-          ctx.stroke()
-        } else if (mood === 'happy' || mood === 'cheer') {
-          ctx.strokeStyle = inkColor
-          ctx.lineWidth = 0.65
-          ctx.lineCap = 'round'
-          ctx.beginPath()
-          ctx.moveTo(-0.82, 0.32)
-          ctx.quadraticCurveTo(0, -0.78, 0.82, 0.32)
-          ctx.stroke()
-        } else if (mood === 'dizzy' || mood === 'wipe') {
-          ctx.strokeStyle = inkColor
-          ctx.lineWidth = 0.62
-          ctx.lineCap = 'round'
-          ctx.lineJoin = 'round'
-          ctx.beginPath()
-          if (bar.eyeSide < 0) {
-            ctx.moveTo(-0.68, -0.78)
-            ctx.lineTo(0.68, 0)
-            ctx.lineTo(-0.68, 0.78)
-          } else {
-            ctx.moveTo(0.68, -0.78)
-            ctx.lineTo(-0.68, 0)
-            ctx.lineTo(0.68, 0.78)
-          }
-          ctx.stroke()
-        } else if (mood === 'frustrated') {
-          ctx.strokeStyle = inkColor
-          ctx.lineWidth = 0.52
-          ctx.lineCap = 'round'
-          ctx.beginPath()
-          if (bar.eyeSide < 0) {
-            ctx.moveTo(0.55, -1.12)
-            ctx.lineTo(-0.78, -0.58)
-          } else {
-            ctx.moveTo(-0.55, -1.12)
-            ctx.lineTo(0.78, -0.58)
-          }
-          ctx.stroke()
-          const fx = clamp(lookX * 0.24, -0.24, 0.24)
-          const fy = 0.14 + clamp(lookY * 0.22, -0.22, 0.22)
-          ctx.fillStyle = inkColor
-          ctx.beginPath()
-          ctx.roundRect(fx - 0.56, fy - 0.7, 1.12, 1.4, 0.56)
-          ctx.fill()
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.92)'
-          ctx.beginPath()
-          ctx.arc(fx - 0.2, fy - 0.28, 0.24, 0, Math.PI * 2)
-          ctx.fill()
-          ctx.fillStyle = 'rgba(186, 230, 253, 0.95)'
-          ctx.beginPath()
-          ctx.arc(fx + bar.eyeSide * 0.22, fy + 0.42, 0.22, 0, Math.PI * 2)
-          ctx.fill()
+      if (mood === 'sleep') {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
+        ctx.lineWidth = 0.85
+        ctx.lineCap = 'round'
+        ctx.beginPath()
+        ctx.moveTo(-0.78, 0)
+        ctx.lineTo(0.78, 0)
+        ctx.stroke()
+        ctx.strokeStyle = inkColor
+        ctx.lineWidth = 0.48
+        ctx.stroke()
+      } else if (mood === 'happy' || mood === 'cheer') {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
+        ctx.lineWidth = 0.92
+        ctx.lineCap = 'round'
+        ctx.beginPath()
+        ctx.moveTo(-0.82, 0.3)
+        ctx.quadraticCurveTo(0, -0.78, 0.82, 0.3)
+        ctx.stroke()
+        ctx.strokeStyle = inkColor
+        ctx.lineWidth = 0.52
+        ctx.stroke()
+      } else if (mood === 'dizzy' || mood === 'wipe') {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
+        ctx.lineWidth = 0.88
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        ctx.beginPath()
+        if (bar.eyeSide < 0) {
+          ctx.moveTo(-0.68, -0.76)
+          ctx.lineTo(0.68, 0)
+          ctx.lineTo(-0.68, 0.76)
         } else {
-          // 干净纯深色圆角豆豆眼（尺寸与其余 4 位画师对齐）
-          const px = clamp(lookX * 0.28, -0.28, 0.28)
-          const py = clamp(lookY * 0.26, -0.26, 0.26)
-          const pillW = 1.15
-          const pillH = mood === 'hover' ? 1.85 : 1.6
-          ctx.fillStyle = inkColor
-          ctx.beginPath()
-          ctx.roundRect(px - pillW * 0.5, py - pillH * 0.5, pillW, pillH, pillW * 0.5)
-          ctx.fill()
-
-          if (!isBlinking || !blinkAllowed) {
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.92)'
-            ctx.beginPath()
-            ctx.arc(px - pillW * 0.18, py - pillH * 0.24, 0.25, 0, Math.PI * 2)
-            ctx.fill()
-          }
+          ctx.moveTo(0.68, -0.76)
+          ctx.lineTo(-0.68, 0)
+          ctx.lineTo(0.68, 0.76)
         }
-
-        ctx.restore()
+        ctx.stroke()
+        ctx.strokeStyle = inkColor
+        ctx.lineWidth = 0.5
+        ctx.stroke()
+      } else if (mood === 'frustrated') {
+        ctx.strokeStyle = inkColor
+        ctx.lineWidth = 0.54
+        ctx.lineCap = 'round'
+        ctx.beginPath()
+        if (bar.eyeSide < 0) {
+          ctx.moveTo(0.55, -1.1)
+          ctx.lineTo(-0.78, -0.56)
+        } else {
+          ctx.moveTo(-0.55, -1.1)
+          ctx.lineTo(0.78, -0.56)
+        }
+        ctx.stroke()
+        const fx = clamp(lookX * 0.24, -0.24, 0.24)
+        const fy = 0.14 + clamp(lookY * 0.22, -0.22, 0.22)
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.94)'
+        ctx.beginPath()
+        ctx.roundRect(fx - 0.74, fy - 0.88, 1.48, 1.76, 0.74)
+        ctx.fill()
+        ctx.fillStyle = inkColor
+        ctx.beginPath()
+        ctx.roundRect(fx - 0.56, fy - 0.7, 1.12, 1.4, 0.56)
+        ctx.fill()
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.95)'
+        ctx.beginPath()
+        ctx.arc(fx - 0.18, fy - 0.26, 0.24, 0, Math.PI * 2)
+        ctx.fill()
+      } else {
+        const px = clamp(lookX * 0.26, -0.26, 0.26)
+        const py = clamp(lookY * 0.24, -0.24, 0.24)
+        const pillW = 1.2
+        const pillH = mood === 'hover' ? 1.88 : 1.62
+        // 晶透白边眼眶 + 深墨圆豆瞳 + 双高光点
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.94)'
+        ctx.beginPath()
+        ctx.roundRect(
+          px - (pillW + 0.44) * 0.5,
+          py - (pillH + 0.44) * 0.5,
+          pillW + 0.44,
+          pillH + 0.44,
+          (pillW + 0.44) * 0.5
+        )
+        ctx.fill()
+        ctx.fillStyle = inkColor
+        ctx.beginPath()
+        ctx.roundRect(px - pillW * 0.5, py - pillH * 0.5, pillW, pillH, pillW * 0.5)
+        ctx.fill()
+        if (!isBlinking || !blinkAllowed) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.98)'
+          ctx.beginPath()
+          ctx.arc(px - pillW * 0.16, py - pillH * 0.24, 0.28, 0, Math.PI * 2)
+          ctx.fill()
+        }
       }
+      ctx.restore()
     }
+
+    ctx.restore()
   }
 }
 
@@ -2562,8 +2526,10 @@ export function ArtistMesh3D({
   className,
 }: ArtistMesh3DProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  // 画布预留空间防止高角度旋转时边缘光环/小手/星芒及加高后的 Muse 皇冠被裁切
-  const canvasCssSize = Math.round(sizePx * (providerId === 'muse' ? 1.52 : 1.38))
+  // 画布预留空间防止高角度旋转时边缘光环/小手/星芒及 Muse/Seedream 头冠被裁切
+  const canvasCssSize = Math.round(
+    sizePx * (providerId === 'muse' || providerId === 'seedream' ? 1.52 : 1.38)
+  )
 
   const latestPropsRef = useRef({
     providerId,
@@ -2584,25 +2550,27 @@ export function ArtistMesh3D({
     getGlareOffset,
     onPoseFrame,
   })
-  latestPropsRef.current = {
-    providerId,
-    mood,
-    isBlinking,
-    selected,
-    hovered,
-    disabled,
-    generating,
-    isWiping,
-    cheering,
-    frustrated,
-    prefersReducedMotion,
-    sizePx,
-    canvasCssSize,
-    getTargetPose,
-    overridePoseRef,
-    getGlareOffset,
-    onPoseFrame,
-  }
+  useLayoutEffect(() => {
+    latestPropsRef.current = {
+      providerId,
+      mood,
+      isBlinking,
+      selected,
+      hovered,
+      disabled,
+      generating,
+      isWiping,
+      cheering,
+      frustrated,
+      prefersReducedMotion,
+      sizePx,
+      canvasCssSize,
+      getTargetPose,
+      overridePoseRef,
+      getGlareOffset,
+      onPoseFrame,
+    }
+  })
 
   const animRef = useRef({
     yaw: 0,
@@ -2671,7 +2639,6 @@ export function ArtistMesh3D({
         p.generating ||
         p.cheering ||
         p.isWiping ||
-        p.frustrated ||
         seedreamWaveBurst ||
         nowMs < st.squishUntilMs ||
         nowMs < st.gyroUntilMs ||
@@ -2685,12 +2652,14 @@ export function ArtistMesh3D({
     }
     lastUiDrawMsRef.current = nowMs
 
+    const prevDrawMs = lastDrawMsRef.current
+    const isFirstDraw = prevDrawMs === null
     const dtSec =
       explicitDtSec !== undefined
         ? explicitDtSec
-        : lastDrawMsRef.current === null
+        : isFirstDraw
           ? 0
-          : clamp((nowMs - lastDrawMsRef.current) / 1000, 0.001, 0.05)
+          : clamp((nowMs - prevDrawMs) / 1000, 0.001, 0.05)
     lastDrawMsRef.current = nowMs
 
     const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
@@ -2711,11 +2680,12 @@ export function ArtistMesh3D({
       st.lookY = overridePose.lookY
       st.liftY = overridePose.liftY
     } else {
-      const smoothRate = p.prefersReducedMotion
-        ? 1
-        : dtSec === 0
-          ? 0
-          : 1 - Math.exp(-(p.hovered ? 14 : 6.4) * dtSec)
+      const smoothRate =
+        p.prefersReducedMotion || (isFirstDraw && dtSec === 0)
+          ? 1
+          : dtSec === 0
+            ? 0
+            : 1 - Math.exp(-(p.hovered ? 14 : 6.4) * dtSec)
 
       st.yaw = lerp(st.yaw, target.yawDeg, smoothRate)
       st.pitch = lerp(st.pitch, target.pitchDeg, smoothRate)
@@ -2873,7 +2843,6 @@ export function ArtistMesh3D({
         modelScale,
         rot,
         st.accretionRad,
-        st.moonletRad,
         gyroDeg,
         p.mood,
         p.isBlinking,

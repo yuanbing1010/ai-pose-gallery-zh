@@ -1,0 +1,424 @@
+import { useEffect, useState } from 'react'
+import { Link } from '@tanstack/react-router'
+import {
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  CheckIcon,
+  CopyIcon,
+  ImagesIcon,
+  LoaderCircleIcon,
+  SearchIcon,
+  SparklesIcon,
+  XIcon,
+} from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { fetchPublicGalleryItemsApi } from '@/lib/apiClient'
+import { toast } from '@/lib/notifications'
+import { playBrassDialTick } from '@/lib/tactileFoley'
+import { cn } from '@/lib/utils'
+import { useStudioActions } from '@/store/studioStore'
+import type {
+  GalleryCreationKind,
+  GalleryItemDTO,
+} from '@/types/gallery'
+
+const KIND_OPTIONS: Array<{ id: 'all' | GalleryCreationKind; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 't2i', label: '文生图' },
+  { id: 'i2i_redraw', label: '参考转绘' },
+  { id: 'recipe', label: '角色配方' },
+]
+
+function kindLabel(kind: GalleryCreationKind): string {
+  if (kind === 'i2i_redraw') return '转绘'
+  if (kind === 'recipe') return '配方'
+  return '文生图'
+}
+
+export interface StudioInspirationDrawerProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}
+
+function cleanInspirationDisplayText(raw: string): string {
+  return raw
+    .replace(/^\s*(?:[▼▲●◆■▶▪•]+|#{1,6}\s*|【[^】]{1,12}】\s*)+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function StudioInspirationDrawer({
+  open,
+  onOpenChange,
+}: StudioInspirationDrawerProps) {
+  const { applyGalleryRemix } = useStudioActions()
+  const [searchInput, setSearchInput] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [kind, setKind] = useState<'all' | GalleryCreationKind>('all')
+  const [items, setItems] = useState<GalleryItemDTO[]>([])
+  const [total, setTotal] = useState(0)
+  const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [previewItem, setPreviewItem] = useState<GalleryItemDTO | null>(null)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQuery(searchInput.trim()), 260)
+    return () => window.clearTimeout(t)
+  }, [searchInput])
+
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    const timer = window.setTimeout(() => {
+      setLoading(true)
+      void fetchPublicGalleryItemsApi({
+        sort: 'popular',
+        kind,
+        q: debouncedQuery || undefined,
+        limit: 24,
+        offset: 0,
+      })
+        .then((res) => {
+          if (!active) return
+          setItems(res.items || [])
+          setTotal(res.total || 0)
+        })
+        .catch(() => {
+          if (!active) return
+          setItems([])
+          setTotal(0)
+        })
+        .finally(() => {
+          if (active) setLoading(false)
+        })
+    }, 0)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [open, kind, debouncedQuery])
+
+  const handleLoadMore = async () => {
+    if (loadingMore || items.length >= total) return
+    setLoadingMore(true)
+    try {
+      const res = await fetchPublicGalleryItemsApi({
+        sort: 'popular',
+        kind,
+        q: debouncedQuery || undefined,
+        limit: 24,
+        offset: items.length,
+      })
+      setItems((prev) => {
+        const seen = new Set(prev.map((x) => x.id))
+        const added = (res.items || []).filter((x) => !seen.has(x.id))
+        return [...prev, ...added]
+      })
+      setTotal(res.total || total)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  const handleApply = (
+    item: GalleryItemDTO,
+    options?: { includeReferenceImages?: boolean }
+  ) => {
+    playBrassDialTick()
+    applyGalleryRemix(item, options)
+    onOpenChange(false)
+  }
+
+  const resolveItemPrompt = (item: GalleryItemDTO): string => {
+    if (!item.promptPublic) return ''
+    return (item.promptZh || item.promptText || '').trim()
+  }
+
+  const handleCopyPrompt = async (item: GalleryItemDTO) => {
+    const text = resolveItemPrompt(item)
+    if (!text) {
+      toast.info('该作品未附带公开提示词')
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedId(item.id)
+      toast.success('已复制提示词')
+      window.setTimeout(() => {
+        setCopiedId((curr) => (curr === item.id ? null : curr))
+      }, 1600)
+    } catch {
+      toast.error('复制失败')
+    }
+  }
+
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) setPreviewItem(null)
+        onOpenChange(next)
+      }}
+    >
+      <SheetContent
+        side="right"
+        className="z-[60] flex flex-col gap-0 border-l border-border bg-background p-0 text-foreground data-[side=right]:w-[92vw] sm:data-[side=right]:max-w-[540px] lg:data-[side=right]:max-w-[640px]"
+      >
+        <SheetHeader className="shrink-0 border-b border-border/80 px-4 py-3.5 pr-12 text-left">
+          <div className="flex items-center justify-between gap-2">
+            <SheetTitle className="flex items-center gap-2 text-base font-extrabold tracking-tight">
+              <SparklesIcon className="size-4 text-[#E5A918]" />
+              <span>灵感词库</span>
+              {total > 0 && (
+                <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
+                  {total}
+                </span>
+              )}
+            </SheetTitle>
+            <Link
+              to="/gallery"
+              onClick={() => onOpenChange(false)}
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <span>完整画廊</span>
+              <ArrowUpRightIcon className="size-3.5" />
+            </Link>
+          </div>
+        </SheetHeader>
+
+        {previewItem ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-4">
+            <button
+              type="button"
+              onClick={() => setPreviewItem(null)}
+              className="mb-3 inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <ArrowLeftIcon className="size-3.5" />
+              <span>返回列表</span>
+            </button>
+
+            <div className="overflow-hidden rounded-2xl border border-border bg-secondary/45">
+              <img
+                src={previewItem.imageUrl}
+                alt={previewItem.title}
+                className="max-h-[340px] w-full object-contain"
+              />
+            </div>
+
+            {previewItem.referenceImages && previewItem.referenceImages.length > 0 && (
+              <div className="mt-3">
+                <div className="mb-1.5 text-xs font-semibold text-muted-foreground">
+                  参考原图 ({previewItem.referenceImages.length})
+                </div>
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {previewItem.referenceImages.map((ref, idx) => (
+                    <img
+                      key={`${ref.r2Key || ref.url}-${idx}`}
+                      src={ref.thumbUrl || ref.url}
+                      alt={`参考图 ${idx + 1}`}
+                      className="size-16 shrink-0 rounded-xl border border-border object-cover"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="mt-3.5 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded-full border border-border bg-secondary px-2 py-0.5 text-xs font-medium text-foreground">
+                  {kindLabel(previewItem.creationKind)}
+                </span>
+                <span className="font-mono text-xs text-muted-foreground">
+                  {previewItem.aspectRatio}
+                </span>
+                {previewItem.authorName && (
+                  <span className="text-xs text-muted-foreground">
+                    · {previewItem.authorName}
+                  </span>
+                )}
+              </div>
+              <h3 className="text-sm font-extrabold text-foreground">{previewItem.title}</h3>
+              {resolveItemPrompt(previewItem) && (
+                <div className="rounded-xl border border-border/80 bg-secondary/45 p-3">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-muted-foreground">提示词</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPrompt(previewItem)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-muted-foreground hover:bg-card hover:text-foreground"
+                    >
+                      {copiedId === previewItem.id ? (
+                        <CheckIcon className="size-3 text-[#116E65] dark:text-[#4FD1C5]" />
+                      ) : (
+                        <CopyIcon className="size-3" />
+                      )}
+                      <span>{copiedId === previewItem.id ? '已复制' : '复制'}</span>
+                    </button>
+                  </div>
+                  <p className="max-h-48 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-foreground/90">
+                    {resolveItemPrompt(previewItem)}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/80 pt-3">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => handleApply(previewItem, { includeReferenceImages: false })}
+                className="skin-accent-btn h-9 flex-1 rounded-full text-xs font-semibold"
+              >
+                <SparklesIcon className="size-3.5" />
+                <span>
+                  {previewItem.creationKind === 'i2i_redraw'
+                    ? '换我的图做同款'
+                    : '填入创作台'}
+                </span>
+              </Button>
+              {previewItem.referenceImages && previewItem.referenceImages.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleApply(previewItem, { includeReferenceImages: true })}
+                  className="h-9 rounded-full px-4 text-xs font-semibold"
+                >
+                  <ImagesIcon className="size-3.5" />
+                  <span>带参考图填入</span>
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* 搜索与筛选栏 */}
+            <div className="shrink-0 space-y-2 border-b border-border/80 bg-secondary/35 px-4 py-3">
+              <div className="relative">
+                <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="搜索标题、关键词或提示词…"
+                  className="h-10 rounded-xl bg-card pr-8 pl-8 text-base sm:h-9 sm:text-xs"
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    aria-label="清空搜索"
+                    onClick={() => setSearchInput('')}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    <XIcon className="size-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {KIND_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setKind(opt.id)}
+                    className={cn(
+                      'h-7 cursor-pointer rounded-full border px-2.5 text-xs font-medium transition-colors',
+                      kind === opt.id
+                        ? 'border-foreground bg-foreground text-background'
+                        : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 网格列表 */}
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+              {loading ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
+                  <LoaderCircleIcon className="size-5 animate-spin text-[#E5A918]" />
+                  <span>正在加载灵感词库…</span>
+                </div>
+              ) : items.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+                  <ImagesIcon className="size-7 text-muted-foreground/60" />
+                  <div className="text-sm font-bold text-foreground">暂无匹配的灵感作品</div>
+                  <p className="text-xs text-muted-foreground">试试更换关键词或切换筛选条件</p>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    {items.map((item) => (
+                      <article
+                        key={item.id}
+                        className="group flex flex-col overflow-hidden rounded-2xl border border-border/85 bg-card transition-colors hover:border-foreground/30"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setPreviewItem(item)}
+                          className="relative aspect-[4/5] w-full cursor-pointer overflow-hidden bg-secondary/50 text-left"
+                        >
+                          <img
+                            src={item.thumbUrl || item.imageUrl}
+                            alt={item.title}
+                            loading="lazy"
+                            className="h-full w-full object-cover object-top transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none"
+                          />
+                          <span className="absolute top-2 left-2 rounded-full border border-border/60 bg-background/85 px-2 py-0.5 text-xs font-medium text-foreground backdrop-blur-sm">
+                            {kindLabel(item.creationKind)}
+                          </span>
+                        </button>
+                        <div className="flex flex-1 flex-col justify-between gap-2 p-2.5">
+                          <div>
+                            <div className="line-clamp-1 text-xs font-bold text-foreground">
+                              {cleanInspirationDisplayText(item.title) || item.title}
+                            </div>
+                            {resolveItemPrompt(item) && (
+                              <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                                {cleanInspirationDisplayText(resolveItemPrompt(item))}
+                              </p>
+                            )}
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              handleApply(item, { includeReferenceImages: false })
+                            }
+                            className="h-7 w-full rounded-full px-2.5 text-xs font-semibold"
+                          >
+                            一键填入
+                          </Button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+
+                  {items.length < total && (
+                    <div className="mt-4 flex justify-center">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={loadingMore}
+                        onClick={() => void handleLoadMore()}
+                        className="rounded-full px-5 text-xs"
+                      >
+                        {loadingMore ? '加载中…' : `加载更多（已显示 ${items.length} / ${total}）`}
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
+  )
+}

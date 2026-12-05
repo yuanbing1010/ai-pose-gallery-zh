@@ -23,7 +23,7 @@ export const OPTICS_PRESETS = [
     text: 'warm golden hour sunset rim lighting, glowing translucent hair edges, delicate floating dust motes, rich amber highlights',
   },
   {
-    name: '徕卡暗房雕光',
+    name: '徕卡影棚雕光',
     text: 'sculpted Leica studio key light, obsidian matte background, high-fashion editorial shadow contrast, tack sharp focus',
   },
   {
@@ -89,7 +89,9 @@ export function getPortCoords(
 
 export function buildBezierPath(x1: number, y1: number, x2: number, y2: number): string {
   const dx = Math.max(68, Math.abs(x2 - x1) * 0.48)
-  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+  // Avoid 0-height bounding box so SVG objectBoundingBox gradients stay visible on horizontal edges
+  const safeY2 = Math.abs(y2 - y1) < 0.5 ? y2 + 0.5 : y2
+  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${safeY2}, ${x2} ${safeY2}`
 }
 
 export function getBezierMidpoint(
@@ -314,7 +316,7 @@ export function createTextNode(
       id: makeId('txt'),
       kind: 'text',
       role: 'optics',
-      title: `光学 · ${OPTICS_PRESETS[idx].name}`,
+      title: `光影 · ${OPTICS_PRESETS[idx].name}`,
       text: initialText ?? OPTICS_PRESETS[idx].text,
       presetIndex: idx,
       x: Math.round(x),
@@ -338,7 +340,7 @@ export function createTextNode(
     id: makeId('txt'),
     kind: 'text',
     role: 'prompt',
-    title: '提示词 · PROMPT',
+    title: '提示词',
     text: initialText ?? '',
     x: Math.round(x),
     y: Math.round(y),
@@ -353,7 +355,7 @@ export function createImageNode(
   return {
     id: makeId('img'),
     kind: 'image',
-    title: '出图节点 · RENDER',
+    title: '生图节点',
     localPrompt: '',
     aspectRatio: '3:4',
     stylePreset: 'none',
@@ -369,7 +371,7 @@ export function createGroupNode(
   y: number,
   width = 360,
   height = 300,
-  title = '素材编组 · GROUP'
+  title = '素材编组'
 ): CanvasGroupNode {
   return {
     id: makeId('grp'),
@@ -383,12 +385,12 @@ export function createGroupNode(
   }
 }
 
-export function createStarterProject(name = '主创作画布 #01'): CanvasProject {
+export function createStarterProject(name = '创作画布 1'): CanvasProject {
   const subjectNode: CanvasTextNode = {
     id: 'starter-subject',
     kind: 'text',
     role: 'prompt',
-    title: '主体 · SUBJECT',
+    title: '主体描述',
     text: '一位身着炭黑哑光机能风衣与细金饰品的银发少女，微风轻扬发丝，沉静克制的高定杂志半身构图',
     x: 72,
     y: 72,
@@ -397,7 +399,7 @@ export function createStarterProject(name = '主创作画布 #01'): CanvasProjec
     id: 'starter-optics',
     kind: 'text',
     role: 'optics',
-    title: `光学 · ${OPTICS_PRESETS[0].name}`,
+    title: `光影 · ${OPTICS_PRESETS[0].name}`,
     text: OPTICS_PRESETS[0].text,
     presetIndex: 0,
     x: 72,
@@ -682,9 +684,9 @@ export function autoLayoutCanvas(
     return {
       ...g,
       x: Math.round(minX - 32),
-      y: Math.round(minY - 56),
+      y: Math.round(minY - 68),
       width: Math.round(maxX - minX + 64),
-      height: Math.round(maxY - minY + 88),
+      height: Math.round(maxY - minY + 104),
     }
   })
 
@@ -702,7 +704,6 @@ export type CanvasWorkflowTemplateId =
 
 export interface CanvasWorkflowTemplateMeta {
   id: CanvasWorkflowTemplateId
-  code: string
   title: string
   subtitle: string
   badge: string
@@ -711,30 +712,26 @@ export interface CanvasWorkflowTemplateMeta {
 export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplateMeta[] = [
   {
     id: 'ab-style',
-    code: 'T01',
-    title: '双画风 A/B 并发对照',
-    subtitle: '共享同一主体设定，左右两路独立挂载光学氛围并同时生图比对。',
-    badge: '2 路并发',
+    title: '双画风对照',
+    subtitle: '共享同一主体设定，两路分别挂载光影氛围并同时对比。',
+    badge: '2 路对比',
   },
   {
     id: 'outfit-swap',
-    code: 'T02',
-    title: '同角多套换装试衣间',
-    subtitle: '锁定同一人物颜模与动作姿势，分支挂载两套服饰资产一键对比换装。',
+    title: '同角多套换装',
+    subtitle: '固定同一人像与姿势，分支挂载两套服饰对比穿搭效果。',
     badge: '换装对比',
   },
   {
     id: 'turnaround',
-    code: 'T03',
-    title: '角色三视角定妆设定',
-    subtitle: '主造型设定拆分为正面全身、侧面轮廓与背面服饰三路并行出图。',
+    title: '角色三视角定妆',
+    subtitle: '主造型设定拆分为正面、侧面与背面三路并行生成。',
     badge: '三视图',
   },
   {
     id: 'storyboard-4',
-    code: 'T04',
-    title: '电影感分镜四连拍',
-    subtitle: '统一世界观与 35mm 光学基调，四格景别递进生成完整短片分镜。',
+    title: '电影感四格分镜',
+    subtitle: '统一世界观与 35mm 光影，按景别递进生成四格分镜。',
     badge: '4 格分镜',
   },
 ]
@@ -759,7 +756,7 @@ export function buildWorkflowTemplateProject(
           id: makeId('asset'),
           kind: 'asset',
           sourceKind: 'portrait',
-          title: '固定颜模 · PORTRAIT',
+          title: '固定人像',
           caption: samples.portrait.标题 || samples.portrait.发型名称 || '人像参考',
           thumbUrl: referenceImageUrl(samples.portrait.缩略图),
           fullUrl: referenceImageUrl(samples.portrait.原图),
@@ -774,7 +771,7 @@ export function buildWorkflowTemplateProject(
           id: makeId('asset'),
           kind: 'asset',
           sourceKind: 'pose',
-          title: '固定动作 · POSE',
+          title: '固定姿势',
           caption: `${samples.pose.姿势名称}${samples.pose.角度 ? ` · ${samples.pose.角度}` : ''}`,
           thumbUrl: poseThumbPath(samples.pose, false),
           fullUrl: referenceImageUrl(poseImagePath(samples.pose, false)),
@@ -880,20 +877,20 @@ export function buildWorkflowTemplateProject(
     )
     core.title = '核心角色设定'
     const optics = createTextNode(72, 430, 'optics', OPTICS_PRESETS[2].text)
-    optics.title = `光学 · ${OPTICS_PRESETS[2].name}`
+    optics.title = `光影 · ${OPTICS_PRESETS[2].name}`
 
     const front = createImageNode(460, 40, {
-      title: '视角 01 · 正面全身定妆',
+      title: '正面全身定妆',
       localPrompt: 'front full-body character turnaround sheet view, neutral standing pose, crisp garment structure',
       aspectRatio: '3:4',
     })
     const side = createImageNode(460, 440, {
-      title: '视角 02 · 侧面轮廓剪影',
+      title: '侧面轮廓剪影',
       localPrompt: 'side profile full-body character sheet view, clean silhouette, matching outfit and proportions',
       aspectRatio: '3:4',
     })
     const back = createImageNode(460, 840, {
-      title: '视角 03 · 背面衣褶细节',
+      title: '背面衣褶细节',
       localPrompt: 'back three-quarter full-body character sheet view, showing back embroidery, collar and drapery details',
       aspectRatio: '3:4',
     })
@@ -928,25 +925,25 @@ export function buildWorkflowTemplateProject(
     )
     world.title = '世界观与主角'
     const cinema = createTextNode(72, 380, 'optics', OPTICS_PRESETS[3].text)
-    cinema.title = `光学 · ${OPTICS_PRESETS[3].name}`
+    cinema.title = `光影 · ${OPTICS_PRESETS[3].name}`
 
     const shot1 = createImageNode(460, 40, {
-      title: '分镜 01 · 远景入场',
+      title: '分镜 1 · 远景入场',
       localPrompt: 'wide establishing shot, lone figure standing on rain-soaked rooftop overlooking amber city skyline',
       aspectRatio: '16:9',
     })
     const shot2 = createImageNode(460, 440, {
-      title: '分镜 02 · 中景回眸',
+      title: '分镜 2 · 中景回眸',
       localPrompt: 'medium tracking shot, wind catching trench coat, turning toward camera under neon reflections',
       aspectRatio: '16:9',
     })
     const shot3 = createImageNode(880, 40, {
-      title: '分镜 03 · 眼部特写',
+      title: '分镜 3 · 眼部特写',
       localPrompt: 'dramatic close-up portrait, raindrops on glass lens, golden bokeh reflecting in sharp eyes',
       aspectRatio: '16:9',
     })
     const shot4 = createImageNode(880, 440, {
-      title: '分镜 04 · 逆光尾声',
+      title: '分镜 4 · 逆光尾声',
       localPrompt: 'cinematic backlit silhouette walking into misty alley glow, poetic film ending frame',
       aspectRatio: '16:9',
     })
@@ -981,10 +978,10 @@ export function buildWorkflowTemplateProject(
     'prompt',
     '一位佩戴极细金属耳饰、身穿垂坠感亚麻风衣的东方青年，立于老建筑回廊下自然侧身，克制沉静的杂志人物肖像'
   )
-  subject.title = '共享主体 · SUBJECT'
+  subject.title = '共享主体'
 
   const moodA = createTextNode(420, 60, 'optics', OPTICS_PRESETS[0].text)
-  moodA.title = `分支 A 光学 · ${OPTICS_PRESETS[0].name}`
+  moodA.title = `分支 A 光影 · ${OPTICS_PRESETS[0].name}`
 
   const moodB = createTextNode(420, 340, 'atmos', ATMOS_PRESETS[3].text)
   moodB.title = `分支 B 氛围 · ${ATMOS_PRESETS[3].name}`
@@ -995,7 +992,7 @@ export function buildWorkflowTemplateProject(
     aspectRatio: '3:4',
   })
   const branchB = createImageNode(790, 450, {
-    title: '分支 B · 金箔暗房',
+    title: '分支 B · 金箔影棚',
     localPrompt: '高对比雕塑光影，博物馆级画册质感',
     aspectRatio: '3:4',
   })
@@ -1009,7 +1006,7 @@ export function buildWorkflowTemplateProject(
   ]
   return {
     id: makeId('proj'),
-    name: '模板 · 双画风 A/B 对照',
+    name: '模板 · 双画风对照',
     updatedAt: now,
     bgPattern: 'dots',
     pan: { x: 24, y: 16 },
@@ -1017,4 +1014,53 @@ export function buildWorkflowTemplateProject(
     nodes: autoLayoutCanvas(nodes, edges),
     edges,
   }
+}
+
+/** 深拷贝一组选中节点并保留它们之间的内部连线（自动偏移坐标与重置运行中状态） */
+export function cloneNodesSubset(
+  sourceNodes: CanvasNode[],
+  sourceEdges: CanvasEdge[],
+  offsetX = 48,
+  offsetY = 48
+): { nodes: CanvasNode[]; edges: CanvasEdge[] } {
+  const idMap = new Map<string, string>()
+  const clonedNodes: CanvasNode[] = sourceNodes.map((n) => {
+    const prefix =
+      n.kind === 'image'
+        ? 'img'
+        : n.kind === 'text'
+          ? 'txt'
+          : n.kind === 'group'
+            ? 'grp'
+            : 'asset'
+    const newId = makeId(prefix)
+    idMap.set(n.id, newId)
+    if (n.kind === 'image') {
+      return {
+        ...n,
+        id: newId,
+        x: Math.round(n.x + offsetX),
+        y: Math.round(n.y + offsetY),
+        status: n.status === 'generating' || n.status === 'queued' ? (n.resultUrl ? 'succeeded' : 'idle') : n.status,
+        progressPercent: undefined,
+        progressMessage: undefined,
+      }
+    }
+    return {
+      ...n,
+      id: newId,
+      x: Math.round(n.x + offsetX),
+      y: Math.round(n.y + offsetY),
+    }
+  })
+
+  const clonedEdges: CanvasEdge[] = sourceEdges
+    .filter((e) => idMap.has(e.fromId) && idMap.has(e.toId))
+    .map((e) => ({
+      id: makeId('edge'),
+      fromId: idMap.get(e.fromId)!,
+      toId: idMap.get(e.toId)!,
+    }))
+
+  return { nodes: clonedNodes, edges: clonedEdges }
 }

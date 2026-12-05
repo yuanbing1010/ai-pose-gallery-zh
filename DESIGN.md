@@ -141,3 +141,12 @@ Map: docs/DESIGN-TASTE-SYSTEM.md
 Map: skills/editorial-design-craft/SKILL.md
 Map: src/lib/motionTokens.ts
 Full: .impeccable/design-full.md (read a section when you need its detail)
+
+## Cross-Page Consistency Rules
+
+- **单一命名与图标源**：所有页面名称与入口图标以 `src/components/layout/nav.ts` 为唯一真相源（首页 `HomeIcon`、灵感画廊 `ImagesIcon`、创作台 `SparklesIcon`、无限画布 `LayoutGridIcon`、姿势库 / 服装库 / 人像库 / 盲盒抽卡 / 四大 AI 工具），导航栏、移动端抽屉、命令面板、页签 `staticData.title` 与站内跳转按钮必须保持一致。
+- **精灵模型名称公开规范**：所有用户端精灵与模型选择器以 `shared/studio.ts` 的 `PROVIDER_MODEL_LABELS` 为唯一真相源（脚下单行短名 `GPT` / `Grok` / `Banana` / `Muse` / `Seedream`；系列全称 `GPT Image` / `Grok Imagine` / `Nano Banana` / `Muse` / `Seedream`，与画廊徽章保持 1:1 统一）；继续隐藏旧画师花名与底层上游技术模型 ID。
+- **工作台与工具页 `<h1>` 标尺**：统一使用 `.ed-display-serif text-3xl text-foreground sm:text-[38px]`（图库页 `sm:text-[40px]`），不额外叠加 `font-bold` 或伪斜体。
+- **生图主按钮积分格式**：统一写成「动作 · X 积分」（有数量时为「动作（N 项）· X 积分」），且仅在主生成按钮展示单次积分。
+- **激活态徽章对比度**：深色或朱砂红激活行内的徽章必须改用半透明浅底（如 `bg-white/20 text-white`），禁止与行背景同色。
+- **顶栏快捷入口降级**：顶栏右上角前往创作台的快捷入口统一保持和纸次级胶囊形态，不与各页内唯一朱砂红主 CTA 竞争。

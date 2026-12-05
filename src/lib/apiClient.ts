@@ -1,3 +1,4 @@
+import type { ExtractPresetId, KitGenerationPayload } from '../../shared/characterKit'
 import type {
   AiParsePostResult,
   AdminGalleryStatsSummary,
@@ -24,8 +25,6 @@ import type {
   GenerationLiveStage,
   GenerationQueueInfo,
   ImageProviderId,
-  MioSyncStatus,
-  OutfitDbSyncStatus,
   ParsedExternalPostPreview,
   ParsedXTweetPreview,
   PlatformConfig,
@@ -50,6 +49,16 @@ import type {
   UserRole,
   UserStatus,
   XSyncSourceDTO,
+  AnnouncementCategory,
+  AnnouncementDTO,
+  DailyCheckinStatusDTO,
+  FeedbackCategory,
+  FeedbackStatus,
+  GenerationStatsSummary,
+  NotificationItemDTO,
+  PublicServiceStatusDTO,
+  PublicStatusRange,
+  UserFeedbackDTO,
 } from '@/types/gallery'
 
 export class ApiError extends Error {
@@ -206,6 +215,7 @@ export function fetchGenerationsApi(limit = 60, offset = 0): Promise<{
   items: GenerationHistoryItem[]
   total: number
   creditBalance: number
+  stats?: GenerationStatsSummary
 }> {
   return requestJson(`/api/generations?limit=${limit}&offset=${offset}`)
 }
@@ -252,8 +262,11 @@ export async function startGenerationStreamApi(
   payload: {
     idempotencyKey: string
     generationMode?: StudioGenerationMode
-    sourceKind?: 'studio' | 'canvas' | 'extract'
+    sourceKind?: 'studio' | 'canvas' | 'extract' | 'kit'
     extractLabel?: string
+    extractPresetId?: ExtractPresetId
+    kitLabel?: string
+    kitPayload?: KitGenerationPayload
     userPrompt?: string
     remixGalleryItemId?: string
     provider: ImageProviderId
@@ -264,6 +277,8 @@ export async function startGenerationStreamApi(
     allowPoseStyleShift?: boolean
     aspectRatio: GenerationAspectRatio
     sceneNote?: string
+    cameraDirective?: string
+    customStyleDirective?: string
     directorDirectives?: string
     recipe: RecipeState
     stitchedR2Key?: string
@@ -1067,26 +1082,6 @@ export function cancelAdminQueueJobApi(
   })
 }
 
-export function fetchAdminMioSyncStatusApi(): Promise<MioSyncStatus> {
-  return requestJson('/api/admin/sync/mio')
-}
-
-export function runAdminMioSyncApi(): Promise<MioSyncStatus> {
-  return requestJson('/api/admin/sync/mio', {
-    method: 'POST',
-  })
-}
-
-export function fetchAdminOutfitDbSyncStatusApi(): Promise<OutfitDbSyncStatus> {
-  return requestJson('/api/admin/sync/outfit-db')
-}
-
-export function runAdminOutfitDbSyncApi(): Promise<OutfitDbSyncStatus> {
-  return requestJson('/api/admin/sync/outfit-db', {
-    method: 'POST',
-  })
-}
-
 export function fetchAdminReferenceDescriptionsApi(params?: {
   kind?: 'all' | ReferenceDescriptionKind
   q?: string
@@ -1392,6 +1387,7 @@ export function syncAdminStaticGallerySiteApi(payload: {
   limit?: number
   publishNow?: boolean
   isFeatured?: boolean
+  excludeExternalIds?: string[]
 }): Promise<{ ok: boolean; result: StaticSiteSyncResult }> {
   return requestJson('/api/admin/gallery/sync-static-site', {
     method: 'POST',
@@ -1613,5 +1609,125 @@ export function nameExtractedAssetsApi(
   return requestJson('/api/assets/name-extracts', {
     method: 'POST',
     body: JSON.stringify({ r2Key }),
+  })
+}
+
+export function fetchDailyCheckinStatusApi(): Promise<DailyCheckinStatusDTO> {
+  return requestJson('/api/account/checkin-status')
+}
+
+export function claimDailyCheckinApi(): Promise<{
+  ok: boolean
+  credits: number
+  streakDays: number
+  totalCheckins: number
+  creditBalance: number
+  checkinDate: string
+}> {
+  return requestJson('/api/account/checkin', { method: 'POST' })
+}
+
+export function fetchNotificationsApi(): Promise<{
+  items: NotificationItemDTO[]
+  unreadCount: number
+}> {
+  return requestJson('/api/notifications')
+}
+
+export function markNotificationReadApi(id: string): Promise<{ ok: boolean }> {
+  return requestJson('/api/notifications/read', {
+    method: 'POST',
+    body: JSON.stringify({ id }),
+  })
+}
+
+export function markAllNotificationsReadApi(): Promise<{ ok: boolean }> {
+  return requestJson('/api/notifications/read-all', { method: 'POST' })
+}
+
+export function fetchMyFeedbackApi(): Promise<{ items: UserFeedbackDTO[] }> {
+  return requestJson('/api/feedback')
+}
+
+export function submitFeedbackApi(payload: {
+  category: FeedbackCategory
+  title: string
+  content: string
+}): Promise<{ ok: boolean; item: UserFeedbackDTO }> {
+  return requestJson('/api/feedback', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchPublicStatusApi(
+  range: PublicStatusRange = '24h'
+): Promise<PublicServiceStatusDTO> {
+  return requestJson(`/api/status?range=${encodeURIComponent(range)}`)
+}
+
+export function fetchAdminAnnouncementsApi(): Promise<{ items: AnnouncementDTO[] }> {
+  return requestJson('/api/admin/announcements')
+}
+
+export function createAdminAnnouncementApi(payload: {
+  category: AnnouncementCategory
+  title: string
+  content: string
+  pinned?: boolean
+  published?: boolean
+}): Promise<{ item: AnnouncementDTO }> {
+  return requestJson('/api/admin/announcements', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateAdminAnnouncementApi(
+  id: string,
+  payload: Partial<{
+    category: AnnouncementCategory
+    title: string
+    content: string
+    pinned: boolean
+    published: boolean
+  }>
+): Promise<{ item: AnnouncementDTO }> {
+  return requestJson(`/api/admin/announcements/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteAdminAnnouncementApi(id: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/admin/announcements/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function fetchAdminFeedbackApi(
+  status: 'all' | FeedbackStatus = 'all'
+): Promise<{ items: UserFeedbackDTO[] }> {
+  const qs = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : ''
+  return requestJson(`/api/admin/feedback${qs}`)
+}
+
+export function replyAdminFeedbackApi(
+  id: string,
+  reply: string
+): Promise<{ ok: boolean; repliedAt: number }> {
+  return requestJson(`/api/admin/feedback/${encodeURIComponent(id)}/reply`, {
+    method: 'POST',
+    body: JSON.stringify({ reply }),
+  })
+}
+
+export function updateAdminFeedbackStatusApi(
+  id: string,
+  status: FeedbackStatus
+): Promise<{ ok: boolean }> {
+  return requestJson(`/api/admin/feedback/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
   })
 }

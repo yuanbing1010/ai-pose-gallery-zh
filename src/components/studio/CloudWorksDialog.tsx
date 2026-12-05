@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   BanIcon,
   CheckIcon,
@@ -6,11 +6,8 @@ import {
   CircleAlertIcon,
   ClockIcon,
   DownloadIcon,
-  EyeIcon,
-  ImagePlusIcon,
-  InfoIcon,
-  LayersIcon,
-  LayoutGridIcon,
+  FolderCheckIcon,
+  FolderDownIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -19,8 +16,6 @@ import {
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
-import { ArchivalPrintStack, type ArchivalPrintItem } from '@/components/motion/TactileMotion'
-import { playMechanicalSwitch } from '@/lib/tactileFoley'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -41,6 +36,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  getAutoSaveState,
+  pickAutoSaveDirectory,
+  reauthorizeAutoSaveDirectory,
+  setAutoSaveEnabled,
+  subscribeAutoSaveChange,
+  type AutoSaveState,
+} from '@/lib/autoSaveLocal'
 import { formatAspectRatioLabel } from '@/lib/artists'
 import { downloadFileName } from '@/lib/recipeImages'
 import { formatJobDuration, formatShortTime } from '@/lib/studioPromptChips'
@@ -59,10 +62,9 @@ export interface CloudWorksDialogProps {
   onOpenDetail: (item: GenerationHistoryItem) => void
   onFocusMonitor: (jobId: string) => void
   onCancelQueued: (jobId: string) => Promise<boolean>
-  onCompare: (item: GenerationHistoryItem) => void
   onApplyRecipe: (item: GenerationHistoryItem) => void
   onRegenerate: (item: GenerationHistoryItem) => void
-  onUseAsExtraRef: (item: GenerationHistoryItem) => void
+  estimateRegenerateCost?: (item: GenerationHistoryItem) => number
   onRequestDelete: (item: GenerationHistoryItem) => void
   onBatchDelete: (ids: string[]) => Promise<void>
 }
@@ -77,17 +79,15 @@ export function CloudWorksDialog({
   onOpenDetail,
   onFocusMonitor,
   onCancelQueued,
-  onCompare,
   onApplyRecipe,
   onRegenerate,
-  onUseAsExtraRef,
+  estimateRegenerateCost,
   onRequestDelete,
   onBatchDelete,
 }: CloudWorksDialogProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [brushFilter, setBrushFilter] = useState<string>('all')
-  const [viewMode, setViewMode] = useState<'grid' | 'stack'>('grid')
   const [refreshing, setRefreshing] = useState(false)
   const [batchMode, setBatchMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
@@ -96,6 +96,41 @@ export function CloudWorksDialog({
   const [pendingRegenerateItem, setPendingRegenerateItem] = useState<GenerationHistoryItem | null>(
     null
   )
+  const [autoSaveState, setAutoSaveState] = useState<AutoSaveState>({
+    supported: false,
+    enabled: false,
+    directoryName: null,
+    permission: 'none',
+  })
+
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    const sync = () => {
+      void getAutoSaveState().then((st) => {
+        if (active) setAutoSaveState(st)
+      })
+    }
+    sync()
+    const unsub = subscribeAutoSaveChange(sync)
+    return () => {
+      active = false
+      unsub()
+    }
+  }, [open])
+
+  const handleQuickAutoSave = async () => {
+    if (!autoSaveState.directoryName) {
+      const next = await pickAutoSaveDirectory()
+      if (next) setAutoSaveState(next)
+      return
+    }
+    if (autoSaveState.enabled && autoSaveState.permission !== 'granted') {
+      setAutoSaveState(await reauthorizeAutoSaveDirectory())
+      return
+    }
+    setAutoSaveState(await setAutoSaveEnabled(!autoSaveState.enabled))
+  }
 
   const brushOptions = useMemo(() => {
     const seen = new Set<string>()
@@ -134,6 +169,7 @@ export function CloudWorksDialog({
       if (!q) return true
       const haystack = [
         item.recipeSummary,
+        item.snapshot?.userPrompt || '',
         item.snapshot?.sceneNote || '',
         item.profileName || '',
         item.aspectRatio,
@@ -150,32 +186,6 @@ export function CloudWorksDialog({
         .filter((item) => item.status !== 'processing' && item.status !== 'queued')
         .map((item) => item.id),
     [filteredItems]
-  )
-
-  const stackableWorks = useMemo(
-    () =>
-      filteredItems
-        .filter((item): item is GenerationHistoryItem & { imageUrl: string } =>
-          item.status === 'succeeded' && Boolean(item.imageUrl)
-        )
-        .map((item) => ({
-          item,
-          print: {
-            id: item.id,
-            imageUrl: item.imageUrl,
-            profileName: item.profileName || '默认画笔',
-            recipeSummary: item.recipeSummary,
-            createdLabel: formatShortTime(item.createdAt),
-            aspectLabel: `${formatAspectRatioLabel(item.aspectRatio)}${item.resolution ? ` · ${item.resolution}` : ''}`,
-            sceneNote: item.snapshot?.sceneNote?.trim() || undefined,
-          } satisfies ArchivalPrintItem,
-        })),
-    [filteredItems]
-  )
-
-  const stackWorkById = useMemo(
-    () => new Map(stackableWorks.map((entry) => [entry.item.id, entry.item])),
-    [stackableWorks]
   )
 
   const hasActiveFilter =
@@ -237,6 +247,12 @@ export function CloudWorksDialog({
     }
   }
 
+  const resolveRegenCost = (item: GenerationHistoryItem | null): number => {
+    if (!item) return 0
+    return estimateRegenerateCost ? estimateRegenerateCost(item) : item.creditsCost
+  }
+  const pendingRegenCost = resolveRegenCost(pendingRegenerateItem)
+
   const statusTabs: Array<{ id: StatusFilter; label: string; count: number }> = [
     { id: 'all', label: '全部', count: counts.all },
     { id: 'succeeded', label: '已完成', count: counts.succeeded },
@@ -248,70 +264,52 @@ export function CloudWorksDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[90dvh] w-[96vw] max-w-5xl flex-col gap-3 overflow-hidden rounded-[24px] p-4 sm:max-w-5xl sm:p-5">
-        {/* 顶栏：左标题与视图切换 + 右侧刷新与批量管理 */}
+        {/* 顶栏：左标题 + 右侧自动保存、刷新与批量管理 */}
         <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 pr-8 text-left">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <DialogTitle className="text-base font-extrabold tracking-tight sm:text-lg">
-              云端作品集 ({history.length})
-            </DialogTitle>
+          <DialogTitle className="flex items-center gap-2 text-base font-extrabold tracking-tight sm:text-lg">
+            <span>云端作品集</span>
             {history.length > 0 && (
-              <div
-                role="radiogroup"
-                aria-label="作品集浏览视图"
-                className="inline-flex items-center gap-0.5 rounded-full border border-border/90 bg-secondary/70 p-0.5 dark:bg-muted/40"
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={viewMode === 'grid'}
-                  onClick={() => {
-                    if (viewMode !== 'grid') {
-                      playMechanicalSwitch(0.96)
-                      setViewMode('grid')
-                    }
-                  }}
-                  className={cn(
-                    'inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors',
-                    viewMode === 'grid'
-                      ? 'bg-[#151412] font-semibold text-white dark:bg-[#f5f2eb] dark:text-[#121110]'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  <LayoutGridIcon className="size-3" />
-                  <span>网格</span>
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={viewMode === 'stack'}
-                  onClick={() => {
-                    if (viewMode !== 'stack') {
-                      playMechanicalSwitch(1.06)
-                      setViewMode('stack')
-                      setBatchMode(false)
-                      setSelectedIds(new Set())
-                    }
-                  }}
-                  className={cn(
-                    'inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors',
-                    viewMode === 'stack'
-                      ? 'bg-[#151412] font-semibold text-white dark:bg-[#f5f2eb] dark:text-[#121110]'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  <LayersIcon className="size-3" />
-                  <span>叠片</span>
-                </button>
-              </div>
+              <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
+                {history.length}
+              </span>
             )}
-            <span className="hidden text-xs text-muted-foreground sm:inline">
-              {viewMode === 'stack'
-                ? '拖拽或点击翻阅暗房叠片'
-                : '点击缩略图查看任务配方与参数详情'}
-            </span>
-          </div>
+          </DialogTitle>
 
           <div className="flex items-center gap-1.5">
+            {autoSaveState.supported && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleQuickAutoSave()}
+                title={
+                  autoSaveState.enabled && autoSaveState.directoryName
+                    ? autoSaveState.permission === 'granted'
+                      ? `自动保存已开启：${autoSaveState.directoryName}`
+                      : `需要重新授权文件夹：${autoSaveState.directoryName}`
+                    : '选择本地文件夹，出图完成后自动保存到本地'
+                }
+                className={cn(
+                  'h-8 rounded-full px-3 text-xs',
+                  autoSaveState.enabled &&
+                    autoSaveState.permission === 'granted' &&
+                    'border-[#116E65]/45 bg-[#116E65]/10 text-[#116E65] hover:bg-[#116E65]/15 dark:border-[#4FD1C5]/40 dark:text-[#4FD1C5]'
+                )}
+              >
+                {autoSaveState.enabled && autoSaveState.permission === 'granted' ? (
+                  <FolderCheckIcon className="size-3.5" />
+                ) : (
+                  <FolderDownIcon className="size-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {autoSaveState.enabled && autoSaveState.directoryName
+                    ? autoSaveState.permission === 'granted'
+                      ? `自动保存 · ${autoSaveState.directoryName}`
+                      : '重新授权保存'
+                    : '自动保存'}
+                </span>
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -323,7 +321,7 @@ export function CloudWorksDialog({
               <RefreshCwIcon className={cn('size-3.5', refreshing && 'animate-spin')} />
               <span>刷新</span>
             </Button>
-            {history.length > 0 && viewMode === 'grid' && (
+            {history.length > 0 && (
               <Button
                 type="button"
                 variant={batchMode ? 'default' : 'outline'}
@@ -347,8 +345,8 @@ export function CloudWorksDialog({
                 <Input
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索配方、补充细节或画笔…"
-                  className="h-8 rounded-xl bg-card pr-8 pl-8 text-xs"
+                  placeholder="搜索描述、参考或画笔…"
+                  className="h-9 rounded-xl bg-card pr-8 pl-8 text-base sm:h-8 sm:text-xs"
                 />
                 {searchQuery && (
                   <button
@@ -412,7 +410,7 @@ export function CloudWorksDialog({
                       aria-checked={active}
                       onClick={() => setStatusFilter(tab.id)}
                       className={cn(
-                        'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors',
+                        'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors',
                         active
                           ? 'border-foreground bg-foreground text-background'
                           : 'border-border/80 bg-card text-muted-foreground hover:text-foreground'
@@ -470,7 +468,7 @@ export function CloudWorksDialog({
               <SparklesIcon className="size-7 text-[#E5A918]" />
               <div className="text-sm font-bold text-foreground">暂无云端生成作品</div>
               <p className="text-xs text-muted-foreground">
-                在角色合成台生成第一张角色图后，将自动存档至此并支持跨设备回看。
+                在创作台生成第一张作品后，将自动存档至此并支持跨设备回看。
               </p>
             </div>
           ) : filteredItems.length === 0 ? (
@@ -488,46 +486,14 @@ export function CloudWorksDialog({
                 清除全部筛选
               </Button>
             </div>
-          ) : viewMode === 'stack' ? (
-            stackableWorks.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-2.5 py-14 text-center">
-                <LayersIcon className="size-7 text-muted-foreground/60" />
-                <div className="text-sm font-bold text-foreground">当前筛选下暂无已完成成图</div>
-                <p className="text-xs text-muted-foreground">
-                  叠片模式仅展示已完成生成的作品相片，可切回网格查看进行中或失败记录。
-                </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setViewMode('grid')}
-                  className="rounded-full text-xs"
-                >
-                  切回网格视图
-                </Button>
-              </div>
-            ) : (
-              <ArchivalPrintStack
-                items={stackableWorks.map((entry) => entry.print)}
-                onInspect={(print) => {
-                  const target = stackWorkById.get(print.id)
-                  if (target) onOpenDetail(target)
-                }}
-                onCompare={(print) => {
-                  const target = stackWorkById.get(print.id)
-                  if (target) onCompare(target)
-                }}
-                onApplyRecipe={(print) => {
-                  const target = stackWorkById.get(print.id)
-                  if (target?.snapshot?.recipe) onApplyRecipe(target)
-                }}
-              />
-            )
           ) : (
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {filteredItems.map((h) => {
                 const duration = formatJobDuration(h.startedAt ?? h.createdAt, h.finishedAt)
-                const sceneNote = h.snapshot?.sceneNote?.trim()
+                const isPromptJob = h.snapshot?.generationMode === 'prompt'
+                const descriptionText = isPromptJob
+                  ? h.snapshot?.userPrompt?.trim() || ''
+                  : h.snapshot?.sceneNote?.trim() || ''
                 const deletable = h.status !== 'processing' && h.status !== 'queued'
                 const selected = selectedIds.has(h.id)
 
@@ -560,7 +526,7 @@ export function CloudWorksDialog({
                           <img
                             src={h.imageUrl}
                             alt={h.recipeSummary}
-                            className="h-full w-full object-cover object-top transition duration-300 group-hover:scale-[1.03]"
+                            className="h-full w-full object-cover object-top transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none"
                           />
                         </button>
                       ) : h.status === 'processing' ? (
@@ -580,7 +546,7 @@ export function CloudWorksDialog({
                               }}
                               className="h-7 rounded-full border-[#E5A918]/55 px-2.5 text-xs font-semibold hover:bg-[#E5A918]/10"
                             >
-                              监视器查看
+                              画布查看
                             </Button>
                           ) : (
                             <span className="rounded-full bg-[#E5A918]/15 px-2 py-0.5 text-xs font-semibold text-[#7A5200] dark:text-[#F5C443]">
@@ -608,7 +574,7 @@ export function CloudWorksDialog({
                               }}
                               className="mt-1 h-7 rounded-full px-2 text-xs"
                             >
-                              监视器查看
+                              画布查看
                             </Button>
                           )}
                         </div>
@@ -650,7 +616,7 @@ export function CloudWorksDialog({
                           aria-label={selected ? '取消选中' : '选中此项'}
                           onClick={() => toggleSelect(h.id)}
                           className={cn(
-                            'absolute top-2 right-2 flex size-6 items-center justify-center rounded-full border transition',
+                            'absolute top-2 right-2 flex size-6 items-center justify-center rounded-full border transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-90',
                             selected
                               ? 'skin-accent-btn border-transparent'
                               : 'border-border bg-background/90 text-transparent hover:border-foreground'
@@ -702,92 +668,56 @@ export function CloudWorksDialog({
                           </span>
                         </div>
 
-                        {/* 细节或错误摘要 */}
-                        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                          {h.status === 'failed' || h.status === 'cancelled'
-                            ? h.errorMessage || '任务未生成成图'
-                            : sceneNote || '无额外细节描述'}
-                        </p>
+                        {/* 细节或错误摘要（无额外描述时留空，不堆砌占位废话） */}
+                        {(h.status === 'failed' || h.status === 'cancelled' || descriptionText) && (
+                          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                            {h.status === 'failed' || h.status === 'cancelled'
+                              ? h.errorMessage || '任务未生成成图'
+                              : descriptionText}
+                          </p>
+                        )}
                       </div>
 
-                      {/* 底部快捷图标操作栏 */}
-                      <div className="flex flex-wrap items-center justify-between gap-1 border-t border-border/70 pt-2">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <button
-                            type="button"
-                            title="查看任务详情"
-                            aria-label="查看任务详情"
-                            onClick={() => onOpenDetail(h)}
-                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/75 bg-background px-2 text-xs font-medium text-foreground transition hover:bg-muted"
-                          >
-                            <InfoIcon className="size-3.5" />
-                            <span>详情</span>
-                          </button>
-
+                      {/* 底部高频操作栏（最多 4 项清晰操作；其余对比/设为参考/衍生工具在点击封面进入详情后使用） */}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/70 pt-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {h.snapshot?.recipe && (
                             <>
                               <button
                                 type="button"
-                                title="套用该作品的配方与参数"
-                                aria-label="套用配方"
+                                title={isPromptJob ? '套用该作品的创作参数' : '套用该作品的参考与参数'}
                                 onClick={() => onApplyRecipe(h)}
-                                className="inline-flex size-7 items-center justify-center rounded-lg border border-border/75 bg-background text-foreground transition hover:bg-muted"
+                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border/75 bg-background px-2 text-xs font-medium text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95"
                               >
-                                <RotateCcwIcon className="size-3.5" />
+                                <RotateCcwIcon className="size-3" />
+                                <span>套用</span>
                               </button>
                               <button
                                 type="button"
                                 title={
-                                  h.creditsCost > 0
-                                    ? `同配重绘（约 ${h.creditsCost} 积分）`
-                                    : '用相同配方再来一张'
-                                }
-                                aria-label={
-                                  h.creditsCost > 0
-                                    ? `同配重绘（约 ${h.creditsCost} 积分）`
-                                    : '同配重绘'
+                                  resolveRegenCost(h) > 0
+                                    ? `沿用原参数重绘（预计 ${resolveRegenCost(h)} 积分）`
+                                    : '沿用原参数再来一张'
                                 }
                                 onClick={() => setPendingRegenerateItem(h)}
-                                className="inline-flex size-7 items-center justify-center rounded-lg border border-border/75 bg-background text-[var(--skin-accent)] transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[var(--skin-accent)]/12 active:scale-95"
+                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border/75 bg-background px-2 text-xs font-semibold text-[var(--skin-accent)] transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[var(--skin-accent)]/10 active:scale-95"
                               >
-                                <SparklesIcon className="size-3.5" />
+                                <SparklesIcon className="size-3" />
+                                <span>重绘</span>
                               </button>
                             </>
                           )}
 
                           {h.status === 'succeeded' && h.imageUrl && (
-                            <>
-                              <button
-                                type="button"
-                                title="设为附加参考图继续迭代"
-                                aria-label="设为附加参考图"
-                                onClick={() => {
-                                  onUseAsExtraRef(h)
-                                  onOpenChange(false)
-                                }}
-                                className="inline-flex size-7 items-center justify-center rounded-lg border border-border/75 bg-background text-[#116E65] transition hover:bg-[#116E65]/10 dark:text-[#4FD1C5]"
-                              >
-                                <ImagePlusIcon className="size-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                title="与参考图缩放对比"
-                                aria-label="对比参考"
-                                onClick={() => onCompare(h)}
-                                className="inline-flex size-7 items-center justify-center rounded-lg border border-border/75 bg-background text-foreground transition hover:bg-muted"
-                              >
-                                <EyeIcon className="size-3.5" />
-                              </button>
-                              <a
-                                href={h.imageUrl}
-                                download={downloadFileName(`character-${h.id}`, h.imageUrl)}
-                                title="下载原图"
-                                aria-label="下载原图"
-                                className="inline-flex size-7 items-center justify-center rounded-lg border border-border/75 bg-background text-foreground transition hover:bg-muted"
-                              >
-                                <DownloadIcon className="size-3.5" />
-                              </a>
-                            </>
+                            <a
+                              href={h.imageUrl}
+                              download={downloadFileName(`character-${h.id}`, h.imageUrl)}
+                              title="下载原图"
+                              aria-label="下载原图"
+                              className="inline-flex size-7 items-center justify-center rounded-lg border border-border/75 bg-background text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95"
+                            >
+                              <DownloadIcon className="size-3.5" />
+                            </a>
                           )}
                         </div>
 
@@ -796,7 +726,7 @@ export function CloudWorksDialog({
                             type="button"
                             disabled={Boolean(cancellingJobIds[h.id])}
                             onClick={() => void onCancelQueued(h.id)}
-                            className="inline-flex h-7 items-center rounded-lg bg-destructive/12 px-2 text-xs font-semibold text-destructive transition hover:bg-destructive/20 disabled:opacity-40"
+                            className="inline-flex h-7 items-center rounded-lg bg-destructive/12 px-2 text-xs font-semibold text-destructive transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-destructive/20 active:scale-95 disabled:opacity-40"
                           >
                             {cancellingJobIds[h.id] ? '取消中…' : '取消排队'}
                           </button>
@@ -806,7 +736,7 @@ export function CloudWorksDialog({
                             title="删除此作品"
                             aria-label="删除此作品"
                             onClick={() => onRequestDelete(h)}
-                            className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-destructive/12 hover:text-destructive"
+                            className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-[scale,background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-destructive/12 hover:text-destructive active:scale-95"
                           >
                             <Trash2Icon className="size-3.5" />
                           </button>
@@ -853,12 +783,10 @@ export function CloudWorksDialog({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认同配重绘？</AlertDialogTitle>
+            <AlertDialogTitle>确认沿用原参数重绘？</AlertDialogTitle>
             <AlertDialogDescription className="text-xs leading-relaxed">
-              将直接复用「{pendingRegenerateItem?.recipeSummary || '该作品'}」的配方发起生图
-              {pendingRegenerateItem && pendingRegenerateItem.creditsCost > 0
-                ? `，预计消耗 ${pendingRegenerateItem.creditsCost} 积分`
-                : ''}
+              将直接复用「{pendingRegenerateItem?.recipeSummary || '该作品'}」的创作参数发起生图
+              {pendingRegenCost > 0 ? `，预计消耗 ${pendingRegenCost} 积分` : ''}
               （失败自动全额退还积分）。
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -875,9 +803,7 @@ export function CloudWorksDialog({
               }}
             >
               确认重绘
-              {pendingRegenerateItem && pendingRegenerateItem.creditsCost > 0
-                ? `（${pendingRegenerateItem.creditsCost} 积分）`
-                : ''}
+              {pendingRegenCost > 0 ? `（${pendingRegenCost} 积分）` : ''}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

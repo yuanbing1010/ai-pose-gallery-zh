@@ -12,6 +12,7 @@ export type AdminTab =
   | 'users'
   | 'redeem'
   | 'gallery'
+  | 'community'
   | 'suppliers'
   | 'api'
   | 'jobs'
@@ -27,6 +28,7 @@ export const ADMIN_TABS: readonly AdminTab[] = [
   'users',
   'redeem',
   'gallery',
+  'community',
   'suppliers',
   'api',
   'jobs',
@@ -73,15 +75,16 @@ export function getAdminNavItems(): AdminNavItemMeta[] {
     { id: 'users', code: '01', label: '成员与积分', group: 'operations' },
     { id: 'redeem', code: '02', label: '兑换码卡密', group: 'operations' },
     { id: 'gallery', code: '03', label: '画廊审核与导入', group: 'operations' },
-    { id: 'suppliers', code: '04', label: '供应商凭证', group: 'models' },
-    { id: 'api', code: '05', label: '画笔档位与路由', group: 'models' },
-    { id: 'styles', code: '06', label: '画风图鉴管理', group: 'policy' },
-    { id: 'access', code: '07', label: '准入与全局配置', group: 'policy' },
-    { id: 'prompts', code: '08', label: '提示词模板', group: 'policy' },
-    { id: 'sanitize', code: '09', label: '姿势敏感词屏蔽', group: 'policy' },
-    { id: 'descriptions', code: '10', label: '图转文描述库', group: 'policy' },
-    { id: 'jobs', code: '11', label: '生成记录审计', group: 'audit' },
-    { id: 'queue', code: '12', label: '任务队列与并发', group: 'audit' },
+    { id: 'community', code: '04', label: '公告与用户反馈', group: 'operations' },
+    { id: 'suppliers', code: '05', label: '供应商凭证', group: 'models' },
+    { id: 'api', code: '06', label: '画笔档位与路由', group: 'models' },
+    { id: 'styles', code: '07', label: '画风图鉴管理', group: 'policy' },
+    { id: 'access', code: '08', label: '准入与全局配置', group: 'policy' },
+    { id: 'prompts', code: '09', label: '提示词模板', group: 'policy' },
+    { id: 'sanitize', code: '10', label: '姿势敏感词屏蔽', group: 'policy' },
+    { id: 'descriptions', code: '11', label: '图转文描述库', group: 'policy' },
+    { id: 'jobs', code: '12', label: '生成记录审计', group: 'audit' },
+    { id: 'queue', code: '13', label: '任务队列与并发', group: 'audit' },
   ]
 }
 
@@ -218,6 +221,7 @@ export const TRACE_SLOT_LABELS: Record<GenerationTraceReference['slot'], string>
 
 export const LEDGER_TYPE_LABELS: Record<CreditLedgerType, string> = {
   register_bonus: '注册赠送',
+  daily_checkin: '每日签到',
   redeem_code: '卡密兑换',
   admin_adjust: '后台调账',
   generate_deduct: '生图扣费',

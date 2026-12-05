@@ -8,10 +8,9 @@ import {
   type DragEvent,
 } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import {
   ArrowRightIcon,
-  BookmarkCheckIcon,
   BookmarkPlusIcon,
   CheckCircle2Icon,
   CheckIcon,
@@ -24,7 +23,12 @@ import {
   PencilIcon,
   RotateCcwIcon,
   ScissorsIcon,
+  SearchIcon,
+  SmileIcon,
   Trash2Icon,
+  UsersIcon,
+  UsersRoundIcon,
+  XIcon,
 } from 'lucide-react'
 import { ImageViewer } from '@/components/common/ImageViewer'
 import {
@@ -34,16 +38,24 @@ import {
   type ExtractKind,
 } from '@/components/extract/ExtractLightTableConsole'
 import {
-  ExtractSourcePickerDialog,
+  ReferenceSourcePickerDialog,
   type SourcePickerTab,
-} from '@/components/extract/ExtractSourcePickerDialog'
+} from '@/components/common/ReferenceSourcePickerDialog'
 import {
-  EditorialInkAnnotation,
   EditorialTextEffect,
-  VariableProximityText,
 } from '@/components/motion/SignatureBlocks'
 import { OpticalSplitCurtain } from '@/components/motion/SkeuomorphicInstruments'
 import { DarkroomDotMatrixField } from '@/components/motion/TactileMotion'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -61,7 +73,7 @@ import {
   updateUserAssetApi,
   uploadReferenceFileApi,
 } from '@/lib/apiClient'
-import { MOTION_EASE_OUT, MOTION_SPRING_CRISP } from '@/lib/motionTokens'
+import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { downloadFileName, uploadedReferences } from '@/lib/recipeImages'
 import {
@@ -113,6 +125,8 @@ interface SourceImageDraft {
 
 interface ChannelRunState {
   status: 'idle' | 'waiting' | 'uploading' | 'queued' | 'generating' | 'succeeded' | 'failed'
+  presetId?: string
+  presetLabel?: string
   progressText?: string
   resultUrl?: string
   resultR2Key?: string
@@ -171,6 +185,125 @@ function createIdleChannelStates(): Record<ExtractKind, ChannelRunState> {
   }
 }
 
+const DEFAULT_SELECTED_CHANNELS: Record<ExtractKind, boolean> = {
+  pose: true,
+  costume: true,
+  portrait: false,
+  scene: false,
+}
+
+const DEFAULT_PRESET_BY_CHANNEL: Record<ExtractKind, string> = {
+  pose: 'pose-mannequin',
+  costume: 'costume-mannequin',
+  portrait: 'portrait-clean',
+  scene: 'scene-clean',
+}
+
+const EXTRACT_SESSION_STORAGE_KEY = 'castdeck_extract_session_v1'
+
+interface ExtractSessionSnapshot {
+  userId: string | null
+  source: SourceImageDraft | null
+  selectedChannels: Record<ExtractKind, boolean>
+  presetByChannel: Record<ExtractKind, string>
+  channelStates: Record<ExtractKind, ChannelRunState>
+}
+
+let liveExtractSession: ExtractSessionSnapshot | null = null
+
+function settleChannelStatesForPersist(
+  states: Record<ExtractKind, ChannelRunState>
+): Record<ExtractKind, ChannelRunState> {
+  const out = createIdleChannelStates()
+  for (const ch of EXTRACT_CHANNEL_SPECS) {
+    const st = states[ch.id]
+    if (st.status === 'succeeded' && st.resultUrl) {
+      out[ch.id] = { ...st, saving: false }
+    } else if (st.status === 'failed') {
+      out[ch.id] = { ...st, saving: false }
+    }
+  }
+  return out
+}
+
+function readExtractSession(): ExtractSessionSnapshot | null {
+  if (liveExtractSession) return liveExtractSession
+  try {
+    const raw = window.sessionStorage.getItem(EXTRACT_SESSION_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<ExtractSessionSnapshot>
+    if (!parsed || typeof parsed !== 'object') return null
+    const source =
+      parsed.source &&
+      typeof parsed.source.previewUrl === 'string' &&
+      !parsed.source.previewUrl.startsWith('blob:')
+        ? parsed.source
+        : null
+    const channelStates = createIdleChannelStates()
+    if (parsed.channelStates && typeof parsed.channelStates === 'object') {
+      for (const ch of EXTRACT_CHANNEL_SPECS) {
+        const st = parsed.channelStates[ch.id]
+        if (st && (st.status === 'succeeded' || st.status === 'failed')) {
+          channelStates[ch.id] = { ...st, saving: false }
+        }
+      }
+    }
+    return {
+      userId: typeof parsed.userId === 'string' ? parsed.userId : null,
+      source,
+      selectedChannels: { ...DEFAULT_SELECTED_CHANNELS, ...parsed.selectedChannels },
+      presetByChannel: { ...DEFAULT_PRESET_BY_CHANNEL, ...parsed.presetByChannel },
+      channelStates,
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeExtractSession(snapshot: ExtractSessionSnapshot | null) {
+  liveExtractSession = snapshot
+  try {
+    if (!snapshot) {
+      window.sessionStorage.removeItem(EXTRACT_SESSION_STORAGE_KEY)
+      return
+    }
+    const serializableSource = snapshot.source
+      ? snapshot.source.uploadedUrl
+        ? {
+            previewUrl: snapshot.source.uploadedUrl,
+            uploadedUrl: snapshot.source.uploadedUrl,
+            r2Key: snapshot.source.r2Key,
+            filename: snapshot.source.filename,
+            sourceBadge: snapshot.source.sourceBadge,
+            width: snapshot.source.width,
+            height: snapshot.source.height,
+          }
+        : !snapshot.source.previewUrl.startsWith('blob:')
+          ? {
+              previewUrl: snapshot.source.previewUrl,
+              r2Key: snapshot.source.r2Key,
+              filename: snapshot.source.filename,
+              sourceBadge: snapshot.source.sourceBadge,
+              width: snapshot.source.width,
+              height: snapshot.source.height,
+            }
+          : null
+      : null
+    window.sessionStorage.setItem(
+      EXTRACT_SESSION_STORAGE_KEY,
+      JSON.stringify({
+        userId: snapshot.userId,
+        source: serializableSource,
+        selectedChannels: snapshot.selectedChannels,
+        presetByChannel: snapshot.presetByChannel,
+        channelStates: settleChannelStatesForPersist(snapshot.channelStates),
+      })
+    )
+  } catch {
+    // 隐私模式或配额受限时静默忽略
+  }
+}
+
 function readImageDimensions(url: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve) => {
     const img = new Image()
@@ -180,7 +313,57 @@ function readImageDimensions(url: string): Promise<{ width: number; height: numb
   })
 }
 
-export function ReverseRecipeWorkshop() {
+/** 上传前将超大参考图压缩至长边 <= 1440px 的轻量 JPEG，降低传图耗时与上游超时率 */
+async function compressReferenceBlob(
+  blob: Blob,
+  filename: string
+): Promise<{ file: Blob; filename: string; width?: number; height?: number }> {
+  if (blob.size <= 600 * 1024 && blob.type === 'image/jpeg') {
+    return { file: blob, filename }
+  }
+  const objUrl = URL.createObjectURL(blob)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('图片解码失败'))
+      el.src = objUrl
+    })
+    const maxEdge = 1440
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1))
+    const w = Math.max(64, Math.round((img.naturalWidth || 1024) * scale))
+    const h = Math.max(64, Math.round((img.naturalHeight || 1024) * scale))
+    if (scale === 1 && blob.size <= 600 * 1024) {
+      return { file: blob, filename, width: w, height: h }
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return { file: blob, filename, width: w, height: h }
+    ctx.fillStyle = '#FFFFFF'
+    ctx.fillRect(0, 0, w, h)
+    ctx.drawImage(img, 0, 0, w, h)
+    const compressed = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88)
+    )
+    if (!compressed || compressed.size >= blob.size) {
+      return { file: blob, filename, width: img.naturalWidth || w, height: img.naturalHeight || h }
+    }
+    const nextName = filename.replace(/\.[^.]+$/, '') + '.jpg'
+    return { file: compressed, filename: nextName, width: w, height: h }
+  } catch {
+    return { file: blob, filename }
+  } finally {
+    URL.revokeObjectURL(objUrl)
+  }
+}
+
+export function ReverseRecipeWorkshop({
+  initialSourceUrl,
+}: {
+  initialSourceUrl?: string
+} = {}) {
   const navigate = useNavigate()
   const prefersReduced = useReducedMotion()
   const {
@@ -193,6 +376,7 @@ export function ReverseRecipeWorkshop() {
     selectedResolutionByProfile,
     setSelectedProvider,
     setSelectedProfileForProvider,
+    setSelectedResolutionForProfile,
     history,
     openAuthModal,
     openAccountModal,
@@ -204,50 +388,69 @@ export function ReverseRecipeWorkshop() {
     refreshBootstrap,
   } = useStudio()
 
+  const initialSession = useMemo(() => readExtractSession(), [])
+  const restoredUserIdRef = useRef<string | null>(initialSession?.userId ?? null)
+  const prevUserIdRef = useRef<string | null>(user?.id ?? null)
+
   const [workspaceTab, setWorkspaceTab] = useState<'workbench' | 'vault'>('workbench')
-  const [source, setSource] = useState<SourceImageDraft | null>(null)
+  const [source, setSource] = useState<SourceImageDraft | null>(() =>
+    initialSourceUrl ? null : (initialSession?.source ?? null)
+  )
   const [dragOver, setDragOver] = useState(false)
-  const [selectedChannels, setSelectedChannels] = useState<Record<ExtractKind, boolean>>({
-    pose: true,
-    costume: true,
-    portrait: false,
-    scene: false,
-  })
-  const [presetByChannel, setPresetByChannel] = useState<Record<ExtractKind, string>>({
-    pose: 'pose-mannequin',
-    costume: 'costume-mannequin',
-    portrait: 'portrait-clean',
-    scene: 'scene-clean',
-  })
-  const [channelStates, setChannelStates] = useState<Record<ExtractKind, ChannelRunState>>(
-    createIdleChannelStates
+  const [selectedChannels, setSelectedChannels] = useState<Record<ExtractKind, boolean>>(
+    () => initialSession?.selectedChannels ?? DEFAULT_SELECTED_CHANNELS
+  )
+  const [presetByChannel, setPresetByChannel] = useState<Record<ExtractKind, string>>(
+    () => initialSession?.presetByChannel ?? DEFAULT_PRESET_BY_CHANNEL
+  )
+  const [channelStates, setChannelStates] = useState<Record<ExtractKind, ChannelRunState>>(() =>
+    initialSourceUrl ? createIdleChannelStates() : (initialSession?.channelStates ?? createIdleChannelStates())
   )
 
   const [inspectKind, setInspectKind] = useState<ExtractKind | null>(null)
-  const [inspectStep, setInspectStep] = useState<'compare' | 'save'>('compare')
+  const [inspectFocusName, setInspectFocusName] = useState(false)
 
-  // 素材夹状态
+  // 我的素材状态
   const [vaultAssets, setVaultAssets] = useState<UserAssetDTO[]>([])
   const [vaultLoadedUserId, setVaultLoadedUserId] = useState<string | null>(null)
-  const [vaultTab, setVaultTab] = useState<'all' | ExtractKind>('all')
+  const [vaultTab, setVaultTab] = useState<'all' | UserAssetDimension>('all')
+  const [vaultSearch, setVaultSearch] = useState('')
   const [renamingAssetId, setRenamingAssetId] = useState<string | null>(null)
   const [renamingValue, setRenamingValue] = useState('')
+  const [pendingDeleteAsset, setPendingDeleteAsset] = useState<UserAssetDTO | null>(null)
+  const [deletingAsset, setDeletingAsset] = useState(false)
 
-  const [zoomUrl, setZoomUrl] = useState<string | null>(null)
+  const [zoomImage, setZoomImage] = useState<{ url: string; title: string } | null>(null)
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
   const [sourcePickerTab, setSourcePickerTab] = useState<SourcePickerTab>('gallery')
   const [selectedBrushKey, setSelectedBrushKey] = useState<string>('')
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const resultsSectionRef = useRef<HTMLElement | null>(null)
   const controllersRef = useRef<Partial<Record<ExtractKind, AbortController>>>({})
-  const objectUrlRef = useRef<string | null>(null)
-  const activeSourceKeyRef = useRef<string | null>(null)
+  const objectUrlRef = useRef<string | null>(
+    !initialSourceUrl && initialSession?.source?.previewUrl?.startsWith('blob:')
+      ? initialSession.source.previewUrl
+      : null
+  )
+  const activeSourceKeyRef = useRef<string | null>(
+    !initialSourceUrl ? (initialSession?.source?.r2Key ?? null) : null
+  )
   const suggestedTitlesRef = useRef<{
     r2Key: string | null
     titles: Partial<Record<ExtractKind, string>>
   }>({ r2Key: null, titles: {} })
   const userEditedTitlesRef = useRef<Partial<Record<ExtractKind, boolean>>>({})
-  const savedAssetIdsRef = useRef<Partial<Record<ExtractKind, string>>>({})
+  const savedAssetIdsRef = useRef<Partial<Record<ExtractKind, string>>>(
+    initialSourceUrl || !initialSession
+      ? {}
+      : {
+          pose: initialSession.channelStates.pose.savedAssetId,
+          costume: initialSession.channelStates.costume.savedAssetId,
+          portrait: initialSession.channelStates.portrait.savedAssetId,
+          scene: initialSession.channelStates.scene.savedAssetId,
+        }
+  )
 
   const vaultLoading = Boolean(user && vaultLoadedUserId !== user.id)
 
@@ -257,35 +460,82 @@ export function ReverseRecipeWorkshop() {
     return Math.max(1, qCfg.maxUserConcurrency)
   }, [platform.queueConfig])
 
+  // 会话级现场保留：切换页面或轻刷新后保留当前参考图、维度配置与已出结果
+  useEffect(() => {
+    const ownerId = user?.id ?? restoredUserIdRef.current
+    writeExtractSession({
+      userId: ownerId,
+      source,
+      selectedChannels,
+      presetByChannel,
+      channelStates: settleChannelStatesForPersist(channelStates),
+    })
+  }, [user?.id, source, selectedChannels, presetByChannel, channelStates])
+
+  // 账号切换或退出登录时，清理上一用户的拆图现场，防止跨账号串图
+  useEffect(() => {
+    const curUserId = user?.id ?? null
+    const prevUserId = prevUserIdRef.current
+    prevUserIdRef.current = curUserId
+    const switchedAccount =
+      (curUserId !== null &&
+        restoredUserIdRef.current !== null &&
+        restoredUserIdRef.current !== curUserId) ||
+      (prevUserId !== null && curUserId === null)
+    if (switchedAccount) {
+      restoredUserIdRef.current = curUserId
+      writeExtractSession(null)
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current)
+        objectUrlRef.current = null
+      }
+      setSource(null)
+      setChannelStates(createIdleChannelStates())
+      setInspectKind(null)
+      savedAssetIdsRef.current = {}
+    } else if (curUserId !== null && restoredUserIdRef.current === null) {
+      restoredUserIdRef.current = curUserId
+    }
+  }, [user?.id])
+
   useEffect(() => {
     const controllers = controllersRef.current
     return () => {
       for (const ctrl of Object.values(controllers)) {
         ctrl?.abort()
       }
-      if (objectUrlRef.current) {
+      if (
+        objectUrlRef.current &&
+        liveExtractSession?.source?.previewUrl !== objectUrlRef.current
+      ) {
         URL.revokeObjectURL(objectUrlRef.current)
       }
     }
   }, [])
 
+  const userId = user?.id ?? null
   useEffect(() => {
-    if (!user) return
+    if (!userId) return
     let alive = true
     fetchUserAssetsApi()
       .then((res) => {
         if (alive) {
           setVaultAssets(res.assets)
-          setVaultLoadedUserId(user.id)
+          setVaultLoadedUserId(userId)
         }
       })
       .catch(() => {
-        if (alive) setVaultLoadedUserId(user.id)
+        if (alive) setVaultLoadedUserId(userId)
       })
     return () => {
       alive = false
     }
-  }, [user])
+  }, [userId])
+
+  const currentUserVaultAssets = useMemo(
+    () => (user && vaultLoadedUserId === user.id ? vaultAssets : []),
+    [user, vaultLoadedUserId, vaultAssets]
+  )
 
   const availableBrushes = useMemo<BrushChoice[]>(() => {
     const out: BrushChoice[] = []
@@ -333,11 +583,23 @@ export function ReverseRecipeWorkshop() {
   }, [availableBrushes, selectedBrushKey, selectedProfileByProvider, selectedProvider])
 
   const recentSucceededWorks = useMemo(
-    () => history.filter((h) => h.status === 'succeeded' && Boolean(h.imageUrl)).slice(0, 16),
+    () => history.filter((h) => h.status === 'succeeded' && Boolean(h.imageUrl)).slice(0, 48),
     [history]
   )
 
+  const isAnyRunning = Object.values(channelStates).some(
+    (st) =>
+      st.status === 'waiting' ||
+      st.status === 'uploading' ||
+      st.status === 'queued' ||
+      st.status === 'generating'
+  )
+
   const resetForNewSource = useCallback(() => {
+    for (const ctrl of Object.values(controllersRef.current)) {
+      ctrl?.abort()
+    }
+    controllersRef.current = {}
     activeSourceKeyRef.current = null
     suggestedTitlesRef.current = { r2Key: null, titles: {} }
     userEditedTitlesRef.current = {}
@@ -348,12 +610,16 @@ export function ReverseRecipeWorkshop() {
 
   const applyLocalFile = useCallback(
     async (file: File) => {
+      if (isAnyRunning) {
+        toast.info('拆图进行中，请等待当前任务完成后再更换参考图')
+        return
+      }
       if (!file.type.startsWith('image/')) {
         toast.error('请上传 PNG / JPG / WebP 等图片文件')
         return
       }
       if (file.size > 15 * 1024 * 1024) {
-        toast.error('单张原型图请控制在 15 MB 以内')
+        toast.error('单张参考图请控制在 15 MB 以内')
         return
       }
       if (objectUrlRef.current) {
@@ -373,7 +639,7 @@ export function ReverseRecipeWorkshop() {
       resetForNewSource()
       playCameraShutter()
     },
-    [resetForNewSource]
+    [isAnyRunning, resetForNewSource]
   )
 
   const applyPlatformImageAsSource = useCallback(
@@ -384,8 +650,12 @@ export function ReverseRecipeWorkshop() {
     }: {
       imageUrl: string
       title: string
-      sourceKind: 'gallery' | 'works'
+      sourceKind: 'gallery' | 'works' | 'vault' | 'passed'
     }) => {
+      if (isAnyRunning) {
+        toast.info('拆图进行中，请等待当前任务完成后再更换参考图')
+        return
+      }
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current)
         objectUrlRef.current = null
@@ -396,19 +666,48 @@ export function ReverseRecipeWorkshop() {
         previewUrl: imageUrl,
         uploadedUrl: r2Key ? imageUrl : undefined,
         r2Key,
-        filename: `${title.slice(0, 24) || (sourceKind === 'gallery' ? 'gallery-work' : 'cloud-work')}.png`,
-        sourceBadge: sourceKind === 'gallery' ? '来自画廊' : '来自作品集',
+        filename: `${title.slice(0, 24) || (sourceKind === 'gallery' ? 'gallery-work' : sourceKind === 'vault' ? 'my-asset' : 'cloud-work')}.png`,
+        sourceBadge:
+          sourceKind === 'gallery'
+            ? '来自画廊'
+            : sourceKind === 'vault'
+              ? '来自我的素材'
+              : sourceKind === 'passed'
+                ? '站内带入'
+                : '来自作品集',
         width: dims.width,
         height: dims.height,
       })
       resetForNewSource()
       playCameraShutter()
     },
-    [resetForNewSource]
+    [isAnyRunning, resetForNewSource]
   )
+
+  const initialSourceAppliedRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!initialSourceUrl || initialSourceAppliedRef.current === initialSourceUrl) return
+    initialSourceAppliedRef.current = initialSourceUrl
+    void applyPlatformImageAsSource({
+      imageUrl: initialSourceUrl,
+      title: '参考图',
+      sourceKind: 'passed',
+    })
+  }, [initialSourceUrl, applyPlatformImageAsSource])
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
+      if (workspaceTab !== 'workbench') return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          target.closest('[role="dialog"]'))
+      ) {
+        return
+      }
       const items = e.clipboardData?.items
       if (!items) return
       for (const item of items) {
@@ -424,7 +723,7 @@ export function ReverseRecipeWorkshop() {
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [applyLocalFile])
+  }, [applyLocalFile, workspaceTab])
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -441,7 +740,6 @@ export function ReverseRecipeWorkshop() {
 
   const handleSelectBrushProvider = useCallback(
     (providerId: ImageProviderId) => {
-      setSelectedProvider(providerId)
       const preferredProfileId = selectedProfileByProvider[providerId]
       const matchingBrush =
         (preferredProfileId
@@ -450,6 +748,7 @@ export function ReverseRecipeWorkshop() {
             )
           : null) ?? availableBrushes.find((b) => b.providerId === providerId)
       if (matchingBrush) {
+        setSelectedProvider(providerId)
         setSelectedBrushKey(matchingBrush.key)
       } else {
         toast.info('该分组暂无支持拆图的画笔，已保持当前可用画笔')
@@ -460,12 +759,12 @@ export function ReverseRecipeWorkshop() {
 
   const handleSelectBrushProfile = useCallback(
     (providerId: ImageProviderId, profileId: string) => {
-      setSelectedProvider(providerId)
-      setSelectedProfileForProvider(providerId, profileId)
       const hit = availableBrushes.find(
         (b) => b.providerId === providerId && b.profile.profileId === profileId
       )
       if (hit) {
+        setSelectedProvider(providerId)
+        setSelectedProfileForProvider(providerId, profileId)
         setSelectedBrushKey(hit.key)
       } else {
         toast.info('该画笔仅支持纯文生图，请选择支持图生图的画笔')
@@ -479,14 +778,6 @@ export function ReverseRecipeWorkshop() {
     [selectedChannels]
   )
 
-  const isAnyRunning = Object.values(channelStates).some(
-    (st) =>
-      st.status === 'waiting' ||
-      st.status === 'uploading' ||
-      st.status === 'queued' ||
-      st.status === 'generating'
-  )
-
   const extractedReadyCount = Object.values(channelStates).filter(
     (st) => st.status === 'succeeded' && Boolean(st.resultUrl)
   ).length
@@ -498,7 +789,7 @@ export function ReverseRecipeWorkshop() {
   const totalCost = activeBrush ? activeBrush.cost * activeChannelList.length : 0
 
   const ensureSourceUploaded = async (): Promise<{ url: string; r2Key?: string }> => {
-    if (!source) throw new Error('请先放入一张原型图')
+    if (!source) throw new Error('请先放入一张参考图')
     if (source.uploadedUrl && source.r2Key) {
       return { url: source.uploadedUrl, r2Key: source.r2Key }
     }
@@ -506,16 +797,17 @@ export function ReverseRecipeWorkshop() {
     if (!fileToUpload) {
       const resp = await fetch(source.previewUrl)
       if (!resp.ok) {
-        throw new Error('读取原型图失败，请重新选图或改用本地上传')
+        throw new Error('读取参考图失败，请重新选图或改用本地上传')
       }
       fileToUpload = await resp.blob()
     }
+    const prepared = await compressReferenceBlob(fileToUpload, source.filename)
     const uploaded = await uploadReferenceFileApi({
-      file: fileToUpload,
-      filename: source.filename,
+      file: prepared.file,
+      filename: prepared.filename,
       purpose: 'extra',
-      width: source.width,
-      height: source.height,
+      width: prepared.width ?? source.width,
+      height: prepared.height ?? source.height,
     })
     setSource((prev) =>
       prev ? { ...prev, uploadedUrl: uploaded.url, r2Key: uploaded.r2Key } : prev
@@ -662,6 +954,8 @@ export function ReverseRecipeWorkshop() {
       ...prev,
       [channel.id]: {
         status: 'generating',
+        presetId: preset.id,
+        presetLabel: preset.label,
         progressText: `正在拆解${channel.label}…`,
         saveTitle: initialTitle,
       },
@@ -674,7 +968,8 @@ export function ReverseRecipeWorkshop() {
           generationMode: 'prompt',
           sourceKind: 'extract',
           extractLabel: initialTitle,
-          userPrompt: preset.instruction,
+          extractPresetId: preset.id,
+          userPrompt: '',
           provider: brush.providerId,
           modelProfileId: brush.profile.profileId,
           resolution: brush.resolution ?? undefined,
@@ -690,7 +985,7 @@ export function ReverseRecipeWorkshop() {
                 id: `extract_src_${channel.id}`,
                 url: uploadedRef.url,
                 r2Key: uploadedRef.r2Key,
-                name: '原型图',
+                name: '参考图',
               },
             ],
           },
@@ -720,6 +1015,8 @@ export function ReverseRecipeWorkshop() {
           ...prev,
           [channel.id]: {
             status: 'succeeded',
+            presetId: preset.id,
+            presetLabel: preset.label,
             resultUrl: res.job.imageUrl,
             resultR2Key,
             jobId: res.job.id,
@@ -769,6 +1066,8 @@ export function ReverseRecipeWorkshop() {
               ...prev,
               [channel.id]: {
                 status: 'succeeded',
+                presetId: preset.id,
+                presetLabel: preset.label,
                 resultUrl: polled.job.imageUrl,
                 resultR2Key,
                 jobId: polled.job.id,
@@ -796,6 +1095,8 @@ export function ReverseRecipeWorkshop() {
               ...prev,
               [channel.id]: {
                 status: 'failed',
+                presetId: preset.id,
+                presetLabel: preset.label,
                 errorMessage: polled.job.errorMessage || '拆解失败，积分已自动退还',
               },
             }))
@@ -803,6 +1104,17 @@ export function ReverseRecipeWorkshop() {
             return
           }
         }
+
+        setChannelStates((prev) => ({
+          ...prev,
+          [channel.id]: {
+            status: 'failed',
+            presetId: preset.id,
+            presetLabel: preset.label,
+            errorMessage: '排队等待超时，请在作品记录中查看或重试这项',
+          },
+        }))
+        void refreshBootstrap()
       }
     } catch (err) {
       if (controller.signal.aborted) return
@@ -810,6 +1122,8 @@ export function ReverseRecipeWorkshop() {
         ...prev,
         [channel.id]: {
           status: 'failed',
+          presetId: preset.id,
+          presetLabel: preset.label,
           errorMessage: err instanceof Error ? err.message : '拆解失败，积分已自动退还',
         },
       }))
@@ -824,7 +1138,7 @@ export function ReverseRecipeWorkshop() {
       return
     }
     if (!source) {
-      toast.error('请先上传本地图，或从画廊、作品集选一张原型图')
+      toast.error('请先上传本地图，或从画廊、作品集选一张参考图')
       return
     }
     if (!activeBrush) {
@@ -848,27 +1162,42 @@ export function ReverseRecipeWorkshop() {
     playCameraShutter()
     for (let i = 0; i < targets.length; i++) {
       const ch = targets[i]!
+      const chosenPreset =
+        ch.presets.find((p) => p.id === presetByChannel[ch.id]) ?? ch.presets[0]!
       const inFirstWave = i < maxBatchConcurrency
+      savedAssetIdsRef.current[ch.id] = undefined
       setChannelStates((prev) => ({
         ...prev,
         [ch.id]: {
-          ...prev[ch.id],
           status: inFirstWave ? 'uploading' : 'waiting',
-          progressText: inFirstWave ? '准备原型图中…' : '等待前项完成自动接力…',
+          presetId: chosenPreset.id,
+          presetLabel: chosenPreset.label,
+          progressText: inFirstWave ? '准备参考图中…' : '等待前项完成自动接力…',
         },
       }))
     }
+
+    window.requestAnimationFrame(() => {
+      resultsSectionRef.current?.scrollIntoView({
+        behavior: prefersReduced ? 'auto' : 'smooth',
+        block: 'nearest',
+      })
+    })
 
     let uploadedRef: { url: string; r2Key?: string }
     try {
       uploadedRef = await ensureSourceUploaded()
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '上传原型图失败'
+      const msg = err instanceof Error ? err.message : '上传参考图失败'
       toast.error(msg)
       for (const ch of targets) {
         setChannelStates((prev) => ({
           ...prev,
-          [ch.id]: { status: 'failed', errorMessage: msg },
+          [ch.id]: {
+            ...prev[ch.id],
+            status: 'failed',
+            errorMessage: msg,
+          },
         }))
       }
       return
@@ -906,7 +1235,9 @@ export function ReverseRecipeWorkshop() {
     const st = channelStates[channelId]
     if (!st.resultUrl || st.saving) return
     const spec = EXTRACT_CHANNEL_SPECS.find((c) => c.id === channelId)!
-    const preset = spec.presets.find((p) => p.id === presetByChannel[channelId]) ?? spec.presets[0]!
+    const effectivePresetId = st.presetId ?? presetByChannel[channelId]
+    const preset = spec.presets.find((p) => p.id === effectivePresetId) ?? spec.presets[0]!
+    const presetLabel = st.presetLabel ?? preset.label
     const cleanTitle = (st.saveTitle || resolvePreferredTitle(channelId, source?.r2Key)).trim()
     if (!cleanTitle) {
       toast.error('请先给这份素材起个名字')
@@ -921,7 +1252,7 @@ export function ReverseRecipeWorkshop() {
         const updated = await updateUserAssetApi(st.savedAssetId, { title: cleanTitle })
         setChannelStates((prev) => ({
           ...prev,
-          [channelId]: { ...prev[channelId], saving: false },
+          [channelId]: { ...prev[channelId], saving: false, saveTitle: cleanTitle },
         }))
         if (updated.asset) {
           setVaultAssets((prev) =>
@@ -929,7 +1260,7 @@ export function ReverseRecipeWorkshop() {
           )
         }
         playInkStamp()
-        toast.success(`已更新素材名称：「${cleanTitle}」`)
+        toast.success(`已更新名称：「${cleanTitle}」`)
         return
       }
       const res = await createUserAssetApi({
@@ -939,24 +1270,30 @@ export function ReverseRecipeWorkshop() {
         title: cleanTitle,
         r2Key: st.resultR2Key,
         imageUrl: st.resultUrl,
-        tags: [preset.label],
+        tags: [presetLabel],
         sourceJobId: st.jobId ?? null,
       })
+      savedAssetIdsRef.current[channelId] = res.asset.id
       setChannelStates((prev) => ({
         ...prev,
-        [channelId]: { ...prev[channelId], saving: false, savedAssetId: res.asset.id },
+        [channelId]: {
+          ...prev[channelId],
+          saving: false,
+          saveTitle: cleanTitle,
+          savedAssetId: res.asset.id,
+        },
       }))
       setVaultAssets((prev) =>
         prev.some((a) => a.id === res.asset.id) ? prev : [res.asset, ...prev]
       )
       playInkStamp()
-      toast.success(`已存入素材夹：「${cleanTitle}」`)
+      toast.success(`已存入我的素材：「${cleanTitle}」`)
     } catch (err) {
       setChannelStates((prev) => ({
         ...prev,
         [channelId]: { ...prev[channelId], saving: false },
       }))
-      toast.error(err instanceof Error ? err.message : '收藏失败')
+      toast.error(err instanceof Error ? err.message : '保存失败')
     }
   }
 
@@ -970,6 +1307,7 @@ export function ReverseRecipeWorkshop() {
         name: `${spec.label}：${label}`,
         url: st.resultUrl,
         r2Key: st.resultR2Key,
+        silent: true,
       })
     } else {
       const refs = uploadedReferences(label, st.resultUrl, 1024, 1365, 0, st.resultR2Key)
@@ -997,7 +1335,12 @@ export function ReverseRecipeWorkshop() {
       if (st.status === 'succeeded' && st.resultUrl) {
         const label = (st.saveTitle || resolvePreferredTitle(ch.id, source?.r2Key)).trim()
         if (ch.id === 'scene') {
-          addExtraImage({ name: `${ch.label}：${label}`, url: st.resultUrl, r2Key: st.resultR2Key })
+          addExtraImage({
+            name: `${ch.label}：${label}`,
+            url: st.resultUrl,
+            r2Key: st.resultR2Key,
+            silent: true,
+          })
         } else {
           const refs = uploadedReferences(label, st.resultUrl, 1024, 1365, 0, st.resultR2Key)
           if (ch.id === 'pose') setPose(refs.pose)
@@ -1030,6 +1373,7 @@ export function ReverseRecipeWorkshop() {
           name: `${DIM_LABEL[asset.dimension]}：${asset.title}`,
           url: asset.imageUrl,
           r2Key: asset.r2Key ?? undefined,
+          silent: true,
         })
       } else {
         const refs = uploadedReferences(
@@ -1061,6 +1405,17 @@ export function ReverseRecipeWorkshop() {
       if (res.asset) {
         setVaultAssets((prev) => prev.map((a) => (a.id === assetId ? res.asset! : a)))
       }
+      setChannelStates((prev) => {
+        let changed = false
+        const next = { ...prev }
+        for (const ch of EXTRACT_CHANNEL_SPECS) {
+          if (next[ch.id].savedAssetId === assetId) {
+            next[ch.id] = { ...next[ch.id], saveTitle: clean }
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
       toast.success('已更新名称')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '改名失败')
@@ -1069,30 +1424,71 @@ export function ReverseRecipeWorkshop() {
     }
   }
 
-  const handleDeleteVaultAsset = async (asset: UserAssetDTO) => {
+  const handleConfirmDeleteVaultAsset = async () => {
+    if (!pendingDeleteAsset) return
+    const asset = pendingDeleteAsset
+    setDeletingAsset(true)
     try {
       await deleteUserAssetApi(asset.id)
       setVaultAssets((prev) => prev.filter((a) => a.id !== asset.id))
-      toast.success(`已移出素材夹：「${asset.title}」`)
+      setChannelStates((prev) => {
+        let changed = false
+        const next = { ...prev }
+        for (const ch of EXTRACT_CHANNEL_SPECS) {
+          if (next[ch.id].savedAssetId === asset.id) {
+            next[ch.id] = { ...next[ch.id], savedAssetId: undefined }
+            savedAssetIdsRef.current[ch.id] = undefined
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+      setPendingDeleteAsset(null)
+      toast.success(`已删除「${asset.title}」`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '删除失败')
+    } finally {
+      setDeletingAsset(false)
     }
   }
 
-  const visibleVaultAssets = useMemo(() => {
-    const base = user ? vaultAssets.filter((a) => a.dimension !== 'camera') : []
-    if (vaultTab === 'all') return base
-    return base.filter((a) => a.dimension === vaultTab)
-  }, [user, vaultAssets, vaultTab])
+  const eligibleVaultAssets = useMemo(
+    () => currentUserVaultAssets.filter((a) => a.dimension !== 'camera'),
+    [currentUserVaultAssets]
+  )
 
   const vaultCountByDim = useMemo(() => {
-    const base = user ? vaultAssets.filter((a) => a.dimension !== 'camera') : []
-    const counts: Record<string, number> = { all: base.length }
-    for (const a of base) {
+    const counts: Record<string, number> = { all: eligibleVaultAssets.length }
+    for (const a of eligibleVaultAssets) {
       counts[a.dimension] = (counts[a.dimension] || 0) + 1
     }
     return counts
-  }, [user, vaultAssets])
+  }, [eligibleVaultAssets])
+
+  const vaultTabs = useMemo<Array<{ id: 'all' | UserAssetDimension; label: string }>>(() => {
+    const tabs: Array<{ id: 'all' | UserAssetDimension; label: string }> = [...BASE_VAULT_TABS]
+    for (const extraDim of ['prop', 'style'] as const) {
+      if ((vaultCountByDim[extraDim] || 0) > 0) {
+        tabs.push({ id: extraDim, label: DIM_LABEL[extraDim] })
+      }
+    }
+    return tabs
+  }, [vaultCountByDim])
+
+  const visibleVaultAssets = useMemo(() => {
+    const byTab =
+      vaultTab === 'all'
+        ? eligibleVaultAssets
+        : eligibleVaultAssets.filter((a) => a.dimension === vaultTab)
+    const q = vaultSearch.trim().toLowerCase()
+    if (!q) return byTab
+    return byTab.filter(
+      (a) =>
+        a.title.toLowerCase().includes(q) ||
+        a.tags.some((t) => t.toLowerCase().includes(q)) ||
+        (DIM_LABEL[a.dimension] || '').includes(q)
+    )
+  }, [eligibleVaultAssets, vaultTab, vaultSearch])
 
   const inspectSpec = inspectKind
     ? EXTRACT_CHANNEL_SPECS.find((c) => c.id === inspectKind) ?? null
@@ -1104,18 +1500,17 @@ export function ReverseRecipeWorkshop() {
     activeBrush?.profile.profileId ?? selectedProfileByProvider[activeBrushProviderId] ?? null
   const activeBrushName = activeBrush?.profile.displayName || '选择拆图画笔'
 
-  // 按本次激活结果数动态选择最均衡的全宽列数（彻底消灭原 5:7 双栏左侧大片空白）
-  const resultGridClass =
-    activeResultChannels.length === 1
-      ? 'grid-cols-1 max-w-md'
-      : activeResultChannels.length === 2
-        ? 'grid-cols-1 sm:grid-cols-2'
-        : activeResultChannels.length === 3
-          ? 'grid-cols-1 sm:grid-cols-3'
-          : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+  const isSingleResult = activeResultChannels.length === 1
+  const resultGridClass = isSingleResult
+    ? 'grid-cols-1'
+    : activeResultChannels.length === 2
+      ? 'grid-cols-1 sm:grid-cols-2'
+      : activeResultChannels.length === 3
+        ? 'grid-cols-1 sm:grid-cols-3'
+        : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
 
   return (
-    <div className="mx-auto flex w-full max-w-[1320px] flex-1 flex-col gap-5 px-4 pt-5 pb-16 sm:px-6 lg:px-8">
+    <div className="flex w-full flex-1 flex-col gap-5 pb-10">
       <input
         ref={fileInputRef}
         type="file"
@@ -1124,47 +1519,28 @@ export function ReverseRecipeWorkshop() {
         className="hidden"
       />
 
-      {/* 顶部美术馆展签工作台头：东方画册宋体大字 + 可变字重眉标 + 右双签（拆图台 | 素材夹） */}
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border/75 pb-5">
-        <div className="min-w-0 space-y-2">
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            <span className="ed-oval-stamp text-foreground/85">
-              <span aria-hidden="true" className="size-1.5 rounded-full bg-[#D9381E]" />
-              <span>ATELIER · DECOMPOSE</span>
-            </span>
-            <VariableProximityText
-              text="OPTICAL REVERSE LIGHT-TABLE"
-              fromWeight={450}
-              toWeight={820}
-              className="text-xs tracking-[0.08em] text-muted-foreground"
-            />
-            {(isAnyRunning || extractedReadyCount > 0) && (
-              <span className="ed-oval-stamp bg-card/85 text-foreground">
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'size-1.5 rounded-full',
-                    isAnyRunning ? 'animate-pulse bg-[#E5A918]' : 'bg-[#19857B]'
-                  )}
-                />
-                <span>
-                  {isAnyRunning
-                    ? `拆图中 · 已出 ${extractedReadyCount}/${activeResultChannels.length}`
-                    : `已完成 ${extractedReadyCount} 项`}
-                </span>
-              </span>
-            )}
-          </div>
-          <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
+      {/* 顶部工作台头：单行宋体标题 + 实时状态 + 右双签（拆图台 | 我的素材） */}
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border/75 pb-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <h1 className="ed-display-serif text-3xl text-foreground sm:text-[36px]">
             <EditorialTextEffect text="灵感拆图" stagger={0.04} />
           </h1>
-          <p className="ed-editorial-prose max-w-2xl text-xs text-muted-foreground sm:text-sm">
-            从本地、灵感画廊或作品集选一张原型图，一键拆解出可复用的
-            <EditorialInkAnnotation variant="kinpaku-mark" className="mx-1 text-foreground">
-              姿势、服装、人像与场景
-            </EditorialInkAnnotation>
-            标本。
-          </p>
+          {(isAnyRunning || extractedReadyCount > 0) && (
+            <span className="ed-oval-stamp bg-card/85 text-foreground">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'size-1.5 rounded-full',
+                  isAnyRunning ? 'animate-pulse bg-[#E5A918] motion-reduce:animate-none' : 'bg-[#19857B]'
+                )}
+              />
+              <span className="tabular-nums">
+                {isAnyRunning
+                  ? `拆图中 · 已出 ${extractedReadyCount}/${activeResultChannels.length}`
+                  : `已完成 ${extractedReadyCount} 项`}
+              </span>
+            </span>
+          )}
         </div>
 
         <div
@@ -1205,11 +1581,11 @@ export function ReverseRecipeWorkshop() {
                 : 'text-muted-foreground hover:text-foreground'
             )}
           >
-            <FolderHeartIcon className="size-3.5 text-[#D9381E]" />
-            <span>素材夹</span>
-            {user && vaultAssets.length > 0 && (
+            <FolderHeartIcon className="size-3.5" />
+            <span>我的素材</span>
+            {user && eligibleVaultAssets.length > 0 && (
               <span className="font-mono text-xs tabular-nums opacity-80">
-                {vaultAssets.length}
+                {eligibleVaultAssets.length}
               </span>
             )}
           </button>
@@ -1218,7 +1594,7 @@ export function ReverseRecipeWorkshop() {
 
       {workspaceTab === 'workbench' ? (
         <div className="flex flex-col gap-6">
-          {/* 上层：左右严格等高 12 列光学分色暗房台 */}
+          {/* 上层：左右严格等高 12 列拆图控制台 */}
           <ExtractLightTableConsole
             sourcePreviewUrl={source?.previewUrl ?? null}
             sourceBadge={source?.sourceBadge}
@@ -1228,17 +1604,22 @@ export function ReverseRecipeWorkshop() {
             isAnyRunning={isAnyRunning}
             isLoggedIn={Boolean(user)}
             totalCost={totalCost}
-            maxBatchConcurrency={maxBatchConcurrency}
             providers={providers}
             providersLoaded={providersLoaded}
             activeProviderId={activeBrushProviderId}
             activeProfileId={activeBrushProfileId}
             selectedProfileByProvider={selectedProfileByProvider}
             activeBrushName={activeBrushName}
+            activeResolution={activeBrush?.resolution ?? null}
+            resolutionOptions={activeBrush?.profile.resolutions}
             hasAvailableBrush={availableBrushes.length > 0}
             recentWorksCount={recentSucceededWorks.length}
             onOpenGalleryPicker={() => {
               setSourcePickerTab('gallery')
+              setSourcePickerOpen(true)
+            }}
+            onOpenVaultPicker={() => {
+              setSourcePickerTab('vault')
               setSourcePickerOpen(true)
             }}
             onOpenWorksPicker={() => {
@@ -1249,24 +1630,47 @@ export function ReverseRecipeWorkshop() {
             onDropFile={handleDrop}
             onPickFile={() => fileInputRef.current?.click()}
             onClearSource={() => {
+              if (isAnyRunning) {
+                toast.info('拆图进行中，请等待当前任务完成后再清空')
+                return
+              }
               setSource(null)
               resetForNewSource()
             }}
-            onZoomSource={() => source && setZoomUrl(source.previewUrl)}
+            onZoomSource={() =>
+              source &&
+              setZoomImage({
+                url: source.previewUrl,
+                title: source.filename.replace(/\.[^.]+$/, '') || '参考图',
+              })
+            }
             onToggleChannel={(kind) =>
               setSelectedChannels((prev) => ({ ...prev, [kind]: !prev[kind] }))
+            }
+            onSetAllChannels={(checked) =>
+              setSelectedChannels({
+                pose: checked,
+                costume: checked,
+                portrait: checked,
+                scene: checked,
+              })
             }
             onSelectPreset={(kind, presetId) =>
               setPresetByChannel((prev) => ({ ...prev, [kind]: presetId }))
             }
             onSelectProvider={handleSelectBrushProvider}
             onSelectProfile={handleSelectBrushProfile}
+            onSelectResolution={
+              activeBrush
+                ? (res) => setSelectedResolutionForProfile(activeBrush.profile.profileId, res)
+                : undefined
+            }
             onStartExtract={() => void handleExtractSelected()}
           />
 
-          {/* 下层：全宽 12 列暗房印相成品展台（多维度并行拆解时满幅展开，零左侧大片空白） */}
+          {/* 下层：全宽 12 列拆图结果展台 */}
           {hasAnyExtractActivity && (
-            <section className="space-y-4 border-t border-border/75 pt-5">
+            <section ref={resultsSectionRef} className="space-y-4 border-t border-border/75 pt-5">
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2">
                   <span className="size-2 rounded-full bg-[#E5A918]" />
@@ -1276,9 +1680,23 @@ export function ReverseRecipeWorkshop() {
                   <span className="font-mono text-xs text-muted-foreground tabular-nums">
                     {extractedReadyCount} / {activeResultChannels.length}
                   </span>
+                  {!isAnyRunning && (
+                    <button
+                      type="button"
+                      title="仅清空当前预览，已存入我的素材不受影响"
+                      onClick={() => {
+                        playBrassDialTick()
+                        resetForNewSource()
+                      }}
+                      className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+                    >
+                      <XIcon className="size-3" />
+                      <span>清空结果</span>
+                    </button>
+                  )}
                 </div>
 
-                {extractedReadyCount > 0 ? (
+                {extractedReadyCount >= 2 && (
                   <button
                     type="button"
                     onClick={handleSendAllToStudio}
@@ -1287,22 +1705,265 @@ export function ReverseRecipeWorkshop() {
                     <span>全部去创作台（{extractedReadyCount} 项）</span>
                     <ArrowRightIcon className="size-3.5" />
                   </button>
-                ) : (
-                  <span className="text-xs text-muted-foreground">
-                    完成后可拉帘对比原型图、存素材夹或一键送入创作台
-                  </span>
                 )}
               </div>
 
               <div className={cn('grid gap-4', resultGridClass)}>
                 {activeResultChannels.map((ch) => {
                   const st = channelStates[ch.id]
-                  const preset =
+                  const selectedPreset =
                     ch.presets.find((p) => p.id === presetByChannel[ch.id]) ?? ch.presets[0]!
+                  const displayPresetLabel = st.presetLabel ?? selectedPreset.label
+                  const presetChangedSinceRun = Boolean(
+                    st.presetId && st.presetId !== selectedPreset.id
+                  )
+                  const retryTitle = presetChangedSinceRun
+                    ? `改用「${selectedPreset.label}」重新拆解（旧图已保留在我的素材）`
+                    : '重新拆解这项（旧图已保留在我的素材）'
                   const Icon = ch.icon
                   const isBusy =
                     st.status === 'uploading' || st.status === 'queued' || st.status === 'generating'
                   const isWaiting = st.status === 'waiting'
+                  const isSingleLandscapeScene = isSingleResult && ch.id === 'scene'
+                  const resolvedDisplayTitle =
+                    st.saveTitle || resolvePreferredTitle(ch.id, source?.r2Key)
+
+                  if (isSingleResult) {
+                    return (
+                      <motion.article
+                        key={ch.id}
+                        initial={prefersReduced ? false : { opacity: 0, y: 12 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
+                        className="grid grid-cols-1 overflow-hidden rounded-[22px] border border-border/90 bg-card shadow-xs md:grid-cols-12"
+                      >
+                        <div
+                          className={cn(
+                            'relative flex w-full items-center justify-center overflow-hidden bg-secondary/65 p-5 text-foreground md:col-span-7 dark:bg-[#161513] dark:text-[#F5F1E8]',
+                            isSingleLandscapeScene ? 'aspect-[4/3]' : 'min-h-[340px] md:min-h-[400px]'
+                          )}
+                        >
+                          <DarkroomDotMatrixField
+                            active={isBusy}
+                            mode={st.status === 'queued' ? 'ripple' : 'warp'}
+                          />
+
+                          {st.status === 'succeeded' && st.resultUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectFocusName(false)
+                                setInspectKind(ch.id)
+                              }}
+                              className="group relative flex size-full cursor-pointer items-center justify-center focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            >
+                              <img
+                                src={st.resultUrl}
+                                alt={ch.label}
+                                className="max-h-[420px] max-w-full rounded-xl object-contain shadow-lg transition-transform duration-200 group-hover:scale-[1.02]"
+                              />
+                              <span className="pointer-events-none absolute right-2 bottom-2 inline-flex h-7.5 items-center gap-1 rounded-full bg-black/75 px-2.5 text-xs font-medium text-white opacity-90 backdrop-blur-xs">
+                                <Columns2Icon className="size-3.5 text-[#E5A918]" />
+                                <span>对比原图</span>
+                              </span>
+                            </button>
+                          ) : isWaiting ? (
+                            <div className="relative z-10 flex flex-col items-center gap-2.5 text-center">
+                              <ClockIcon className="size-6 text-muted-foreground" />
+                              <div className="text-xs font-medium text-muted-foreground">
+                                {st.progressText || '等待前项完成…'}
+                              </div>
+                            </div>
+                          ) : isBusy ? (
+                            <div className="relative z-10 flex flex-col items-center gap-3 text-center">
+                              <LoaderCircleIcon className="size-8 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                              <div className="text-xs font-semibold text-foreground">
+                                {st.progressText || '正在拆解中…'}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="relative z-10 flex max-w-[260px] flex-col items-center gap-2.5 text-center">
+                              <CircleAlertIcon className="size-7 text-destructive" />
+                              <div className="text-sm font-semibold text-destructive">
+                                拆解失败（已退积分）
+                              </div>
+                              <p className="text-xs leading-relaxed text-muted-foreground">
+                                {st.errorMessage}
+                              </p>
+                              <button
+                                type="button"
+                                disabled={isAnyRunning}
+                                onClick={() => void handleExtractSelected(ch.id)}
+                                className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
+                              >
+                                <RotateCcwIcon className="size-3.5" />
+                                <span>重试这项</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col justify-between gap-4 border-t border-border/75 p-5 md:col-span-5 md:border-t-0 md:border-l">
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <Icon style={{ color: ch.ledHex }} className="size-4.5 shrink-0" />
+                                <span className="text-base font-bold text-foreground">{ch.label}</span>
+                              </div>
+                              <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+                                {displayPresetLabel}
+                              </span>
+                            </div>
+
+                            {st.status === 'succeeded' && st.resultUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInspectFocusName(true)
+                                  setInspectKind(ch.id)
+                                }}
+                                title={resolvedDisplayTitle}
+                                className="group/title flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-border/75 bg-secondary/35 px-3 py-2.5 text-left transition-colors hover:border-foreground/30"
+                              >
+                                <span className="truncate text-sm font-bold text-foreground transition-colors group-hover/title:text-[#D9381E]">
+                                  {resolvedDisplayTitle}
+                                </span>
+                                <PencilIcon className="size-3.5 shrink-0 text-muted-foreground opacity-70 transition-opacity group-hover/title:opacity-100" />
+                              </button>
+                            ) : (
+                              <p className="text-xs leading-relaxed text-muted-foreground">
+                                {isBusy
+                                  ? st.progressText || `正在拆解${ch.label}，完成后将自动存入我的素材`
+                                  : isWaiting
+                                    ? st.progressText || '等待前项完成…'
+                                    : st.errorMessage || '拆解未完成，可点击左侧按钮重试'}
+                              </p>
+                            )}
+                          </div>
+
+                          {st.status === 'succeeded' && st.resultUrl && (
+                            <div className="space-y-2.5">
+                              <button
+                                type="button"
+                                onClick={() => injectChannelToStudio(ch.id, true)}
+                                className={cn(
+                                  'inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 text-xs font-bold transition-colors',
+                                  st.injected
+                                    ? 'bg-[#19857B]/15 text-[#116E65] dark:text-[#4FD1C5]'
+                                    : 'bg-foreground text-background hover:opacity-90'
+                                )}
+                              >
+                                {st.injected ? (
+                                  <>
+                                    <CheckCircle2Icon className="size-4" />
+                                    <span>已进创作台</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ArrowRightIcon className="size-4" />
+                                    <span>去创作台使用</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setInspectFocusName(false)
+                                    setInspectKind(ch.id)
+                                  }}
+                                  className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-secondary/45 px-3 text-xs font-semibold text-foreground hover:bg-secondary"
+                                >
+                                  <Columns2Icon className="size-3.5 shrink-0" />
+                                  <span>对比原图</span>
+                                </button>
+                                {!st.savedAssetId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveChannelToVault(ch.id)}
+                                    disabled={st.saving}
+                                    className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-secondary/45 px-3 text-xs font-semibold text-foreground hover:bg-secondary disabled:opacity-50"
+                                  >
+                                    <BookmarkPlusIcon className="size-3.5 shrink-0" />
+                                    <span>{st.saving ? '保存中…' : '存素材'}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isAnyRunning}
+                                  title={retryTitle}
+                                  onClick={() => void handleExtractSelected(ch.id)}
+                                  className="inline-flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
+                                >
+                                  <RotateCcwIcon className="size-3.5 shrink-0" />
+                                  <span className="truncate">
+                                    {presetChangedSinceRun ? `按「${selectedPreset.label}」重拆` : '重新拆解'}
+                                  </span>
+                                </button>
+                                <a
+                                  href={st.resultUrl}
+                                  download={downloadFileName(resolvedDisplayTitle, st.resultUrl)}
+                                  aria-label={`下载${ch.label}原图`}
+                                  title="下载原图"
+                                  className="inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                                >
+                                  <DownloadIcon className="size-3.5" />
+                                </a>
+                              </div>
+
+                              {ch.id === 'portrait' && (
+                                <div className="flex flex-wrap items-center gap-2 border-t border-border/70 pt-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      playBrassDialTick()
+                                      void navigate({
+                                        to: '/character-sheet',
+                                        search: { source: st.resultUrl },
+                                      })
+                                    }}
+                                    className="inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/85 bg-secondary/40 px-3 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                                  >
+                                    <UsersIcon className="size-3.5 text-muted-foreground" />
+                                    <span>角色设定</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      playBrassDialTick()
+                                      void navigate({
+                                        to: '/two-shot',
+                                        search: { source: st.resultUrl },
+                                      })
+                                    }}
+                                    className="inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/85 bg-secondary/40 px-3 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                                  >
+                                    <UsersRoundIcon className="size-3.5 text-muted-foreground" />
+                                    <span>多人合影</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      playBrassDialTick()
+                                      void navigate({
+                                        to: '/stickers',
+                                        search: { source: st.resultUrl },
+                                      })
+                                    }}
+                                    className="inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/85 bg-secondary/40 px-3 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                                  >
+                                    <SmileIcon className="size-3.5 text-muted-foreground" />
+                                    <span>表情包</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </motion.article>
+                    )
+                  }
 
                   return (
                     <motion.article
@@ -1314,16 +1975,15 @@ export function ReverseRecipeWorkshop() {
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-border/75 px-3.5 py-2.5">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs text-muted-foreground">{ch.code}</span>
                           <Icon style={{ color: ch.ledHex }} className="size-4 shrink-0" />
                           <span className="text-sm font-bold text-foreground">{ch.label}</span>
                         </div>
                         <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-                          {preset.label}
+                          {displayPresetLabel}
                         </span>
                       </div>
 
-                      <div className="relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden bg-[#16161B] p-3.5 text-[#F5F1E8]">
+                      <div className="relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden bg-secondary/65 p-3.5 text-foreground dark:bg-[#161513] dark:text-[#F5F1E8]">
                         <DarkroomDotMatrixField
                           active={isBusy}
                           mode={st.status === 'queued' ? 'ripple' : 'warp'}
@@ -1333,10 +1993,10 @@ export function ReverseRecipeWorkshop() {
                           <button
                             type="button"
                             onClick={() => {
+                              setInspectFocusName(false)
                               setInspectKind(ch.id)
-                              setInspectStep('compare')
                             }}
-                            className="group relative flex size-full cursor-pointer items-center justify-center"
+                            className="group relative flex size-full cursor-pointer items-center justify-center focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                           >
                             <img
                               src={st.resultUrl}
@@ -1350,31 +2010,32 @@ export function ReverseRecipeWorkshop() {
                           </button>
                         ) : isWaiting ? (
                           <div className="relative z-10 flex flex-col items-center gap-2.5 text-center">
-                            <ClockIcon className="size-6 text-[#A6A199]" />
-                            <div className="text-xs font-medium text-[#D6D1C7]">
-                              {st.progressText || '等待前项完成自动接力…'}
+                            <ClockIcon className="size-6 text-muted-foreground" />
+                            <div className="text-xs font-medium text-muted-foreground">
+                              {st.progressText || '等待前项完成…'}
                             </div>
                           </div>
                         ) : isBusy ? (
                           <div className="relative z-10 flex flex-col items-center gap-3 text-center">
-                            <LoaderCircleIcon className="size-8 animate-spin text-[#E5A918]" />
-                            <div className="text-xs font-semibold text-[#F5F1E8]">
+                            <LoaderCircleIcon className="size-8 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                            <div className="text-xs font-semibold text-foreground">
                               {st.progressText || '正在拆解中…'}
                             </div>
                           </div>
                         ) : (
                           <div className="relative z-10 flex max-w-[220px] flex-col items-center gap-2.5 text-center">
                             <CircleAlertIcon className="size-7 text-destructive" />
-                            <div className="text-sm font-semibold text-[#FF8A80]">
+                            <div className="text-sm font-semibold text-destructive">
                               拆解失败（已退积分）
                             </div>
-                            <p className="text-xs leading-relaxed text-[#A6A199]">
+                            <p className="text-xs leading-relaxed text-muted-foreground">
                               {st.errorMessage}
                             </p>
                             <button
                               type="button"
+                              disabled={isAnyRunning}
                               onClick={() => void handleExtractSelected(ch.id)}
-                              className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3.5 text-xs font-semibold text-white hover:bg-white/20"
+                              className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
                             >
                               <RotateCcwIcon className="size-3.5" />
                               <span>重试这项</span>
@@ -1388,22 +2049,22 @@ export function ReverseRecipeWorkshop() {
                           <button
                             type="button"
                             onClick={() => {
+                              setInspectFocusName(true)
                               setInspectKind(ch.id)
-                              setInspectStep('save')
                             }}
                             title={st.saveTitle || ch.label}
-                            className="group/title flex items-center justify-between gap-2 text-left"
+                            className="group/title flex cursor-pointer items-center justify-between gap-2 text-left"
                           >
                             <span className="truncate text-xs font-bold text-foreground transition-colors group-hover/title:text-[#D9381E]">
-                              {st.saveTitle || resolvePreferredTitle(ch.id, source?.r2Key)}
+                              {resolvedDisplayTitle}
                             </span>
                             <PencilIcon className="size-3.5 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover/title:opacity-100" />
                           </button>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => injectChannelToStudio(ch.id, false)}
+                              onClick={() => injectChannelToStudio(ch.id, true)}
                               className={cn(
                                 'inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 text-xs font-bold transition-colors',
                                 st.injected
@@ -1424,30 +2085,38 @@ export function ReverseRecipeWorkshop() {
                               )}
                             </button>
 
+                            {!st.savedAssetId ? (
+                              <button
+                                type="button"
+                                disabled={st.saving}
+                                onClick={() => void handleSaveChannelToVault(ch.id)}
+                                title="存入我的素材"
+                                className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/50 px-2.5 text-xs font-semibold text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+                              >
+                                <BookmarkPlusIcon className="size-3.5" />
+                                <span>{st.saving ? '保存中' : '存素材'}</span>
+                              </button>
+                            ) : (
+                              <a
+                                href={st.resultUrl}
+                                download={downloadFileName(resolvedDisplayTitle, st.resultUrl)}
+                                aria-label={`下载${ch.label}原图`}
+                                title="下载原图"
+                                className="inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-border bg-secondary/45 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                              >
+                                <DownloadIcon className="size-3.5" />
+                              </a>
+                            )}
+
                             <button
                               type="button"
-                              onClick={() => {
-                                setInspectKind(ch.id)
-                                setInspectStep('save')
-                              }}
-                              className={cn(
-                                'inline-flex h-9 cursor-pointer items-center gap-1 rounded-full border px-3 text-xs font-semibold transition-colors',
-                                st.savedAssetId
-                                  ? 'border-[#19857B]/45 bg-[#19857B]/12 text-[#116E65] dark:text-[#4FD1C5]'
-                                  : 'border-border bg-secondary/50 text-foreground hover:bg-secondary'
-                              )}
+                              disabled={isAnyRunning}
+                              aria-label={`重新拆解${ch.label}`}
+                              title={retryTitle}
+                              onClick={() => void handleExtractSelected(ch.id)}
+                              className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-secondary/45 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
                             >
-                              {st.savedAssetId ? (
-                                <>
-                                  <BookmarkCheckIcon className="size-3.5" />
-                                  <span>已存</span>
-                                </>
-                              ) : (
-                                <>
-                                  <BookmarkPlusIcon className="size-3.5" />
-                                  <span>存素材</span>
-                                </>
-                              )}
+                              <RotateCcwIcon className="size-3.5" />
                             </button>
                           </div>
                         </div>
@@ -1460,51 +2129,67 @@ export function ReverseRecipeWorkshop() {
           )}
         </div>
       ) : (
-        /* 素材夹独立页签 */
+        /* 我的素材独立页签 */
         <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <FolderHeartIcon className="size-5 text-[#D9381E]" />
-              <h2 className="ed-display-serif text-xl text-foreground sm:text-2xl">素材夹</h2>
-              <span className="rounded-full bg-secondary px-3 py-0.5 font-mono text-xs font-semibold text-muted-foreground">
-                {user ? vaultAssets.length : 0} 项
-              </span>
-            </div>
-            <span className="text-xs text-muted-foreground">
-              云端同步 · 创作台与参考库均可直接调用
-            </span>
-          </div>
+          {user && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {vaultTabs.map((tab) => {
+                  const active = vaultTab === tab.id
+                  const count = vaultCountByDim[tab.id] || 0
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        playBrassDialTick()
+                        setVaultTab(tab.id)
+                      }}
+                      className={cn(
+                        'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition-colors',
+                        active
+                          ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
+                          : 'border-border/85 bg-card text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+                      )}
+                    >
+                      <span>{tab.label}</span>
+                      {count > 0 && (
+                        <span className="font-mono text-xs tabular-nums opacity-75">{count}</span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {BASE_VAULT_TABS.map((tab) => {
-              const active = vaultTab === tab.id
-              const count = vaultCountByDim[tab.id] || 0
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    playBrassDialTick()
-                    setVaultTab(tab.id)
-                  }}
-                  className={cn(
-                    'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition-colors',
-                    active
-                      ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
-                      : 'border-border/85 bg-card text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+              {eligibleVaultAssets.length > 0 && (
+                <div className="flex h-9 w-full items-center gap-2 rounded-full border border-border/85 bg-card px-3 focus-within:border-[#E5A918]/65 sm:w-60">
+                  <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <input
+                    type="text"
+                    value={vaultSearch}
+                    onChange={(e) => setVaultSearch(e.target.value)}
+                    placeholder="搜索素材名或形态…"
+                    className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
+                  />
+                  {vaultSearch && (
+                    <button
+                      type="button"
+                      aria-label="清空素材搜索"
+                      onClick={() => setVaultSearch('')}
+                      className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    >
+                      <XIcon className="size-3" />
+                    </button>
                   )}
-                >
-                  <span>{tab.label}</span>
-                  {count > 0 && <span className="font-mono text-xs opacity-75">{count}</span>}
-                </button>
-              )
-            })}
-          </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {!user ? (
             <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-border/85 bg-card/60 py-12 text-center">
               <p className="text-sm font-medium text-muted-foreground">
-                登录后拆图成果会自动存入素材夹，支持姿势、服装、人像与场景跨设备调用
+                登录后拆图成果会自动存入我的素材，支持姿势、服装、人像与场景跨设备调用
               </p>
               <Button
                 type="button"
@@ -1518,26 +2203,62 @@ export function ReverseRecipeWorkshop() {
           ) : vaultLoading ? (
             <div className="flex items-center justify-center py-12 text-xs text-muted-foreground">
               <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
-              <span>正在加载素材夹…</span>
+              <span>正在加载我的素材…</span>
             </div>
           ) : visibleVaultAssets.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-border/85 bg-card/50 py-12 text-center text-sm text-muted-foreground">
-              这个分类还没有素材，在拆图台拆解完成后会自动保存在这里
+            <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-border/85 bg-card/50 py-12 text-center">
+              <p className="text-sm text-muted-foreground">
+                {vaultSearch.trim()
+                  ? `没有找到包含「${vaultSearch.trim()}」的素材`
+                  : '这个分类还没有素材，在拆图台拆解完成后会自动保存在这里'}
+              </p>
+              {vaultSearch.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => setVaultSearch('')}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground hover:border-foreground/30 hover:bg-secondary"
+                >
+                  <XIcon className="size-3.5" />
+                  <span>清空搜索</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playBrassDialTick()
+                    setWorkspaceTab('workbench')
+                  }}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground hover:border-foreground/30 hover:bg-secondary"
+                >
+                  <ScissorsIcon className="size-3.5" />
+                  <span>返回拆图台</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
               {visibleVaultAssets.map((asset) => {
                 const isPromptCard = asset.assetFormat === 'prompt_card'
                 const isRenaming = renamingAssetId === asset.id
+                const dimLabel = DIM_LABEL[asset.dimension]
+                const primaryTag = asset.tags.find((t) => t && t !== dimLabel)
                 return (
                   <article
                     key={asset.id}
                     className="group flex flex-col overflow-hidden rounded-[20px] border border-border/85 bg-card transition-colors hover:border-foreground/35"
                   >
                     {isPromptCard ? (
-                      <div className="flex aspect-[4/3] flex-col justify-between gap-2 bg-secondary/45 p-3">
+                      <div className="flex aspect-[3/4] flex-col justify-between gap-2 bg-secondary/45 p-3">
                         {asset.imageUrl ? (
-                          <div className="relative flex-1 overflow-hidden rounded-xl border border-border/60 bg-[#141311]">
+                          <button
+                            type="button"
+                            aria-label={`放大查看 ${asset.title}`}
+                            onClick={() =>
+                              asset.imageUrl &&
+                              setZoomImage({ url: asset.imageUrl, title: asset.title })
+                            }
+                            className="relative flex-1 cursor-zoom-in overflow-hidden rounded-xl border border-border/60 bg-secondary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                          >
                             <img
                               src={asset.imageUrl}
                               alt={asset.title}
@@ -1545,9 +2266,9 @@ export function ReverseRecipeWorkshop() {
                               className="size-full object-cover"
                             />
                             <span className="absolute top-2 left-2 rounded-full bg-black/72 px-2.5 py-0.5 text-xs font-medium text-white backdrop-blur-xs">
-                              {DIM_LABEL[asset.dimension]}
+                              {dimLabel}
                             </span>
-                          </div>
+                          </button>
                         ) : (
                           <div className="relative flex flex-1 overflow-hidden rounded-xl border border-border/60">
                             {(asset.palette.length > 0
@@ -1557,7 +2278,7 @@ export function ReverseRecipeWorkshop() {
                               <span key={`${hex}_${idx}`} style={{ backgroundColor: hex }} className="flex-1" />
                             ))}
                             <span className="absolute top-2 left-2 rounded-full bg-black/72 px-2.5 py-0.5 text-xs font-medium text-white backdrop-blur-xs">
-                              {DIM_LABEL[asset.dimension]}
+                              {dimLabel}
                             </span>
                           </div>
                         )}
@@ -1565,8 +2286,11 @@ export function ReverseRecipeWorkshop() {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => asset.imageUrl && setZoomUrl(asset.imageUrl)}
-                        className="relative aspect-[3/4] w-full cursor-zoom-in overflow-hidden bg-[#141311]"
+                        aria-label={`放大查看 ${asset.title}`}
+                        onClick={() =>
+                          asset.imageUrl && setZoomImage({ url: asset.imageUrl, title: asset.title })
+                        }
+                        className="relative aspect-[3/4] w-full cursor-zoom-in overflow-hidden bg-secondary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       >
                         {asset.imageUrl && (
                           <img
@@ -1576,15 +2300,22 @@ export function ReverseRecipeWorkshop() {
                             className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]"
                           />
                         )}
-                        <span className="absolute top-2.5 left-2.5 rounded-full bg-black/72 px-2.5 py-0.5 text-xs font-medium text-white backdrop-blur-xs">
-                          {DIM_LABEL[asset.dimension]}
-                        </span>
+                        <div className="pointer-events-none absolute top-2.5 right-2.5 left-2.5 flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-full bg-black/72 px-2.5 py-0.5 text-xs font-medium text-white backdrop-blur-xs">
+                            {dimLabel}
+                          </span>
+                          {primaryTag && (
+                            <span className="max-w-[110px] truncate rounded-full bg-black/55 px-2 py-0.5 text-xs text-white/90 backdrop-blur-xs">
+                              {primaryTag}
+                            </span>
+                          )}
+                        </div>
                       </button>
                     )}
 
                     <div className="flex flex-1 flex-col justify-between gap-2.5 p-3">
                       {isRenaming ? (
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1">
                           <input
                             type="text"
                             value={renamingValue}
@@ -1595,14 +2326,23 @@ export function ReverseRecipeWorkshop() {
                               if (e.key === 'Enter') void handleConfirmRename(asset.id)
                               if (e.key === 'Escape') setRenamingAssetId(null)
                             }}
-                            className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-[#E5A918]"
+                            className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-2 text-base text-foreground outline-none focus:border-[#E5A918] sm:text-xs"
                           />
                           <button
                             type="button"
+                            aria-label="确认改名"
                             onClick={() => void handleConfirmRename(asset.id)}
-                            className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-foreground text-background"
+                            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-foreground text-background"
                           >
-                            <CheckIcon className="size-4" />
+                            <CheckIcon className="size-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="取消改名"
+                            onClick={() => setRenamingAssetId(null)}
+                            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-secondary/60 text-muted-foreground hover:text-foreground"
+                          >
+                            <XIcon className="size-3.5" />
                           </button>
                         </div>
                       ) : (
@@ -1625,7 +2365,7 @@ export function ReverseRecipeWorkshop() {
                             <button
                               type="button"
                               aria-label="删除"
-                              onClick={() => void handleDeleteVaultAsset(asset)}
+                              onClick={() => setPendingDeleteAsset(asset)}
                               className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
                             >
                               <Trash2Icon className="size-3.5" />
@@ -1634,14 +2374,46 @@ export function ReverseRecipeWorkshop() {
                         </div>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={() => applyVaultAssetToStudio(asset)}
-                        className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full bg-secondary text-xs font-bold text-foreground transition-colors hover:bg-foreground hover:text-background"
-                      >
-                        <span>去创作台使用</span>
-                        <ArrowRightIcon className="size-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => applyVaultAssetToStudio(asset)}
+                          className="inline-flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-full bg-secondary px-2.5 text-xs font-bold text-foreground transition-colors hover:bg-foreground hover:text-background"
+                        >
+                          <span className="truncate">去创作台</span>
+                          <ArrowRightIcon className="size-3.5 shrink-0" />
+                        </button>
+                        {asset.imageUrl && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isAnyRunning}
+                              aria-label={`将「${asset.title}」设为参考图`}
+                              title="设为参考图再拆"
+                              onClick={() => {
+                                setWorkspaceTab('workbench')
+                                void applyPlatformImageAsSource({
+                                  imageUrl: asset.imageUrl!,
+                                  title: asset.title,
+                                  sourceKind: 'vault',
+                                })
+                              }}
+                              className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <ScissorsIcon className="size-3.5" />
+                            </button>
+                            <a
+                              href={asset.imageUrl}
+                              download={downloadFileName(asset.title, asset.imageUrl)}
+                              aria-label={`下载「${asset.title}」`}
+                              title="下载原图"
+                              className="inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                            >
+                              <DownloadIcon className="size-3.5" />
+                            </a>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </article>
                 )
@@ -1651,193 +2423,191 @@ export function ReverseRecipeWorkshop() {
         </section>
       )}
 
-      {/* 结果检查弹窗（对比原图 / 命名收藏 / 下载 / 去创作台） */}
+      {/* 结果检查弹窗（单页对比原图 + 内联改名 + 下载 / 跨工具使用） */}
       <Dialog
         open={inspectKind !== null && Boolean(inspectState?.resultUrl)}
         onOpenChange={(open) => {
-          if (!open) setInspectKind(null)
+          if (!open) {
+            setInspectKind(null)
+            setInspectFocusName(false)
+          }
         }}
       >
-        <DialogContent className="flex max-h-[88vh] flex-col gap-4 overflow-hidden rounded-[24px] p-5 sm:max-w-2xl sm:p-6">
+        <DialogContent className="flex max-h-[88vh] w-[calc(100%-1.5rem)] max-w-2xl flex-col gap-3.5 overflow-hidden rounded-[24px] p-5 sm:max-w-2xl sm:p-6">
           {inspectSpec && inspectState?.resultUrl && (
             <>
-              <DialogHeader className="flex flex-row items-center justify-between gap-3 space-y-0 border-b border-border/75 pb-3.5">
+              <DialogHeader className="flex flex-row items-center justify-between gap-3 space-y-0 border-b border-border/75 pb-3 pr-8">
                 <DialogTitle className="text-base font-extrabold text-foreground">
                   {inspectSpec.label}拆图结果
                 </DialogTitle>
-                <div className="mr-6 inline-flex rounded-full border border-border bg-secondary/45 p-1">
-                  {(
-                    [
-                      { id: 'compare', label: '对比原图' },
-                      { id: 'save', label: '命名与收藏' },
-                    ] as const
-                  ).map((step) => (
-                    <button
-                      key={step.id}
-                      type="button"
-                      onClick={() => {
-                        playBrassDialTick()
-                        setInspectStep(step.id)
-                      }}
-                      className={cn(
-                        'h-8 cursor-pointer rounded-full px-3.5 text-xs font-semibold transition-colors',
-                        inspectStep === step.id
-                          ? 'bg-foreground text-background'
-                          : 'text-muted-foreground hover:text-foreground'
-                      )}
-                    >
-                      {step.label}
-                    </button>
-                  ))}
-                </div>
+                {inspectState.presetLabel && (
+                  <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+                    {inspectState.presetLabel}
+                  </span>
+                )}
               </DialogHeader>
 
-              <AnimatePresence mode="wait" initial={false}>
-                {inspectStep === 'compare' ? (
-                  <motion.div
-                    key="step-compare"
-                    initial={prefersReduced ? false : { opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={prefersReduced ? undefined : { opacity: 0, y: -6 }}
-                    transition={MOTION_SPRING_CRISP}
-                    className="space-y-4 overflow-y-auto"
-                  >
-                    <div className="overflow-hidden rounded-2xl bg-[#121110]">
-                      {source ? (
-                        <OpticalSplitCurtain
-                          leftSrc={source.previewUrl}
-                          rightSrc={inspectState.resultUrl}
-                          leftLabel="原型图"
-                          heading={`原型图 ⇄ ${inspectSpec.label}`}
-                          rightLabel={`拆出的${inspectSpec.label}`}
-                          title={`${inspectSpec.label}对比`}
-                          hintText="左右拖动滑块或按方向键，实时对照原型图与拆解结果"
-                          countLabel="对比"
-                          viewportClassName="h-[360px] sm:h-[420px]"
-                          className="w-full"
-                        />
-                      ) : (
-                        <img
-                          src={inspectState.resultUrl}
-                          alt={inspectSpec.label}
-                          className="mx-auto max-h-[420px] object-contain p-3"
-                        />
-                      )}
-                    </div>
-                  </motion.div>
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
+                {source ? (
+                  <OpticalSplitCurtain
+                    leftSrc={source.previewUrl}
+                    rightSrc={inspectState.resultUrl}
+                    leftLabel="参考图"
+                    heading={`参考图 ⇄ ${inspectSpec.label}`}
+                    rightLabel={`拆出的${inspectSpec.label}`}
+                    title={`${inspectSpec.label}对比`}
+                    hintText="左右拖动滑块或按方向键，实时对照参考图与拆解结果"
+                    backdropTone="neutral"
+                    countLabel="对比"
+                    hideHeader
+                    viewportClassName="h-[300px] sm:h-[380px]"
+                    className="w-full"
+                  />
                 ) : (
-                  <motion.div
-                    key="step-save"
-                    initial={prefersReduced ? false : { opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={prefersReduced ? undefined : { opacity: 0, y: -6 }}
-                    transition={MOTION_SPRING_CRISP}
-                    className="space-y-4"
-                  >
-                    <div className="flex flex-col items-center gap-4 sm:flex-row">
-                      <img
-                        src={inspectState.resultUrl}
-                        alt={inspectSpec.label}
-                        className="h-44 w-36 shrink-0 rounded-2xl border border-border bg-[#121110] object-contain p-1.5"
-                      />
-                      <div className="w-full flex-1 space-y-3">
-                        <label className="block space-y-1.5">
-                          <span className="text-xs font-bold text-foreground">
-                            给这份{inspectSpec.label}起个好记的名字
-                          </span>
-                          <input
-                            type="text"
-                            value={inspectState.saveTitle ?? ''}
-                            onChange={(e) => {
-                              const nextVal = e.target.value
-                              userEditedTitlesRef.current[inspectSpec.id] = true
-                              setChannelStates((prev) => ({
-                                ...prev,
-                                [inspectSpec.id]: {
-                                  ...prev[inspectSpec.id],
-                                  saveTitle: nextVal,
-                                },
-                              }))
-                            }}
-                            maxLength={40}
-                            placeholder="例如：黑色风衣、雨夜街道…"
-                            className="h-11 w-full rounded-xl border border-border bg-secondary/35 px-3.5 text-sm font-semibold text-foreground outline-none focus:border-[#E5A918]"
-                          />
-                        </label>
-
-                        <button
-                          type="button"
-                          disabled={inspectState.saving}
-                          onClick={() => void handleSaveChannelToVault(inspectSpec.id)}
-                          className={cn(
-                            'inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full border text-sm font-bold transition-colors',
-                            inspectState.savedAssetId
-                              ? 'border-[#19857B]/45 bg-[#19857B]/15 text-[#116E65] dark:text-[#4FD1C5]'
-                              : 'border-border bg-secondary/50 text-foreground hover:bg-secondary'
-                          )}
-                        >
-                          {inspectState.savedAssetId ? (
-                            <>
-                              <BookmarkCheckIcon className="size-4" />
-                              <span>已存素材夹 · 保存新名称</span>
-                            </>
-                          ) : (
-                            <>
-                              <BookmarkPlusIcon className="size-4" />
-                              <span>存入素材夹</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  </motion.div>
+                  <div className="overflow-hidden rounded-2xl bg-secondary/70 dark:bg-[#121110]">
+                    <img
+                      src={inspectState.resultUrl}
+                      alt={inspectSpec.label}
+                      className="mx-auto max-h-[380px] object-contain p-3"
+                    />
+                  </div>
                 )}
-              </AnimatePresence>
 
-              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border/75 pt-3.5">
-                <a
-                  href={inspectState.resultUrl}
-                  download={downloadFileName(`extract-${inspectSpec.id}`, inspectState.resultUrl)}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-full border border-border bg-secondary/45 px-4 text-xs font-semibold text-foreground hover:bg-secondary"
-                >
-                  <DownloadIcon className="size-4" />
-                  <span>下载原图</span>
-                </a>
-
-                <div className="flex items-center gap-2">
-                  {inspectStep === 'compare' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playBrassDialTick()
-                        setInspectStep('save')
-                      }}
-                      className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground hover:bg-secondary"
-                    >
-                      <BookmarkPlusIcon className="size-4" />
-                      <span>命名并收藏</span>
-                    </button>
-                  )}
+                <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/80 bg-secondary/30 px-3 py-2">
+                  <span className="shrink-0 text-xs font-medium text-muted-foreground">
+                    素材名称
+                  </span>
+                  <input
+                    type="text"
+                    autoFocus={inspectFocusName}
+                    value={inspectState.saveTitle ?? ''}
+                    onChange={(e) => {
+                      const nextVal = e.target.value
+                      userEditedTitlesRef.current[inspectSpec.id] = true
+                      setChannelStates((prev) => ({
+                        ...prev,
+                        [inspectSpec.id]: {
+                          ...prev[inspectSpec.id],
+                          saveTitle: nextVal,
+                        },
+                      }))
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !inspectState.saving) {
+                        e.preventDefault()
+                        void handleSaveChannelToVault(inspectSpec.id)
+                      }
+                    }}
+                    maxLength={40}
+                    placeholder={`给这份${inspectSpec.label}起个名字…`}
+                    className="h-8 min-w-0 flex-1 rounded-lg bg-transparent px-1.5 text-base font-semibold text-foreground outline-none focus:bg-card sm:text-xs"
+                  />
                   <button
                     type="button"
-                    onClick={() => injectChannelToStudio(inspectSpec.id, true)}
-                    className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-5 text-xs font-bold text-background hover:opacity-90"
+                    disabled={inspectState.saving}
+                    onClick={() => void handleSaveChannelToVault(inspectSpec.id)}
+                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-55"
                   >
-                    <span>去创作台使用</span>
-                    <ArrowRightIcon className="size-4" />
+                    {inspectState.saving ? (
+                      <>
+                        <LoaderCircleIcon className="size-3.5 animate-spin" />
+                        <span>保存中</span>
+                      </>
+                    ) : inspectState.savedAssetId ? (
+                      <>
+                        <CheckIcon className="size-3.5 text-[#116E65] dark:text-[#4FD1C5]" />
+                        <span>保存名称</span>
+                      </>
+                    ) : (
+                      <>
+                        <BookmarkPlusIcon className="size-3.5" />
+                        <span>存入我的素材</span>
+                      </>
+                    )}
                   </button>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border/75 pt-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={inspectState.resultUrl}
+                    download={downloadFileName(
+                      inspectState.saveTitle?.trim() || `extract-${inspectSpec.id}`,
+                      inspectState.resultUrl
+                    )}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-full border border-border bg-secondary/45 px-4 text-xs font-semibold text-foreground hover:bg-secondary"
+                  >
+                    <DownloadIcon className="size-4" />
+                    <span>下载原图</span>
+                  </a>
+
+                  {inspectSpec.id === 'portrait' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetUrl = inspectState.resultUrl
+                          setInspectKind(null)
+                          playBrassDialTick()
+                          void navigate({ to: '/character-sheet', search: { source: targetUrl } })
+                        }}
+                        className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary"
+                      >
+                        <UsersIcon className="size-3.5 text-muted-foreground" />
+                        <span>角色设定</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetUrl = inspectState.resultUrl
+                          setInspectKind(null)
+                          playBrassDialTick()
+                          void navigate({ to: '/two-shot', search: { source: targetUrl } })
+                        }}
+                        className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary"
+                      >
+                        <UsersRoundIcon className="size-3.5 text-muted-foreground" />
+                        <span>多人合影</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetUrl = inspectState.resultUrl
+                          setInspectKind(null)
+                          playBrassDialTick()
+                          void navigate({ to: '/stickers', search: { source: targetUrl } })
+                        }}
+                        className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary"
+                      >
+                        <SmileIcon className="size-3.5 text-muted-foreground" />
+                        <span>表情包</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => injectChannelToStudio(inspectSpec.id, true)}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-5 text-xs font-bold text-background hover:opacity-90"
+                >
+                  <span>去创作台使用</span>
+                  <ArrowRightIcon className="size-4" />
+                </button>
               </div>
             </>
           )}
         </DialogContent>
       </Dialog>
 
-      <ExtractSourcePickerDialog
+      <ReferenceSourcePickerDialog
         open={sourcePickerOpen}
         activeTab={sourcePickerTab}
         isLoggedIn={Boolean(user)}
         recentWorks={recentSucceededWorks}
+        currentImageUrl={source?.previewUrl}
+        onSelectLocalFile={(file) => void applyLocalFile(file)}
         onTabChange={setSourcePickerTab}
         onOpenChange={setSourcePickerOpen}
         onSelectImage={(picked) => void applyPlatformImageAsSource(picked)}
@@ -1845,13 +2615,42 @@ export function ReverseRecipeWorkshop() {
       />
 
       <ImageViewer
-        open={zoomUrl !== null}
+        open={zoomImage !== null}
         onOpenChange={(next) => {
-          if (!next) setZoomUrl(null)
+          if (!next) setZoomImage(null)
         }}
-        imageUrl={zoomUrl || ''}
-        title="原型图大图预览"
+        imageUrl={zoomImage?.url || ''}
+        title={zoomImage?.title || '参考图预览'}
       />
+
+      <AlertDialog
+        open={pendingDeleteAsset !== null}
+        onOpenChange={(next) => {
+          if (!next && !deletingAsset) setPendingDeleteAsset(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认删除这条素材？</AlertDialogTitle>
+            <AlertDialogDescription>
+              将永久删除「{pendingDeleteAsset?.title}」及其云端原图，删除后无法恢复。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingAsset}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deletingAsset}
+              onClick={(e) => {
+                e.preventDefault()
+                void handleConfirmDeleteVaultAsset()
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deletingAsset ? '删除中…' : '确认删除'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

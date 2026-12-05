@@ -1,12 +1,11 @@
 import { useState, type ReactNode } from 'react'
-import { AnimatePresence, motion } from 'motion/react'
-import { CheckIcon, DownloadIcon, ExternalLinkIcon, PlusIcon, XIcon, type LucideIcon } from 'lucide-react'
-import { KineticRollText } from '@/components/motion/SignatureBlocks'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { CheckIcon, DownloadIcon, ExternalLinkIcon, PlusIcon, XIcon, ZoomInIcon, type LucideIcon } from 'lucide-react'
 import { VermilionHankoStamp } from '@/components/motion/SkeuomorphicInstruments'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { CardAccent } from '@/lib/cardAccents'
-import { MOTION_EASE_OUT } from '@/lib/motionTokens'
+import { MOTION_EASE_OUT, MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 
@@ -27,8 +26,9 @@ export function ShowcaseStageTabs<T extends string>({
   onChange: (id: T) => void
   layoutId?: string
 }) {
+  const prefersReduced = useReducedMotion()
   return (
-    <div className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/55 p-1 backdrop-blur-md">
+    <div className="no-scrollbar inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-full border border-border/80 bg-background/85 p-1 shadow-sm backdrop-blur-md dark:border-white/15 dark:bg-black/55">
       {items.map((item) => {
         const active = value === item.id
         const Icon = item.icon
@@ -43,15 +43,17 @@ export function ShowcaseStageTabs<T extends string>({
               }
             }}
             className={cn(
-              'relative inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3.5 sm:py-1.5',
-              active ? 'text-[#151412]' : 'text-[#D6CEC0] hover:text-white'
+              'relative inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-[scale,color] duration-150 ease-[var(--ease-out)] active:scale-[0.96] sm:gap-1.5 sm:px-3.5 sm:py-1.5',
+              active
+                ? 'text-background dark:text-[#151412]'
+                : 'text-muted-foreground hover:text-foreground dark:text-[#D6CEC0] dark:hover:text-white'
             )}
           >
             {active && (
               <motion.span
                 layoutId={layoutId}
-                transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                className="absolute inset-0 rounded-full bg-gradient-to-b from-[#F5C443] to-[#C88E0B] shadow-sm"
+                transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
+                className="absolute inset-0 rounded-full bg-foreground shadow-sm dark:bg-gradient-to-b dark:from-[#F5C443] dark:to-[#C88E0B]"
               />
             )}
             <Icon className="relative z-10 size-3.5" />
@@ -59,6 +61,66 @@ export function ShowcaseStageTabs<T extends string>({
           </button>
         )
       })}
+    </div>
+  )
+}
+
+export function ShowcaseArtworkFrame({
+  imageUrl,
+  alt,
+  direction = 1,
+  onZoom,
+  paperMat = false,
+  className,
+}: {
+  imageUrl: string
+  alt: string
+  direction?: 1 | -1
+  onZoom?: () => void
+  paperMat?: boolean
+  className?: string
+}) {
+  const prefersReduced = useReducedMotion()
+  return (
+    <div className={cn('relative flex items-center justify-center px-10 py-1 sm:px-14', className)}>
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.button
+          key={imageUrl}
+          type="button"
+          onClick={onZoom}
+          disabled={!onZoom}
+          aria-label={onZoom ? `放大查看：${alt}` : alt}
+          initial={prefersReduced ? { opacity: 0 } : { opacity: 0, x: direction * 22, scale: 0.985 }}
+          animate={{ opacity: 1, x: 0, scale: 1 }}
+          exit={prefersReduced ? { opacity: 0 } : { opacity: 0, x: direction * -18, scale: 0.985 }}
+          transition={{ duration: 0.22, ease: MOTION_EASE_OUT }}
+          className={cn(
+            'group relative overflow-hidden rounded-[20px] border p-2.5 text-left shadow-[0_18px_46px_-18px_rgba(18,16,12,0.22)] transition-[border-color,box-shadow] duration-200 ease-[var(--ease-out)] sm:p-3 dark:shadow-[0_22px_52px_-16px_rgba(0,0,0,0.68)]',
+            paperMat
+              ? 'border-border/80 bg-[#FAF8F4] ring-1 ring-inset ring-black/[0.04] dark:border-[#E6E0D4]/30 dark:bg-[#F6F3EC] dark:ring-black/[0.06]'
+              : 'border-border/80 bg-background ring-1 ring-inset ring-black/[0.04] dark:border-white/14 dark:bg-white/[0.045] dark:ring-white/[0.06]',
+            onZoom && 'cursor-zoom-in hover:border-foreground/30 dark:hover:border-white/28'
+          )}
+        >
+          <div className="relative overflow-hidden rounded-[12px]">
+            <img
+              src={imageUrl}
+              alt={alt}
+              draggable={false}
+              className="block max-h-[360px] w-auto max-w-[min(72vw,410px)] object-contain select-none sm:max-h-[440px] dark:brightness-[0.9] dark:contrast-[1.03]"
+            />
+            {onZoom && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-xs font-medium text-white/95 opacity-0 ring-1 ring-white/15 backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100"
+              >
+                <ZoomInIcon className="size-3" />
+                <span>放大</span>
+              </span>
+            )}
+          </div>
+        </motion.button>
+      </AnimatePresence>
     </div>
   )
 }
@@ -77,6 +139,7 @@ export interface ShowcaseDialogProps {
   sidebarBody?: ReactNode
   picked: boolean
   pickLabel: string
+  stampLabel?: string
   onTogglePick: () => void
   downloadHref: string
   downloadName?: string
@@ -100,6 +163,7 @@ export function ShowcaseDialog({
   sidebarBody,
   picked,
   pickLabel,
+  stampLabel = '已加入配方',
   onTogglePick,
   downloadHref,
   downloadName,
@@ -123,6 +187,7 @@ export function ShowcaseDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
+        aria-describedby={undefined}
         className="max-h-[92dvh] w-[95vw] max-w-[960px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-[960px]"
       >
         <div className="relative grid md:grid-cols-[1.25fr_340px]">
@@ -130,27 +195,27 @@ export function ShowcaseDialog({
             <button
               type="button"
               aria-label="关闭弹窗"
-              className="absolute top-4 right-4 z-30 flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-muted-foreground backdrop-blur-md transition-[transform,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1.5 before:content-[''] hover:bg-muted hover:text-foreground active:scale-[0.96]"
+              className="absolute top-4 right-4 z-30 flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-muted-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1.5 before:content-[''] hover:bg-muted hover:text-foreground active:scale-[0.96]"
             >
               <XIcon className="size-4" />
             </button>
           </DialogClose>
 
-          {/* 左侧：黑曜石暗房光学检视台 */}
-          <div className="ks-obsidian-stage dark relative flex min-h-[300px] flex-col items-center justify-between overflow-hidden px-4 pt-14 pb-4 text-[#F5F1E8] sm:min-h-[520px] sm:px-6 sm:pt-16 sm:pb-6">
+          {/* 左侧：双主题暖纸 / 深炭展台 */}
+          <div className="relative flex min-h-[300px] flex-col items-center justify-between overflow-hidden bg-[#F2EEE6] px-4 pt-14 pb-4 text-foreground sm:min-h-[520px] sm:px-6 sm:pt-16 sm:pb-6 dark:bg-[#131210] dark:text-[#F5F1E8]">
             <span
               aria-hidden="true"
               className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1px]"
             />
             {/* 光学取景四角微标尺 */}
-            <span aria-hidden="true" className="pointer-events-none absolute top-3.5 left-3.5 size-3.5 border-t border-l border-[#E5A918]/45" />
-            <span aria-hidden="true" className="pointer-events-none absolute top-3.5 right-3.5 size-3.5 border-t border-r border-[#E5A918]/45" />
-            <span aria-hidden="true" className="pointer-events-none absolute bottom-3.5 left-3.5 size-3.5 border-b border-l border-[#E5A918]/45" />
-            <span aria-hidden="true" className="pointer-events-none absolute right-3.5 bottom-3.5 size-3.5 border-r border-b border-[#E5A918]/45" />
+            <span aria-hidden="true" className="pointer-events-none absolute top-3.5 left-3.5 size-3.5 border-t border-l border-[#C79326]/45 dark:border-[#E5A918]/45" />
+            <span aria-hidden="true" className="pointer-events-none absolute top-3.5 right-3.5 size-3.5 border-t border-r border-[#C79326]/45 dark:border-[#E5A918]/45" />
+            <span aria-hidden="true" className="pointer-events-none absolute bottom-3.5 left-3.5 size-3.5 border-b border-l border-[#C79326]/45 dark:border-[#E5A918]/45" />
+            <span aria-hidden="true" className="pointer-events-none absolute right-3.5 bottom-3.5 size-3.5 border-r border-b border-[#C79326]/45 dark:border-[#E5A918]/45" />
 
             <VermilionHankoStamp
               stampTick={stampTick}
-              label="已入配方"
+              label={stampLabel}
               sublabel="ARCHIVE"
               className="right-6 bottom-6"
             />
@@ -198,7 +263,7 @@ export function ShowcaseDialog({
                 type="button"
                 onClick={handleTogglePick}
                 className={cn(
-                  'group flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-full text-sm font-bold transition-[transform,background-color,border-color,color,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
+                  'group flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-full text-sm font-bold transition-[transform,scale,translate,background-color,border-color,color,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
                   picked
                     ? 'bg-[#19857B] text-white hover:bg-[#146f66]'
                     : 'skin-accent-btn'
@@ -218,7 +283,7 @@ export function ShowcaseDialog({
                     </motion.span>
                   </AnimatePresence>
                 </span>
-                <KineticRollText text={pickLabel} />
+                <span>{pickLabel}</span>
               </button>
 
               <Button

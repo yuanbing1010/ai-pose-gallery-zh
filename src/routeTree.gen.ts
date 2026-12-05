@@ -12,13 +12,16 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as BlindboxRouteImport } from './routes/blindbox'
 import { Route as CanvasRouteImport } from './routes/canvas'
+import { Route as CharacterSheetRouteImport } from './routes/character-sheet'
 import { Route as CostumesRouteImport } from './routes/costumes'
 import { Route as ExtractRouteImport } from './routes/extract'
 import { Route as GalleryRouteImport } from './routes/gallery'
 import { Route as PortraitsRouteImport } from './routes/portraits'
 import { Route as PosesRouteImport } from './routes/poses'
-import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as StatusRouteImport } from './routes/status'
+import { Route as StickersRouteImport } from './routes/stickers'
 import { Route as StudioRouteImport } from './routes/studio'
+import { Route as TwoShotRouteImport } from './routes/two-shot'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
 import { Route as AdminLoginRouteImport } from './routes/admin.login'
 import { Route as AdminJobsJobIdRouteImport } from './routes/admin.jobs.$jobId'
@@ -36,6 +39,11 @@ const BlindboxRoute = BlindboxRouteImport.update({
 const CanvasRoute = CanvasRouteImport.update({
   id: '/canvas',
   path: '/canvas',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CharacterSheetRoute = CharacterSheetRouteImport.update({
+  id: '/character-sheet',
+  path: '/character-sheet',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CostumesRoute = CostumesRouteImport.update({
@@ -63,14 +71,24 @@ const PosesRoute = PosesRouteImport.update({
   path: '/poses',
   getParentRoute: () => rootRouteImport,
 } as any)
-const SettingsRoute = SettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
+const StatusRoute = StatusRouteImport.update({
+  id: '/status',
+  path: '/status',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StickersRoute = StickersRouteImport.update({
+  id: '/stickers',
+  path: '/stickers',
   getParentRoute: () => rootRouteImport,
 } as any)
 const StudioRoute = StudioRouteImport.update({
   id: '/studio',
   path: '/studio',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TwoShotRoute = TwoShotRouteImport.update({
+  id: '/two-shot',
+  path: '/two-shot',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdminIndexRoute = AdminIndexRouteImport.update({
@@ -93,13 +111,16 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/blindbox': typeof BlindboxRoute
   '/canvas': typeof CanvasRoute
+  '/character-sheet': typeof CharacterSheetRoute
   '/costumes': typeof CostumesRoute
   '/extract': typeof ExtractRoute
   '/gallery': typeof GalleryRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
-  '/settings': typeof SettingsRoute
+  '/status': typeof StatusRoute
+  '/stickers': typeof StickersRoute
   '/studio': typeof StudioRoute
+  '/two-shot': typeof TwoShotRoute
   '/admin/login': typeof AdminLoginRoute
   '/admin/': typeof AdminIndexRoute
   '/admin/jobs/$jobId': typeof AdminJobsJobIdRoute
@@ -108,13 +129,16 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/blindbox': typeof BlindboxRoute
   '/canvas': typeof CanvasRoute
+  '/character-sheet': typeof CharacterSheetRoute
   '/costumes': typeof CostumesRoute
   '/extract': typeof ExtractRoute
   '/gallery': typeof GalleryRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
-  '/settings': typeof SettingsRoute
+  '/status': typeof StatusRoute
+  '/stickers': typeof StickersRoute
   '/studio': typeof StudioRoute
+  '/two-shot': typeof TwoShotRoute
   '/admin/login': typeof AdminLoginRoute
   '/admin': typeof AdminIndexRoute
   '/admin/jobs/$jobId': typeof AdminJobsJobIdRoute
@@ -124,13 +148,16 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/blindbox': typeof BlindboxRoute
   '/canvas': typeof CanvasRoute
+  '/character-sheet': typeof CharacterSheetRoute
   '/costumes': typeof CostumesRoute
   '/extract': typeof ExtractRoute
   '/gallery': typeof GalleryRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
-  '/settings': typeof SettingsRoute
+  '/status': typeof StatusRoute
+  '/stickers': typeof StickersRoute
   '/studio': typeof StudioRoute
+  '/two-shot': typeof TwoShotRoute
   '/admin/login': typeof AdminLoginRoute
   '/admin/': typeof AdminIndexRoute
   '/admin/jobs/$jobId': typeof AdminJobsJobIdRoute
@@ -141,13 +168,16 @@ export interface FileRouteTypes {
     | '/'
     | '/blindbox'
     | '/canvas'
+    | '/character-sheet'
     | '/costumes'
     | '/extract'
     | '/gallery'
     | '/portraits'
     | '/poses'
-    | '/settings'
+    | '/status'
+    | '/stickers'
     | '/studio'
+    | '/two-shot'
     | '/admin/login'
     | '/admin/'
     | '/admin/jobs/$jobId'
@@ -156,13 +186,16 @@ export interface FileRouteTypes {
     | '/'
     | '/blindbox'
     | '/canvas'
+    | '/character-sheet'
     | '/costumes'
     | '/extract'
     | '/gallery'
     | '/portraits'
     | '/poses'
-    | '/settings'
+    | '/status'
+    | '/stickers'
     | '/studio'
+    | '/two-shot'
     | '/admin/login'
     | '/admin'
     | '/admin/jobs/$jobId'
@@ -171,13 +204,16 @@ export interface FileRouteTypes {
     | '/'
     | '/blindbox'
     | '/canvas'
+    | '/character-sheet'
     | '/costumes'
     | '/extract'
     | '/gallery'
     | '/portraits'
     | '/poses'
-    | '/settings'
+    | '/status'
+    | '/stickers'
     | '/studio'
+    | '/two-shot'
     | '/admin/login'
     | '/admin/'
     | '/admin/jobs/$jobId'
@@ -187,13 +223,16 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   BlindboxRoute: typeof BlindboxRoute
   CanvasRoute: typeof CanvasRoute
+  CharacterSheetRoute: typeof CharacterSheetRoute
   CostumesRoute: typeof CostumesRoute
   ExtractRoute: typeof ExtractRoute
   GalleryRoute: typeof GalleryRoute
   PortraitsRoute: typeof PortraitsRoute
   PosesRoute: typeof PosesRoute
-  SettingsRoute: typeof SettingsRoute
+  StatusRoute: typeof StatusRoute
+  StickersRoute: typeof StickersRoute
   StudioRoute: typeof StudioRoute
+  TwoShotRoute: typeof TwoShotRoute
   AdminLoginRoute: typeof AdminLoginRoute
   AdminIndexRoute: typeof AdminIndexRoute
   AdminJobsJobIdRoute: typeof AdminJobsJobIdRoute
@@ -220,6 +259,13 @@ declare module '@tanstack/react-router' {
       path: '/canvas'
       fullPath: '/canvas'
       preLoaderRoute: typeof CanvasRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/character-sheet': {
+      id: '/character-sheet'
+      path: '/character-sheet'
+      fullPath: '/character-sheet'
+      preLoaderRoute: typeof CharacterSheetRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/costumes': {
@@ -257,11 +303,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PosesRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/settings': {
-      id: '/settings'
-      path: '/settings'
-      fullPath: '/settings'
-      preLoaderRoute: typeof SettingsRouteImport
+    '/status': {
+      id: '/status'
+      path: '/status'
+      fullPath: '/status'
+      preLoaderRoute: typeof StatusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/stickers': {
+      id: '/stickers'
+      path: '/stickers'
+      fullPath: '/stickers'
+      preLoaderRoute: typeof StickersRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/studio': {
@@ -269,6 +322,13 @@ declare module '@tanstack/react-router' {
       path: '/studio'
       fullPath: '/studio'
       preLoaderRoute: typeof StudioRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/two-shot': {
+      id: '/two-shot'
+      path: '/two-shot'
+      fullPath: '/two-shot'
+      preLoaderRoute: typeof TwoShotRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/admin/': {
@@ -299,13 +359,16 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   BlindboxRoute: BlindboxRoute,
   CanvasRoute: CanvasRoute,
+  CharacterSheetRoute: CharacterSheetRoute,
   CostumesRoute: CostumesRoute,
   ExtractRoute: ExtractRoute,
   GalleryRoute: GalleryRoute,
   PortraitsRoute: PortraitsRoute,
   PosesRoute: PosesRoute,
-  SettingsRoute: SettingsRoute,
+  StatusRoute: StatusRoute,
+  StickersRoute: StickersRoute,
   StudioRoute: StudioRoute,
+  TwoShotRoute: TwoShotRoute,
   AdminLoginRoute: AdminLoginRoute,
   AdminIndexRoute: AdminIndexRoute,
   AdminJobsJobIdRoute: AdminJobsJobIdRoute,

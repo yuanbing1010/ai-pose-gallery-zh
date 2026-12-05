@@ -1,25 +1,21 @@
 import { Hono, type Context } from 'hono'
-import type {
-  CostumeItem,
-  GalleryAssetTarget,
-  GalleryCommentDTO,
-  GalleryCreationKind,
-  GalleryItemDTO,
-  GalleryItemSourceType,
-  GallerySortOrder,
-  GenerationSnapshot,
-  PoseItem,
-  RawPostBundle,
+import {
+  resolveGalleryModelBadge,
+  type CostumeItem,
+  type GalleryAssetTarget,
+  type GalleryCommentDTO,
+  type GalleryCreationKind,
+  type GalleryItemDTO,
+  type GalleryItemSourceType,
+  type GallerySortOrder,
+  type GenerationSnapshot,
+  type PoseItem,
+  type RawPostBundle,
 } from '../../shared/studio'
 import type { JobRow } from '../db'
-import {
-  MIO_R2_KEY,
-  OUTFIT_DB_R2_KEY,
-  emptyMioGalleryPayload,
-  emptyOutfitDbGalleryPayload,
-} from '../externalSync'
 import { lookupCreatorParserRule, parseRawPostWithVisionAi } from '../galleryAiParser'
 import {
+  buildGalleryCategoryFilterSql,
   buildSanitizedPublicRecipe,
   cleanTweetTextToPrompt,
   deleteGalleryReferenceImagesFromR2,
@@ -48,47 +44,6 @@ import type { AppEnv } from '../types'
  * 无需会话查询的公共只读画廊资源路由（挂载于 withSession 之前，便于边缘缓存）
  */
 export const galleryRoutes = new Hono<AppEnv>()
-
-async function respondWithSyncedGalleryStream<T>(
-  c: Context<AppEnv>,
-  r2Key: string,
-  buildEmpty: () => T
-) {
-  c.header('X-Content-Type-Options', 'nosniff')
-  const obj = await c.env.BUCKET.get(r2Key)
-  if (!obj || !obj.body) {
-    c.header('Cache-Control', 'public, max-age=120')
-    return c.json(buildEmpty())
-  }
-  const ifNoneMatch = c.req.header('if-none-match')
-  if (ifNoneMatch && obj.httpEtag && ifNoneMatch === obj.httpEtag) {
-    return new Response(null, {
-      status: 304,
-      headers: {
-        ETag: obj.httpEtag,
-        'Cache-Control': 'public, max-age=300',
-        'X-Content-Type-Options': 'nosniff',
-      },
-    })
-  }
-  // 直接流式透传 R2 JSON，消除每次请求的 JSON.parse + JSON.stringify CPU 与内存开销
-  const headers = new Headers()
-  headers.set('Content-Type', 'application/json; charset=utf-8')
-  headers.set('Cache-Control', 'public, max-age=300')
-  headers.set('X-Content-Type-Options', 'nosniff')
-  if (obj.httpEtag) {
-    headers.set('ETag', obj.httpEtag)
-  }
-  return new Response(obj.body, { headers })
-}
-
-galleryRoutes.get('/mio', (c) =>
-  respondWithSyncedGalleryStream(c, MIO_R2_KEY, () => emptyMioGalleryPayload(null))
-)
-
-galleryRoutes.get('/outfit-db', (c) =>
-  respondWithSyncedGalleryStream(c, OUTFIT_DB_R2_KEY, () => emptyOutfitDbGalleryPayload(null))
-)
 
 /** 公共社区/创作者同步的姿势卡与服装卡（路由分流至 /poses 与 /costumes，附来源创作者与原帖链接） */
 galleryRoutes.get('/material-cards', async (c) => {
@@ -296,8 +251,9 @@ promptGalleryRoutes.get('/items', async (c) => {
     binds.push(kind)
   }
   if (category && category !== '全部') {
-    where.push(`category = ?`)
-    binds.push(category)
+    const catFilter = buildGalleryCategoryFilterSql(category)
+    where.push(catFilter.clause)
+    binds.push(...catFilter.binds)
   }
   if (aspectRatio && ['3:4', '1:1', '4:3', '9:16', '16:9'].includes(aspectRatio)) {
     where.push(`aspect_ratio = ?`)
@@ -792,7 +748,7 @@ promptGalleryRoutes.delete('/comments/:commentId', requireAuth, async (c) => {
   })
 })
 
-/** 供 Grok Bot Routine / 定时任务拉取已启用的同步来源列表（支持 ?platform=x|linux_do|static_site 与 ?handle=xxx 过滤） */
+/** 供 Grok Bot Routine / 定时任务拉取已启用的同步来源列表（支持 ?platform=x|linux_do|static_site、?handle=xxx 与 ?limit=1..100，按从未同步/最久未同步优先排序） */
 promptGalleryRoutes.get('/sync-sources', async (c) => {
   if (!(await isAuthorizedIngestRequest(c))) {
     return c.json({ error: { message: '未授权的同步源查询请求' } }, 401)
@@ -803,6 +759,9 @@ promptGalleryRoutes.get('/sync-sources', async (c) => {
       ? platformParam
       : null
   const handleParam = (c.req.query('handle') || '').replace(/^@+/, '').trim()
+  const rawLimit = Number(c.req.query('limit') || '')
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(100, Math.floor(rawLimit)) : null
 
   const clauses = ['enabled = 1']
   const binds: unknown[] = []
@@ -815,9 +774,13 @@ promptGalleryRoutes.get('/sync-sources', async (c) => {
     binds.push(handleParam)
   }
 
-  const res = await c.env.DB.prepare(
-    `SELECT * FROM x_sync_sources WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`
-  )
+  let sql = `SELECT * FROM x_sync_sources WHERE ${clauses.join(' AND ')} ORDER BY COALESCE(last_synced_at, 0) ASC, updated_at ASC`
+  if (limit !== null) {
+    sql += ` LIMIT ?`
+    binds.push(limit)
+  }
+
+  const res = await c.env.DB.prepare(sql)
     .bind(...binds)
     .all<XSyncSourceRow>()
 
@@ -964,11 +927,14 @@ promptGalleryRoutes.get('/mine', requireAuth, async (c) => {
       .first<{ total: number }>(),
   ])
 
+  const mapped = (listRes.results || []).map((row) =>
+    mapGalleryItemRow(row, { viewerUserId: user.id, isAdmin: user.role === 'admin' })
+  )
+  const items = await attachViewerInteractions(c.env.DB, mapped, user.id)
+
   c.header('Cache-Control', 'no-store')
   return c.json({
-    items: (listRes.results || []).map((row) =>
-      mapGalleryItemRow(row, { viewerUserId: user.id, isAdmin: user.role === 'admin' })
-    ),
+    items,
     total: countRes?.total ?? 0,
   })
 })
@@ -1305,10 +1271,12 @@ promptGalleryRoutes.post('/ingest', async (c) => {
       const parsedTweet = parseXTweetUrl(
         rawUrlInput || (typeof rec.tweetId === 'string' ? rec.tweetId.trim() : '')
       )
-      const platform: 'x' | 'linux_do' =
+      const platform: 'x' | 'linux_do' | 'editorial' =
         rec.platform === 'linux_do' || rec.sourceType === 'linux_do' || parsedLinuxDo
           ? 'linux_do'
-          : 'x'
+          : rec.platform === 'editorial' && !parsedTweet
+            ? 'editorial'
+            : 'x'
 
       const rawExternalId = typeof rec.externalId === 'string' ? rec.externalId.trim().slice(0, 80) : ''
       const tweetIdInput = typeof rec.tweetId === 'string' ? rec.tweetId.trim().slice(0, 64) : ''
@@ -1546,16 +1514,22 @@ promptGalleryRoutes.post('/ingest', async (c) => {
       const creationKind: GalleryCreationKind =
         storedRefs.length > 0 || rec.creationKind === 'i2i_redraw' ? 'i2i_redraw' : 't2i'
 
+      const rawProfileName =
+        typeof rec.profileName === 'string' ? rec.profileName.trim().slice(0, 60) : ''
+      const profileName = rawProfileName
+        ? resolveGalleryModelBadge(rawProfileName)?.familyName || rawProfileName
+        : null
+
       await c.env.DB.prepare(
         `INSERT INTO gallery_items (
           id, source_type, creation_kind, source_platform, status, author_name,
           x_tweet_id, x_author_handle, x_author_name, x_author_avatar, x_tweet_url,
           external_id, external_url, reference_images_json,
           title, prompt_text, prompt_zh, prompt_public,
-          aspect_ratio, width, height,
+          aspect_ratio, width, height, profile_name,
           image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
           tags_json, category, is_featured, created_at, updated_at, published_at, shuffle_key
-        ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
+        ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
       )
         .bind(
           itemId,
@@ -1577,6 +1551,7 @@ promptGalleryRoutes.post('/ingest', async (c) => {
           aspectRatio,
           width,
           height,
+          profileName,
           stored.r2Key,
           stored.r2Key,
           stored.mime,
@@ -1745,8 +1720,18 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
   const rawPostUrl = typeof body.postUrl === 'string' ? body.postUrl.trim() : ''
   const parsedLinuxDo = parseLinuxDoTopicUrl(rawPostUrl)
   const parsedTweet = parseXTweetUrl(rawPostUrl)
-  const platform: 'x' | 'linux_do' =
-    body.platform === 'linux_do' || parsedLinuxDo ? 'linux_do' : 'x'
+  const isEditorialSource =
+    (body.platform === 'editorial' || body.platform === 'static_site') &&
+    !parsedLinuxDo &&
+    !parsedTweet
+  const platform: 'x' | 'linux_do' | 'editorial' =
+    body.platform === 'linux_do' || parsedLinuxDo
+      ? 'linux_do'
+      : isEditorialSource
+        ? 'editorial'
+        : 'x'
+  const parserPlatform: 'x' | 'linux_do' | 'static_site' =
+    platform === 'editorial' ? 'static_site' : platform
 
   const baseExternalId =
     (typeof body.externalId === 'string' && body.externalId.trim().slice(0, 100)) ||
@@ -1897,6 +1882,14 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
     .replace(/^@+/, '')
     .slice(0, 60)
 
+  const fallbackSiteName = (() => {
+    try {
+      return rawPostUrl ? new URL(rawPostUrl).hostname.replace(/^www\./i, '') : ''
+    } catch {
+      return ''
+    }
+  })()
+
   const authorName = (
     typeof body.authorName === 'string' && body.authorName.trim()
       ? body.authorName.trim()
@@ -1905,7 +1898,9 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
           ? authorHandle
           : platform === 'linux_do'
             ? 'Linux.do 创作者'
-            : 'X 创作者')
+            : platform === 'editorial'
+              ? fallbackSiteName || '精选画廊'
+              : 'X 创作者')
   ).slice(0, 80)
 
   const rawAuthorAvatar =
@@ -1920,7 +1915,7 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
   })
 
   const bundle: RawPostBundle = {
-    platform,
+    platform: parserPlatform,
     postUrl:
       (platform === 'linux_do' ? parsedLinuxDo?.canonicalUrl : parsedTweet?.canonicalUrl) ||
       rawPostUrl,
@@ -1966,7 +1961,7 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
   // 采集器入库默认直接上架免审核（仅当调用方显式传 autoPublish: false 时才回查来源配置，避免重复读 x_sync_sources）
   const shouldPublish =
     body.autoPublish !== false ||
-    (await lookupCreatorParserRule(c.env.DB, platform, authorHandle)).autoPublish
+    (await lookupCreatorParserRule(c.env.DB, parserPlatform, authorHandle)).autoPublish
   const itemStatus = shouldPublish ? 'published' : 'pending'
   const createdItems: GalleryItemDTO[] = []
   const now = Date.now()

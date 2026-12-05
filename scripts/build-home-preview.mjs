@@ -12,8 +12,7 @@ function readJson(file, fallback = []) {
 }
 
 const giaPoses = readJson('pose-zh.json', [])
-const mioPoses = readJson('pose-mio-zh.json', [])
-const allPoses = [...giaPoses, ...mioPoses]
+const allPoses = [...giaPoses]
 
 const groupKeys = new Set(allPoses.map((item) => `${item.体系}|${item.姿势编号 || item.id}`))
 
@@ -32,8 +31,6 @@ const costumeFiles = [
   'costume-anime-zh.json',
   'costume-gia-anime-zh.json',
   'costume-shisei-zh.json',
-  'costume-mio-zh.json',
-  'costume-outfit-db-zh.json',
 ]
 let costumesCount = 0
 let sampleCostume = null

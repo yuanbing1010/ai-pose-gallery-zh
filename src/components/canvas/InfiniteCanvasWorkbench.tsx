@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -10,35 +11,68 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import {
   ApertureIcon,
+  BookmarkPlusIcon,
+  CheckIcon,
   ChevronDownIcon,
+  ClipboardPasteIcon,
   CloudIcon,
   CloudOffIcon,
   CopyIcon,
   DownloadIcon,
   FolderPlusIcon,
+  GitBranchIcon,
   GridIcon,
   GroupIcon,
+  HandIcon,
+  HelpCircleIcon,
   ImagePlusIcon,
   ImagesIcon,
   LayoutGridIcon,
   LayoutTemplateIcon,
+  Link2Icon,
   LoaderCircleIcon,
+  MapIcon,
   Maximize2Icon,
   MinusIcon,
+  MousePointer2Icon,
   NetworkIcon,
   PlusIcon,
   Redo2Icon,
   SparklesIcon,
+  SunIcon,
   Trash2Icon,
   Undo2Icon,
+  UngroupIcon,
   UploadIcon,
+  Volume2Icon,
+  VolumeXIcon,
   XIcon,
 } from 'lucide-react'
 import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
 import { ImageViewer } from '@/components/common/ImageViewer'
 import { PublishToGalleryDialog } from '@/components/gallery/PublishToGalleryDialog'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,7 +80,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
+  createUserAssetApi,
   deleteCloudCanvasProjectApi,
   fetchCloudCanvasProjectsApi,
   fetchGenerationByIdApi,
@@ -62,11 +99,16 @@ import {
   playMechanicalSwitch,
   playTypewriterKey,
 } from '@/lib/tactileFoley'
-import { cn } from '@/lib/utils'
+import { cn, formatShortcut } from '@/lib/utils'
 import { useStudio } from '@/store/studioStore'
-import { getEffectiveStyleCatalog } from '../../../shared/studio'
+import { getEffectiveProfileCreditCost, getEffectiveStyleCatalog } from '../../../shared/studio'
 import type { CostumeItem, GenerationHistoryItem, PortraitItem, PoseItem } from '@/types/gallery'
-import { CanvasAssetDrawer, type CanvasAssetInsertPayload } from './CanvasAssetDrawer'
+import {
+  CANVAS_ASSET_DRAG_MIME,
+  CanvasAssetDrawer,
+  type CanvasAssetInsertPayload,
+  type CanvasGalleryWorkflowPayload,
+} from './CanvasAssetDrawer'
 import { CanvasInpaintDialog, type InpaintSubmission } from './CanvasInpaintDialog'
 import { CanvasMiniMap } from './CanvasMiniMap'
 import { CanvasNodeCard, type FlatCanvasBrushOption } from './CanvasNodeCard'
@@ -77,6 +119,7 @@ import {
   buildWorkflowTemplateProject,
   CANVAS_PROJECTS_IDB_KEY,
   CANVAS_WORKFLOW_TEMPLATES,
+  cloneNodesSubset,
   createAssetNodeFromExternal,
   createGroupNode,
   createImageNode,
@@ -113,6 +156,7 @@ const BG_CYCLE: Array<{ id: CanvasBgPattern; label: string }> = [
 ]
 
 export function InfiniteCanvasWorkbench() {
+  const prefersReduced = useReducedMotion()
   const qc = useQueryClient()
   const {
     user,
@@ -120,11 +164,12 @@ export function InfiniteCanvasWorkbench() {
     platform,
     history,
     openAuthModal,
+    openAccountModal,
     refreshBootstrap,
     refreshHistory,
   } = useStudio()
 
-  const starter = useMemo(() => createStarterProject('主创作画布 #01'), [])
+  const starter = useMemo(() => createStarterProject('创作画布 1'), [])
   const [projects, setProjects] = useState<CanvasProject[]>([starter])
   const [activeProjectId, setActiveProjectId] = useState<string>(starter.id)
   const [hydrated, setHydrated] = useState(false)
@@ -143,16 +188,24 @@ export function InfiniteCanvasWorkbench() {
   )
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [toolMode, setToolMode] = useState<'pan' | 'select'>('pan')
+  const [spacePanActive, setSpacePanActive] = useState(false)
+  const [pickingTargetId, setPickingTargetId] = useState<string | null>(null)
+  const [minimapOpen, setMinimapOpen] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [viewportSize, setViewportSize] = useState({ width: 1280, height: 760 })
   const [zoomUrl, setZoomUrl] = useState<{ url: string; title: string } | null>(null)
   const [publishJob, setPublishJob] = useState<GenerationHistoryItem | null>(null)
   const [inpaintNode, setInpaintNode] = useState<CanvasImageNode | null>(null)
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false)
+  const [renameDraft, setRenameDraft] = useState('')
   const [contextMenu, setContextMenu] = useState<{
     screenX: number
     screenY: number
     worldX: number
     worldY: number
+    targetNodeId?: string
   } | null>(null)
   const [marqueeRect, setMarqueeRect] = useState<{
     x: number
@@ -170,9 +223,11 @@ export function InfiniteCanvasWorkbench() {
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [isDraggingFileOver, setIsDraggingFileOver] = useState(false)
 
-  // 撤销 / 重做历史栈
+  // 撤销 / 重做历史栈与画布内剪贴板
   const undoStackRef = useRef<CanvasHistorySnapshot[]>([])
   const redoStackRef = useRef<CanvasHistorySnapshot[]>([])
+  const clipboardRef = useRef<{ nodes: CanvasNode[]; edges: CanvasEdge[] } | null>(null)
+  const [hasClipboard, setHasClipboard] = useState(false)
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 })
 
   const syncHistoryCounts = useCallback(() => {
@@ -181,6 +236,12 @@ export function InfiniteCanvasWorkbench() {
       redo: redoStackRef.current.length,
     })
   }, [])
+
+  const clearHistory = useCallback(() => {
+    undoStackRef.current = []
+    redoStackRef.current = []
+    syncHistoryCounts()
+  }, [syncHistoryCounts])
 
   // 正在运行中的生图 AbortControllers（支持多分支并行生图与独立取消）
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map())
@@ -225,17 +286,33 @@ export function InfiniteCanvasWorkbench() {
     | null
   >(null)
 
-  // 从 IndexedDB 恢复多项目画布状态
+  // 从 IndexedDB 恢复多项目画布状态（丢弃跨刷新失效的 blob: 临时图节点）
   useEffect(() => {
     let alive = true
     void idbGet<CanvasWorkspaceStore>(CANVAS_PROJECTS_IDB_KEY).then((saved) => {
       if (!alive) return
       if (saved && saved.version === 2 && Array.isArray(saved.projects) && saved.projects.length > 0) {
-        setProjects(saved.projects)
+        const cleanedProjects = saved.projects.map((proj) => {
+          const validNodes = proj.nodes.filter(
+            (n) =>
+              !(
+                n.kind === 'asset' &&
+                !n.r2Key &&
+                (n.thumbUrl.startsWith('blob:') || n.fullUrl.startsWith('blob:'))
+              )
+          )
+          const validIds = new Set(validNodes.map((n) => n.id))
+          return {
+            ...proj,
+            nodes: validNodes,
+            edges: proj.edges.filter((e) => validIds.has(e.fromId) && validIds.has(e.toId)),
+          }
+        })
+        setProjects(cleanedProjects)
         setActiveProjectId(
-          saved.projects.some((p) => p.id === saved.activeProjectId)
+          cleanedProjects.some((p) => p.id === saved.activeProjectId)
             ? saved.activeProjectId
-            : saved.projects[0].id
+            : cleanedProjects[0].id
         )
       }
       setHydrated(true)
@@ -290,7 +367,15 @@ export function InfiniteCanvasWorkbench() {
             }
             return Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt)
           })
-          // 若当前仍是未修改的默认引导空项目，则优先切到最新云端画布
+          // 若当前仍是未修改的默认引导空项目，则优先切到最新云端画布，并同步指纹避免首屏多余推送
+          const firstCloudClean = sanitizeProjectForStorage(cloudProjects[0])
+          lastCloudPushedRef.current = JSON.stringify({
+            id: firstCloudClean.id,
+            name: firstCloudClean.name,
+            bgPattern: firstCloudClean.bgPattern,
+            nodes: firstCloudClean.nodes,
+            edges: firstCloudClean.edges,
+          })
           setActiveProjectId((currId) => {
             if (currId === starter.id) {
               return cloudProjects[0].id
@@ -340,7 +425,7 @@ export function InfiniteCanvasWorkbench() {
   const handleManualCloudSync = async () => {
     if (!user) {
       openAuthModal('login')
-      toast.info('登录后即可开启画布项目跨设备 D1 云同步')
+      toast.info('登录后即可开启画布项目跨设备云端同步')
       return
     }
     setCloudSyncState('syncing')
@@ -430,6 +515,22 @@ export function InfiniteCanvasWorkbench() {
     [activeProject.id, syncHistoryCounts]
   )
 
+  const updateProjectNodeById = useCallback(
+    (projectId: string, nodeId: string, patch: Partial<CanvasNode>) => {
+      setProjects((list) =>
+        list.map((proj) => {
+          if (proj.id !== projectId) return proj
+          return {
+            ...proj,
+            nodes: proj.nodes.map((n) => (n.id === nodeId ? ({ ...n, ...patch } as CanvasNode) : n)),
+            updatedAt: Date.now(),
+          }
+        })
+      )
+    },
+    []
+  )
+
   const handleUndo = useCallback(() => {
     const snap = undoStackRef.current.pop()
     if (!snap) return
@@ -470,7 +571,7 @@ export function InfiniteCanvasWorkbench() {
       (n) => selectedIds.has(n.id) && n.kind !== 'group'
     )
     if (picked.length < 2) {
-      toast.info('请先按住 Shift 框选或点选至少 2 个节点后再编组（⌘G）')
+      toast.info(`请先框选或按住 Shift 点选至少 2 个节点后再编组（${formatShortcut('G')}）`)
       return
     }
     playInkStamp()
@@ -503,56 +604,120 @@ export function InfiniteCanvasWorkbench() {
       true
     )
     setSelectedIds(new Set([group.id]))
-    toast.success('已创建编组：拖动编组右端即可一根线打包连出全部内容')
+    toast.success('已创建编组：拖出编组右端即可打包连线')
   }, [activeProject.nodes, selectedIds, updateActiveProject])
 
-  // 全局快捷键：撤销 / 重做 / 编组 / 删除选中节点
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null
-      const typing =
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      if (typing) return
+  const handleDeleteSelected = useCallback(() => {
+    if (selectedIds.size === 0) return
+    playMechanicalSwitch(0.86)
+    for (const id of selectedIds) {
+      const ctrl = abortControllersRef.current.get(id)
+      if (ctrl) {
+        ctrl.abort()
+        abortControllersRef.current.delete(id)
+      }
+    }
+    if (pickingTargetId && selectedIds.has(pickingTargetId)) {
+      setPickingTargetId(null)
+    }
+    updateActiveProject(
+      (p) => ({
+        ...p,
+        nodes: p.nodes.filter((n) => !selectedIds.has(n.id)),
+        edges: p.edges.filter(
+          (edge) => !selectedIds.has(edge.fromId) && !selectedIds.has(edge.toId)
+        ),
+      }),
+      true
+    )
+    setSelectedIds(new Set())
+  }, [pickingTargetId, selectedIds, updateActiveProject])
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault()
-        if (e.shiftKey) handleRedo()
-        else handleUndo()
-        return
+  const handleCopySelected = useCallback(() => {
+    if (selectedIds.size === 0) return
+    const pickedNodes = activeProject.nodes.filter((n) => selectedIds.has(n.id))
+    if (pickedNodes.length === 0) return
+    const pickedEdges = activeProject.edges.filter(
+      (e) => selectedIds.has(e.fromId) && selectedIds.has(e.toId)
+    )
+    clipboardRef.current = { nodes: pickedNodes, edges: pickedEdges }
+    setHasClipboard(true)
+    toast.success(`已复制 ${pickedNodes.length} 个节点`)
+  }, [activeProject.edges, activeProject.nodes, selectedIds])
+
+  const handlePasteClipboard = useCallback(
+    (anchorWorld?: { x: number; y: number }) => {
+      const clip = clipboardRef.current
+      if (!clip || clip.nodes.length === 0) return false
+      let offsetX = 48
+      let offsetY = 48
+      if (anchorWorld) {
+        const minX = Math.min(...clip.nodes.map((n) => n.x))
+        const minY = Math.min(...clip.nodes.map((n) => n.y))
+        offsetX = anchorWorld.x - minX
+        offsetY = anchorWorld.y - minY
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault()
-        handleRedo()
-        return
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'g') {
-        e.preventDefault()
-        handleGroupSelected()
-        return
-      }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) {
-        e.preventDefault()
-        playMechanicalSwitch(0.86)
+      const { nodes: clonedNodes, edges: clonedEdges } = cloneNodesSubset(
+        clip.nodes,
+        clip.edges,
+        offsetX,
+        offsetY
+      )
+      playTypewriterKey()
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          nodes: [...p.nodes, ...clonedNodes],
+          edges: [...p.edges, ...clonedEdges],
+        }),
+        true
+      )
+      setSelectedIds(new Set(clonedNodes.map((n) => n.id)))
+      // 再次粘贴时自动错开坐标，避免重叠
+      clipboardRef.current = { nodes: clonedNodes, edges: clonedEdges }
+      return true
+    },
+    [updateActiveProject]
+  )
+
+  const handleStartPickRefs = useCallback((nodeId: string) => {
+    playMechanicalSwitch(1.06)
+    setPickingTargetId((curr) => (curr === nodeId ? null : nodeId))
+    setContextMenu(null)
+  }, [])
+
+  const handleTogglePickRef = useCallback(
+    (sourceNodeId: string) => {
+      if (!pickingTargetId || sourceNodeId === pickingTargetId) return
+      const existing = activeProject.edges.find(
+        (e) => e.fromId === sourceNodeId && e.toId === pickingTargetId
+      )
+      if (existing) {
+        playMechanicalSwitch(0.88)
         updateActiveProject(
           (p) => ({
             ...p,
-            nodes: p.nodes.filter((n) => !selectedIds.has(n.id)),
-            edges: p.edges.filter(
-              (edge) => !selectedIds.has(edge.fromId) && !selectedIds.has(edge.toId)
-            ),
+            edges: p.edges.filter((e) => e.id !== existing.id),
           }),
           true
         )
-        setSelectedIds(new Set())
+        return
       }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleGroupSelected, handleRedo, handleUndo, selectedIds, updateActiveProject])
+      if (wouldCreateCycle(activeProject.edges, sourceNodeId, pickingTargetId)) {
+        toast.error('不能形成循环连线')
+        return
+      }
+      playInkStamp()
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          edges: [...p.edges, { id: makeId('edge'), fromId: sourceNodeId, toId: pickingTargetId }],
+        }),
+        true
+      )
+    },
+    [activeProject.edges, pickingTargetId, updateActiveProject]
+  )
 
   const screenToWorld = useCallback(
     (clientX: number, clientY: number) => {
@@ -566,7 +731,7 @@ export function InfiniteCanvasWorkbench() {
     [activeProject.pan, activeProject.zoom]
   )
 
-  // 鼠标滚轮以指针为中心平滑缩放
+  // 鼠标滚轮 / 触控板双指捏合以指针为中心平滑缩放
   const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('textarea, select, [data-canvas-scrollable="true"]')) {
       return
@@ -574,8 +739,10 @@ export function InfiniteCanvasWorkbench() {
     e.preventDefault()
     const rect = viewportRef.current?.getBoundingClientRect()
     if (!rect) return
-    const factor = e.deltaY < 0 ? 1.08 : 0.92
-    const nextZoom = Math.min(1.8, Math.max(0.35, Number((activeProject.zoom * factor).toFixed(3))))
+    const clampedDelta = Math.max(-120, Math.min(120, e.deltaY))
+    const intensity = e.ctrlKey ? 0.006 : 0.0014
+    const factor = Math.exp(-clampedDelta * intensity)
+    const nextZoom = Math.min(2, Math.max(0.25, Number((activeProject.zoom * factor).toFixed(3))))
     if (nextZoom === activeProject.zoom) return
     const pointerX = e.clientX - rect.left
     const pointerY = e.clientY - rect.top
@@ -590,18 +757,30 @@ export function InfiniteCanvasWorkbench() {
     }))
   }
 
+  const setZoomCentered = useCallback(
+    (targetZoom: number) => {
+      const nextZoom = Math.min(2, Math.max(0.25, Number(targetZoom.toFixed(2))))
+      const cx = viewportSize.width / 2
+      const cy = viewportSize.height / 2
+      const wx = (cx - activeProject.pan.x) / activeProject.zoom
+      const wy = (cy - activeProject.pan.y) / activeProject.zoom
+      updateActiveProject((p) => ({
+        ...p,
+        zoom: nextZoom,
+        pan: { x: Math.round(cx - wx * nextZoom), y: Math.round(cy - wy * nextZoom) },
+      }))
+    },
+    [activeProject.pan, activeProject.zoom, updateActiveProject, viewportSize]
+  )
+
   const adjustZoomCenter = (delta: number) => {
     playBrassDialTick()
-    const nextZoom = Math.min(1.8, Math.max(0.35, Number((activeProject.zoom + delta).toFixed(2))))
-    const cx = viewportSize.width / 2
-    const cy = viewportSize.height / 2
-    const wx = (cx - activeProject.pan.x) / activeProject.zoom
-    const wy = (cy - activeProject.pan.y) / activeProject.zoom
-    updateActiveProject((p) => ({
-      ...p,
-      zoom: nextZoom,
-      pan: { x: Math.round(cx - wx * nextZoom), y: Math.round(cy - wy * nextZoom) },
-    }))
+    setZoomCentered(activeProject.zoom + delta)
+  }
+
+  const handleResetZoom = () => {
+    playBrassDialTick()
+    setZoomCentered(1)
   }
 
   const computeFitViewport = (nodes: CanvasNode[]) => {
@@ -619,11 +798,11 @@ export function InfiniteCanvasWorkbench() {
       maxX = Math.max(maxX, n.x + d.width)
       maxY = Math.max(maxY, n.y + d.height)
     }
-    const contentW = Math.max(360, maxX - minX + 140)
-    const contentH = Math.max(260, maxY - minY + 140)
+    const contentW = Math.max(360, maxX - minX + 160)
+    const contentH = Math.max(260, maxY - minY + 180)
     const fitZoom = Math.min(
       1.12,
-      Math.max(0.42, Math.min(viewportSize.width / contentW, viewportSize.height / contentH))
+      Math.max(0.28, Math.min(viewportSize.width / contentW, viewportSize.height / contentH))
     )
     const midX = (minX + maxX) / 2
     const midY = (minY + maxY) / 2
@@ -645,10 +824,29 @@ export function InfiniteCanvasWorkbench() {
   const handleViewportPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     setContextMenu(null)
     if ((e.target as HTMLElement).closest('[data-canvas-interactive="true"]')) return
+
+    if (pickingTargetId) {
+      setPickingTargetId(null)
+    }
+
+    // 鼠标中键随时支持平移画布
+    if (e.button === 1) {
+      e.preventDefault()
+      e.currentTarget.setPointerCapture(e.pointerId)
+      dragRef.current = {
+        mode: 'pan',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        originPanX: activeProject.pan.x,
+        originPanY: activeProject.pan.y,
+      }
+      return
+    }
     if (e.button !== 0) return
 
     e.currentTarget.setPointerCapture(e.pointerId)
-    if (e.shiftKey) {
+    const shouldMarquee = !spacePanActive && (toolMode === 'select' || e.shiftKey)
+    if (shouldMarquee) {
       const rect = viewportRef.current?.getBoundingClientRect()
       if (!rect) return
       dragRef.current = {
@@ -949,10 +1147,29 @@ export function InfiniteCanvasWorkbench() {
     if (!rect) return
     const world = screenToWorld(e.clientX, e.clientY)
     setContextMenu({
-      screenX: Math.min(rect.width - 210, Math.max(12, e.clientX - rect.left)),
-      screenY: Math.min(rect.height - 240, Math.max(12, e.clientY - rect.top)),
+      screenX: Math.min(rect.width - 216, Math.max(12, e.clientX - rect.left)),
+      screenY: Math.min(rect.height - 290, Math.max(12, e.clientY - rect.top)),
       worldX: Math.round(world.x),
       worldY: Math.round(world.y),
+    })
+  }
+
+  const handleNodeContextMenu = (e: ReactMouseEvent<HTMLDivElement>, node: CanvasNode) => {
+    if ((e.target as HTMLElement).closest('textarea, input, select')) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (!selectedIds.has(node.id)) {
+      setSelectedIds(new Set([node.id]))
+    }
+    const rect = viewportRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const world = screenToWorld(e.clientX, e.clientY)
+    setContextMenu({
+      screenX: Math.min(rect.width - 216, Math.max(12, e.clientX - rect.left)),
+      screenY: Math.min(rect.height - 260, Math.max(12, e.clientY - rect.top)),
+      worldX: Math.round(world.x),
+      worldY: Math.round(world.y),
+      targetNodeId: node.id,
     })
   }
 
@@ -971,38 +1188,187 @@ export function InfiniteCanvasWorkbench() {
     setSelectedIds(new Set([node.id]))
   }
 
-  const handleInsertFromAssetDrawer = (payload: CanvasAssetInsertPayload) => {
-    const center = getViewportWorldCenter()
-    if (payload.asset) {
-      const pos = findNonOverlappingPosition(
-        center.x - 240,
-        center.y - 140,
-        236,
-        276,
-        activeProject.nodes
+  const spawnNonOverlappingCenterNode = (kind: 'prompt' | 'optics' | 'atmos' | 'image' | 'group') => {
+    const c = getViewportWorldCenter()
+    if (kind === 'group') {
+      const pos = findNonOverlappingPosition(c.x - 180, c.y - 150, 360, 300, activeProject.nodes)
+      spawnNodeAt(createGroupNode(pos.x, pos.y))
+      return
+    }
+    if (kind === 'image') {
+      const pos = findNonOverlappingPosition(c.x - 160, c.y - 180, 320, 374, activeProject.nodes)
+      const defaultBrush = availableBrushes[0]
+      spawnNodeAt(
+        createImageNode(pos.x, pos.y, {
+          providerId: defaultBrush?.providerId,
+          profileId: defaultBrush?.profile.profileId,
+          resolution:
+            defaultBrush?.profile.defaultResolution ??
+            defaultBrush?.profile.resolutions[0]?.resolution,
+        })
       )
+      return
+    }
+    const pos = findNonOverlappingPosition(c.x - 138, c.y - 98, 276, 196, activeProject.nodes)
+    spawnNodeAt(createTextNode(pos.x, pos.y, kind))
+  }
+
+  const handleInsertFromAssetDrawer = (
+    payload: CanvasAssetInsertPayload,
+    dropWorld?: { x: number; y: number }
+  ) => {
+    const base = dropWorld ?? getViewportWorldCenter()
+    if (payload.asset) {
+      const pos = dropWorld
+        ? { x: Math.round(base.x - 118), y: Math.round(base.y - 110) }
+        : findNonOverlappingPosition(
+            base.x - 240,
+            base.y - 140,
+            236,
+            276,
+            activeProject.nodes
+          )
       const node = createAssetNodeFromExternal({
         ...payload.asset,
         x: pos.x,
         y: pos.y,
       })
       spawnNodeAt(node)
-      toast.success(`已落板：${payload.asset.caption}`)
+      toast.success(`已添加到画布：${payload.asset.caption}`)
       return
     }
     if (payload.promptText) {
-      const pos = findNonOverlappingPosition(
-        center.x - 220,
-        center.y - 100,
-        276,
-        196,
-        activeProject.nodes
-      )
-      const node = createTextNode(pos.x, pos.y, 'prompt', payload.promptText)
+      const pos = dropWorld
+        ? { x: Math.round(base.x - 138), y: Math.round(base.y - 90) }
+        : findNonOverlappingPosition(
+            base.x - 220,
+            base.y - 100,
+            276,
+            196,
+            activeProject.nodes
+          )
+      const node = createTextNode(pos.x, pos.y, payload.promptRole ?? 'prompt', payload.promptText)
       if (payload.promptTitle) node.title = payload.promptTitle
       spawnNodeAt(node)
-      toast.success('已插入画廊提示词节点')
+      toast.success(`已添加到画布：${node.title}`)
     }
+  }
+
+  const handleSavePromptToVault = async (node: CanvasTextNode) => {
+    if (!user) {
+      openAuthModal('login')
+      toast.info('登录后可将画布词条存入我的素材库')
+      return
+    }
+    const cleanText = node.text.trim()
+    if (!cleanText) {
+      toast.info('请先填写提示词内容后再存入素材库')
+      return
+    }
+    try {
+      await createUserAssetApi({
+        dimension: 'scene',
+        assetFormat: 'prompt_card',
+        subType: `canvas-${node.role}`,
+        title: (node.title.trim() || '画布词条').slice(0, 48),
+        promptPayload: cleanText.slice(0, 1200),
+      })
+      playInkStamp()
+      void qc.invalidateQueries({ queryKey: ['canvas-drawer-vault'] })
+      toast.success(`已存入我的素材：${node.title || '画布词条'}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '存入素材库失败，请稍后重试')
+    }
+  }
+
+  const handleFillSelectedPrompt = (text: string) => {
+    if (selectedIds.size !== 1) return
+    const targetId = Array.from(selectedIds)[0]
+    const target = activeProject.nodes.find((n) => n.id === targetId)
+    if (!target) return
+    playMechanicalSwitch(1.06)
+    if (target.kind === 'text') {
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          nodes: p.nodes.map((n) => (n.id === target.id ? { ...n, text } : n)),
+        }),
+        true
+      )
+      toast.success(`已填入「${target.title}」`)
+      return
+    }
+    if (target.kind === 'image') {
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          nodes: p.nodes.map((n) => (n.id === target.id ? { ...n, localPrompt: text } : n)),
+        }),
+        true
+      )
+      toast.success(`已填入「${target.title}」微调词`)
+    }
+  }
+
+  const handleInsertGalleryWorkflow = (payload: CanvasGalleryWorkflowPayload) => {
+    const c = getViewportWorldCenter()
+    let occupied = activeProject.nodes.slice()
+    const createdNodes: CanvasNode[] = []
+    const createdEdges: CanvasEdge[] = []
+
+    const promptPos = findNonOverlappingPosition(c.x - 320, c.y - 120, 276, 196, occupied)
+    const promptNode = createTextNode(promptPos.x, promptPos.y, 'prompt', payload.promptText)
+    promptNode.title = payload.promptTitle
+    createdNodes.push(promptNode)
+    occupied = [...occupied, promptNode]
+
+    let refNodeId: string | null = null
+    if (payload.refAsset) {
+      const refPos = findNonOverlappingPosition(
+        promptPos.x,
+        promptPos.y + 224,
+        236,
+        276,
+        occupied
+      )
+      const refNode = createAssetNodeFromExternal({
+        ...payload.refAsset,
+        x: refPos.x,
+        y: refPos.y,
+      })
+      refNodeId = refNode.id
+      createdNodes.push(refNode)
+      occupied = [...occupied, refNode]
+    }
+
+    const defaultBrush = availableBrushes[0]
+    const imgPos = findNonOverlappingPosition(promptPos.x + 392, promptPos.y, 320, 374, occupied)
+    const imgNode = createImageNode(imgPos.x, imgPos.y, {
+      title: `${payload.promptTitle.slice(0, 12)} · 生图`,
+      providerId: defaultBrush?.providerId,
+      profileId: defaultBrush?.profile.profileId,
+      resolution:
+        defaultBrush?.profile.defaultResolution ??
+        defaultBrush?.profile.resolutions[0]?.resolution,
+    })
+    createdNodes.push(imgNode)
+
+    createdEdges.push({ id: makeId('edge'), fromId: promptNode.id, toId: imgNode.id })
+    if (refNodeId) {
+      createdEdges.push({ id: makeId('edge'), fromId: refNodeId, toId: imgNode.id })
+    }
+
+    playInkStamp()
+    updateActiveProject(
+      (p) => ({
+        ...p,
+        nodes: [...p.nodes, ...createdNodes],
+        edges: [...p.edges, ...createdEdges],
+      }),
+      true
+    )
+    setSelectedIds(new Set([imgNode.id]))
+    toast.success('已一键搭建并连线工作流节点')
   }
 
   const handleUploadLocalFiles = async (files: FileList | File[], dropWorld?: { x: number; y: number }) => {
@@ -1010,10 +1376,16 @@ export function InfiniteCanvasWorkbench() {
     if (arr.length === 0) return
 
     const base = dropWorld ?? getViewportWorldCenter()
+    let occupied = activeProject.nodes.slice()
     for (let i = 0; i < arr.length; i++) {
       const file = arr[i]
-      const x = base.x - 110 + i * 36
-      const y = base.y - 120 + i * 36
+      const pos = findNonOverlappingPosition(
+        base.x - 118 + i * 24,
+        base.y - 130 + i * 24,
+        236,
+        276,
+        occupied
+      )
       if (user) {
         try {
           const uploaded = await uploadReferenceFileApi({
@@ -1022,33 +1394,35 @@ export function InfiniteCanvasWorkbench() {
             purpose: 'extra',
           })
           const node = createAssetNodeFromExternal({
-            title: '本地参考 · UPLOAD',
+            title: '本地参考',
             sourceKind: 'upload',
             thumbUrl: uploaded.url,
             fullUrl: uploaded.url,
             r2Key: uploaded.r2Key,
             caption: file.name.replace(/\.[^.]+$/, '') || '上传图片',
-            x,
-            y,
+            x: pos.x,
+            y: pos.y,
           })
+          occupied = [...occupied, node]
           spawnNodeAt(node)
-          toast.success(`已上传至云端画布：${file.name}`)
+          toast.success(`已上传到画布：${file.name}`)
         } catch (err) {
           toast.error(err instanceof Error ? err.message : '图片上传失败')
         }
       } else {
         const localUrl = URL.createObjectURL(file)
         const node = createAssetNodeFromExternal({
-          title: '本地预览 · LOCAL',
+          title: '本地预览',
           sourceKind: 'upload',
           thumbUrl: localUrl,
           fullUrl: localUrl,
           caption: file.name.replace(/\.[^.]+$/, '') || '本地图片',
-          x,
-          y,
+          x: pos.x,
+          y: pos.y,
         })
+        occupied = [...occupied, node]
         spawnNodeAt(node)
-        toast.info('已放上画布（登录后上传可参与云端生图参考）')
+        toast.info('已放入画布，登录后上传可参与云端生图参考')
       }
     }
   }
@@ -1056,8 +1430,18 @@ export function InfiniteCanvasWorkbench() {
   const handleDropFiles = (e: ReactDragEvent<HTMLDivElement>) => {
     e.preventDefault()
     setIsDraggingFileOver(false)
+    const pt = screenToWorld(e.clientX, e.clientY)
+    const assetRaw = e.dataTransfer.getData(CANVAS_ASSET_DRAG_MIME)
+    if (assetRaw) {
+      try {
+        const payload = JSON.parse(assetRaw) as CanvasAssetInsertPayload
+        handleInsertFromAssetDrawer(payload, pt)
+        return
+      } catch {
+        // Fallback to file drop
+      }
+    }
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      const pt = screenToWorld(e.clientX, e.clientY)
       void handleUploadLocalFiles(e.dataTransfer.files, pt)
     }
   }
@@ -1078,6 +1462,9 @@ export function InfiniteCanvasWorkbench() {
     if (ctrl) {
       ctrl.abort()
       abortControllersRef.current.delete(nodeId)
+    }
+    if (pickingTargetId === nodeId) {
+      setPickingTargetId(null)
     }
     updateActiveProject(
       (p) => ({
@@ -1145,7 +1532,7 @@ export function InfiniteCanvasWorkbench() {
       const idx = ((node.presetIndex ?? 0) + 1) % OPTICS_PRESETS.length
       handleUpdateNode(node.id, {
         presetIndex: idx,
-        title: `光学 · ${OPTICS_PRESETS[idx].name}`,
+        title: `光影 · ${OPTICS_PRESETS[idx].name}`,
         text: OPTICS_PRESETS[idx].text,
       })
     } else if (node.role === 'atmos') {
@@ -1181,6 +1568,119 @@ export function InfiniteCanvasWorkbench() {
         defaultBrush?.profile.resolutions[0]?.resolution,
     })
     spawnNodeAt(nextNode, sourceNode.id)
+  }
+
+  const handleSpawnBranchesFromNode = (sourceNode: CanvasImageNode) => {
+    const dims = getNodeDimensions(sourceNode)
+    const defaultBrush = availableBrushes[0]
+    const defaultRes =
+      defaultBrush?.profile.defaultResolution ??
+      defaultBrush?.profile.resolutions[0]?.resolution
+    const branches: Array<{ title: string; localPrompt: string; dy: number }> = [
+      {
+        title: '分支 · 近景特写',
+        localPrompt: '保持人物特征与服装一致，推近为 85mm 浅景深半身特写，突出神态细节',
+        dy: -240,
+      },
+      {
+        title: '分支 · 氛围转场',
+        localPrompt: '保持同一角色与构图，转换为黄昏逆光与电影感暖金暗调氛围',
+        dy: 0,
+      },
+      {
+        title: '分支 · 动态视角',
+        localPrompt: '保持同一角色与穿搭，改为微低机位动态视角，增强画面纵深与张力',
+        dy: 240,
+      },
+    ]
+
+    playMechanicalSwitch(1.06)
+    const createdNodes: CanvasImageNode[] = []
+    const createdEdges: CanvasEdge[] = []
+    let occupied = activeProject.nodes.slice()
+
+    for (const branch of branches) {
+      const pos = findNonOverlappingPosition(
+        sourceNode.x + dims.width + 136,
+        sourceNode.y + branch.dy,
+        320,
+        374,
+        occupied
+      )
+      const child = createImageNode(pos.x, pos.y, {
+        title: branch.title,
+        localPrompt: branch.localPrompt,
+        aspectRatio: sourceNode.aspectRatio,
+        stylePreset: sourceNode.stylePreset,
+        providerId: sourceNode.providerId ?? defaultBrush?.providerId,
+        profileId: sourceNode.profileId ?? defaultBrush?.profile.profileId,
+        resolution: sourceNode.resolution ?? defaultRes,
+      })
+      createdNodes.push(child)
+      createdEdges.push({
+        id: makeId('edge'),
+        fromId: sourceNode.id,
+        toId: child.id,
+      })
+      occupied = [...occupied, child]
+    }
+
+    updateActiveProject(
+      (p) => ({
+        ...p,
+        nodes: [...p.nodes, ...createdNodes],
+        edges: [...p.edges, ...createdEdges],
+      }),
+      true
+    )
+    setSelectedIds(new Set(createdNodes.map((n) => n.id)))
+    toast.success('已展开 3 路待运行衍生分支，点任意分支即可按需生成')
+  }
+
+  const selectedVisualNodes = useMemo(
+    () =>
+      activeProject.nodes.filter(
+        (n) =>
+          selectedIds.has(n.id) &&
+          (n.kind === 'asset' || (n.kind === 'image' && Boolean(n.resultUrl)))
+      ),
+    [activeProject.nodes, selectedIds]
+  )
+
+  const handleFuseSelectedImages = () => {
+    if (selectedVisualNodes.length !== 2) return
+    const [nodeA, nodeB] = selectedVisualNodes
+    if (!nodeA || !nodeB) return
+    const dimsA = getNodeDimensions(nodeA)
+    const dimsB = getNodeDimensions(nodeB)
+    const rightX = Math.max(nodeA.x + dimsA.width, nodeB.x + dimsB.width) + 136
+    const midY = Math.round((nodeA.y + nodeB.y) / 2)
+    const defaultBrush = availableBrushes[0]
+    const pos = findNonOverlappingPosition(rightX, midY, 320, 374, activeProject.nodes)
+    const fusedNode = createImageNode(pos.x, pos.y, {
+      title: '双图融合',
+      localPrompt: '自然融合两张参考图的主体特征、构图与光影质感，保持人物辨识度与整体色调和谐统一',
+      providerId: defaultBrush?.providerId,
+      profileId: defaultBrush?.profile.profileId,
+      resolution:
+        defaultBrush?.profile.defaultResolution ??
+        defaultBrush?.profile.resolutions[0]?.resolution,
+    })
+    playInkStamp()
+    updateActiveProject(
+      (p) => ({
+        ...p,
+        nodes: [...p.nodes, fusedNode],
+        edges: [
+          ...p.edges,
+          { id: makeId('edge'), fromId: nodeA.id, toId: fusedNode.id },
+          { id: makeId('edge'), fromId: nodeB.id, toId: fusedNode.id },
+        ],
+      }),
+      true
+    )
+    setSelectedIds(new Set([fusedNode.id]))
+    toast.success('已创建双图融合节点，点击出图即可合成')
   }
 
   const handleUngroupNode = (groupId: string) => {
@@ -1245,6 +1745,13 @@ export function InfiniteCanvasWorkbench() {
       brush.profile.defaultResolution ??
       brush.profile.resolutions[0]?.resolution
 
+    const requiredCredits = getEffectiveProfileCreditCost(brush.profile, activeResolution)
+    if (requiredCredits > 0 && user.creditBalance < requiredCredits) {
+      toast.error(`当前积分不足（需要 ${requiredCredits} 积分，余额 ${user.creditBalance} 积分）`)
+      openAccountModal('redeem')
+      return
+    }
+
     // 检查是否存在未上传至 R2 的本地 blob URL
     const hasBlobOnly = resolved.recipe.extraImages?.some((img) => img.url.startsWith('blob:') && !img.r2Key)
     if (hasBlobOnly) {
@@ -1269,14 +1776,18 @@ export function InfiniteCanvasWorkbench() {
       }
     }
 
+    const targetProjectId = activeProject.id
+    const updateRunNode = (patch: Partial<CanvasImageNode>) =>
+      updateProjectNodeById(targetProjectId, node.id, patch)
+
     const controller = new AbortController()
     abortControllersRef.current.get(node.id)?.abort()
     abortControllersRef.current.set(node.id, controller)
 
-    handleUpdateNode(node.id, {
+    updateRunNode({
       status: 'generating',
       progressPercent: 12,
-      progressMessage: autoTextFallback ? '正在将参考图转为文字描述…' : '正在连接暗房引擎…',
+      progressMessage: autoTextFallback ? '正在将参考图转为文字描述…' : '正在连接生图引擎…',
       errorMessage: undefined,
       providerId: brush.providerId,
       profileId: brush.profile.profileId,
@@ -1320,10 +1831,10 @@ export function InfiniteCanvasWorkbench() {
         {
           signal: controller.signal,
           onProgress: (p) => {
-            handleUpdateNode(node.id, {
+            updateRunNode({
               status: p.stage === 'queued' ? 'queued' : 'generating',
               progressPercent: typeof p.percent === 'number' ? p.percent : 35,
-              progressMessage: p.message || '正在显影成像…',
+              progressMessage: p.message || '正在绘制成图…',
               ...(p.jobId ? { jobId: p.jobId } : {}),
             })
           },
@@ -1334,7 +1845,7 @@ export function InfiniteCanvasWorkbench() {
         const resultR2Key = result.job.imageUrl.startsWith('/api/files/')
           ? result.job.imageUrl.slice('/api/files/'.length)
           : undefined
-        handleUpdateNode(node.id, {
+        updateRunNode({
           status: 'succeeded',
           progressPercent: 100,
           progressMessage: undefined,
@@ -1346,14 +1857,14 @@ export function InfiniteCanvasWorkbench() {
           lastProfileName: brush.profile.displayName || brush.profile.profileId,
           lastRefCount: resolved.refCount,
         })
-        toast.success(`「${node.title}」已在画布显影完成`)
+        toast.success(`「${node.title}」已在画布生成完成`)
         void Promise.all([refreshBootstrap(), refreshHistory()])
         return
       }
 
       // 排队中任务：轮询直至完成或失败
       const queuedJobId = result.job.id
-      handleUpdateNode(node.id, {
+      updateRunNode({
         status: 'queued',
         jobId: queuedJobId,
         progressPercent: 25,
@@ -1369,7 +1880,7 @@ export function InfiniteCanvasWorkbench() {
           const resultR2Key = polled.job.imageUrl.startsWith('/api/files/')
             ? polled.job.imageUrl.slice('/api/files/'.length)
             : undefined
-          handleUpdateNode(node.id, {
+          updateRunNode({
             status: 'succeeded',
             progressPercent: 100,
             progressMessage: undefined,
@@ -1380,12 +1891,12 @@ export function InfiniteCanvasWorkbench() {
             lastProfileName: brush.profile.displayName || brush.profile.profileId,
             lastRefCount: resolved.refCount,
           })
-          toast.success(`「${node.title}」排队显影完成`)
+          toast.success(`「${node.title}」排队生成完成`)
           void Promise.all([refreshBootstrap(), refreshHistory()])
           return
         }
         if (polled.job.status === 'failed' || polled.job.status === 'cancelled') {
-          handleUpdateNode(node.id, {
+          updateRunNode({
             status: 'failed',
             progressPercent: undefined,
             progressMessage: undefined,
@@ -1394,17 +1905,26 @@ export function InfiniteCanvasWorkbench() {
           void refreshBootstrap()
           return
         }
-        handleUpdateNode(node.id, {
+        updateRunNode({
           status: polled.job.status === 'queued' ? 'queued' : 'generating',
           progressPercent: polled.job.status === 'processing' ? 68 : 30,
           progressMessage:
-            polled.job.status === 'processing' ? '暗房显影冲印中…' : '正在排队等待处理…',
+            polled.job.status === 'processing' ? '正在绘制成图…' : '正在排队等待处理…',
         })
       }
+
+      updateRunNode({
+        status: 'failed',
+        progressPercent: undefined,
+        progressMessage: undefined,
+        errorMessage: '排队等待超时，请在作品记录中查看进度或重新尝试',
+      })
+      toast.error(`「${node.title}」排队等待超时`)
+      void refreshBootstrap()
     } catch (err) {
       if (controller.signal.aborted) return
       const msg = err instanceof Error ? err.message : '生图失败，请重试'
-      handleUpdateNode(node.id, {
+      updateRunNode({
         status: 'failed',
         progressPercent: undefined,
         progressMessage: undefined,
@@ -1418,7 +1938,15 @@ export function InfiniteCanvasWorkbench() {
   }
 
   const handleInpaintSubmit = (payload: InpaintSubmission) => {
-    const { sourceNode, instruction, maskAssetUrl, maskR2Key, autoRun } = payload
+    const {
+      sourceNode,
+      instruction,
+      maskAssetUrl,
+      maskR2Key,
+      autoRun,
+      pinCount,
+      hasMaskStrokes,
+    } = payload
     const dims = getNodeDimensions(sourceNode)
     const defaultBrush = availableBrushes[0]
 
@@ -1435,10 +1963,16 @@ export function InfiniteCanvasWorkbench() {
         276,
         activeProject.nodes
       )
+      const maskCaption =
+        pinCount > 0 && hasMaskStrokes
+          ? `图钉标注 (${pinCount}) 与涂抹区域`
+          : pinCount > 0
+            ? `图钉精准标注 (${pinCount} 处)`
+            : '红色涂抹区域为局部修改范围'
       const maskNode = createAssetNodeFromExternal({
         sourceKind: 'upload',
-        title: '蒙版标注 · MASK',
-        caption: '红色涂抹区域为局部修改范围',
+        title: '局部标注',
+        caption: maskCaption,
         thumbUrl: maskAssetUrl,
         fullUrl: maskAssetUrl,
         ...(maskR2Key ? { r2Key: maskR2Key } : {}),
@@ -1460,7 +1994,7 @@ export function InfiniteCanvasWorkbench() {
     )
     const inpaintRenderNode = createImageNode(renderPos.x, renderPos.y, {
       title: `${sourceNode.title.slice(0, 14)} · 局部重绘`,
-      localPrompt: `严格保持原图未涂抹区域的构图、人物五官与整体光影一致，仅对红色蒙版标注的局部区域进行精细修改：${instruction}`,
+      localPrompt: instruction,
       providerId: sourceNode.providerId ?? defaultBrush?.providerId,
       profileId: sourceNode.profileId ?? defaultBrush?.profile.profileId,
       resolution:
@@ -1496,7 +2030,7 @@ export function InfiniteCanvasWorkbench() {
       true
     )
     setSelectedIds(new Set([inpaintRenderNode.id]))
-    toast.success(autoRun ? '已创建局部蒙版重绘分支并开始显影' : '已创建局部蒙版重绘分支')
+    toast.success(autoRun ? '已创建局部蒙版重绘分支并开始生成' : '已创建局部蒙版重绘分支')
 
     if (autoRun) {
       void handleRunImageNode(inpaintRenderNode, { nodes: nextNodes, edges: nextEdges })
@@ -1504,22 +2038,33 @@ export function InfiniteCanvasWorkbench() {
   }
 
   // ==================== 多项目管理操作 ====================
+  const switchToProject = (projectId: string) => {
+    setActiveProjectId(projectId)
+    setSelectedIds(new Set())
+    setPickingTargetId(null)
+    setContextMenu(null)
+    clearHistory()
+  }
+
   const handleCreateProject = () => {
     playInkStamp()
-    const next = createStarterProject(`创作画布 #0${projects.length + 1}`)
+    const next = createStarterProject(`创作画布 ${projects.length + 1}`)
     setProjects((prev) => [next, ...prev])
-    setActiveProjectId(next.id)
-    setSelectedIds(new Set())
-    undoStackRef.current = []
-    redoStackRef.current = []
-    syncHistoryCounts()
+    switchToProject(next.id)
     toast.success(`已新建画布：${next.name}`)
   }
 
   const handleRenameProject = () => {
-    const nextName = window.prompt('输入新的画布项目名称', activeProject.name)
-    if (!nextName || !nextName.trim()) return
-    updateActiveProject((p) => ({ ...p, name: nextName.trim().slice(0, 32) }))
+    setRenameDraft(activeProject.name)
+    setRenameDialogOpen(true)
+  }
+
+  const handleConfirmRenameProject = () => {
+    const clean = renameDraft.trim()
+    if (!clean) return
+    updateActiveProject((p) => ({ ...p, name: clean.slice(0, 32) }))
+    setRenameDialogOpen(false)
+    toast.success('已重命名画布')
   }
 
   const handleDuplicateProject = () => {
@@ -1531,7 +2076,7 @@ export function InfiniteCanvasWorkbench() {
       updatedAt: Date.now(),
     }
     setProjects((prev) => [copy, ...prev])
-    setActiveProjectId(copy.id)
+    switchToProject(copy.id)
     toast.success(`已复制画布：${copy.name}`)
   }
 
@@ -1541,15 +2086,15 @@ export function InfiniteCanvasWorkbench() {
       void deleteCloudCanvasProjectApi(targetId).catch(() => {})
     }
     if (projects.length <= 1) {
-      const fresh = createStarterProject('主创作画布 #01')
+      const fresh = createStarterProject('创作画布 1')
       setProjects([fresh])
-      setActiveProjectId(fresh.id)
+      switchToProject(fresh.id)
       toast.info('已重置当前画布为初始模板')
       return
     }
     const rest = projects.filter((p) => p.id !== targetId)
     setProjects(rest)
-    setActiveProjectId(rest[0].id)
+    switchToProject(rest[0].id)
     toast.success('已删除画布项目')
   }
 
@@ -1581,7 +2126,7 @@ export function InfiniteCanvasWorkbench() {
       portrait,
     })
 
-    // 为模板中所有出图节点自动绑定默认画笔，开箱即点即出图
+    // 为模板中所有生图节点自动绑定默认画笔
     const hydratedNodes = rawProject.nodes.map((n) => {
       if (n.kind !== 'image' || !defaultBrush) return n
       return {
@@ -1600,11 +2145,7 @@ export function InfiniteCanvasWorkbench() {
     }
 
     setProjects((prev) => [nextProject, ...prev])
-    setActiveProjectId(nextProject.id)
-    setSelectedIds(new Set())
-    undoStackRef.current = []
-    redoStackRef.current = []
-    syncHistoryCounts()
+    switchToProject(nextProject.id)
     toast.success(`已创建模板画布：${nextProject.name}`)
   }
 
@@ -1627,18 +2168,18 @@ export function InfiniteCanvasWorkbench() {
       if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
         throw new Error('无效的画布 JSON 文件')
       }
-      const imported: CanvasProject = {
+      const imported = sanitizeProjectForStorage({
         id: makeId('proj'),
         name: (parsed.name || file.name.replace(/\.json$/i, '')).slice(0, 32),
         updatedAt: Date.now(),
         bgPattern: parsed.bgPattern === 'grid' || parsed.bgPattern === 'blank' ? parsed.bgPattern : 'dots',
         pan: parsed.pan ?? { x: 24, y: 24 },
-        zoom: typeof parsed.zoom === 'number' ? parsed.zoom : 0.92,
+        zoom: typeof parsed.zoom === 'number' ? Math.min(2, Math.max(0.25, parsed.zoom)) : 0.92,
         nodes: parsed.nodes,
         edges: parsed.edges,
-      }
+      })
       setProjects((prev) => [imported, ...prev])
-      setActiveProjectId(imported.id)
+      switchToProject(imported.id)
       toast.success(`已导入画布：${imported.name}`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '导入失败')
@@ -1650,16 +2191,243 @@ export function InfiniteCanvasWorkbench() {
     const arranged = autoLayoutCanvas(activeProject.nodes, activeProject.edges)
     const fit = computeFitViewport(arranged)
     updateActiveProject((p) => ({ ...p, nodes: arranged, ...fit }), true)
-    toast.success('已按 DAG 拓扑链路自动齐整排版')
+    toast.success('已自动整理画布排版')
   }
+
+  // ==================== 全局快捷键 & 剪贴板粘贴（模态安全 + 零闭包陈旧） ====================
+  const handleGlobalKeyDown = useEffectEvent((e: KeyboardEvent) => {
+    const hasModalOpen = Boolean(
+      zoomUrl || publishJob || inpaintNode || renameDialogOpen || deleteConfirmOpen
+    )
+    if (hasModalOpen) return
+
+    const target = e.target as HTMLElement | null
+    const typing =
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+
+    if (e.key === 'Escape') {
+      if (pickingTargetId) {
+        e.preventDefault()
+        setPickingTargetId(null)
+        return
+      }
+      if (wiringDraft) {
+        e.preventDefault()
+        setWiringDraft(null)
+        return
+      }
+      if (contextMenu) {
+        e.preventDefault()
+        setContextMenu(null)
+        return
+      }
+      if (!typing && selectedIds.size > 0) {
+        e.preventDefault()
+        setSelectedIds(new Set())
+      }
+      return
+    }
+
+    if (typing) return
+
+    const mod = e.metaKey || e.ctrlKey
+    const lower = e.key.toLowerCase()
+
+    if (e.code === 'Space' && !e.repeat) {
+      e.preventDefault()
+      setSpacePanActive(true)
+      return
+    }
+
+    if (!mod && !e.altKey) {
+      if (lower === 'v') {
+        e.preventDefault()
+        setToolMode('select')
+        return
+      }
+      if (lower === 'h') {
+        e.preventDefault()
+        setToolMode('pan')
+        return
+      }
+      if (e.key === '0' || (e.shiftKey && e.key === '!')) {
+        e.preventDefault()
+        handleFitView()
+        return
+      }
+      if (e.key === '1' && !e.shiftKey) {
+        e.preventDefault()
+        handleResetZoom()
+        return
+      }
+    }
+
+    if (mod && lower === 'z') {
+      e.preventDefault()
+      if (e.shiftKey) handleRedo()
+      else handleUndo()
+      return
+    }
+    if (mod && lower === 'y') {
+      e.preventDefault()
+      handleRedo()
+      return
+    }
+    if (mod && lower === 'a') {
+      e.preventDefault()
+      setSelectedIds(new Set(activeProject.nodes.map((n) => n.id)))
+      return
+    }
+    if (mod && lower === 'c' && selectedIds.size > 0) {
+      e.preventDefault()
+      handleCopySelected()
+      return
+    }
+    if (mod && lower === 'd' && selectedIds.size > 0) {
+      e.preventDefault()
+      if (selectedIds.size === 1) {
+        const onlyId = Array.from(selectedIds)[0]
+        if (onlyId) handleDuplicateNode(onlyId)
+      } else {
+        const pickedNodes = activeProject.nodes.filter((n) => selectedIds.has(n.id))
+        const pickedEdges = activeProject.edges.filter(
+          (edge) => selectedIds.has(edge.fromId) && selectedIds.has(edge.toId)
+        )
+        const { nodes: clonedNodes, edges: clonedEdges } = cloneNodesSubset(
+          pickedNodes,
+          pickedEdges
+        )
+        playTypewriterKey()
+        updateActiveProject(
+          (p) => ({
+            ...p,
+            nodes: [...p.nodes, ...clonedNodes],
+            edges: [...p.edges, ...clonedEdges],
+          }),
+          true
+        )
+        setSelectedIds(new Set(clonedNodes.map((n) => n.id)))
+      }
+      return
+    }
+    if (mod && lower === 'g') {
+      e.preventDefault()
+      if (e.shiftKey) {
+        const selectedGroups = activeProject.nodes.filter(
+          (n) => selectedIds.has(n.id) && n.kind === 'group'
+        )
+        if (selectedGroups.length > 0) {
+          for (const g of selectedGroups) handleUngroupNode(g.id)
+        }
+      } else {
+        handleGroupSelected()
+      }
+      return
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) {
+      e.preventDefault()
+      handleDeleteSelected()
+    }
+  })
+
+  const handleGlobalKeyUp = useEffectEvent((e: KeyboardEvent) => {
+    if (e.code === 'Space') {
+      setSpacePanActive(false)
+    }
+  })
+
+  const handleGlobalPaste = useEffectEvent((e: ClipboardEvent) => {
+    const hasModalOpen = Boolean(
+      zoomUrl || publishJob || inpaintNode || renameDialogOpen || deleteConfirmOpen
+    )
+    if (hasModalOpen) return
+
+    const target = e.target as HTMLElement | null
+    const typing =
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    if (typing) return
+
+    const items = Array.from(e.clipboardData?.items ?? [])
+    const imageFiles = items
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter((f): f is File => Boolean(f))
+
+    if (imageFiles.length > 0) {
+      e.preventDefault()
+      void handleUploadLocalFiles(imageFiles)
+      return
+    }
+
+    if (clipboardRef.current && clipboardRef.current.nodes.length > 0) {
+      e.preventDefault()
+      handlePasteClipboard()
+      return
+    }
+
+    const plain = e.clipboardData?.getData('text/plain')?.trim()
+    if (plain) {
+      e.preventDefault()
+      const c = getViewportWorldCenter()
+      const pos = findNonOverlappingPosition(c.x - 138, c.y - 98, 276, 196, activeProject.nodes)
+      spawnNodeAt(createTextNode(pos.x, pos.y, 'prompt', plain))
+      toast.success('已将剪贴板文字粘贴为提示词节点')
+    }
+  })
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => handleGlobalKeyDown(e)
+    const onKeyUp = (e: KeyboardEvent) => handleGlobalKeyUp(e)
+    const onBlur = () => setSpacePanActive(false)
+    const onPaste = (e: ClipboardEvent) => handleGlobalPaste(e)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('paste', onPaste)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('paste', onPaste)
+    }
+  }, [])
 
   const nodeMap = useMemo(
     () => new Map(activeProject.nodes.map((n) => [n.id, n])),
     [activeProject.nodes]
   )
 
+  const pickingTargetNode = pickingTargetId ? nodeMap.get(pickingTargetId) : undefined
+  const pickedUpstreamSet = useMemo(() => {
+    if (!pickingTargetId) return new Set<string>()
+    return new Set(
+      activeProject.edges.filter((e) => e.toId === pickingTargetId).map((e) => e.fromId)
+    )
+  }, [activeProject.edges, pickingTargetId])
+
+  const contextTargetNode = contextMenu?.targetNodeId
+    ? nodeMap.get(contextMenu.targetNodeId)
+    : undefined
+
+  const activeFillTargetLabel = useMemo(() => {
+    if (selectedIds.size !== 1) return null
+    const id = Array.from(selectedIds)[0]
+    const n = id ? nodeMap.get(id) : undefined
+    if (!n || (n.kind !== 'text' && n.kind !== 'image')) return null
+    return n.title
+  }, [nodeMap, selectedIds])
+
   const canUndo = historyCounts.undo > 0
   const canRedo = historyCounts.redo > 0
+  const isPanCursor = spacePanActive || toolMode === 'pan'
 
   const bgStyle =
     activeProject.bgPattern === 'dots'
@@ -1708,24 +2476,24 @@ export function InfiniteCanvasWorkbench() {
         }}
       />
 
-      {/* ==================== 顶部双主题自适应工程控制台（移动端单行横向滑动带渐隐提示） ==================== */}
-      <header className="atelier-glass ed-fade-mask-x no-scrollbar relative z-30 flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-x-auto overscroll-x-contain border-x-0 border-t-0 border-b border-border/80 px-3 py-2 text-foreground sm:flex-wrap sm:overflow-visible sm:px-4 sm:[mask-image:none]">
-        <h1 className="sr-only">CASTDECK 无限节点创作画布</h1>
+      {/* ==================== 精简顶栏（单行永不折行：项目 + 模板 + 同步 | 撤销 + 上下文 + 排版 + 素材库） ==================== */}
+      <header className="atelier-glass max-sm:ed-fade-mask-x no-scrollbar relative z-30 flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-x-auto overscroll-x-contain border-x-0 border-t-0 border-b border-border/80 px-3 py-2 text-foreground sm:overflow-visible sm:px-4">
+        <h1 className="sr-only">CASTDECK 无限画布</h1>
         <span
           aria-hidden="true"
           className="ks-foil-hairline pointer-events-none absolute inset-x-0 bottom-0 h-[1px]"
         />
 
-        {/* 左区：多项目切换器 + 撤销重做 + 编组 */}
-        <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:flex-wrap">
+        {/* 左区：项目切换 + 模板库 + 云端同步 */}
+        <div className="flex shrink-0 items-center gap-1.5">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[#E5A918]/45 bg-[#E5A918]/14 px-3 text-xs font-bold text-[#855B00] transition hover:bg-[#E5A918]/24 dark:text-[#F5C443]"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[#E5A918]/45 bg-[#E5A918]/14 px-3 text-xs font-bold text-[#855B00] transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#E5A918]/24 active:scale-[0.97] dark:text-[#F5C443]"
               >
                 <LayoutGridIcon className="size-3.5" />
-                <span className="max-w-[130px] truncate">{activeProject.name}</span>
+                <span className="max-w-[140px] truncate">{activeProject.name}</span>
                 <ChevronDownIcon className="size-3.5 opacity-75" />
               </button>
             </DropdownMenuTrigger>
@@ -1741,11 +2509,7 @@ export function InfiniteCanvasWorkbench() {
                   key={proj.id}
                   onClick={() => {
                     playMechanicalSwitch(1.02)
-                    setActiveProjectId(proj.id)
-                    setSelectedIds(new Set())
-                    undoStackRef.current = []
-                    redoStackRef.current = []
-                    syncHistoryCounts()
+                    switchToProject(proj.id)
                   }}
                   className={cn(
                     'flex cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-xs',
@@ -1761,7 +2525,7 @@ export function InfiniteCanvasWorkbench() {
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={handleCreateProject} className="cursor-pointer rounded-xl text-xs">
                 <FolderPlusIcon className="mr-2 size-3.5 text-[#D9381E]" />
-                <span>新建画布项目</span>
+                <span>新建画布</span>
               </DropdownMenuItem>
               <DropdownMenuItem onClick={handleRenameProject} className="cursor-pointer rounded-xl text-xs">
                 <span>重命名当前画布</span>
@@ -1772,32 +2536,31 @@ export function InfiniteCanvasWorkbench() {
               </DropdownMenuItem>
               <DropdownMenuItem onClick={handleExportJson} className="cursor-pointer rounded-xl text-xs">
                 <DownloadIcon className="mr-2 size-3.5" />
-                <span>导出工程 JSON</span>
+                <span>导出 JSON</span>
               </DropdownMenuItem>
               <DropdownMenuItem
                 onClick={() => jsonImportInputRef.current?.click()}
                 className="cursor-pointer rounded-xl text-xs"
               >
                 <UploadIcon className="mr-2 size-3.5" />
-                <span>导入工程 JSON</span>
+                <span>导入 JSON</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
-                onClick={handleDeleteProject}
+                onClick={() => setDeleteConfirmOpen(true)}
                 className="cursor-pointer rounded-xl text-xs text-destructive"
               >
                 <Trash2Icon className="mr-2 size-3.5" />
-                <span>{projects.length <= 1 ? '重置初始画布' : '删除当前画布'}</span>
+                <span>{projects.length <= 1 ? '重置画布' : '删除当前画布'}</span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* 一键工作流模板库下拉菜单 */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-semibold text-foreground transition hover:border-[#E5A918]/55 hover:text-[#855B00] dark:hover:text-[#F5C443]"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-semibold text-foreground transition-[scale,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/55 hover:text-[#855B00] active:scale-[0.97] dark:hover:text-[#F5C443]"
               >
                 <LayoutTemplateIcon className="size-3.5 text-[#E5A918]" />
                 <span>模板库</span>
@@ -1807,8 +2570,8 @@ export function InfiniteCanvasWorkbench() {
               align="start"
               className="w-72 rounded-2xl border border-border bg-popover p-1.5 shadow-2xl"
             >
-              <div className="px-2.5 py-1 font-mono text-xs text-muted-foreground">
-                一键新建节点工作流模板
+              <div className="px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                新建工作流模板
               </div>
               {CANVAS_WORKFLOW_TEMPLATES.map((tpl) => (
                 <DropdownMenuItem
@@ -1817,10 +2580,7 @@ export function InfiniteCanvasWorkbench() {
                   className="flex cursor-pointer flex-col items-start gap-0.5 rounded-xl px-2.5 py-2"
                 >
                   <div className="flex w-full items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-foreground">
-                      <span className="mr-1.5 font-mono text-[#D9381E]">{tpl.code}</span>
-                      {tpl.title}
-                    </span>
+                    <span className="text-xs font-bold text-foreground">{tpl.title}</span>
                     <span className="rounded-full bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                       {tpl.badge}
                     </span>
@@ -1831,17 +2591,16 @@ export function InfiniteCanvasWorkbench() {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* D1 云端同步状态胶囊 */}
           <button
             type="button"
             onClick={() => void handleManualCloudSync()}
             title={
               user
-                ? '点击立即同步当前画布至 Cloudflare D1 云端'
-                : '当前仅保存在浏览器本地，点击登录开启跨设备云同步'
+                ? '点击立即同步到云端'
+                : '当前仅保存在本地，登录后可跨设备云同步'
             }
             className={cn(
-              'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 font-mono text-xs transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-95',
+              'inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-[transform,scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-95',
               effectiveCloudSyncState === 'synced'
                 ? 'border-[#19857B]/45 bg-[#19857B]/12 text-[#116E65] hover:bg-[#19857B]/20 dark:bg-[#19857B]/18 dark:text-[#99F6E4]'
                 : effectiveCloudSyncState === 'syncing'
@@ -1862,20 +2621,46 @@ export function InfiniteCanvasWorkbench() {
               {effectiveCloudSyncState === 'syncing'
                 ? '同步中'
                 : effectiveCloudSyncState === 'synced'
-                  ? '云端已同步'
+                  ? '已同步'
                   : effectiveCloudSyncState === 'error'
                     ? '同步重试'
                     : '仅本地'}
             </span>
           </button>
+        </div>
+
+        {/* 右区：多选上下文操作 + 撤销重做 + 整理排版 + 素材库 */}
+        <div className="flex shrink-0 items-center justify-end gap-1.5">
+          {selectedIds.size >= 2 && (
+            <button
+              type="button"
+              onClick={handleGroupSelected}
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/50 bg-[#E5A918]/18 px-2.5 text-xs font-bold whitespace-nowrap text-[#855B00] hover:bg-[#E5A918]/28 dark:text-[#F5C443]"
+            >
+              <GroupIcon className="size-3.5" />
+              <span>编组 ({selectedIds.size})</span>
+            </button>
+          )}
+
+          {selectedVisualNodes.length === 2 && (
+            <button
+              type="button"
+              onClick={handleFuseSelectedImages}
+              title="将选中的 2 张图连线合成为新生图节点"
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#19857B]/50 bg-[#19857B]/16 px-2.5 text-xs font-bold whitespace-nowrap text-[#116E65] hover:bg-[#19857B]/25 dark:text-[#5EEAD4]"
+            >
+              <NetworkIcon className="size-3.5" />
+              <span>两图融合</span>
+            </button>
+          )}
 
           <div className="inline-flex items-center gap-0.5 rounded-full border border-border/80 bg-secondary/50 p-0.5">
             <button
               type="button"
               disabled={!canUndo}
               onClick={handleUndo}
-              aria-label="撤销 (⌘Z)"
-              title="撤销 (⌘Z)"
+              aria-label={`撤销 (${formatShortcut('Z')})`}
+              title={`撤销 (${formatShortcut('Z')})`}
               className="flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground/85 transition-colors hover:bg-card disabled:cursor-not-allowed disabled:opacity-35"
             >
               <Undo2Icon className="size-3.5" />
@@ -1884,71 +2669,32 @@ export function InfiniteCanvasWorkbench() {
               type="button"
               disabled={!canRedo}
               onClick={handleRedo}
-              aria-label="重做 (⌘⇧Z)"
-              title="重做 (⌘⇧Z)"
+              aria-label={`重做 (${formatShortcut('Z', { shift: true })})`}
+              title={`重做 (${formatShortcut('Z', { shift: true })})`}
               className="flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground/85 transition-colors hover:bg-card disabled:cursor-not-allowed disabled:opacity-35"
             >
               <Redo2Icon className="size-3.5" />
             </button>
           </div>
 
-          {selectedIds.size >= 2 && (
-            <button
-              type="button"
-              onClick={handleGroupSelected}
-              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/50 bg-[#E5A918]/18 px-2.5 text-xs font-bold text-[#855B00] hover:bg-[#E5A918]/28 dark:text-[#F5C443]"
-            >
-              <GroupIcon className="size-3.5" />
-              <span>编组 ({selectedIds.size})</span>
-            </button>
-          )}
-        </div>
-
-        {/* 中区：核心节点快速创建坞 */}
-        <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:flex-wrap">
           <button
             type="button"
-            onClick={() => {
-              const c = getViewportWorldCenter()
-              spawnNodeAt(createTextNode(c.x - 140, c.y - 90, 'prompt'))
-            }}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-card/80 px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:border-[#D9381E]/65"
+            title="居中适配全部节点"
+            aria-label="居中适配全部节点"
+            onClick={handleFitView}
+            className="flex size-8 cursor-pointer items-center justify-center rounded-full border border-border/85 bg-card/80 text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground lg:hidden"
           >
-            <PlusIcon className="size-3.5 text-[#D9381E]" />
-            <span>提示词</span>
+            <Maximize2Icon className="size-3.5" />
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              const c = getViewportWorldCenter()
-              spawnNodeAt(createTextNode(c.x - 140, c.y - 40, 'optics'))
-            }}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-card/80 px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:border-[#E5A918]/65"
+            title="自动整理节点排版"
+            onClick={handleAutoArrange}
+            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-card/80 px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:border-[#E5A918]/50 hover:text-foreground"
           >
-            <ApertureIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
-            <span>光影</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              const c = getViewportWorldCenter()
-              const defaultBrush = availableBrushes[0]
-              spawnNodeAt(
-                createImageNode(c.x - 160, c.y - 160, {
-                  providerId: defaultBrush?.providerId,
-                  profileId: defaultBrush?.profile.profileId,
-                  resolution:
-                    defaultBrush?.profile.defaultResolution ??
-                    defaultBrush?.profile.resolutions[0]?.resolution,
-                })
-              )
-            }}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/55 bg-[#E5A918]/16 px-3 text-xs font-bold whitespace-nowrap text-[#855B00] transition-[transform,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918] hover:bg-[#E5A918]/26 active:scale-[0.97] dark:text-[#F5C443]"
-          >
-            <SparklesIcon className="size-3.5" />
-            <span>生图节点</span>
+            <NetworkIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
+            <span className="hidden md:inline">整理排版</span>
           </button>
 
           <button
@@ -1958,103 +2704,19 @@ export function InfiniteCanvasWorkbench() {
               setDrawerOpen((o) => !o)
             }}
             className={cn(
-              'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-bold whitespace-nowrap transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.96]',
+              'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-bold whitespace-nowrap transition-[transform,scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.96]',
               drawerOpen
                 ? 'border-[#19857B]/65 bg-[#19857B]/18 text-[#116E65] dark:border-[#2DD4BF]/70 dark:bg-[#19857B]/30 dark:text-[#99F6E4]'
                 : 'border-border/85 bg-card/80 text-foreground hover:border-[#19857B]/55'
             )}
           >
             <ImagesIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
-            <span className="sm:hidden">资产库</span>
-            <span className="hidden sm:inline">三库与画廊资产</span>
+            <span>素材库</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => fileUploadInputRef.current?.click()}
-            title="上传本地参考图到画布"
-            className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-card/80 px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground sm:inline-flex"
-          >
-            <ImagePlusIcon className="size-3.5" />
-            <span>本地图</span>
-          </button>
-        </div>
-
-        {/* 右区：底纹切换 + 自适应居中 + 齐整排版 + 缩放拨盘 */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            title="切换画布底纹（点阵 / 网格 / 纯纸）"
-            onClick={() => {
-              playBrassDialTick()
-              const currIdx = BG_CYCLE.findIndex((b) => b.id === activeProject.bgPattern)
-              const next = BG_CYCLE[(currIdx + 1) % BG_CYCLE.length]
-              updateActiveProject((p) => ({ ...p, bgPattern: next.id }))
-            }}
-            className="hidden h-8 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-card/80 px-2.5 font-mono text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground md:inline-flex"
-          >
-            <GridIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
-            <span>{BG_CYCLE.find((b) => b.id === activeProject.bgPattern)?.label}</span>
-          </button>
-
-          <button
-            type="button"
-            title="自适应居中全部节点"
-            onClick={handleFitView}
-            className="flex size-8 cursor-pointer items-center justify-center rounded-full border border-border/85 bg-card/80 text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
-          >
-            <Maximize2Icon className="size-3.5" />
-          </button>
-
-          <button
-            type="button"
-            title="按 DAG 连线拓扑智能自动排版"
-            onClick={handleAutoArrange}
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-card/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-[#E5A918]/50 hover:text-foreground"
-          >
-            <NetworkIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
-            <span className="hidden lg:inline">智能排版</span>
-          </button>
-
-          <div className="inline-flex items-center gap-0.5 rounded-full border border-border/80 bg-secondary/50 p-0.5 font-mono text-xs">
-            <button
-              type="button"
-              aria-label="缩小"
-              onClick={() => {
-                playBrassDialTick()
-                adjustZoomCenter(-0.1)
-              }}
-              className="flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground/85 transition-colors hover:bg-card"
-            >
-              <MinusIcon className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                playBrassDialTick()
-                handleFitView()
-              }}
-              className="cursor-pointer px-1.5 font-bold tabular-nums text-[#855B00] dark:text-[#F5C443]"
-              title="点击自适应全部节点"
-            >
-              {Math.round(activeProject.zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              aria-label="放大"
-              onClick={() => {
-                playBrassDialTick()
-                adjustZoomCenter(0.1)
-              }}
-              className="flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground/85 transition-colors hover:bg-card"
-            >
-              <PlusIcon className="size-3.5" />
-            </button>
-          </div>
         </div>
       </header>
 
-      {/* ==================== 全屏无限制图视口 ==================== */}
+      {/* ==================== 全屏无限画布视口 ==================== */}
       <div
         ref={viewportRef}
         data-impeccable-ignore="radial-spotlight-glow"
@@ -2066,27 +2728,75 @@ export function InfiniteCanvasWorkbench() {
         onContextMenu={handleContextMenu}
         onDragOver={(e) => {
           e.preventDefault()
-          if (!isDraggingFileOver) setIsDraggingFileOver(true)
+          const isInternalAsset = e.dataTransfer.types.includes(CANVAS_ASSET_DRAG_MIME)
+          if (!isInternalAsset && !isDraggingFileOver) setIsDraggingFileOver(true)
         }}
         onDragLeave={() => setIsDraggingFileOver(false)}
         onDrop={handleDropFiles}
-        className="relative min-h-0 w-full flex-1 cursor-grab touch-none overscroll-none overflow-hidden select-none active:cursor-grabbing"
+        className={cn(
+          'relative min-h-0 w-full flex-1 touch-none overscroll-none overflow-hidden select-none',
+          isPanCursor ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+        )}
         style={bgStyle}
       >
-        {/* 外部拖拽图片覆盖提示 */}
-        {isDraggingFileOver && (
-          <div className="pointer-events-none absolute inset-4 z-40 flex items-center justify-center rounded-3xl border-2 border-dashed border-[#E5A918] bg-black/55 backdrop-blur-sm">
-            <div className="rounded-2xl border border-[#E5A918]/50 bg-[#151412] px-6 py-4 text-center text-white shadow-2xl">
-              <UploadIcon className="mx-auto mb-2 size-7 text-[#F5C443]" />
-              <div className="text-sm font-bold">松开鼠标，立即将本地图片放上画布</div>
-              <div className="mt-1 text-xs text-[#C8C0B2]">
-                支持多图同时拖入，拉线即可参与云端参考生图
-              </div>
-            </div>
-          </div>
-        )}
+        {/* 参考点选模式顶部悬浮提示胶囊（借鉴 canvas.best） */}
+        <AnimatePresence>
+          {pickingTargetNode && (
+            <motion.div
+              key="picking-ref-banner"
+              data-canvas-interactive="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -8 }}
+              transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
+              className="atelier-glass absolute top-3 left-1/2 z-35 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#D9381E]/45 bg-card/95 py-1.5 pr-1.5 pl-3.5 text-xs shadow-xl"
+            >
+              <Link2Icon className="size-3.5 shrink-0 text-[#D9381E]" />
+              <span className="max-w-[260px] truncate font-medium text-foreground sm:max-w-none">
+                点选任意节点接入「{pickingTargetNode.title}」 · 再次点击可断开
+              </span>
+              <button
+                type="button"
+                onClick={() => setPickingTargetId(null)}
+                className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full bg-[#D9381E] px-2.5 text-xs font-bold text-white hover:opacity-90"
+              >
+                <CheckIcon className="size-3" />
+                <span>完成</span>
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {/* Shift 框选矩形 */}
+        {/* 外部拖拽图片覆盖提示 */}
+        <AnimatePresence>
+          {isDraggingFileOver && (
+            <motion.div
+              key="canvas-drop-overlay"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
+              className="pointer-events-none absolute inset-4 z-40 flex items-center justify-center rounded-3xl border-2 border-dashed border-[#E5A918] bg-background/75 backdrop-blur-sm"
+            >
+              <motion.div
+                initial={prefersReduced ? false : { scale: 0.96, y: 6 }}
+                animate={{ scale: 1, y: 0 }}
+                exit={prefersReduced ? undefined : { scale: 0.97, y: 4 }}
+                transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
+                className="rounded-2xl border border-[#E5A918]/50 bg-card px-6 py-4 text-center text-foreground shadow-2xl"
+              >
+                <UploadIcon className="mx-auto mb-2 size-7 text-[#B88300] dark:text-[#F5C443]" />
+                <div className="text-sm font-bold">松开鼠标，将本地图片放入画布</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  支持多图同时拖入，连线即可参与参考生图
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* 框选矩形 */}
         {marqueeRect && (
           <div
             aria-hidden="true"
@@ -2180,7 +2890,7 @@ export function InfiniteCanvasWorkbench() {
             )}
           </svg>
 
-          {/* 每条连线中点的可点击「断开」小圆扣 */}
+          {/* 每条连线中点的可点击断开按钮（双主题自适应，悬停浮现不干扰纸面） */}
           {activeProject.edges.map((edge) => {
             const from = nodeMap.get(edge.fromId)
             const to = nodeMap.get(edge.toId)
@@ -2203,154 +2913,560 @@ export function InfiniteCanvasWorkbench() {
                     true
                   )
                 }}
-                title="点击断开此连线"
+                title="断开连线"
                 aria-label="断开连线"
                 style={{
                   transform: `translate3d(${mid.x - 11}px, ${mid.y - 11}px, 0)`,
                 }}
-                className="absolute top-0 left-0 z-15 flex size-5.5 cursor-pointer items-center justify-center rounded-full border border-[#E5A918]/50 bg-[#151412]/85 text-[#F5C443] opacity-40 shadow transition hover:scale-115 hover:border-[#D9381E] hover:bg-[#D9381E] hover:text-white hover:opacity-100"
+                className="absolute top-0 left-0 z-15 flex size-5.5 cursor-pointer items-center justify-center rounded-full border border-border/90 bg-card/95 text-muted-foreground opacity-25 shadow-sm transition-[scale,opacity,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:scale-115 hover:border-[#D9381E] hover:bg-[#D9381E] hover:text-white hover:opacity-100 active:scale-95"
               >
                 <XIcon className="size-3" />
               </button>
             )
           })}
 
-          {/* 渲染所有画布节点（编组在底层，普通节点在上层） */}
-          {activeProject.nodes.map((node) => (
-            <CanvasNodeCard
-              key={node.id}
-              node={node}
-              allNodes={activeProject.nodes}
-              allEdges={activeProject.edges}
-              selected={selectedIds.has(node.id)}
-              isConnecting={Boolean(wiringDraft)}
-              isValidDropTarget={
-                Boolean(wiringDraft) &&
-                node.kind === 'image' &&
-                wiringDraft?.fromId !== node.id
-              }
-              brushes={availableBrushes}
-              stylePresets={stylePresets}
-              onPointerDownNode={handleNodePointerDown}
-              onStartWireFromOut={handleStartWireFromOut}
-              onCompleteWireToIn={handleCompleteWireToIn}
-              onResizeGroupStart={handleResizeGroupStart}
-              onUpdateNode={handleUpdateNode}
-              onDeleteNode={handleDeleteNode}
-              onDuplicateNode={handleDuplicateNode}
-              onCycleTextPreset={handleCycleTextPreset}
-              onSpawnImageFromNode={handleSpawnImageFromNode}
-              onRunImageNode={(n) => void handleRunImageNode(n)}
-              onCancelImageNode={handleCancelImageNode}
-              onUngroupNode={handleUngroupNode}
-              onZoomImage={(url, title) => setZoomUrl({ url, title })}
-              onPublishJob={(job) => setPublishJob(job)}
-              onOpenInpaint={(n) => setInpaintNode(n)}
-            />
-          ))}
+          {/* 渲染所有画布节点 */}
+          {activeProject.nodes.map((node) => {
+            const canPickAsUpstream =
+              Boolean(pickingTargetId) &&
+              node.id !== pickingTargetId &&
+              !wouldCreateCycle(activeProject.edges, node.id, pickingTargetId!)
+            return (
+              <CanvasNodeCard
+                key={node.id}
+                node={node}
+                allNodes={activeProject.nodes}
+                allEdges={activeProject.edges}
+                selected={selectedIds.has(node.id)}
+                isConnecting={Boolean(wiringDraft)}
+                isValidDropTarget={
+                  Boolean(wiringDraft) &&
+                  node.kind === 'image' &&
+                  wiringDraft?.fromId !== node.id
+                }
+                pickingTargetId={pickingTargetId}
+                isPickedUpstream={pickedUpstreamSet.has(node.id)}
+                canPickAsUpstream={canPickAsUpstream}
+                brushes={availableBrushes}
+                stylePresets={stylePresets}
+                onPointerDownNode={handleNodePointerDown}
+                onContextMenuNode={handleNodeContextMenu}
+                onStartWireFromOut={handleStartWireFromOut}
+                onCompleteWireToIn={handleCompleteWireToIn}
+                onStartPickRefs={handleStartPickRefs}
+                onTogglePickRef={handleTogglePickRef}
+                onResizeGroupStart={handleResizeGroupStart}
+                onUpdateNode={handleUpdateNode}
+                onDeleteNode={handleDeleteNode}
+                onDuplicateNode={handleDuplicateNode}
+                onSavePromptToVault={(n) => void handleSavePromptToVault(n)}
+                onCycleTextPreset={handleCycleTextPreset}
+                onSpawnImageFromNode={handleSpawnImageFromNode}
+                onSpawnBranchesFromNode={handleSpawnBranchesFromNode}
+                onRunImageNode={(n) => void handleRunImageNode(n)}
+                onCancelImageNode={handleCancelImageNode}
+                onUngroupNode={handleUngroupNode}
+                onZoomImage={(url, title) => setZoomUrl({ url, title })}
+                onPublishJob={(job) => setPublishJob(job)}
+                onOpenInpaint={(n) => setInpaintNode(n)}
+              />
+            )
+          })}
         </div>
 
-        {/* 右键快捷建节点菜单 */}
-        {contextMenu && (
-          <div
-            data-canvas-interactive="true"
-            style={{ left: contextMenu.screenX, top: contextMenu.screenY }}
-            className="ks-obsidian-stage dark absolute z-40 w-48 overflow-hidden rounded-2xl border border-[#E5A918]/35 p-1.5 text-[#F5F1E8] shadow-2xl"
-          >
-            <div className="px-2.5 py-1 font-mono text-xs text-[#A9A192]">在此处新建</div>
-            {[
-              {
-                label: '提示词节点',
-                action: () => spawnNodeAt(createTextNode(contextMenu.worldX, contextMenu.worldY, 'prompt')),
-              },
-              {
-                label: '光学滤镜节点',
-                action: () => spawnNodeAt(createTextNode(contextMenu.worldX, contextMenu.worldY, 'optics')),
-              },
-              {
-                label: '场景氛围节点',
-                action: () => spawnNodeAt(createTextNode(contextMenu.worldX, contextMenu.worldY, 'atmos')),
-              },
-              {
-                label: '原地生图节点',
-                action: () => {
-                  const defaultBrush = availableBrushes[0]
-                  spawnNodeAt(
-                    createImageNode(contextMenu.worldX, contextMenu.worldY, {
-                      providerId: defaultBrush?.providerId,
-                      profileId: defaultBrush?.profile.profileId,
-                      resolution:
-                        defaultBrush?.profile.defaultResolution ??
-                        defaultBrush?.profile.resolutions[0]?.resolution,
-                    })
-                  )
-                },
-              },
-              {
-                label: '空白编组框',
-                action: () => spawnNodeAt(createGroupNode(contextMenu.worldX, contextMenu.worldY)),
-              },
-              {
-                label: '打开三库 / 画廊抽屉',
-                action: () => setDrawerOpen(true),
-              },
-            ].map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => {
-                  item.action()
-                  setContextMenu(null)
-                }}
-                className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-[#EAE4D7] transition hover:bg-white/10 hover:text-white"
-              >
-                <span>{item.label}</span>
-                <PlusIcon className="size-3 text-[#E5A918]" />
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* 左下角光学液态玻璃操控提示条 */}
-        <div className="ks-liquid-glass pointer-events-none absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-20 hidden items-center gap-2 rounded-full px-3 py-1 font-mono text-xs lg:flex">
-          <span className="size-1.5 rounded-full bg-[#D9381E]" />
-          <span>
-            拖右端口自由连线 · 右键原地建节点 · Shift 框选 + ⌘G 编组 · 滚轮缩放 · 拖本地图入画布
-          </span>
-        </div>
-
-        {/* 右下角实时小地图（抽屉打开时自动左移避让） */}
-        <div
-          className={cn(
-            'pointer-events-none absolute right-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-20 hidden transition-transform duration-200 ease-[var(--ease-out)] sm:block',
-            drawerOpen ? '-translate-x-[336px]' : 'translate-x-0'
+        {/* 右键上下文菜单（区分节点菜单与画布空白菜单） */}
+        <AnimatePresence>
+          {contextMenu && (
+            <motion.div
+              key={`${contextMenu.screenX}-${contextMenu.screenY}-${contextMenu.targetNodeId ?? 'blank'}`}
+              data-canvas-interactive="true"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.95, y: -4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.96 }}
+              transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
+              style={{ left: contextMenu.screenX, top: contextMenu.screenY }}
+              className="atelier-glass absolute z-40 w-48 origin-top-left overflow-hidden rounded-2xl border border-border bg-popover/96 p-1.5 text-popover-foreground shadow-2xl"
+            >
+              {contextTargetNode ? (
+                <>
+                  <div className="truncate px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                    {contextTargetNode.title}
+                  </div>
+                  {contextTargetNode.kind !== 'group' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleDuplicateNode(contextTargetNode.id)
+                        setContextMenu(null)
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                    >
+                      <span>复制节点</span>
+                      <CopyIcon className="size-3.5 text-muted-foreground" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSpawnImageFromNode(contextTargetNode)
+                      setContextMenu(null)
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                  >
+                    <span>派生生图</span>
+                    <SparklesIcon className="size-3.5 text-[#E5A918]" />
+                  </button>
+                  {contextTargetNode.kind === 'image' && contextTargetNode.resultUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSpawnBranchesFromNode(contextTargetNode)
+                        setContextMenu(null)
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                    >
+                      <span>衍生 3 路分支</span>
+                      <GitBranchIcon className="size-3.5 text-[#E5A918]" />
+                    </button>
+                  )}
+                  {contextTargetNode.kind === 'text' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleSavePromptToVault(contextTargetNode)
+                        setContextMenu(null)
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                    >
+                      <span>存入我的素材</span>
+                      <BookmarkPlusIcon className="size-3.5 text-[#E5A918]" />
+                    </button>
+                  )}
+                  {(contextTargetNode.kind === 'text' || contextTargetNode.kind === 'asset') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playMechanicalSwitch(contextTargetNode.muted ? 1.06 : 0.92)
+                        handleUpdateNode(contextTargetNode.id, { muted: !contextTargetNode.muted })
+                        setContextMenu(null)
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                    >
+                      <span>{contextTargetNode.muted ? '恢复接入' : '临时静音'}</span>
+                      {contextTargetNode.muted ? (
+                        <Volume2Icon className="size-3.5 text-muted-foreground" />
+                      ) : (
+                        <VolumeXIcon className="size-3.5 text-muted-foreground" />
+                      )}
+                    </button>
+                  )}
+                  {contextTargetNode.kind === 'group' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleUngroupNode(contextTargetNode.id)
+                        setContextMenu(null)
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                    >
+                      <span>解散编组</span>
+                      <UngroupIcon className="size-3.5 text-muted-foreground" />
+                    </button>
+                  )}
+                  <div className="my-1 h-px bg-border/75" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDeleteNode(contextTargetNode.id)
+                      setContextMenu(null)
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-destructive hover:bg-destructive/10"
+                  >
+                    <span>删除节点</span>
+                    <Trash2Icon className="size-3.5" />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                    在此处新建
+                  </div>
+                  {[
+                    {
+                      label: '提示词',
+                      action: () =>
+                        spawnNodeAt(createTextNode(contextMenu.worldX, contextMenu.worldY, 'prompt')),
+                    },
+                    {
+                      label: '光影',
+                      action: () =>
+                        spawnNodeAt(createTextNode(contextMenu.worldX, contextMenu.worldY, 'optics')),
+                    },
+                    {
+                      label: '氛围',
+                      action: () =>
+                        spawnNodeAt(createTextNode(contextMenu.worldX, contextMenu.worldY, 'atmos')),
+                    },
+                    {
+                      label: '生图节点',
+                      action: () => {
+                        const defaultBrush = availableBrushes[0]
+                        spawnNodeAt(
+                          createImageNode(contextMenu.worldX, contextMenu.worldY, {
+                            providerId: defaultBrush?.providerId,
+                            profileId: defaultBrush?.profile.profileId,
+                            resolution:
+                              defaultBrush?.profile.defaultResolution ??
+                              defaultBrush?.profile.resolutions[0]?.resolution,
+                          })
+                        )
+                      },
+                    },
+                    {
+                      label: '素材编组',
+                      action: () =>
+                        spawnNodeAt(createGroupNode(contextMenu.worldX, contextMenu.worldY)),
+                    },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => {
+                        item.action()
+                        setContextMenu(null)
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-secondary active:scale-[0.98]"
+                    >
+                      <span>{item.label}</span>
+                      <PlusIcon className="size-3 text-[#B88300] dark:text-[#E5A918]" />
+                    </button>
+                  ))}
+                  <div className="my-1 h-px bg-border/75" />
+                  {hasClipboard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handlePasteClipboard({ x: contextMenu.worldX, y: contextMenu.worldY })
+                        setContextMenu(null)
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                    >
+                      <span>粘贴节点</span>
+                      <ClipboardPasteIcon className="size-3.5 text-muted-foreground" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(true)
+                      setContextMenu(null)
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                  >
+                    <span>打开素材库</span>
+                    <ImagesIcon className="size-3.5 text-[#19857B]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleFitView()
+                      setContextMenu(null)
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                  >
+                    <span>居中适配</span>
+                    <Maximize2Icon className="size-3.5 text-muted-foreground" />
+                  </button>
+                </>
+              )}
+            </motion.div>
           )}
+        </AnimatePresence>
+
+        {/* 左下角：可展开小地图 + 视图缩放与快捷键胶囊（lg+ 展示，避免与底部居中创作坞在中窄屏碰撞） */}
+        <div
+          data-canvas-interactive="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-25 hidden flex-col items-start gap-2 lg:flex"
         >
-          <CanvasMiniMap
-            nodes={activeProject.nodes}
-            edges={activeProject.edges}
-            pan={activeProject.pan}
-            zoom={activeProject.zoom}
-            viewportSize={viewportSize}
-            selectedIds={selectedIds}
-            onJumpToWorldCenter={(wx, wy) => {
-              updateActiveProject((p) => ({
-                ...p,
-                pan: {
-                  x: Math.round(viewportSize.width / 2 - wx * p.zoom),
-                  y: Math.round(viewportSize.height / 2 - wy * p.zoom),
-                },
-              }))
-            }}
-          />
+          <AnimatePresence>
+            {minimapOpen && (
+              <motion.div
+                key="canvas-minimap-panel"
+                initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.97 }}
+                transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
+              >
+                <CanvasMiniMap
+                  nodes={activeProject.nodes}
+                  edges={activeProject.edges}
+                  pan={activeProject.pan}
+                  zoom={activeProject.zoom}
+                  viewportSize={viewportSize}
+                  selectedIds={selectedIds}
+                  onJumpToWorldCenter={(wx, wy) => {
+                    updateActiveProject((p) => ({
+                      ...p,
+                      pan: {
+                        x: Math.round(viewportSize.width / 2 - wx * p.zoom),
+                        y: Math.round(viewportSize.height / 2 - wy * p.zoom),
+                      },
+                    }))
+                  }}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <div className="atelier-glass inline-flex items-center gap-0.5 rounded-full border border-border/90 bg-card/92 p-1 shadow-[0_12px_30px_rgba(20,18,14,0.14)] backdrop-blur-md dark:shadow-[0_12px_30px_rgba(0,0,0,0.48)]">
+            <button
+              type="button"
+              onClick={() => {
+                playMechanicalSwitch(minimapOpen ? 0.94 : 1.06)
+                setMinimapOpen((v) => !v)
+              }}
+              aria-label="切换小地图"
+              title={minimapOpen ? '收起小地图' : '展开小地图'}
+              className={cn(
+                'flex size-7.5 cursor-pointer items-center justify-center rounded-full transition-colors',
+                minimapOpen
+                  ? 'bg-[#E5A918]/20 text-[#855B00] dark:text-[#F5C443]'
+                  : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
+              )}
+            >
+              <MapIcon className="size-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleFitView}
+              aria-label="居中适配全部节点"
+              title="居中适配 (0)"
+              className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <Maximize2Icon className="size-3.5" />
+            </button>
+
+            <span className="mx-0.5 h-4 w-px bg-border/80" />
+
+            <button
+              type="button"
+              aria-label="缩小"
+              title="缩小"
+              onClick={() => adjustZoomCenter(-0.1)}
+              className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-foreground/85 transition-colors hover:bg-secondary"
+            >
+              <MinusIcon className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleResetZoom}
+              className="min-w-[44px] cursor-pointer px-1 text-center font-mono text-xs font-bold tabular-nums text-[#855B00] hover:underline dark:text-[#F5C443]"
+              title="重置为 100% (1)"
+            >
+              {Math.round(activeProject.zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              aria-label="放大"
+              title="放大"
+              onClick={() => adjustZoomCenter(0.1)}
+              className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-foreground/85 transition-colors hover:bg-secondary"
+            >
+              <PlusIcon className="size-3.5" />
+            </button>
+
+            <span className="mx-0.5 h-4 w-px bg-border/80" />
+
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="快捷键与操作说明"
+                  title="快捷键与操作说明"
+                  className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                >
+                  <HelpCircleIcon className="size-3.5" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                side="top"
+                align="start"
+                sideOffset={10}
+                className="w-76 rounded-2xl border border-border bg-card/95 p-3.5 shadow-xl backdrop-blur-md"
+              >
+                <div className="mb-2.5 text-xs font-semibold text-foreground">快捷键与操作</div>
+                <dl className="space-y-1.5 text-xs">
+                  {[
+                    { key: 'V / H', label: '切换选择框选 / 抓手平移' },
+                    { key: '按住 Space / 中键', label: '临时平移画布' },
+                    { key: '点「连参考」或拖端口', label: '连接上游节点' },
+                    { key: `${formatShortcut('C')} / ${formatShortcut('V')}`, label: '复制粘贴节点、截图或文字' },
+                    { key: `${formatShortcut('D')} / ${formatShortcut('A')}`, label: '快速复制 / 全选节点' },
+                    { key: `${formatShortcut('G')} / ${formatShortcut('G', { shift: true })}`, label: '编组 / 拆组' },
+                    { key: '0 / 1 / Esc', label: '居中适配 / 100% / 取消选择' },
+                  ].map((item) => (
+                    <div key={item.key} className="flex items-center justify-between gap-3">
+                      <dt className="shrink-0 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-xs text-foreground">
+                        {item.key}
+                      </dt>
+                      <dd className="text-right text-muted-foreground">{item.label}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </PopoverContent>
+            </Popover>
+          </div>
         </div>
 
-        {/* 右侧三库 / 灵感画廊 / 云端作品资产抽屉 */}
+        {/* 底部居中悬浮创作坞（借鉴 canvas.best：模式切换 | 节点创建 | 底纹与删除） */}
+        <div
+          data-canvas-interactive="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="atelier-glass no-scrollbar absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-25 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full border border-border/90 bg-card/94 p-1 shadow-[0_14px_36px_rgba(20,18,14,0.16)] backdrop-blur-md dark:shadow-[0_16px_40px_rgba(0,0,0,0.55)]"
+        >
+          {/* 模式切换：选择 / 平移 */}
+          <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-secondary/65 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                playMechanicalSwitch(1.04)
+                setToolMode('select')
+              }}
+              aria-label="选择模式 (V)"
+              title="选择与框选 (V)"
+              className={cn(
+                'flex size-7.5 cursor-pointer items-center justify-center rounded-full transition-colors',
+                toolMode === 'select' && !spacePanActive
+                  ? 'bg-foreground text-background shadow-xs dark:bg-[#E5A918] dark:text-[#151412]'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <MousePointer2Icon className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                playMechanicalSwitch(0.96)
+                setToolMode('pan')
+              }}
+              aria-label="平移模式 (H)"
+              title="抓手平移 (H / 按住 Space)"
+              className={cn(
+                'flex size-7.5 cursor-pointer items-center justify-center rounded-full transition-colors',
+                toolMode === 'pan' || spacePanActive
+                  ? 'bg-foreground text-background shadow-xs dark:bg-[#E5A918] dark:text-[#151412]'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <HandIcon className="size-3.5" />
+            </button>
+          </div>
+
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-border/80" />
+
+          {/* 节点快捷创建 */}
+          <button
+            type="button"
+            onClick={() => spawnNonOverlappingCenterNode('prompt')}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary"
+          >
+            <PlusIcon className="size-3.5 text-[#D9381E]" />
+            <span>提示词</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => spawnNonOverlappingCenterNode('optics')}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary"
+          >
+            <ApertureIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
+            <span>光影</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => spawnNonOverlappingCenterNode('atmos')}
+            className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary md:inline-flex"
+          >
+            <SunIcon className="size-3.5 text-[#19857B]" />
+            <span>氛围</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => spawnNonOverlappingCenterNode('image')}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/55 bg-[#E5A918]/16 px-3 text-xs font-bold whitespace-nowrap text-[#855B00] transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918] hover:bg-[#E5A918]/26 active:scale-[0.97] dark:text-[#F5C443]"
+          >
+            <SparklesIcon className="size-3.5" />
+            <span>生图节点</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => spawnNonOverlappingCenterNode('group')}
+            title="新建编组框"
+            className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary xl:inline-flex"
+          >
+            <GroupIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
+            <span>编组</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileUploadInputRef.current?.click()}
+            title="上传本地参考图"
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <ImagePlusIcon className="size-3.5" />
+            <span className="hidden sm:inline">本地图</span>
+          </button>
+
+          <span className="mx-0.5 hidden h-4 w-px shrink-0 bg-border/80 sm:block" />
+
+          {/* 画布底纹切换 */}
+          <button
+            type="button"
+            title="切换画布底纹"
+            onClick={() => {
+              playBrassDialTick()
+              const currIdx = BG_CYCLE.findIndex((b) => b.id === activeProject.bgPattern)
+              const next = BG_CYCLE[(currIdx + 1) % BG_CYCLE.length]
+              updateActiveProject((p) => ({ ...p, bgPattern: next.id }))
+            }}
+            className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:inline-flex"
+          >
+            <GridIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
+            <span>{BG_CYCLE.find((b) => b.id === activeProject.bgPattern)?.label}</span>
+          </button>
+
+          {/* 选中节点时上下文删除按钮 */}
+          {selectedIds.size > 0 && (
+            <>
+              <span className="mx-0.5 h-4 w-px shrink-0 bg-border/80" />
+              <button
+                type="button"
+                onClick={handleDeleteSelected}
+                aria-label="删除选中节点"
+                title={`删除选中 (${selectedIds.size})`}
+                className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-destructive transition-colors hover:bg-destructive/12"
+              >
+                <Trash2Icon className="size-3.5" />
+              </button>
+            </>
+          )}
+        </div>
+
+        {/* 右侧素材库抽屉 */}
         <CanvasAssetDrawer
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
           history={history}
-          onInsert={handleInsertFromAssetDrawer}
+          activeFillTargetLabel={activeFillTargetLabel}
+          onInsert={(payload) => handleInsertFromAssetDrawer(payload)}
+          onFillSelectedNode={handleFillSelectedPrompt}
+          onInsertWorkflow={handleInsertGalleryWorkflow}
           onUploadLocalFiles={(files) => void handleUploadLocalFiles(files)}
         />
       </div>
@@ -2375,16 +3491,87 @@ export function InfiniteCanvasWorkbench() {
         node={inpaintNode}
         open={inpaintNode !== null}
         isAuthenticated={Boolean(user)}
+        creditCost={(() => {
+          const b =
+            (inpaintNode
+              ? availableBrushes.find(
+                  (x) =>
+                    x.providerId === inpaintNode.providerId &&
+                    x.profile.profileId === inpaintNode.profileId
+                )
+              : undefined) ?? availableBrushes[0]
+          if (!b) return 0
+          const res =
+            b.profile.resolutions.find((r) => r.resolution === inpaintNode?.resolution)
+              ?.resolution ??
+            b.profile.defaultResolution ??
+            b.profile.resolutions[0]?.resolution
+          return getEffectiveProfileCreditCost(b.profile, res)
+        })()}
         onRequireAuth={() => {
           setInpaintNode(null)
           openAuthModal('login')
-          toast.info('请先登录账号，再上传局部蒙版并执行重绘')
+          toast.info('请先登录账号，再上传局部标注并执行重绘')
         }}
         onOpenChange={(open) => {
           if (!open) setInpaintNode(null)
         }}
         onSubmit={handleInpaintSubmit}
       />
+
+      <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {projects.length <= 1 ? '确认重置当前画布？' : `确认删除「${activeProject.name}」？`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {projects.length <= 1
+                ? '将清空当前画布内的所有节点与连线并恢复初始模板，云端记录也会同步清除，此操作无法恢复。'
+                : '将永久删除该画布项目及其云端记录，删除后无法恢复。'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setDeleteConfirmOpen(false)
+                handleDeleteProject()
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {projects.length <= 1 ? '确认重置' : '确认删除'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>重命名画布</DialogTitle>
+          </DialogHeader>
+          <Input
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            maxLength={32}
+            placeholder="输入新的画布名称"
+            autoFocus
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleConfirmRenameProject()
+            }}
+            className="h-10 text-base sm:text-sm"
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setRenameDialogOpen(false)}>
+              取消
+            </Button>
+            <Button type="button" onClick={handleConfirmRenameProject}>
+              保存
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

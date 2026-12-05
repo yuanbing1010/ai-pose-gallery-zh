@@ -1,4 +1,8 @@
 import {
+  createDefaultToolPromptTemplates,
+  mergeToolPromptTemplates,
+} from '../shared/characterKit'
+import {
   DEFAULT_PLATFORM_CONFIG,
   DEFAULT_PROVIDER_PARAMS,
   JOB_HEARTBEAT_STALE_MS,
@@ -10,7 +14,9 @@ import {
   createDefaultVisionFallbackConfig,
   formatUserFacingGenerationError,
   getEffectiveProfileCreditCost,
+  formatGenerationLedgerLabel,
   getStudioArtist,
+  sanitizeCreditLedgerNote,
   doesChannelSupportImageToImage,
   doesChannelSupportTextToImage,
   isChannelStitchedSingleMode,
@@ -344,7 +350,7 @@ export function mapJobRow(
       : row.status === 'processing'
         ? {
             stage: 'generating' as const,
-            message: 'AI小画家正在云端绘制作品…',
+            message: '正在云端绘制成图…',
             startedAt: parsedTrace?.startedAt ?? row.started_at ?? row.created_at,
           }
         : row.status === 'queued'
@@ -730,6 +736,7 @@ export async function getPlatformConfig(db: D1Database): Promise<PlatformConfig>
     return {
       ...DEFAULT_PLATFORM_CONFIG,
       promptTemplate: createDefaultPromptTemplate(),
+      toolPrompts: createDefaultToolPromptTemplates(),
       poseSanitize: createDefaultPoseSanitizeConfig(),
       visionFallback: createDefaultVisionFallbackConfig(),
       queueConfig: createDefaultGenerationQueueConfig(),
@@ -763,6 +770,18 @@ export async function getPlatformConfig(db: D1Database): Promise<PlatformConfig>
         typeof parsed.registerBonusCredits === 'number' && parsed.registerBonusCredits >= 0
           ? Math.floor(parsed.registerBonusCredits)
           : DEFAULT_PLATFORM_CONFIG.registerBonusCredits,
+      dailyCheckinCredits:
+        typeof parsed.dailyCheckinCredits === 'number' && parsed.dailyCheckinCredits >= 0
+          ? Math.floor(parsed.dailyCheckinCredits)
+          : DEFAULT_PLATFORM_CONFIG.dailyCheckinCredits,
+      maintenanceMode:
+        typeof parsed.maintenanceMode === 'boolean'
+          ? parsed.maintenanceMode
+          : DEFAULT_PLATFORM_CONFIG.maintenanceMode,
+      maintenanceMessage:
+        typeof parsed.maintenanceMessage === 'string'
+          ? parsed.maintenanceMessage.trim().slice(0, 500)
+          : DEFAULT_PLATFORM_CONFIG.maintenanceMessage,
       allowRegistration:
         typeof parsed.allowRegistration === 'boolean'
           ? parsed.allowRegistration
@@ -781,6 +800,7 @@ export async function getPlatformConfig(db: D1Database): Promise<PlatformConfig>
           ? parsed.defaultNegativePrompt.trim().slice(0, 1000)
           : DEFAULT_PLATFORM_CONFIG.defaultNegativePrompt,
       promptTemplate: mergePromptTemplate(parsed.promptTemplate),
+      toolPrompts: mergeToolPromptTemplates(parsed.toolPrompts),
       poseSanitize: mergePoseSanitizeConfig(parsed.poseSanitize),
       visionFallback: mergeVisionFallbackConfig(parsed.visionFallback),
       queueConfig: mergeGenerationQueueConfig(parsed.queueConfig),
@@ -801,6 +821,7 @@ export async function getPlatformConfig(db: D1Database): Promise<PlatformConfig>
     return {
       ...DEFAULT_PLATFORM_CONFIG,
       promptTemplate: createDefaultPromptTemplate(),
+      toolPrompts: createDefaultToolPromptTemplates(),
       poseSanitize: createDefaultPoseSanitizeConfig(),
       visionFallback: createDefaultVisionFallbackConfig(),
       queueConfig: createDefaultGenerationQueueConfig(),
@@ -1808,13 +1829,11 @@ export async function deductCreditsAndCreateJob(
         ? now
         : null
   const cost = Math.max(0, Math.floor(params.creditsCost))
-  const ledgerLabel = [
-    getStudioArtist(params.provider).name,
-    params.profileName?.trim() || null,
-    params.resolution || null,
-  ]
-    .filter(Boolean)
-    .join(' · ')
+  const ledgerLabel = formatGenerationLedgerLabel(
+    params.provider,
+    params.profileName,
+    params.resolution
+  )
 
   const stmts: D1PreparedStatement[] = [
     db
@@ -2079,13 +2098,11 @@ export async function refundFailedJob(
           job.user_id,
           job.id,
           job.id,
-          `生成失败退还 · ${[
-            getStudioArtist(job.provider).name,
-            job.profile_name?.trim() || null,
-            job.resolution || null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}`,
+          `生成失败退还 · ${formatGenerationLedgerLabel(
+            job.provider,
+            job.profile_name,
+            job.resolution
+          )}`,
           now
         ),
       db
@@ -2192,13 +2209,11 @@ export async function cancelQueuedJob(
   const nextTrace = finalizeTraceForFailure(job.trace_json, null, reason, job.credits_cost, now)
   const cleanReason = reason.trim().slice(0, 500) || '已取消排队，积分已退还'
   const ledgerPrefix = options?.ledgerNote?.trim() || '取消排队退还'
-  const ledgerLabel = [
-    getStudioArtist(job.provider).name,
-    job.profile_name?.trim() || null,
-    job.resolution || null,
-  ]
-    .filter(Boolean)
-    .join(' · ')
+  const ledgerLabel = formatGenerationLedgerLabel(
+    job.provider,
+    job.profile_name,
+    job.resolution
+  )
 
   if (job.credits_cost <= 0) {
     const upd = await db
@@ -2734,7 +2749,7 @@ export function mapLedgerRow(row: {
     balanceAfter: row.balance_after,
     type: row.type,
     refId: row.ref_id,
-    note: row.note,
+    note: sanitizeCreditLedgerNote(row.note),
     operatorId: row.operator_id,
     createdAt: row.created_at,
   }
@@ -3427,7 +3442,7 @@ export async function resolveVisionFallbackTargets(
       api_key_encrypted: string
     }>()
 
-    const geminiFallbackModels = ['gemini-4-hydrogen', 'gemini-2.5-flash']
+    const geminiFallbackModels = ['gemini-4-hydrogen']
     const fallbackCandidates: Array<{
       sup: { id: string; name: string; auth_mode?: string; base_url: string; api_key_encrypted: string }
       isGeminiNative: boolean
@@ -3665,4 +3680,182 @@ export async function resolveVisionFallbackTargets(
     })
   }
   return directMatches
+}
+
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000
+
+export function getBeijingDateKey(nowMs: number = Date.now()): string {
+  const d = new Date(nowMs + BEIJING_OFFSET_MS)
+  const y = d.getUTCFullYear()
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(d.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+export function getBeijingDayStartMs(nowMs: number = Date.now()): number {
+  const shifted = nowMs + BEIJING_OFFSET_MS
+  const startShifted = Math.floor(shifted / 86_400_000) * 86_400_000
+  return startShifted - BEIJING_OFFSET_MS
+}
+
+export function getBeijingMonthStartMs(nowMs: number = Date.now()): number {
+  const d = new Date(nowMs + BEIJING_OFFSET_MS)
+  const startUtc = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1, 0, 0, 0, 0)
+  return startUtc - BEIJING_OFFSET_MS
+}
+
+export async function getDailyCheckinStatus(
+  db: D1Database,
+  userId: string
+): Promise<{
+  checkedInToday: boolean
+  todayDate: string
+  streakDays: number
+  totalCheckins: number
+  rewardCredits: number
+  recentDates: string[]
+}> {
+  const now = Date.now()
+  const todayDate = getBeijingDateKey(now)
+  const yesterdayDate = getBeijingDateKey(now - 86_400_000)
+
+  const [platform, latestRes, countRow] = await Promise.all([
+    getPlatformConfig(db),
+    db
+      .prepare(
+        `SELECT checkin_date, streak_days
+         FROM daily_checkins
+         WHERE user_id = ?
+         ORDER BY checkin_date DESC
+         LIMIT 14`
+      )
+      .bind(userId)
+      .all<{ checkin_date: string; streak_days: number }>(),
+    db
+      .prepare(`SELECT COUNT(*) AS total FROM daily_checkins WHERE user_id = ?`)
+      .bind(userId)
+      .first<{ total: number }>(),
+  ])
+
+  const rows = latestRes.results || []
+  const latest = rows[0] ?? null
+  const checkedInToday = latest?.checkin_date === todayDate
+  const streakDays =
+    latest && (latest.checkin_date === todayDate || latest.checkin_date === yesterdayDate)
+      ? Math.max(1, Number(latest.streak_days) || 1)
+      : 0
+
+  return {
+    checkedInToday,
+    todayDate,
+    streakDays,
+    totalCheckins: Number(countRow?.total) || 0,
+    rewardCredits: Math.max(0, Math.floor(platform.dailyCheckinCredits ?? DEFAULT_PLATFORM_CONFIG.dailyCheckinCredits ?? 10)),
+    recentDates: rows.map((r) => r.checkin_date),
+  }
+}
+
+export async function claimDailyCheckin(
+  db: D1Database,
+  userId: string
+): Promise<{
+  credits: number
+  streakDays: number
+  totalCheckins: number
+  creditBalance: number
+  checkinDate: string
+}> {
+  const now = Date.now()
+  const todayDate = getBeijingDateKey(now)
+  const yesterdayDate = getBeijingDateKey(now - 86_400_000)
+
+  const platform = await getPlatformConfig(db)
+  const rewardCredits = Math.max(
+    0,
+    Math.floor(platform.dailyCheckinCredits ?? DEFAULT_PLATFORM_CONFIG.dailyCheckinCredits ?? 10)
+  )
+  if (rewardCredits <= 0) {
+    throw new Error('每日签到奖励暂未开启')
+  }
+
+  const latest = await db
+    .prepare(
+      `SELECT checkin_date, streak_days
+       FROM daily_checkins
+       WHERE user_id = ?
+       ORDER BY checkin_date DESC
+       LIMIT 1`
+    )
+    .bind(userId)
+    .first<{ checkin_date: string; streak_days: number }>()
+
+  if (latest?.checkin_date === todayDate) {
+    throw new Error('今日已签到，明天再来吧')
+  }
+
+  const nextStreak =
+    latest?.checkin_date === yesterdayDate ? Math.max(1, Number(latest.streak_days) || 1) + 1 : 1
+  const checkinId = crypto.randomUUID()
+
+  try {
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO daily_checkins (id, user_id, checkin_date, credits, streak_days, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .bind(checkinId, userId, todayDate, rewardCredits, nextStreak, now),
+      db
+        .prepare(
+          `UPDATE users
+           SET credit_balance = credit_balance + ?, updated_at = ?
+           WHERE id = ? AND status = 'active'`
+        )
+        .bind(rewardCredits, now, userId),
+      db
+        .prepare(
+          `INSERT INTO credit_ledger (
+            id, user_id, delta, balance_after, type, ref_id, note, operator_id, created_at
+          ) VALUES (
+            ?, ?, ?,
+            (SELECT credit_balance FROM users WHERE id = ? AND status = 'active'),
+            'daily_checkin', ?, ?, NULL, ?
+          )`
+        )
+        .bind(
+          crypto.randomUUID(),
+          userId,
+          rewardCredits,
+          userId,
+          checkinId,
+          `每日签到 · ${todayDate}（连续 ${nextStreak} 天）`,
+          now
+        ),
+    ])
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : ''
+    if (/UNIQUE constraint failed/i.test(msg)) {
+      throw new Error('今日已签到，明天再来吧')
+    }
+    throw err
+  }
+
+  const [freshUser, countRow] = await Promise.all([
+    db
+      .prepare(`SELECT credit_balance FROM users WHERE id = ?`)
+      .bind(userId)
+      .first<{ credit_balance: number }>(),
+    db
+      .prepare(`SELECT COUNT(*) AS total FROM daily_checkins WHERE user_id = ?`)
+      .bind(userId)
+      .first<{ total: number }>(),
+  ])
+
+  return {
+    credits: rewardCredits,
+    streakDays: nextStreak,
+    totalCheckins: Number(countRow?.total) || 1,
+    creditBalance: freshUser?.credit_balance ?? 0,
+    checkinDate: todayDate,
+  }
 }

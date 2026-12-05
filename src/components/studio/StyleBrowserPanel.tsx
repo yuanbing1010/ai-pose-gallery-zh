@@ -16,6 +16,7 @@ import {
   getVisualStylePresets,
   type VisualStyleItem,
 } from '@/lib/stylePresets'
+import { toast } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
 import { useStudio } from '@/store/studioStore'
 import { NONE_STYLE_PRESET } from '../../../shared/studio'
@@ -39,7 +40,8 @@ export function StyleBrowserPanel({
   gridColsClassName = 'grid-cols-2 sm:grid-cols-3',
   className,
 }: StyleBrowserPanelProps) {
-  const { platform } = useStudio()
+  const { platform, activeCustomStyleCard } = useStudio()
+  const isNoneSelected = value === 'none' && !activeCustomStyleCard
   const instanceId = useId()
 
   const [categoryFilter, setCategoryFilter] = useState<string>(initialCategoryId || 'all')
@@ -144,7 +146,8 @@ export function StyleBrowserPanel({
     setDiceSpin((s) => s + 1)
     const picked = targetPool[Math.floor(Math.random() * targetPool.length)]
     if (picked) {
-      onChange(picked.key)
+      selectStyle(picked.key)
+      toast.success(`已盲选画风：${picked.shortLabel || picked.label}`)
     }
   }
 
@@ -178,7 +181,7 @@ export function StyleBrowserPanel({
         onFocus={() => onHoverChange?.(item.key)}
         onBlur={() => onHoverChange?.(null)}
         className={cn(
-          'group relative flex flex-col overflow-hidden rounded-xl border text-left transition-[transform,border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.98]',
+          'group relative flex flex-col overflow-hidden rounded-xl border text-left transition-[transform,scale,translate,border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.98]',
           selected
             ? 'border-[#D9381E] bg-card ring-2 ring-[#D9381E]/85 shadow-sm'
             : 'border-border/80 bg-secondary/55 hover:border-foreground/45 hover:bg-card hover:shadow-xs dark:bg-muted/30'
@@ -212,7 +215,7 @@ export function StyleBrowserPanel({
             <motion.span
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              transition={{ duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
+              transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
               aria-hidden="true"
               className="absolute top-1.5 right-1.5 flex size-4.5 items-center justify-center rounded-full bg-[var(--skin-accent)] text-white shadow-sm"
             >
@@ -241,7 +244,7 @@ export function StyleBrowserPanel({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜索画风或分类…"
               aria-label="搜索画风"
-              className="h-8 w-full rounded-xl border border-border/80 bg-secondary/55 pr-7 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/40 focus:outline-none dark:bg-muted/35"
+              className="h-9 w-full rounded-xl border border-border/80 bg-secondary/55 pr-7 pl-8 text-base text-foreground placeholder:text-muted-foreground focus:border-foreground/40 focus:outline-none sm:h-8 sm:text-xs dark:bg-muted/35"
             />
             {searchQuery && (
               <button
@@ -259,7 +262,7 @@ export function StyleBrowserPanel({
             type="button"
             onClick={pickRandomFiltered}
             disabled={visualStyles.length === 0}
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-border/80 bg-secondary/55 px-2.5 text-xs font-semibold text-foreground transition-[transform,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/70 active:scale-95 disabled:opacity-40 dark:bg-muted/35"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-border/80 bg-secondary/55 px-2.5 text-xs font-semibold text-foreground transition-[transform,scale,translate,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/70 active:scale-95 disabled:opacity-40 dark:bg-muted/35"
             title={hasActiveFilter ? '在当前筛选结果中随机挑选' : '随机挑选一种画风'}
           >
             <motion.span
@@ -274,15 +277,10 @@ export function StyleBrowserPanel({
 
           <button
             type="button"
+            disabled={isNoneSelected}
             onClick={() => selectStyle('none')}
-            aria-pressed={value === 'none'}
-            className={cn(
-              'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-95',
-              value === 'none'
-                ? 'border-[#D9381E] bg-[var(--skin-accent)]/12 text-[#C23018] dark:text-[#FF7A59]'
-                : 'border-border/80 bg-secondary/55 text-muted-foreground hover:border-foreground/40 hover:text-foreground dark:bg-muted/35'
-            )}
-            title={NONE_STYLE_PRESET.label}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-border/80 bg-secondary/55 px-2.5 text-xs font-semibold text-foreground/85 transition-[transform,scale,translate,background-color,border-color,color,opacity] duration-150 ease-[var(--ease-out)] hover:border-foreground/40 hover:text-foreground active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-muted/35"
+            title={isNoneSelected ? '当前未选择预设画风' : NONE_STYLE_PRESET.label}
           >
             <WandSparklesIcon className="size-3.5" />
             <span>清除画风</span>
@@ -443,7 +441,7 @@ export function StyleBrowserPanel({
       <div
         role="radiogroup"
         aria-label="成图画风库"
-        className="min-h-0 flex-1 overflow-y-auto pt-2.5 pr-0.5"
+        className="min-h-0 flex-1 overflow-y-auto pt-2.5 pr-2 pb-4"
       >
         {visualStyles.length === 0 ? (
           <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border/80 bg-secondary/55/60 p-6 text-center dark:bg-muted/20">

@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import {
   PROVIDER_ORDER,
-  getStudioArtist,
+  getProviderModelFamilyName,
   mergeGenerationQueueConfig,
   normalizeStudioResolution,
   resolveProfileConcurrencyLimit,
@@ -428,7 +428,7 @@ export async function buildAdminQueueSnapshotDirect(
         provider: row.provider,
         profileId: row.profile_id ?? null,
         profileName:
-          row.profile_name || `${getStudioArtist(row.provider).name}（默认）`,
+          row.profile_name || `${getProviderModelFamilyName(row.provider)}（默认）`,
       })
     }
 

@@ -1,12 +1,17 @@
 // ==UserScript==
-// @name         CASTDECK 灵感画廊采集器 (X & Linux.do)
+// @name         CASTDECK 灵感画廊采集器 (X / Linux.do / 通用提示词站)
 // @namespace    https://castdeck.local/gallery-collector
-// @version      1.5.0
-// @description  在 X 推文（含评论区自回）与 Linux.do 帖子（单楼全量无上限收录 / 自选任意图收录 / 楼主合集增量扫描）中一键采集图文，交由 CASTDECK 后台多模态 AI 自动解析并上架。
+// @version      1.6.0
+// @description  在 X 推文、Linux.do 帖子以及 aiart.pics / meigen.ai / youmind.com / promptsref.com 等提示词画廊中一键采集图文（支持选成品图/参考图与网页吸管点选），交由 CASTDECK 后台多模态 AI 自动解析并上架。
 // @author       CASTDECK
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @match        https://linux.do/t/*
+// @match        https://aiart.pics/*
+// @match        https://www.meigen.ai/*
+// @match        https://meigen.ai/*
+// @match        https://youmind.com/*
+// @match        https://promptsref.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -1389,6 +1394,825 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 通用提示词画廊采集器（aiart.pics / meigen.ai / youmind.com / promptsref.com 等）
+  // ---------------------------------------------------------------------------
+  function fnv1aHex(str) {
+    let h = 0x811c9dc5
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i)
+      h = Math.imul(h, 0x01000193)
+    }
+    return (h >>> 0).toString(16).padStart(8, '0')
+  }
+
+  function extractCssBackgroundImageUrl(el) {
+    if (!el || !(el instanceof Element)) return ''
+    const bg = getComputedStyle(el).backgroundImage || ''
+    const m = bg.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i)
+    return m ? m[1] : ''
+  }
+
+  function unwrapNextImageProxyUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl, location.href)
+      if (u.pathname.includes('/_next/image')) {
+        const inner = u.searchParams.get('url')
+        if (inner) {
+          return new URL(inner, location.origin).toString()
+        }
+      }
+      return u.toString()
+    } catch {
+      return rawUrl
+    }
+  }
+
+  function isElementVisible(el) {
+    if (!el || !(el instanceof Element)) return false
+    const style = getComputedStyle(el)
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+      return false
+    }
+    const rect = el.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0
+  }
+
+  function getActiveUniversalScope() {
+    const dialogSelectors = [
+      '[role="dialog"]',
+      'dialog[open]',
+      '[aria-modal="true"]',
+      '[data-state="open"]',
+      '.modal',
+    ]
+    const candidates = []
+    for (const sel of dialogSelectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (el.id && el.id.startsWith('castdeck-')) continue
+        if (!isElementVisible(el)) continue
+        const rect = el.getBoundingClientRect()
+        if (rect.width < 320 || rect.height < 240) continue
+        if (el.querySelectorAll('img').length > 0) {
+          candidates.push({ el, area: rect.width * rect.height })
+        }
+      }
+    }
+    if (candidates.length > 0) {
+      // 优先取最上层（DOM 中靠后）的详情弹窗
+      return candidates[candidates.length - 1].el
+    }
+    return document.querySelector('main, article') || document.body
+  }
+
+  function isIgnoredImageUrl(url, el) {
+    if (!url || /^data:image\/svg/i.test(url)) return true
+    if (/\.svg(?:$|\?)|img\.shields\.io|favicon|\/avatar|profile_images|_next\/static\/media\/logo/i.test(url)) {
+      return true
+    }
+    const cls = `${el?.className || ''} ${el?.getAttribute?.('alt') || ''}`.toLowerCase()
+    if (/\b(avatar|logo|icon|badge|emoji)\b/.test(cls)) {
+      const rect = el?.getBoundingClientRect?.()
+      if (!rect || Math.max(rect.width, rect.height) < 180) return true
+    }
+    return false
+  }
+
+  function scanUniversalPageImages(scope) {
+    const roots = scope && scope !== document.body ? [scope, document.body] : [document.body]
+    const seen = new Set()
+    const results = []
+    const vw = window.innerWidth || 1280
+    const vh = window.innerHeight || 800
+
+    for (let rIdx = 0; rIdx < roots.length; rIdx++) {
+      const root = roots[rIdx]
+      const inPrimaryScope = rIdx === 0
+      for (const img of root.querySelectorAll('img')) {
+        if (img.closest('[id^="castdeck-"]')) continue
+        const rawUrl = img.currentSrc || img.src || img.getAttribute('data-src') || ''
+        if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue
+        if (isIgnoredImageUrl(rawUrl, img)) continue
+
+        const rect = img.getBoundingClientRect()
+        const natW = img.naturalWidth || 0
+        const natH = img.naturalHeight || 0
+        const dispW = Math.round(rect.width)
+        const dispH = Math.round(rect.height)
+        const bestW = Math.max(natW, dispW)
+        const bestH = Math.max(natH, dispH)
+        if (bestW < 160 || bestH < 160) continue
+
+        const canonicalUrl = unwrapNextImageProxyUrl(rawUrl)
+        const dedupKey = canonicalUrl.split('?')[0]
+        if (seen.has(dedupKey)) continue
+        seen.add(dedupKey)
+
+        const visibleInViewport =
+          dispW > 0 &&
+          dispH > 0 &&
+          rect.bottom > 0 &&
+          rect.right > 0 &&
+          rect.top < vh &&
+          rect.left < vw
+
+        results.push({
+          fetchUrl: rawUrl,
+          canonicalUrl,
+          width: natW || dispW || undefined,
+          height: natH || dispH || undefined,
+          alt: (img.alt || '').trim(),
+          inPrimaryScope,
+          visibleInViewport,
+          area: bestW * bestH,
+        })
+      }
+      if (inPrimaryScope && results.length >= 6) break
+    }
+
+    results.sort((a, b) => {
+      if (a.inPrimaryScope !== b.inPrimaryScope) return a.inPrimaryScope ? -1 : 1
+      if (a.visibleInViewport !== b.visibleInViewport) return a.visibleInViewport ? -1 : 1
+      return b.area - a.area
+    })
+    return results.slice(0, 24)
+  }
+
+  function detectUniversalPromptText(scope) {
+    const selected = String(window.getSelection?.()?.toString() || '').trim()
+    if (selected.length >= 12) return selected.slice(0, 8000)
+
+    const root = scope || document.body
+    const promptSelectors = [
+      'textarea',
+      'pre',
+      'code',
+      '[data-testid*="prompt" i]',
+      '[class*="prompt" i]',
+      '[id*="prompt" i]',
+    ]
+    let best = ''
+    let bestScore = 0
+
+    for (const sel of promptSelectors) {
+      for (const el of root.querySelectorAll(sel)) {
+        if (el.closest('[id^="castdeck-"]')) continue
+        if (!isElementVisible(el)) continue
+        const text = String(el.tagName === 'TEXTAREA' ? el.value : el.innerText || '').trim()
+        if (text.length < 30 || text.length > 8000) continue
+        // 排除整页导航/脚本代码
+        if (/^(?:function|import|const|var|\{|<)/i.test(text) && !/"prompt"|"subject"|"style"/i.test(text)) {
+          continue
+        }
+        const tagBonus = el.tagName === 'PRE' || el.tagName === 'CODE' || el.tagName === 'TEXTAREA' ? 300 : 120
+        const score = Math.min(text.length, 2500) + tagBonus
+        if (score > bestScore) {
+          bestScore = score
+          best = text
+        }
+      }
+    }
+    if (best) return best
+
+    // 兜底：在弹窗/主体内找最像自然语言描述的长段落
+    for (const el of root.querySelectorAll('p, div')) {
+      if (el.closest('[id^="castdeck-"]')) continue
+      if (el.children.length > 4 || !isElementVisible(el)) continue
+      const text = String(el.innerText || '').trim()
+      if (text.length >= 60 && text.length <= 4000 && text.length > best.length) {
+        best = text
+      }
+    }
+    return best
+  }
+
+  function detectUniversalSourceMeta(scope) {
+    const root = scope || document.body
+    const tweetRe = /^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/([a-zA-Z0-9_]{1,30})\/status(?:es)?\/(\d{10,25})/i
+    let detectedTweetUrl = ''
+    let detectedHandle = ''
+    for (const a of root.querySelectorAll('a[href]')) {
+      if (a.closest('[id^="castdeck-"]')) continue
+      const href = a.href || ''
+      const m = href.match(tweetRe)
+      if (m) {
+        detectedHandle = m[1]
+        detectedTweetUrl = `https://x.com/${m[1]}/status/${m[2]}`
+        break
+      }
+    }
+
+    const headingEl = root.querySelector('h1, h2')
+    const rawHeading = headingEl && isElementVisible(headingEl) ? headingEl.innerText.trim() : ''
+    const cleanDocTitle = (document.title || '').replace(/\s*[-|–—]\s*[^-|–—]+$/, '').trim()
+    const title = (rawHeading || cleanDocTitle).slice(0, 80)
+
+    const siteHost = location.hostname.replace(/^www\./i, '')
+    return {
+      postUrl: detectedTweetUrl || location.href,
+      authorHandle: detectedHandle,
+      authorName: detectedHandle ? `@${detectedHandle}` : siteHost,
+      title,
+    }
+  }
+
+  function startUniversalElementImagePicker(onPicked, onCancel) {
+    const banner = document.createElement('div')
+    banner.id = 'castdeck-picker-banner'
+    Object.assign(banner.style, {
+      position: 'fixed',
+      top: '16px',
+      left: '50%',
+      transform: 'translateX(-50%)',
+      zIndex: '2147483647',
+      padding: '10px 18px',
+      borderRadius: '999px',
+      background: '#161513',
+      color: '#faf8f4',
+      fontSize: '13px',
+      fontWeight: '600',
+      boxShadow: '0 14px 36px rgba(0,0,0,0.35)',
+      border: '1px solid rgba(196,47,22,0.7)',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+      pointerEvents: 'none',
+    })
+    banner.textContent = '🎯 吸管模式：直接点击网页上任意图片加入候选（按 Esc 取消）'
+    document.body.appendChild(banner)
+
+    const highlight = document.createElement('div')
+    highlight.id = 'castdeck-picker-highlight'
+    Object.assign(highlight.style, {
+      position: 'fixed',
+      zIndex: '2147483646',
+      border: '3px solid #c42f16',
+      background: 'rgba(196,47,22,0.12)',
+      borderRadius: '8px',
+      pointerEvents: 'none',
+      display: 'none',
+    })
+    document.body.appendChild(highlight)
+
+    function resolveImageTarget(startEl) {
+      let cur = startEl
+      for (let depth = 0; depth < 6 && cur && cur instanceof Element; depth++) {
+        if (cur.tagName === 'IMG') {
+          const url = cur.currentSrc || cur.src || ''
+          if (/^https?:\/\//i.test(url)) return { el: cur, url }
+        }
+        const nestedImg = depth === 0 ? cur.querySelector?.('img') : null
+        if (nestedImg) {
+          const url = nestedImg.currentSrc || nestedImg.src || ''
+          if (/^https?:\/\//i.test(url)) return { el: nestedImg, url }
+        }
+        const bgUrl = extractCssBackgroundImageUrl(cur)
+        if (bgUrl) return { el: cur, url: bgUrl }
+        cur = cur.parentElement
+      }
+      return null
+    }
+
+    function cleanup() {
+      banner.remove()
+      highlight.remove()
+      document.removeEventListener('mousemove', onMove, true)
+      document.removeEventListener('click', onClick, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+
+    function onMove(e) {
+      const hit = resolveImageTarget(e.target)
+      if (!hit) {
+        highlight.style.display = 'none'
+        return
+      }
+      const r = hit.el.getBoundingClientRect()
+      highlight.style.display = 'block'
+      highlight.style.left = `${r.left}px`
+      highlight.style.top = `${r.top}px`
+      highlight.style.width = `${r.width}px`
+      highlight.style.height = `${r.height}px`
+    }
+
+    function onClick(e) {
+      const hit = resolveImageTarget(e.target)
+      e.preventDefault()
+      e.stopPropagation()
+      cleanup()
+      if (hit) {
+        const rect = hit.el.getBoundingClientRect()
+        onPicked({
+          fetchUrl: hit.url,
+          canonicalUrl: unwrapNextImageProxyUrl(hit.url),
+          width: hit.el.naturalWidth || Math.round(rect.width) || undefined,
+          height: hit.el.naturalHeight || Math.round(rect.height) || undefined,
+          alt: (hit.el.getAttribute?.('alt') || '').trim(),
+          inPrimaryScope: true,
+          visibleInViewport: true,
+          area: rect.width * rect.height,
+        })
+      } else {
+        onCancel?.()
+      }
+    }
+
+    function onKeyDown(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        cleanup()
+        onCancel?.()
+      }
+    }
+
+    document.addEventListener('mousemove', onMove, true)
+    document.addEventListener('click', onClick, true)
+    document.addEventListener('keydown', onKeyDown, true)
+  }
+
+  function openUniversalCollectorModal(presetState = null) {
+    const existing = document.getElementById('castdeck-universal-modal')
+    if (existing) existing.remove()
+
+    const scope = getActiveUniversalScope()
+    const scannedImages = scanUniversalPageImages(scope)
+    const meta = detectUniversalSourceMeta(scope)
+    const initialPrompt = presetState?.promptText ?? detectUniversalPromptText(scope)
+    const initialTitle = presetState?.title ?? meta.title
+    const initialPostUrl = presetState?.postUrl ?? meta.postUrl
+    const initialAuthorName = presetState?.authorName ?? meta.authorName
+
+    // 合并手动吸管点选的图片到最前面
+    const images = []
+    const seenKeys = new Set()
+    for (const img of [...(presetState?.extraImages || []), ...scannedImages]) {
+      const key = (img.canonicalUrl || img.fetchUrl).split('?')[0]
+      if (!key || seenKeys.has(key)) continue
+      seenKeys.add(key)
+      images.push({ ...img, key })
+    }
+
+    // 角色映射：img.key -> 'result' | 'reference'（避免吸管新增去重时索引错位）
+    const roleMap = new Map(presetState?.roleEntries || [])
+    if (roleMap.size === 0 && images.length > 0) {
+      roleMap.set(images[0].key, 'result')
+    }
+
+    const overlay = document.createElement('div')
+    overlay.id = 'castdeck-universal-modal'
+    Object.assign(overlay.style, {
+      position: 'fixed',
+      inset: '0',
+      zIndex: '2147483647',
+      background: 'rgba(12,11,10,0.68)',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: '16px',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+    })
+
+    const box = document.createElement('div')
+    Object.assign(box.style, {
+      width: '100%',
+      maxWidth: '780px',
+      maxHeight: '90vh',
+      background: '#faf8f4',
+      color: '#141311',
+      borderRadius: '16px',
+      display: 'flex',
+      flexDirection: 'column',
+      overflow: 'hidden',
+      boxShadow: '0 24px 64px rgba(0,0,0,0.42)',
+    })
+
+    // 顶栏
+    const header = document.createElement('div')
+    Object.assign(header.style, {
+      padding: '14px 18px',
+      borderBottom: '1px solid #e6e1d7',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '10px',
+    })
+    header.innerHTML = `
+      <div>
+        <div style="font-weight:700;font-size:15px;">CASTDECK 通用网页点选采集</div>
+        <div style="font-size:12px;color:#52525b;margin-top:2px;">点 1 下选为「成品图」 · 再点 1 下标为「参考原图」 · 第 3 下取消（AI 自动清洗并转存 R2）</div>
+      </div>
+    `
+    const headerTools = document.createElement('div')
+    Object.assign(headerTools.style, { display: 'flex', alignItems: 'center', gap: '8px' })
+
+    function makeSmallBtn(label, onClick, accent = false) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = label
+      Object.assign(b.style, {
+        padding: '6px 11px',
+        borderRadius: '999px',
+        border: accent ? '1px solid rgba(196,47,22,0.45)' : '1px solid #d4d0c8',
+        background: accent ? 'rgba(196,47,22,0.08)' : '#fff',
+        color: accent ? '#c42f16' : '#18181b',
+        fontSize: '12px',
+        fontWeight: '600',
+        cursor: 'pointer',
+      })
+      b.onclick = onClick
+      return b
+    }
+
+    const bodyScroll = document.createElement('div')
+    Object.assign(bodyScroll.style, {
+      padding: '14px 18px',
+      overflowY: 'auto',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '14px',
+      flex: '1',
+    })
+
+    // 图片网格
+    const grid = document.createElement('div')
+    Object.assign(grid.style, {
+      display: 'grid',
+      gridTemplateColumns: 'repeat(auto-fill, minmax(116px, 1fr))',
+      gap: '10px',
+    })
+
+    const cardEls = new Map()
+
+    if (images.length === 0) {
+      const empty = document.createElement('div')
+      empty.textContent = '未自动扫到高清大图，请点击右上角「🎯 吸管点选」直接点击网页图片，或直接填提示词纯文收录。'
+      Object.assign(empty.style, {
+        gridColumn: '1 / -1',
+        padding: '14px',
+        borderRadius: '10px',
+        background: '#f2eee6',
+        fontSize: '12px',
+        color: '#52525b',
+      })
+      grid.appendChild(empty)
+    }
+
+    // 表单区
+    const formWrap = document.createElement('div')
+    Object.assign(formWrap.style, {
+      display: 'grid',
+      gridTemplateColumns: '1fr 1fr',
+      gap: '10px',
+    })
+
+    const promptHeader = document.createElement('div')
+    Object.assign(promptHeader.style, {
+      gridColumn: '1 / -1',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '8px',
+    })
+    const promptLabel = document.createElement('label')
+    promptLabel.textContent = '提示词正文（留空也可提交，后台多模态 AI 会自动看图反推）'
+    Object.assign(promptLabel.style, { fontSize: '12px', fontWeight: '600', color: '#27272a' })
+
+    const pasteBtn = makeSmallBtn('📋 粘贴剪贴板', async () => {
+      try {
+        const clip = await navigator.clipboard.readText()
+        if (clip && clip.trim()) {
+          promptArea.value = clip.trim()
+          syncUi()
+          showHud('已粘贴剪贴板提示词', 'ok')
+        } else {
+          showHud('剪贴板为空', 'warn')
+        }
+      } catch {
+        showHud('浏览器拦截了剪贴板读取，请直接在下方文本框按 Ctrl+V 粘贴', 'warn')
+      }
+    })
+    promptHeader.appendChild(promptLabel)
+    promptHeader.appendChild(pasteBtn)
+
+    const promptArea = document.createElement('textarea')
+    promptArea.rows = 5
+    promptArea.placeholder = '已自动探测页面提示词；也可以先点原站「Copy Prompt」，再点右上角「粘贴剪贴板」…'
+    promptArea.value = initialPrompt
+    Object.assign(promptArea.style, {
+      gridColumn: '1 / -1',
+      width: '100%',
+      boxSizing: 'border-box',
+      padding: '10px 12px',
+      border: '1px solid #d4d0c8',
+      borderRadius: '10px',
+      background: '#fff',
+      color: '#141311',
+      fontSize: '12px',
+      lineHeight: '1.5',
+      resize: 'vertical',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+    })
+
+    function makeField(labelText, value, placeholder) {
+      const wrap = document.createElement('div')
+      const lbl = document.createElement('label')
+      lbl.textContent = labelText
+      Object.assign(lbl.style, {
+        display: 'block',
+        fontSize: '12px',
+        fontWeight: '600',
+        color: '#27272a',
+        marginBottom: '4px',
+      })
+      const inp = document.createElement('input')
+      inp.type = 'text'
+      inp.value = value
+      inp.placeholder = placeholder
+      Object.assign(inp.style, {
+        width: '100%',
+        boxSizing: 'border-box',
+        padding: '7px 10px',
+        border: '1px solid #d4d0c8',
+        borderRadius: '8px',
+        background: '#fff',
+        color: '#141311',
+        fontSize: '12px',
+      })
+      wrap.appendChild(lbl)
+      wrap.appendChild(inp)
+      return { wrap, inp }
+    }
+
+    const titleField = makeField('作品标题（可选）', initialTitle, '留空由 AI 生成')
+    const authorField = makeField('作者 / 来源名', initialAuthorName, '例如 @author 或站点名')
+    const urlField = makeField('来源链接（含 X 原帖时自动按推文去重）', initialPostUrl, 'https://...')
+    urlField.wrap.style.gridColumn = '1 / -1'
+
+    formWrap.appendChild(promptHeader)
+    formWrap.appendChild(promptArea)
+    formWrap.appendChild(titleField.wrap)
+    formWrap.appendChild(authorField.wrap)
+    formWrap.appendChild(urlField.wrap)
+
+    // 底栏
+    const footer = document.createElement('div')
+    Object.assign(footer.style, {
+      padding: '12px 18px',
+      borderTop: '1px solid #e6e1d7',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '10px',
+      background: '#f4f0e8',
+    })
+    const statusHint = document.createElement('div')
+    Object.assign(statusHint.style, { fontSize: '12px', color: '#52525b' })
+
+    const footerActions = document.createElement('div')
+    Object.assign(footerActions.style, { display: 'flex', gap: '8px' })
+    const cancelBtn = makeSmallBtn('取消', () => overlay.remove())
+    const submitBtn = document.createElement('button')
+    submitBtn.type = 'button'
+    Object.assign(submitBtn.style, {
+      padding: '7px 16px',
+      borderRadius: '999px',
+      border: 'none',
+      background: '#c42f16',
+      color: '#fff',
+      fontSize: '12px',
+      fontWeight: '700',
+      cursor: 'pointer',
+    })
+
+    function syncUi() {
+      let resultCount = 0
+      let refCount = 0
+      for (const role of roleMap.values()) {
+        if (role === 'result') resultCount += 1
+        else if (role === 'reference') refCount += 1
+      }
+      statusHint.textContent =
+        refCount > 0
+          ? `已选成品图 ${resultCount} 张 · 参考原图 ${refCount} 张（将识别为转绘作品）`
+          : `已选成品图 ${resultCount} 张（共扫描 ${images.length} 张候选图）`
+      const canSubmit = resultCount > 0 || promptArea.value.trim().length >= 20
+      submitBtn.textContent =
+        resultCount > 0 ? `收录到 CASTDECK（${resultCount + refCount} 图）` : '纯提示词收录'
+      submitBtn.disabled = !canSubmit
+      submitBtn.style.opacity = canSubmit ? '1' : '0.45'
+      submitBtn.style.cursor = canSubmit ? 'pointer' : 'not-allowed'
+
+      for (const [key, refs] of cardEls.entries()) {
+        const role = roleMap.get(key) || ''
+        if (role === 'result') {
+          refs.card.style.borderColor = '#c42f16'
+          refs.card.style.boxShadow = '0 0 0 2px rgba(196,47,22,0.22)'
+          refs.badge.textContent = '✓ 成品'
+          refs.badge.style.background = '#c42f16'
+        } else if (role === 'reference') {
+          refs.card.style.borderColor = '#19857b'
+          refs.card.style.boxShadow = '0 0 0 2px rgba(25,133,123,0.22)'
+          refs.badge.textContent = 'REF 原图'
+          refs.badge.style.background = '#19857b'
+        } else {
+          refs.card.style.borderColor = '#ddd7cc'
+          refs.card.style.boxShadow = 'none'
+          refs.badge.textContent = ''
+          refs.badge.style.background = 'rgba(20,19,17,0.45)'
+        }
+      }
+    }
+
+    images.forEach((img, idx) => {
+      const card = document.createElement('button')
+      card.type = 'button'
+      Object.assign(card.style, {
+        position: 'relative',
+        padding: '0',
+        border: '2px solid #ddd7cc',
+        borderRadius: '10px',
+        overflow: 'hidden',
+        background: '#e7e3da',
+        aspectRatio: '4 / 5',
+        cursor: 'pointer',
+      })
+      const pic = document.createElement('img')
+      pic.src = img.fetchUrl
+      pic.loading = 'lazy'
+      Object.assign(pic.style, {
+        width: '100%',
+        height: '100%',
+        objectFit: 'cover',
+        display: 'block',
+      })
+      const dimBadge = document.createElement('span')
+      dimBadge.textContent = img.width && img.height ? `${img.width}×${img.height}` : `#${idx + 1}`
+      Object.assign(dimBadge.style, {
+        position: 'absolute',
+        left: '6px',
+        bottom: '6px',
+        padding: '2px 6px',
+        borderRadius: '6px',
+        background: 'rgba(15,14,12,0.72)',
+        color: '#fff',
+        fontSize: '10px',
+        fontWeight: '600',
+      })
+      const badge = document.createElement('span')
+      Object.assign(badge.style, {
+        position: 'absolute',
+        right: '6px',
+        top: '6px',
+        minWidth: '20px',
+        height: '20px',
+        padding: '0 6px',
+        borderRadius: '999px',
+        color: '#fff',
+        fontSize: '11px',
+        fontWeight: '700',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      })
+      card.onclick = () => {
+        const cur = roleMap.get(img.key) || ''
+        if (!cur) roleMap.set(img.key, 'result')
+        else if (cur === 'result') roleMap.set(img.key, 'reference')
+        else roleMap.delete(img.key)
+        syncUi()
+      }
+      card.appendChild(pic)
+      card.appendChild(dimBadge)
+      card.appendChild(badge)
+      grid.appendChild(card)
+      cardEls.set(img.key, { card, badge })
+    })
+
+    promptArea.oninput = syncUi
+
+    headerTools.appendChild(
+      makeSmallBtn(
+        '🎯 吸管点选图片',
+        () => {
+          const snapshot = {
+            promptText: promptArea.value,
+            title: titleField.inp.value,
+            postUrl: urlField.inp.value,
+            authorName: authorField.inp.value,
+            extraImages: [...(presetState?.extraImages || [])],
+            roleEntries: Array.from(roleMap.entries()),
+          }
+          overlay.remove()
+          startUniversalElementImagePicker(
+            (pickedImg) => {
+              const pickedKey = (pickedImg.canonicalUrl || pickedImg.fetchUrl).split('?')[0]
+              snapshot.extraImages.unshift(pickedImg)
+              snapshot.roleEntries.push([pickedKey, 'result'])
+              openUniversalCollectorModal(snapshot)
+            },
+            () => openUniversalCollectorModal(snapshot)
+          )
+        },
+        true
+      )
+    )
+    headerTools.appendChild(
+      makeSmallBtn('×', () => overlay.remove())
+    )
+    header.appendChild(headerTools)
+
+    submitBtn.onclick = async () => {
+      const imgByKey = new Map(images.map((im) => [im.key, im]))
+      const selectedEntries = Array.from(roleMap.entries())
+        .map(([key, role]) => ({ img: imgByKey.get(key), role }))
+        .filter((x) => Boolean(x.img))
+      const promptText = promptArea.value.trim()
+      if (selectedEntries.length === 0 && promptText.length < 20) return
+
+      submitBtn.disabled = true
+      submitBtn.textContent = '上传并 AI 解析中…'
+      showHud(`正在浏览器内读取 ${selectedEntries.length} 张图片并交由 CASTDECK AI 解析…`, 'info', true)
+
+      try {
+        const encodedImages = []
+        for (let i = 0; i < selectedEntries.length; i++) {
+          const { img, role } = selectedEntries[i]
+          const roleAlt =
+            role === 'reference'
+              ? '参考原图 / Source Reference Image (Before)'
+              : '成品图 / Final Generated Artwork Result (After)'
+          const mergedAlt = [roleAlt, img.alt].filter(Boolean).join(' · ').slice(0, 380)
+          let base64 = ''
+          try {
+            base64 = await fetchImageAsBase64InBrowser(img.fetchUrl)
+          } catch {
+            base64 = ''
+          }
+          encodedImages.push({
+            base64: base64 || undefined,
+            url: base64 ? undefined : img.canonicalUrl || img.fetchUrl,
+            width: img.width,
+            height: img.height,
+            alt: mergedAlt,
+          })
+        }
+
+        const postUrl = urlField.inp.value.trim() || location.href
+        const tweetMatch = postUrl.match(
+          /^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/([a-zA-Z0-9_]{1,30})\/status(?:es)?\/(\d{10,25})/i
+        )
+        const siteSlug = location.hostname.replace(/^www\./i, '').replace(/[^a-zA-Z0-9.-]/g, '').toLowerCase()
+        const firstImgKey = selectedEntries[0]?.img?.canonicalUrl || postUrl
+        const externalId = tweetMatch
+          ? `x:${tweetMatch[2]}`
+          : `web:${siteSlug}:${fnv1aHex(`${postUrl}|${firstImgKey}`)}`
+
+        const cfg = getConfig()
+        const res = await apiPostJson('/api/gallery/ingest-raw', {
+          platform: tweetMatch ? 'x' : 'editorial',
+          postUrl,
+          externalId,
+          authorHandle: tweetMatch ? tweetMatch[1] : undefined,
+          authorName: authorField.inp.value.trim() || (tweetMatch ? `@${tweetMatch[1]}` : siteSlug),
+          title: titleField.inp.value.trim() || undefined,
+          mainText: promptText,
+          images: encodedImages,
+          autoPublish: cfg.autoPublish,
+        })
+
+        overlay.remove()
+        if (res.status === 'skipped_duplicate') {
+          showHud('该作品已在 CASTDECK 画廊中（已自动去重跳过）', 'warn')
+        } else if (res.status === 'skipped_non_art') {
+          showHud(`AI 判定跳过：${res.skipReason || '非可用作品'}`, 'warn')
+        } else {
+          showHud(`✅ 已收录 ${res.created || 1} 条作品到 CASTDECK！`, 'ok')
+        }
+      } catch (err) {
+        submitBtn.disabled = false
+        syncUi()
+        showHud(`❌ 收录失败：${err.message}`, 'err')
+      }
+    }
+
+    footerActions.appendChild(cancelBtn)
+    footerActions.appendChild(submitBtn)
+    footer.appendChild(statusHint)
+    footer.appendChild(footerActions)
+
+    bodyScroll.appendChild(grid)
+    bodyScroll.appendChild(formWrap)
+    box.appendChild(header)
+    box.appendChild(bodyScroll)
+    box.appendChild(footer)
+    overlay.appendChild(box)
+    overlay.onclick = (e) => {
+      if (e.target === overlay) overlay.remove()
+    }
+    document.body.appendChild(overlay)
+    syncUi()
+  }
+
+  GM_registerMenuCommand('✨ 采集当前网页作品 (Alt+C)', () => openUniversalCollectorModal())
+
+  // ---------------------------------------------------------------------------
   // 启动观察器
   // ---------------------------------------------------------------------------
   const isX = /(^|\.)(x|twitter)\.com$/i.test(location.hostname)
@@ -1409,5 +2233,19 @@
     injectLinuxDoButtons()
     const obs = new MutationObserver(() => injectLinuxDoButtons())
     obs.observe(document.body, { childList: true, subtree: true })
+  } else {
+    ensureFloatingDock([
+      {
+        label: '✨ 采集当前作品',
+        onClick: () => openUniversalCollectorModal(),
+      },
+    ])
+    document.addEventListener('keydown', (e) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'c') {
+        if (document.getElementById('castdeck-universal-modal')) return
+        e.preventDefault()
+        openUniversalCollectorModal()
+      }
+    })
   }
 })()

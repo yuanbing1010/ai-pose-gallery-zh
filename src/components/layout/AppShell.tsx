@@ -44,10 +44,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               : isPortalFullBleed
                 ? 'w-full'
                 : isHomeBlindbox
-                  ? 'max-w-[1440px] min-h-0 overflow-hidden'
+                  ? 'max-w-[1420px] min-h-0 overflow-hidden'
                   : isReferenceLibrary
-                    ? 'max-w-[1440px] gap-6 px-4 pt-6 pb-24 sm:px-6 lg:px-8'
-                    : 'max-w-[1440px] gap-6 px-4 pt-6 pb-10 sm:px-6 lg:px-8'
+                    ? 'max-w-[1476px] gap-6 px-3 pt-6 pb-24 sm:px-5 lg:px-7'
+                    : 'max-w-[1476px] gap-6 px-3 pt-6 pb-10 sm:px-5 lg:px-7'
           )}
         >
           <StageRouteTransition

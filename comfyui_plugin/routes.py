@@ -34,18 +34,11 @@ def load_library(lib: str) -> list[dict]:
             raise FileNotFoundError(f"未找到数据文件: {fp}")
         with open(fp, encoding="utf-8") as f:
             _CACHE[lib] = json.load(f)
-        if lib == "pose":
-            mio_pose = DATA_DIR / "pose-mio-zh.json"
-            if mio_pose.exists():
-                with open(mio_pose, encoding="utf-8") as f:
-                    _CACHE[lib] += json.load(f)
         if lib == "costume":
             for name in (
                 "costume-anime-zh.json",
                 "costume-gia-anime-zh.json",
                 "costume-shisei-zh.json",
-                "costume-mio-zh.json",
-                "costume-outfit-db-zh.json",
             ):
                 extra_fp = DATA_DIR / name
                 if extra_fp.exists():
@@ -60,7 +53,7 @@ def find_item(lib: str, item_id: str) -> dict:
     for it in items:
         if it.get("id") == clean_id:
             return it
-    if clean_id.startswith(("charadb-", "gia-anime-", "shisei-", "mio-", "outfit-db-")):
+    if clean_id.startswith(("charadb-", "gia-anime-", "shisei-")):
         raise ValueError("未知外部来源 ID")
     return items[0]
 
@@ -86,9 +79,9 @@ def _allowed_remote_formats() -> dict[str, set[str]]:
     allowed: dict[str, set[str]] = {}
     for row in load_library("costume") + load_library("pose"):
         src = row.get("source")
-        if src not in ("charadb", "gia-anime", "mio", "outfit-db"):
+        if src not in ("charadb", "gia-anime"):
             continue
-        formats = {"JPEG"} if src in ("charadb", "mio") else {"WEBP"} if src == "outfit-db" else {"PNG", "WEBP"}
+        formats = {"JPEG"} if src == "charadb" else {"PNG", "WEBP"}
         candidates = [row.get("原图"), *(v.get("原图") for v in row.get("views", []) if isinstance(v, dict))]
         for url in candidates:
             if isinstance(url, str) and url.startswith("https://"):
@@ -97,7 +90,7 @@ def _allowed_remote_formats() -> dict[str, set[str]]:
 
 
 def open_reference_image(rel_path: str):
-    """本地图保持原行为；远程仅允许已收录 CharaDB / ギア动漫 / 霧島澪 / ChiHAL 原图，内存读取。"""
+    """本地图保持原行为；远程仅允许已收录 CharaDB / ギア动漫原图，内存读取。"""
     from PIL import Image
 
     if not rel_path.startswith("https://"):
@@ -191,7 +184,7 @@ def register_routes() -> None:
                 # Browser reads only catalogue URLs; no arbitrary remote proxy.
                 allowed: set[str] = set()
                 for r in load_library("costume") + load_library("pose"):
-                    if r.get("source") not in ("charadb", "gia-anime", "mio", "outfit-db"):
+                    if r.get("source") not in ("charadb", "gia-anime"):
                         continue
                     for k in ("缩略图", "预览图", "原图"):
                         val = r.get(k)

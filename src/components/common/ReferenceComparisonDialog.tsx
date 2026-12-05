@@ -1,9 +1,9 @@
 import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
 import { MinusIcon, MoveHorizontalIcon, PlusIcon, RotateCcwIcon, XIcon } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { comparisonReferences } from '@/lib/comparisonReferences'
+import { cn } from '@/lib/utils'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
 interface Props { result: GenerationHistoryItem | null; open: boolean; onOpenChange: (open: boolean) => void }
@@ -13,26 +13,47 @@ const initialView: View = { zoom: 1, x: 0, y: 0 }
 
 export function ReferenceComparisonDialog({ result, open, onOpenChange }: Props) {
   const returnFocus = useRef<HTMLElement | null>(null)
-  return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-    <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay
-        data-slot="dialog-overlay"
-        className="fixed inset-0 z-[100] bg-black/65 backdrop-blur-md ease-[var(--ease-out)] data-open:duration-180 data-closed:duration-130 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
-      />
-      <DialogPrimitive.Content
-        data-slot="dialog-content"
-        onOpenAutoFocus={() => { returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null }}
-        onCloseAutoFocus={(event) => { if (returnFocus.current?.isConnected) { event.preventDefault(); returnFocus.current.focus() } }}
-        className="fixed top-1/2 left-1/2 z-[101] flex h-[94dvh] w-[96vw] max-w-6xl -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-[24px] border border-border bg-background p-4 text-foreground shadow-2xl outline-none ease-[var(--ease-out)] data-open:duration-180 data-closed:duration-130 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 sm:p-5">
-        <div className="flex shrink-0 items-center gap-2">
-          <DialogPrimitive.Title className="mr-auto text-lg font-semibold">对比参考</DialogPrimitive.Title>
-          <DialogPrimitive.Close asChild><Button variant="ghost" className="min-h-11 min-w-11" aria-label="关闭参考对比"><XIcon className="size-4" /></Button></DialogPrimitive.Close>
-        </div>
-        <DialogPrimitive.Description className="shrink-0 text-xs text-muted-foreground">参考来自该作品保存时的原始配方，支持两图共同缩放与移动对比。</DialogPrimitive.Description>
-        {result && <ComparisonContent key={result.id} result={result} />}
-      </DialogPrimitive.Content>
-    </DialogPrimitive.Portal>
-  </DialogPrimitive.Root>
+  return (
+    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay
+          data-slot="dialog-overlay"
+          className="fixed inset-0 z-[100] bg-black/65 backdrop-blur-md ease-[var(--ease-out)] data-open:duration-180 data-closed:duration-130 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
+        />
+        <DialogPrimitive.Content
+          data-slot="dialog-content"
+          aria-describedby={undefined}
+          onOpenAutoFocus={() => {
+            returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+          }}
+          onCloseAutoFocus={(event) => {
+            if (returnFocus.current?.isConnected) {
+              event.preventDefault()
+              returnFocus.current.focus()
+            }
+          }}
+          className="fixed top-1/2 left-1/2 z-[101] flex h-[92dvh] w-[96vw] max-w-6xl -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-[24px] border border-border bg-card p-4 text-foreground shadow-2xl outline-none ease-[var(--ease-out)] data-open:duration-180 data-closed:duration-130 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 sm:p-5"
+        >
+          {result ? (
+            <ComparisonContent key={result.id} result={result} />
+          ) : (
+            <div className="flex shrink-0 items-center justify-between gap-2">
+              <DialogPrimitive.Title className="text-base font-semibold">对比参考</DialogPrimitive.Title>
+              <DialogPrimitive.Close asChild>
+                <button
+                  type="button"
+                  aria-label="关闭参考对比"
+                  className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <XIcon className="size-4" />
+                </button>
+              </DialogPrimitive.Close>
+            </div>
+          )}
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  )
 }
 
 function ComparisonContent({ result }: { result: GenerationHistoryItem }) {
@@ -60,25 +81,20 @@ function ComparisonContent({ result }: { result: GenerationHistoryItem }) {
     const maxY = bounds.length ? Math.min(...bounds.map((bound) => bound.y)) : 0
     return { zoom, x: Math.max(-maxX, Math.min(maxX, next.x)), y: Math.max(-maxY, Math.min(maxY, next.y)) }
   }
-  // Intersect the two contain-fitted image bounds, including after a responsive resize.
   const view = clampView(requestedView)
   const update = (next: View) => {
     current.current = clampView(next)
     setView(current.current)
   }
-  const imageSize = (url: string, size: Dimensions) => setNatural((previous) => previous[url]?.width === size.width && previous[url]?.height === size.height ? previous : { ...previous, [url]: size })
-  const paneSize = (id: string, size: Dimensions) => setPanes((previous) => previous[id]?.width === size.width && previous[id]?.height === size.height ? previous : { ...previous, [id]: size })
+  const imageSize = (url: string, size: Dimensions) =>
+    setNatural((previous) => (previous[url]?.width === size.width && previous[url]?.height === size.height ? previous : { ...previous, [url]: size }))
+  const paneSize = (id: string, size: Dimensions) =>
+    setPanes((previous) => (previous[id]?.width === size.width && previous[id]?.height === size.height ? previous : { ...previous, [id]: size }))
   const zoomAt = (zoom: number, x = 0, y = 0) => {
     const old = clampView(current.current), nextZoom = Math.max(1, Math.min(8, zoom)), ratio = nextZoom / old.zoom
     update({ zoom: nextZoom, x: x - (x - old.x) * ratio, y: y - (y - old.y) * ratio })
   }
   const transform: CSSProperties = { transform: `translate(${view.x * 100}%, ${view.y * 100}%) scale(${view.zoom})` }
-  const controls = <div className="flex shrink-0 flex-wrap items-center justify-center gap-2" aria-label="共同缩放控制">
-    <Button variant="outline" className="min-h-11 min-w-11" aria-label="共同缩小" disabled={view.zoom <= 1} onClick={() => zoomAt(current.current.zoom / 1.25)}><MinusIcon className="size-4" /></Button>
-    <span className="min-w-14 text-center text-sm tabular-nums" aria-live="polite">{Math.round(view.zoom * 100)}%</span>
-    <Button variant="outline" className="min-h-11 min-w-11" aria-label="共同放大" disabled={view.zoom >= 8} onClick={() => zoomAt(current.current.zoom * 1.25)}><PlusIcon className="size-4" /></Button>
-    <Button variant="outline" className="min-h-11" onClick={() => update(initialView)}><RotateCcwIcon className="size-4" />复位</Button>
-  </div>
   const gestureProps = { view, update, zoomAt }
   const applyVisualSplit = (pct: number, commitState = false) => {
     const clamped = Math.round(Math.max(0, Math.min(100, pct)))
@@ -101,87 +117,213 @@ function ComparisonContent({ result }: { result: GenerationHistoryItem }) {
     const pct = ((clientX - rect.left) / rect.width) * 100
     applyVisualSplit(pct, commitState)
   }
-  return <>
-    {reference ? <div className="flex shrink-0 flex-wrap items-center gap-2">
-      <div className="flex min-w-0 flex-1 items-center gap-2 text-sm">
-        <span className="shrink-0">选择参考</span>
-        <Select value={reference.id} onValueChange={(v) => { setSelected(v); update(initialView) }}>
-          <SelectTrigger aria-label="选择本次生成的参考" className="min-h-11 min-w-0 flex-1">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent className="z-[110]">
-            {refs.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}
-          </SelectContent>
-        </Select>
-      </div>
-      <div className="flex gap-2" aria-label="对比模式">
-        <Button variant={mode === 'side' ? 'default' : 'outline'} className="min-h-11" aria-pressed={mode === 'side'} onClick={() => setMode('side')}>并排</Button>
-        <Button variant={mode === 'slider' ? 'default' : 'outline'} className="min-h-11" aria-pressed={mode === 'slider'} onClick={() => setMode('slider')}>滑杆</Button>
-      </div>
-    </div> : <p role="status" className="shrink-0 rounded-lg bg-muted p-3 text-sm">{result.snapshot ? '这条提交快照没有可用的参考图。' : '这条旧记录没有生成快照，无法确定当时的参考图。'}仍可查看生成结果。</p>}
-    {controls}
-    {reference && mode === 'slider' ? <ComparisonSurface {...gestureProps} onSize={(size) => paneSize('slider', size)} label="滑杆对比" className="min-h-0 flex-1">
-      <ComparisonImage key={`result:${result.imageUrl}`} url={result.imageUrl} label="生成结果" transform={transform} onSize={(size) => imageSize(result.imageUrl, size)} />
-      <div ref={clipLayerRef} className="absolute inset-0 bg-muted" style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}>
-        <ComparisonImage key={reference.url} url={reference.url} label={reference.label} transform={transform} onSize={(size) => imageSize(reference.url, size)} />
-      </div>
-      <div
-        ref={dividerTrackRef}
-        style={{ transform: `translate3d(${split}%, 0, 0)` }}
-        className="pointer-events-none absolute inset-0 z-10"
-      >
-        <div
-          role="slider"
-          tabIndex={0}
-          aria-label="左右拖动调整参考对比位置"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={split}
-          onPointerDown={(e) => {
-            if (e.button !== 0 && e.pointerType === 'mouse') return
-            if (e.currentTarget.hasPointerCapture(e.pointerId)) return
-            e.stopPropagation()
-            e.currentTarget.focus()
-            e.currentTarget.setPointerCapture(e.pointerId)
-            updateSplitFromPointer(e.currentTarget, e.clientX, false)
-          }}
-          onPointerMove={(e) => {
-            if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-            updateSplitFromPointer(e.currentTarget, e.clientX, false)
-          }}
-          onPointerUp={() => setSplit(liveSplitRef.current)}
-          onPointerCancel={() => setSplit(liveSplitRef.current)}
-          onLostPointerCapture={() => setSplit(liveSplitRef.current)}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowLeft') {
-              e.preventDefault()
-              e.stopPropagation()
-              applyVisualSplit(liveSplitRef.current - 5, true)
-            } else if (e.key === 'ArrowRight') {
-              e.preventDefault()
-              e.stopPropagation()
-              applyVisualSplit(liveSplitRef.current + 5, true)
-            }
-          }}
-          className="pointer-events-auto relative flex h-full w-8 -translate-x-1/2 cursor-ew-resize touch-none items-center justify-center focus-visible:outline-none"
-        >
-          <div className="h-full w-0.5 bg-primary shadow" />
-          <span className="absolute flex size-7 items-center justify-center rounded-full border border-border bg-background/95 text-foreground shadow-md ring-1 ring-black/10 dark:ring-white/15">
-            <MoveHorizontalIcon className="size-3.5" />
-          </span>
+
+  return (
+    <>
+      {/* 单行紧凑顶栏：标题 + 参考切换 + 模式胶囊 + 共同缩放 + 关闭 */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <DialogPrimitive.Title className="shrink-0 text-base font-semibold tracking-tight">
+            对比参考
+          </DialogPrimitive.Title>
+
+          {reference && refs.length > 1 && (
+            <Select
+              value={reference.id}
+              onValueChange={(v) => {
+                setSelected(v)
+                update(initialView)
+              }}
+            >
+              <SelectTrigger
+                aria-label="选择本次生成的参考"
+                className="h-8.5 w-auto max-w-[210px] rounded-full border-border bg-background/90 px-3 text-xs sm:max-w-[260px]"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="z-[110]">
+                {refs.map((item) => (
+                  <SelectItem key={item.id} value={item.id} className="text-xs">
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {reference && (
+            <div role="group" aria-label="对比模式" className="ks-recess inline-flex items-center gap-0.5 rounded-full p-0.5">
+              {(
+                [
+                  ['side', '并排'],
+                  ['slider', '滑杆'],
+                ] as const
+              ).map(([id, label]) => {
+                const active = mode === id
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setMode(id)}
+                    className={cn(
+                      'h-7.5 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors',
+                      active
+                        ? 'bg-foreground font-semibold text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          <div
+            aria-label="共同缩放控制"
+            className="inline-flex h-8.5 items-center gap-0.5 rounded-full border border-border bg-background/90 px-1 text-xs"
+          >
+            <button
+              type="button"
+              aria-label="共同缩小"
+              disabled={view.zoom <= 1}
+              onClick={() => zoomAt(current.current.zoom / 1.25)}
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <MinusIcon className="size-3.5" />
+            </button>
+            <span className="min-w-11 text-center font-mono text-xs tabular-nums" aria-live="polite">
+              {Math.round(view.zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              aria-label="共同放大"
+              disabled={view.zoom >= 8}
+              onClick={() => zoomAt(current.current.zoom * 1.25)}
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <PlusIcon className="size-3.5" />
+            </button>
+            {view.zoom > 1 && (
+              <button
+                type="button"
+                aria-label="复位缩放"
+                title="复位缩放"
+                onClick={() => update(initialView)}
+                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <RotateCcwIcon className="size-3.5" />
+              </button>
+            )}
+          </div>
+
+          <DialogPrimitive.Close asChild>
+            <button
+              type="button"
+              aria-label="关闭参考对比"
+              className="flex size-8.5 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <XIcon className="size-4" />
+            </button>
+          </DialogPrimitive.Close>
         </div>
       </div>
-      <div className="pointer-events-none absolute inset-x-2 top-2 flex justify-between text-xs"><span className="rounded bg-background/90 px-2 py-1">参考图</span><span className="rounded bg-background/90 px-2 py-1">生成结果</span></div>
-    </ComparisonSurface> : <div className={`grid min-h-0 flex-1 gap-2 ${reference ? 'grid-rows-2 md:grid-cols-2 md:grid-rows-1' : 'grid-cols-1'}`}>
-      {reference && <ComparisonSurface {...gestureProps} onSize={(size) => paneSize('reference', size)} label={reference.label}><ComparisonImage key={reference.url} url={reference.url} label={reference.label} transform={transform} onSize={(size) => imageSize(reference.url, size)} /><PaneLabel label={reference.label} /></ComparisonSurface>}
-      <ComparisonSurface {...gestureProps} onSize={(size) => paneSize('result', size)} label="生成结果"><ComparisonImage key={result.imageUrl} url={result.imageUrl} label="生成结果" transform={transform} onSize={(size) => imageSize(result.imageUrl, size)} /><PaneLabel label="生成结果" /></ComparisonSurface>
-    </div>}
-    {reference && mode === 'slider' && <label className="flex shrink-0 items-center gap-3 text-sm">参考占比<input type="range" min={0} max={100} value={split} aria-label="参考图显示比例" aria-valuetext={`${split}% 参考图`} onChange={(e) => applyVisualSplit(Number(e.target.value), true)} className="h-11 min-w-0 flex-1 accent-primary" /><span className="w-10 tabular-nums">{split}%</span></label>}
-    <p className="shrink-0 text-center text-xs text-muted-foreground">滚轮或双指共同缩放 · 放大后拖动 · 加减键缩放、方向键移动、0 键复位</p>
-  </>
+
+      {!reference && (
+        <p role="status" className="shrink-0 rounded-xl border border-border/75 bg-secondary/45 px-3.5 py-2 text-xs text-muted-foreground">
+          {result.snapshot ? '这条提交快照没有可用的参考图，仅展示生成结果。' : '这条旧记录没有保存参考快照，仅展示生成结果。'}
+        </p>
+      )}
+
+      {reference && mode === 'slider' ? (
+        <ComparisonSurface {...gestureProps} onSize={(size) => paneSize('slider', size)} label="滑杆对比" className="min-h-0 flex-1">
+          <ComparisonImage key={`result:${result.imageUrl}`} url={result.imageUrl} label="生成结果" transform={transform} onSize={(size) => imageSize(result.imageUrl, size)} />
+          <div ref={clipLayerRef} className="absolute inset-0 bg-[#F2EEE6] dark:bg-[#131210]" style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}>
+            <ComparisonImage key={reference.url} url={reference.url} label={reference.label} transform={transform} onSize={(size) => imageSize(reference.url, size)} />
+          </div>
+          <div
+            ref={dividerTrackRef}
+            style={{ transform: `translate3d(${split}%, 0, 0)` }}
+            className="pointer-events-none absolute inset-0 z-10"
+          >
+            <div
+              role="slider"
+              tabIndex={0}
+              aria-label="左右拖动调整参考对比位置"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={split}
+              onPointerDown={(e) => {
+                if (e.button !== 0 && e.pointerType === 'mouse') return
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) return
+                e.stopPropagation()
+                e.currentTarget.focus()
+                e.currentTarget.setPointerCapture(e.pointerId)
+                updateSplitFromPointer(e.currentTarget, e.clientX, false)
+              }}
+              onPointerMove={(e) => {
+                if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+                updateSplitFromPointer(e.currentTarget, e.clientX, false)
+              }}
+              onPointerUp={() => setSplit(liveSplitRef.current)}
+              onPointerCancel={() => setSplit(liveSplitRef.current)}
+              onLostPointerCapture={() => setSplit(liveSplitRef.current)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  applyVisualSplit(liveSplitRef.current - 5, true)
+                } else if (e.key === 'ArrowRight') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  applyVisualSplit(liveSplitRef.current + 5, true)
+                }
+              }}
+              className="pointer-events-auto relative flex h-full w-8 -translate-x-1/2 cursor-ew-resize touch-none items-center justify-center focus-visible:outline-none"
+            >
+              <div className="h-full w-0.5 bg-[#C79326] shadow dark:bg-[#E5A918]" />
+              <span className="absolute flex size-8 items-center justify-center rounded-full border border-border bg-background/95 text-foreground shadow-md ring-1 ring-black/10 dark:ring-white/15">
+                <MoveHorizontalIcon className="size-3.5" />
+              </span>
+            </div>
+          </div>
+          <div className="pointer-events-none absolute inset-x-3 top-3 flex justify-between text-xs">
+            <span className="rounded-full border border-border/80 bg-background/85 px-2.5 py-0.5 font-medium text-foreground backdrop-blur-md">
+              {reference.label}
+            </span>
+            <span className="rounded-full border border-border/80 bg-background/85 px-2.5 py-0.5 font-medium text-foreground backdrop-blur-md">
+              生成结果
+            </span>
+          </div>
+        </ComparisonSurface>
+      ) : (
+        <div className={`grid min-h-0 flex-1 gap-3 ${reference ? 'grid-rows-2 md:grid-cols-2 md:grid-rows-1' : 'grid-cols-1'}`}>
+          {reference && (
+            <ComparisonSurface {...gestureProps} onSize={(size) => paneSize('reference', size)} label={reference.label}>
+              <ComparisonImage key={reference.url} url={reference.url} label={reference.label} transform={transform} onSize={(size) => imageSize(reference.url, size)} />
+              <PaneLabel label={reference.label} />
+            </ComparisonSurface>
+          )}
+          <ComparisonSurface {...gestureProps} onSize={(size) => paneSize('result', size)} label="生成结果">
+            <ComparisonImage key={result.imageUrl} url={result.imageUrl} label="生成结果" transform={transform} onSize={(size) => imageSize(result.imageUrl, size)} />
+            <PaneLabel label="生成结果" />
+          </ComparisonSurface>
+        </div>
+      )}
+    </>
+  )
 }
 
-function PaneLabel({ label }: { label: string }) { return <span className="pointer-events-none absolute top-2 left-2 max-w-[calc(100%-1rem)] truncate rounded bg-background/90 px-2 py-1 text-xs">{label}</span> }
+function PaneLabel({ label }: { label: string }) {
+  return (
+    <span className="pointer-events-none absolute top-3 left-3 max-w-[calc(100%-1.5rem)] truncate rounded-full border border-border/80 bg-background/85 px-2.5 py-0.5 text-xs font-medium text-foreground backdrop-blur-md">
+      {label}
+    </span>
+  )
+}
 
 function ComparisonImage({ url, label, transform, onSize }: { url: string; label: string; transform: CSSProperties; onSize: (size: Dimensions) => void }) {
   const [state, setState] = useState<'loading' | 'loaded' | 'failed'>('loading')
@@ -213,7 +355,7 @@ function ComparisonSurface({ children, label, className = '', view, update, zoom
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y) }
   }
   const release = (e: PointerEvent<HTMLDivElement>) => { pointers.current.delete(e.pointerId); previous.current = gesture() }
-  return <div ref={surface} role="region" tabIndex={0} aria-label={`${label}；共同缩放和移动`} className={`relative min-h-0 overflow-hidden rounded-lg bg-muted outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring ${className}`} style={{ touchAction: 'none', cursor: view.zoom > 1 ? 'grab' : 'default' }}
+  return <div ref={surface} role="region" tabIndex={0} aria-label={`${label}；共同缩放和移动`} className={`relative min-h-0 overflow-hidden rounded-2xl border border-border/75 bg-[#F2EEE6] outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring dark:bg-[#131210] ${className}`} style={{ touchAction: 'none', cursor: view.zoom > 1 ? 'grab' : 'default' }}
     onKeyDown={(e) => {
       const old = view
       if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomAt(old.zoom * 1.25) }

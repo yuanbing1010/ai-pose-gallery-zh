@@ -89,9 +89,9 @@ export function CanvasMiniMap({
       data-canvas-interactive="true"
       className="atelier-glass pointer-events-auto overflow-hidden rounded-2xl border border-[#E5A918]/30 p-1.5 shadow-[0_14px_34px_rgba(20,18,14,0.14)] dark:shadow-[0_14px_34px_rgba(0,0,0,0.52)]"
     >
-      <div className="mb-1 flex items-center justify-between px-1 font-mono text-xs text-muted-foreground">
-        <span className="font-semibold text-[#855B00] dark:text-[#E5A918]">MINIMAP</span>
-        <span className="tabular-nums">{nodes.length} NODES</span>
+      <div className="mb-1 flex items-center justify-between px-1 text-xs text-muted-foreground">
+        <span className="font-semibold text-[#855B00] dark:text-[#E5A918]">小地图</span>
+        <span className="font-mono tabular-nums">{nodes.length} 节点</span>
       </div>
       <svg
         ref={svgRef}
@@ -108,6 +108,9 @@ export function CanvasMiniMap({
           jumpFromPointer(e.clientX, e.clientY)
         }}
         onPointerUp={() => {
+          draggingRef.current = false
+        }}
+        onPointerCancel={() => {
           draggingRef.current = false
         }}
         className="block cursor-crosshair rounded-xl bg-[#E8E3D9] dark:bg-[#131318]"
@@ -164,9 +167,9 @@ export function CanvasMiniMap({
               rx={2}
               fill={fill}
               fillOpacity={node.kind === 'group' ? 1 : 0.88}
-              stroke={selected ? '#FFFFFF' : node.kind === 'group' ? '#E5A918' : 'none'}
+              stroke={selected ? '#D9381E' : node.kind === 'group' ? '#E5A918' : 'none'}
               strokeDasharray={node.kind === 'group' ? '2 2' : undefined}
-              strokeWidth={selected ? 1.4 : 0.9}
+              strokeWidth={selected ? 1.6 : 0.9}
             />
           )
         })}

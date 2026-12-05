@@ -4,7 +4,7 @@
 
 ## 项目概览
 
-`ai-pose-gallery-zh`（品牌名 **CASTDECK**）是一个**平等、多入口的 AI 视觉暗房与创作平台**（详见 `docs/PRODUCT-VISION-AND-ROADMAP.md`）：
+`ai-pose-gallery-zh`（品牌名 **CASTDECK**）是一个**平等、多入口的 AI 视觉创作平台**（详见 `docs/PRODUCT-VISION-AND-ROADMAP.md`）：
 
 - **产品定位铁律（去三轨化、去配方中心化）**：底层收敛为 `Generate(prompt)`（纯文生图）与 `Edit(images[1..N], prompt)`（参考图转绘与编辑）；上层按创作意图平等承载 **灵感画廊（`/gallery`）**、**AI 创作台（`/studio`：自由文生图 / 参考图转绘编辑 / 角色配方平权）**、**无限画布（`/canvas`）**、**灵感拆图（`/extract`）** 与 **物理素材/盲盒工坊（`/poses`、`/costumes`、`/portraits`、`/blindbox`）**。**严禁在首页、导航或新增交互设计中继续把「三轨角色配方」当作全站重心或必经流程**（`RecipeDock` 仅作为素材库与盲盒的按需工具）。
 - React 19 + TypeScript 7 + Vite 8 单页应用，TanStack Router / TanStack Query、Tailwind CSS 4、shadcn/ui。
@@ -93,6 +93,8 @@ python scripts/import_shisei_costumes.py      # 更新 Shisei 中国历代服装
 - **静态资源**：`vite.config.ts` 设置了 `publicDir: false`，开发/预览时由自定义插件直接从仓库根目录提供 `/data/`、`/thumbs/`、`/img/`、`/og-cover.jpg`、`/robots.txt`、`/sitemap.xml`，同时将 `/api/*` 代理到本地 `wrangler dev`（`127.0.0.1:8787`）。新增根级静态路径时，要同时更新该插件的 `prefixes` 和 `scripts/build.sh` 的复制清单。
 - **界面与前端技术栈规范**：
   - **原则**：优先复用成熟库、组件源代码可控、严格限制重复依赖；用户端遵循 `DESIGN.md`（Kinpaku & Tactile Studio Instrument 暖纸箔金微拟物设计，最小字号 `12px` / `text-xs`，禁止蓝紫渐变与彩色外发光）；`/admin` 管理端沿用瑞士极简画廊风（Swiss Minimalist Gallery：0 圆角直角网格、1px 通栏分割细线、高对比黑白排印、等宽字体编号）。
+  - **共享组件优先抽取与就地升级**：多个页面共用的 UI 模块（如三库共享的 `PrivateAssetLibraryPanel`、`LibraryPageHeader`、`ShowcaseDialog`、`HorizontalFilterStrip`）严禁按页面复制黏贴成多套实现；优化或修复其中一个页面暴露出的公共体验问题时，必须优先升级共享组件并同步透传参数（如 `desktopCols`），让关联页面一次受益。
+  - **工作台双主题与字体统一（强约束，勿返工）**：新建用户端工作台页面必须先对齐 `DESIGN.md` 与 `src/components/extract/ExtractLightTableConsole.tsx`，统一使用 `atelier-glass`、`.ks-foil-hairline`、`bg-card`、`bg-secondary`、`border-border`、`text-foreground`、`text-muted-foreground` 等双主题语义令牌，**严禁将 `ks-obsidian-stage`、`#100F0D`、`#FAFAFA`、`bg-black/*` 硬编码作为整页或整块控制台底板**（导致日间模式突兀发黑）；页面主标题 `<h1>` 统一使用 `.ed-display-serif`，正文与控件统一默认无衬线，`font-mono` 仅用于数字、比例、尺寸与色值；单视口仅允许存在一个朱砂红主按钮（`skin-accent-btn`）。
   - **UI 组件**：统一使用 `shadcn/ui Nova`（`components.json` 中 `style: "radix-nova"`，源码位于 `src/components/ui/`）。
   - **图标**：统一使用 `Lucide`（`lucide-react`）。
   - **动画**：统一使用 `Motion`（`motion/react`）。
@@ -101,19 +103,26 @@ python scripts/import_shisei_costumes.py      # 更新 Shisei 中国历代服装
   - **状态管理**：统一使用 `Zustand`（`zustand`，集中在 `src/store/studioStore.tsx`）。
   - **响应式**：用户可见文案使用简体中文；布局同时考虑桌面与手机（容器查询 `@container` / `@lg/...`）。
   - **组件头部信息排布**：整站保持行为与视觉逻辑统一——一般情况下，组件/区块的**左上方**放置标题与操作按钮，**右上方**放置所选名称、状态或说明文字。
-  - **工作室画师、提示词与积分展示约定（强约束，勿返工）**：
-    - **严禁在任何用户端前端页面、弹窗（含工作台、云端作品集、任务详情、筛选器、进度提示等）及非管理员 API 返回中出现画家/画师名字**（`STUDIO_ARTISTS` 中的 `白匣造物主`、`星舰造像师`、`蕉糖幻想家`、`缪斯织梦师`、`旋梦造境师` / `artist.name`）和**内部生图提示词/编译指令**（`prompt`、`输入内容与提示词`、`查看指令`、`展开完整提示词` 等）。前端仅允许展示管理员配置的画笔名称（`profileName` / `displayName`）、用户自选的配方摘要（`recipeSummary`）与补充细节（`sceneNote`）。
-    - `/studio` 画师选择卡片中**禁止在画师头顶显示名称铭牌**；画笔底部快捷槽仅用紧凑色阶宝石胶囊指示，禁止在窄卡内堆叠文字导致溢出；**单次生成积分费用仅在最底部的生成主按钮上展示**，禁止在画师卡片、画笔胶囊、「AI小画家」栏右上角等各处散落显示积分费用。
+  - **工作室模型、提示词与积分展示约定（强约束，勿返工）**：
+    - **严禁在任何用户端前端页面、弹窗（含工作台、云端作品集、任务详情、筛选器、进度提示等）及非管理员 API 返回中出现旧画师花名**（`STUDIO_ARTISTS` 中的 `白匣造物主`、`星舰造像师`、`蕉糖幻想家`、`缪斯织梦师`、`旋梦造境师` / `artist.name`）、**底层上游技术模型 ID** 与**内部生图提示词/编译指令**（`prompt`、`输入内容与提示词`、`查看指令`、`展开完整提示词` 等）。用户端统一公开**模型系列名**（`PROVIDER_MODEL_LABELS`：`GPT` / `Grok` / `Banana` / `Muse` / `Seedream` 及对应系列全称）、管理员配置的画笔名称（`profileName` / `displayName`）、用户自选的配方摘要（`recipeSummary`）与补充细节（`sceneNote`）。
+    - 精灵选择卡片中**禁止在精灵头顶压铭牌遮挡动画**；模型短名统一放在精灵脚下单行 `truncate` 展示，下方画笔快捷槽仅用紧凑色阶宝石胶囊指示，避免窄卡文字堆叠溢出；**单次生成积分费用仅在最底部的生成主按钮上展示**，禁止在精灵卡片、画笔胶囊、面板右上角等各处散落显示积分费用。
   - **用户端文案、门户体验与展示素材约定（强约束，勿返工）**：
-    - **做出来，不要说出来**：用户端界面是给终端用户看的，不是设计稿或开发文档。**严禁在标题、副标题、标签或提示条中赤裸裸解释设计思路、动效手法或写操作说明书**（如「一根金线的变形」「物理碰撞推滑」「试着拖抛样片」「点击任意卡片可自由增减」等）；文案必须言简意赅、惜字如金，让交互本身说话。
+    - **做出来，不要说出来（单一命名 + 零碎碎念）**：用户端界面不是设计稿或开发文档。**严禁在标题、副标题、标签或提示条中解释设计思路、动效手法、前后端实现细节或写括号说明书**（如「AI 画纯图，前端叠字」「全纯前端实时生效，0 积分」「单选 / 可任意多选」「01 · / 02 ·」等）；**同一功能或概念在导航、页头、按钮与模块内必须只用一个规范名称**，禁止同义多称呼。
+    - **大众直觉文案与默认暖纸浅色基调（去「暗房」摄影黑话）**：保留画册/画室的视觉质感，但**严禁在任何用户可见文案（品牌定位、主标题、主题名、状态提示、Toast、无障碍标签）中使用冷僻摄影术语**（「暗房」「显影」「冲印」「印相」等），统一使用「AI 视觉创作平台」「浅色模式 / 深色模式」「正在绘制成图」「生成完成」「影棚」等直白表达；新访客默认采用暖白浅色模式（`light`），浅色页面中的深色 WebGL/影院舞台须用圆角留白画框承托，避免整屏突兀压黑。
     - **门户质感优先**：用户端门户与展示区块注重留白、节奏与连贯的渐进式动效（如全屏滚动驱动序列），**严禁做成沉闷朴素的后台管理端方框、表单网格或窄盒轮播**。
     - **真实展示与去深度图宣传**：不再将白模深度图作为首页或核心亮点宣传；凡展示「参考素材 → 成品图」的案例，**必须使用真实一一对应的素材原图与基于该组素材生成的实拍成品**，禁止用无关样图凑数；代表开放创意的留白位（如 `？`）应突出未知与开放感，不可写死为单一固定维度，且整体交互不可偏重三轨配方。
+    - **拒绝凑数模板与单点挤牙膏**：严禁在主创作区堆砌小规模写死提示词枚举或纯遮挡成品图的无功能装饰玩具（灵感入口须对接真实活数据）；当用户指出某一类交互/文案/视觉毛病时，必须立即横向拉网排查当前页面及关联弹窗的同类问题，一次收口；巡检或修复过程中顺带发现的关联问题（如共享组件排版瑕疵、外部入口过期文案），只要不与当前任务冲突，一并直接修复收口。
+    - **用户视角主动审视（A / A+ / A- 原则）**：设计与实现每项交互或功能时，严禁只按需求字面机械交付「A」然后等用户挑毛病。动手前与验收前都必须以真实用户视角走完完整操作路径，主动评估：**做减法（A-）**——是否引入了不影响产出、徒增心智负担或性价比极低的冗余开关/功能，先提出砍掉；**做补齐（A+）**——围绕该操作的紧邻痛点（如单张拖拽后的批量同步、预览与导出一致、模式切换后的冗余输入框收起、刷新后现场保留、手感与边界防裁切），主动打磨到位或给出清晰选项，而非拆成多轮挤牙膏修复。
+  - **AI 工具页边界与生图参数设计约定**：
+    - **独立工具各自成页**：创作意图独立的工具（如 `角色设定` `/character-sheet` 与 `表情包` `/stickers`）应拆分为独立路由与导航项，通过 `?source=` 等 URL 参数跨页流转，不要用 Tab 硬拼在同一页。
+    - **参数正交、原子且忠实原图**：生图选项必须完全正交、不可跨组重叠，子选项保持单一原子且男女通用（**禁止 `A与B` 捆绑**，如「手部与美甲」导致给无美甲或男性角色凭空加戏）；当某维度对当前模式不适用时（如半身视图的全身站姿）应明确置灰并在 Prompt 中剔除。
+    - **尊重生图模型实际能力与安全边界**：优先提供高成功率规格（舍弃单格过小必糊的凑数选项，避免对肢体可能越界的整图做机械等分裁切）；编译英文 Prompt 时严禁使用易触发上游安全审核误杀的脱衣/内搭类措辞（如 `coat-off` / `inner layer`）；上传超大参考图前应压缩至合适分辨率以降低超时率。
 - **依赖**：项目没有测试框架，也没有 Oxfmt 脚本；严格限制重复依赖，不要引入功能重叠的同类库。升级/新增依赖后用 pnpm 更新 `pnpm-lock.yaml`。
 
 ## 常见任务提示
 
 - **新增图库页面或筛选**：先看 `src/routes/poses.tsx` 或 `costumes.tsx` 的查询、分页（默认每次 60 条）、灯箱和「加入配方」模式；复用 `EmptyState`、`ShowcaseDialog`、`GalleryHoloCard` 等通用组件。
-- **新增云端生图厂商**：同步修改 `shared/studio.ts`（`PROVIDER_ORDER`、`PROVIDER_META`、`STUDIO_ARTISTS`、`DEFAULT_PROVIDER_PARAMS`）、`migrations/` 中 `provider_configs.provider_id` 约束、`server/aiProviders.ts`、`src/routes/admin.index.tsx` 参数面板。
+- **新增云端生图厂商**：同步修改 `shared/studio.ts`（`PROVIDER_ORDER`、`PROVIDER_META`、`PROVIDER_MODEL_LABELS`、`STUDIO_ARTISTS`、`DEFAULT_PROVIDER_PARAMS`）、`migrations/` 中 `provider_configs.provider_id` 约束、`server/aiProviders.ts`、`src/routes/admin.index.tsx` 参数面板。
 - **修改 ComfyUI 插件**：独立 Python 节点在 `comfyui_plugin/nodes.py`、`routes.py`、`web/extension.js` + `style.css`（纯 JS，无构建步骤）。改完用 `python -m compileall __init__.py comfyui_plugin` 做语法检查。
 - **修改图片/数据**：跑 `python scripts/verify.py`；改动生成脚本后重新生成 `*-zh.json` 并抽查首条与边界条目。
 

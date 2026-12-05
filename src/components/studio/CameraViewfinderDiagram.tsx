@@ -21,7 +21,7 @@ export function CameraViewfinderDiagram({
   return (
     <div
       className={cn(
-        'relative flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/12 bg-[#141311] text-[#EFECE5]',
+        'relative flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-foreground/15 bg-[#23211D] text-[#EFECE5] dark:border-white/12 dark:bg-[#171614]',
         className
       )}
     >
@@ -133,7 +133,7 @@ export function CameraViewfinderDiagram({
       </svg>
 
       {badge && (
-        <span className="pointer-events-none absolute right-1.5 bottom-1 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] leading-none text-[#F4D06F]">
+        <span className="pointer-events-none absolute right-1.5 bottom-1 rounded bg-black/70 px-1.5 py-0.5 font-mono text-xs leading-none whitespace-nowrap text-[#F4D06F]">
           {badge}
         </span>
       )}

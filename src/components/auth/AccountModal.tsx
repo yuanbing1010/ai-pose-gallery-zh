@@ -2,9 +2,13 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
 import { motion } from 'motion/react'
 import {
+  ActivityIcon,
+  CalendarCheck2Icon,
   CoinsIcon,
   EyeIcon,
   EyeOffIcon,
+  FolderCheckIcon,
+  FolderDownIcon,
   HistoryIcon,
   KeyRoundIcon,
   LoaderCircleIcon,
@@ -18,16 +22,33 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { changePasswordApi, fetchLedgerApi } from '@/lib/apiClient'
+import {
+  changePasswordApi,
+  claimDailyCheckinApi,
+  fetchDailyCheckinStatusApi,
+  fetchLedgerApi,
+} from '@/lib/apiClient'
+import { MOTION_SPRING_CRISP, prefersReducedMotionNow } from '@/lib/motionTokens'
+import {
+  clearAutoSaveDirectory,
+  getAutoSaveState,
+  pickAutoSaveDirectory,
+  reauthorizeAutoSaveDirectory,
+  setAutoSaveEnabled,
+  subscribeAutoSaveChange,
+  type AutoSaveState,
+} from '@/lib/autoSaveLocal'
 import { toast } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
+import { sanitizeCreditLedgerNote } from '../../../shared/studio'
 import { useStudio, type AccountModalTab } from '@/store/studioStore'
-import type { CreditLedgerItem, CreditLedgerType } from '@/types/gallery'
+import type { CreditLedgerItem, CreditLedgerType, DailyCheckinStatusDTO } from '@/types/gallery'
 import { WechatIcon } from './WechatIcon'
 import { WechatQrPanel } from './WechatQrPanel'
 
 const LEDGER_LABELS: Record<CreditLedgerType, string> = {
   register_bonus: '注册赠送',
+  daily_checkin: '每日签到',
   redeem_code: '卡密兑换',
   admin_adjust: '后台调整',
   generate_deduct: '生图消耗',
@@ -78,9 +99,82 @@ export function AccountModal() {
   const [confirmingUnbind, setConfirmingUnbind] = useState(false)
   const [unbindingWechat, setUnbindingWechat] = useState(false)
   const [avatarErrorForUrl, setAvatarErrorForUrl] = useState<string | null>(null)
+  const [checkinStatus, setCheckinStatus] = useState<DailyCheckinStatusDTO | null>(null)
+  const [loadingCheckin, setLoadingCheckin] = useState(false)
+  const [claimingCheckin, setClaimingCheckin] = useState(false)
+  const [autoSaveState, setAutoSaveState] = useState<AutoSaveState>({
+    supported: false,
+    enabled: false,
+    directoryName: null,
+    permission: 'none',
+  })
+
+  const userId = user?.id ?? null
 
   useEffect(() => {
-    if (!accountModalOpen || !user || accountModalTab !== 'ledger') return
+    if (!accountModalOpen || !userId) return
+    let active = true
+    const syncAutoSave = () => {
+      void getAutoSaveState().then((st) => {
+        if (active) setAutoSaveState(st)
+      })
+    }
+    syncAutoSave()
+    const unsub = subscribeAutoSaveChange(syncAutoSave)
+    return () => {
+      active = false
+      unsub()
+    }
+  }, [accountModalOpen, userId])
+
+  useEffect(() => {
+    if (!accountModalOpen || !userId || accountModalTab !== 'overview') return
+    let active = true
+    const timer = window.setTimeout(() => {
+      setLoadingCheckin((prev) => (checkinStatus === null ? true : prev))
+      void fetchDailyCheckinStatusApi()
+        .then((res) => {
+          if (active) setCheckinStatus(res)
+        })
+        .catch(() => {
+          // ignore transient error
+        })
+        .finally(() => {
+          if (active) setLoadingCheckin(false)
+        })
+    }, 0)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+    // checkinStatus 仅用于首屏判断是否展示初始加载态，不作为依赖避免重复触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountModalOpen, accountModalTab, userId])
+
+  const handleDailyCheckin = async () => {
+    if (claimingCheckin) return
+    setClaimingCheckin(true)
+    try {
+      const res = await claimDailyCheckinApi()
+      setCheckinStatus((prev) => ({
+        checkedInToday: true,
+        todayDate: res.checkinDate,
+        streakDays: res.streakDays,
+        totalCheckins: res.totalCheckins,
+        rewardCredits: prev?.rewardCredits ?? res.credits,
+        recentDates: [res.checkinDate, ...(prev?.recentDates || []).filter((d) => d !== res.checkinDate)],
+      }))
+      await refreshBootstrap()
+      toast.success(`签到成功！获得 +${res.credits} 积分（连续 ${res.streakDays} 天）`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '签到失败')
+    } finally {
+      setClaimingCheckin(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!accountModalOpen || !userId || accountModalTab !== 'ledger') return
     let active = true
     const run = async () => {
       setLoadingLedger(true)
@@ -101,7 +195,7 @@ export function AccountModal() {
       active = false
       window.clearTimeout(timer)
     }
-  }, [accountModalOpen, accountModalTab, user, ledgerReloadTick])
+  }, [accountModalOpen, accountModalTab, userId, ledgerReloadTick])
 
   const hasPassword = user?.hasPassword !== false
   const wechatReady = Boolean(wechatLogin.enabled && wechatLogin.configured)
@@ -266,7 +360,7 @@ export function AccountModal() {
                 {active && (
                   <motion.span
                     layoutId="account-modal-tab-pill"
-                    transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+                    transition={prefersReducedMotionNow() ? { duration: 0 } : MOTION_SPRING_CRISP}
                     className="ks-paper-keycap pointer-events-none absolute inset-0 rounded-lg bg-card dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/35"
                   />
                 )}
@@ -283,7 +377,7 @@ export function AccountModal() {
               <div className="relative overflow-hidden rounded-xl border border-[#E5A918]/35 bg-gradient-to-br from-[#FAF8F4] via-card to-[#E5A918]/[0.08] p-4 dark:from-[#1B1A16] dark:via-card dark:to-[#E5A918]/[0.09]">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span>可用积分余额</span>
-                  <span className="font-mono text-xs text-[#7A5200] dark:text-[#E5A918]">CREDITS</span>
+                  <span className="hidden font-mono text-xs text-[#7A5200] sm:inline dark:text-[#E5A918]">CREDITS</span>
                 </div>
                 <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums text-foreground">
                   {user.creditBalance}
@@ -299,7 +393,7 @@ export function AccountModal() {
               <div className="relative overflow-hidden rounded-xl border border-border bg-gradient-to-br from-[#FAF8F4] to-card p-4 dark:from-[#1B1A16] dark:to-card">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span>云端已存作品</span>
-                  <span className="font-mono text-xs text-[#116E65] dark:text-[#4FD1C5]">ARCHIVE</span>
+                  <span className="hidden font-mono text-xs text-[#116E65] sm:inline dark:text-[#4FD1C5]">ARCHIVE</span>
                 </div>
                 <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums text-foreground">
                   {history.filter((h) => h.status === 'succeeded').length}
@@ -309,9 +403,139 @@ export function AccountModal() {
                   onClick={() => closeAccountModal()}
                   className="mt-2 inline-block text-xs font-semibold text-[#116E65] hover:underline dark:text-[#4FD1C5]"
                 >
-                  前往合成台查看 →
+                  前往创作台查看 →
                 </Link>
               </div>
+            </div>
+
+            {/* 每日签到领积分 */}
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-[#FAF8F4] px-3.5 py-3 dark:bg-muted/30">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                  <CalendarCheck2Icon className="size-4 text-[#E5A918]" />
+                  <span>每日签到</span>
+                  {checkinStatus && checkinStatus.streakDays > 0 && (
+                    <span className="rounded-full bg-[#E5A918]/15 px-2 py-0.5 font-mono text-xs font-semibold text-[#7A5200] dark:text-[#F5C443]">
+                      连续 {checkinStatus.streakDays} 天
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {loadingCheckin && !checkinStatus
+                    ? '正在读取签到状态…'
+                    : checkinStatus?.checkedInToday
+                      ? `今日已完成签到 · 累计签到 ${checkinStatus.totalCheckins} 天`
+                      : checkinStatus && checkinStatus.rewardCredits > 0
+                        ? `每日签到可领 ${checkinStatus.rewardCredits} 积分 · 累计签到 ${checkinStatus.totalCheckins} 天`
+                        : '每日签到领积分暂未开启'}
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={
+                  (loadingCheckin && !checkinStatus) ||
+                  claimingCheckin ||
+                  Boolean(checkinStatus?.checkedInToday) ||
+                  (checkinStatus !== null && checkinStatus.rewardCredits <= 0)
+                }
+                onClick={() => void handleDailyCheckin()}
+                className={cn(
+                  'h-8 min-w-[104px] shrink-0 rounded-full px-3.5 text-xs font-semibold tabular-nums',
+                  (loadingCheckin && !checkinStatus) || checkinStatus?.checkedInToday
+                    ? 'border border-border bg-secondary text-muted-foreground'
+                    : 'skin-accent-btn border-0 text-white'
+                )}
+              >
+                {claimingCheckin ? (
+                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                ) : loadingCheckin && !checkinStatus ? (
+                  '读取中…'
+                ) : checkinStatus?.checkedInToday ? (
+                  '今日已签'
+                ) : (
+                  `立即签到 +${checkinStatus?.rewardCredits ?? 10}`
+                )}
+              </Button>
+            </div>
+
+            {/* 生成后自动保存到本地文件夹 */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-[#FAF8F4] px-3.5 py-3 dark:bg-muted/30">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                  {autoSaveState.enabled && autoSaveState.permission === 'granted' ? (
+                    <FolderCheckIcon className="size-4 text-[#116E65] dark:text-[#4FD1C5]" />
+                  ) : (
+                    <FolderDownIcon className="size-4 text-muted-foreground" />
+                  )}
+                  <span>本地自动保存</span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {!autoSaveState.supported
+                    ? '仅桌面版 Chrome / Edge 支持绑定本地文件夹自动落盘'
+                    : autoSaveState.directoryName
+                      ? autoSaveState.enabled
+                        ? autoSaveState.permission === 'granted'
+                          ? `已开启 · 自动保存到「${autoSaveState.directoryName}」`
+                          : `权限需续期 · 文件夹「${autoSaveState.directoryName}」`
+                        : `已暂停 · 文件夹「${autoSaveState.directoryName}」`
+                      : '绑定本地文件夹后，作品生成完成即自动写入本地磁盘'}
+                </p>
+              </div>
+              {autoSaveState.supported && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {autoSaveState.directoryName &&
+                    autoSaveState.enabled &&
+                    autoSaveState.permission !== 'granted' && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void reauthorizeAutoSaveDirectory().then(setAutoSaveState)}
+                        className="h-8 rounded-full px-3 text-xs"
+                      >
+                        重新授权
+                      </Button>
+                    )}
+                  {autoSaveState.directoryName && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void setAutoSaveEnabled(!autoSaveState.enabled).then(setAutoSaveState)
+                      }
+                      className="h-8 rounded-full px-3 text-xs"
+                    >
+                      {autoSaveState.enabled ? '暂停' : '开启'}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      void pickAutoSaveDirectory().then((st) => {
+                        if (st) setAutoSaveState(st)
+                      })
+                    }
+                    className="h-8 rounded-full px-3 text-xs"
+                  >
+                    {autoSaveState.directoryName ? '更换目录' : '选择文件夹'}
+                  </Button>
+                  {autoSaveState.directoryName && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void clearAutoSaveDirectory().then(setAutoSaveState)}
+                      className="h-8 rounded-full px-2 text-xs text-muted-foreground hover:text-destructive"
+                    >
+                      解绑
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
 
             {(wechatReady || user.wechatBound) && (
@@ -335,18 +559,22 @@ export function AccountModal() {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-              {user.role === 'admin' ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {user.role === 'admin' && (
+                  <Button variant="outline" size="sm" asChild className="rounded-xl text-xs">
+                    <Link to="/admin" onClick={() => closeAccountModal()}>
+                      <ShieldCheckIcon className="size-3.5" />
+                      管理控制台
+                    </Link>
+                  </Button>
+                )}
                 <Button variant="outline" size="sm" asChild className="rounded-xl text-xs">
-                  <Link to="/admin" onClick={() => closeAccountModal()}>
-                    <ShieldCheckIcon className="size-3.5" />
-                    进入管理控制台
+                  <Link to="/status" onClick={() => closeAccountModal()}>
+                    <ActivityIcon className="size-3.5" />
+                    服务状态
                   </Link>
                 </Button>
-              ) : (
-                <span className="text-xs text-muted-foreground">
-                  遇到生图失败时，扣除的积分将自动全额退还
-                </span>
-              )}
+              </div>
               <Button
                 variant="outline"
                 size="sm"
@@ -378,7 +606,7 @@ export function AccountModal() {
                   value={code}
                   onChange={(e) => setCode(e.target.value.toUpperCase())}
                   placeholder="CAST-XXXX-XXXX"
-                  className="h-10 rounded-xl font-mono text-xs uppercase"
+                  className="h-10 rounded-xl font-mono text-base uppercase sm:text-xs"
                 />
                 <Button
                   type="submit"
@@ -421,10 +649,12 @@ export function AccountModal() {
                   <div key={item.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="rounded-md bg-muted px-1.5 py-0.5 font-medium text-foreground">
+                        <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 font-medium text-foreground">
                           {LEDGER_LABELS[item.type]}
                         </span>
-                        <span className="truncate text-muted-foreground">{item.note}</span>
+                        <span className="truncate text-muted-foreground">
+                          {sanitizeCreditLedgerNote(item.note)}
+                        </span>
                       </div>
                       <div className="mt-0.5 font-mono text-xs text-muted-foreground">
                         {formatTime(item.createdAt)} · 余额 {item.balanceAfter}
@@ -557,7 +787,7 @@ export function AccountModal() {
                         autoComplete="current-password"
                         value={currentPassword}
                         onChange={(e) => setCurrentPassword(e.target.value)}
-                        className="h-9 rounded-xl pr-9 text-xs"
+                        className="h-10 rounded-xl pr-9 text-base sm:h-9 sm:text-xs"
                       />
                       <button
                         type="button"
@@ -583,7 +813,7 @@ export function AccountModal() {
                         autoComplete="new-password"
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
-                        className="h-9 rounded-xl pr-9 text-xs"
+                        className="h-10 rounded-xl pr-9 text-base sm:h-9 sm:text-xs"
                       />
                       <button
                         type="button"
@@ -607,7 +837,7 @@ export function AccountModal() {
                         value={confirmNewPassword}
                         onChange={(e) => setConfirmNewPassword(e.target.value)}
                         placeholder="再次输入密码"
-                        className="h-9 rounded-xl pr-9 text-xs"
+                        className="h-10 rounded-xl pr-9 text-base sm:h-9 sm:text-xs"
                       />
                       <button
                         type="button"

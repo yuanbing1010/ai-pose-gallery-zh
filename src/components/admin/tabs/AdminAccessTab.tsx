@@ -129,6 +129,9 @@ export function AdminAccessTab({
       const res = await updateAdminSettingsApi({
         allowRegistration: platformCfg.allowRegistration,
         registerBonusCredits: platformCfg.registerBonusCredits,
+        dailyCheckinCredits: platformCfg.dailyCheckinCredits ?? 10,
+        maintenanceMode: Boolean(platformCfg.maintenanceMode),
+        maintenanceMessage: platformCfg.maintenanceMessage ?? '',
       })
       setPlatformCfg(res.platform)
       setSavedPlatformJson(JSON.stringify(res.platform))
@@ -230,6 +233,54 @@ export function AdminAccessTab({
               className={ADMIN_INPUT_CLS}
             />
           </AdminField>
+
+          <AdminField label="每日签到奖励积分（设为 0 则关闭）">
+            <Input
+              type="number"
+              min={0}
+              max={10000}
+              value={platformCfg.dailyCheckinCredits ?? 10}
+              onChange={(e) =>
+                setPlatformCfg({
+                  ...platformCfg,
+                  dailyCheckinCredits: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                })
+              }
+              className={ADMIN_INPUT_CLS}
+            />
+          </AdminField>
+
+          <AdminField label="服务维护横幅开关（展示于通知中心与 /status）">
+            <div className="flex h-8 items-center justify-between border border-zinc-200 px-3 dark:border-zinc-800">
+              <span className="text-xs text-zinc-600 dark:text-zinc-400">
+                {platformCfg.maintenanceMode ? '已开启维护提示横幅' : '正常运行（无维护提示）'}
+              </span>
+              <Switch
+                className="rounded-none"
+                checked={Boolean(platformCfg.maintenanceMode)}
+                onCheckedChange={(v) =>
+                  setPlatformCfg({ ...platformCfg, maintenanceMode: v })
+                }
+              />
+            </div>
+          </AdminField>
+
+          <div className="sm:col-span-2">
+            <AdminField label="维护提示说明（仅在维护开关开启时展示）">
+              <Input
+                value={platformCfg.maintenanceMessage ?? ''}
+                maxLength={500}
+                placeholder="例如：上游模型通道正在维护，如遇生图失败积分将自动全额退还。"
+                onChange={(e) =>
+                  setPlatformCfg({
+                    ...platformCfg,
+                    maintenanceMessage: e.target.value,
+                  })
+                }
+                className={ADMIN_INPUT_CLS}
+              />
+            </AdminField>
+          </div>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-end gap-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">

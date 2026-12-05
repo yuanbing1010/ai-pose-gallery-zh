@@ -8,6 +8,8 @@ let sharedCtx: AudioContext | null = null
 
 function getCtx(): AudioContext | null {
   if (typeof window === 'undefined' || getStudioMuted()) return null
+  // 管理后台一律静音，避免常规表单与表格操作产生多余机械点击音
+  if (window.location.pathname.startsWith('/admin')) return null
   try {
     if (!sharedCtx) {
       const AC =
@@ -35,8 +37,9 @@ function createNoiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
   return buf
 }
 
-/** 金属机械拨杆/按键短促清脆「咔哒」声 */
-export function playMechanicalSwitch(pitch = 1): void {
+/** 常规开关与筛选切换保持安静（保留导出兼容，仅在显式仪式场景传入 force 才发声） */
+export function playMechanicalSwitch(pitch = 1, force = false): void {
+  if (!force) return
   const ctx = getCtx()
   if (!ctx) return
   const now = ctx.currentTime
@@ -111,88 +114,6 @@ export function playCameraShutter(): void {
   triggerBlade(0.09, 2400, 0.17)
 }
 
-/** 黄铜滚轮拉杆转动 + 逐格卡位 + 落定清脆铜铃 */
-export function playDrumRollAndChime(): void {
-  const ctx = getCtx()
-  if (!ctx) return
-  const now = ctx.currentTime
-
-  // 7 次逐减速的棘轮滴答声
-  const tickOffsets = [0, 0.045, 0.095, 0.155, 0.225, 0.31, 0.41]
-  tickOffsets.forEach((off, idx) => {
-    const t = now + off
-    const osc = ctx.createOscillator()
-    const g = ctx.createGain()
-    osc.type = 'triangle'
-    osc.frequency.setValueAtTime(620 + idx * 45, t)
-    osc.frequency.exponentialRampToValueAtTime(220, t + 0.022)
-    g.gain.setValueAtTime(0.0001, t)
-    g.gain.exponentialRampToValueAtTime(0.08, t + 0.002)
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.024)
-    osc.connect(g).connect(ctx.destination)
-    osc.start(t)
-    osc.stop(t + 0.028)
-  })
-
-  // 落定清亮双音黄铜铃
-  const notes = [880, 1174.66]
-  notes.forEach((freq, i) => {
-    const t = now + 0.48 + i * 0.065
-    const osc = ctx.createOscillator()
-    const g = ctx.createGain()
-    osc.type = 'sine'
-    osc.frequency.setValueAtTime(freq, t)
-    g.gain.setValueAtTime(0.0001, t)
-    g.gain.exponentialRampToValueAtTime(0.075, t + 0.008)
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.28)
-    osc.connect(g).connect(ctx.destination)
-    osc.start(t)
-    osc.stop(t + 0.3)
-  })
-}
-
-/** 拍立得金属吐片马达「滋——咔」声 */
-export function playPolaroidEject(): void {
-  const ctx = getCtx()
-  if (!ctx) return
-  const now = ctx.currentTime
-
-  // 柔和微型电机嗡鸣
-  const motor = ctx.createOscillator()
-  const filter = ctx.createBiquadFilter()
-  const g = ctx.createGain()
-  motor.type = 'sawtooth'
-  motor.frequency.setValueAtTime(92, now)
-  motor.frequency.linearRampToValueAtTime(118, now + 0.28)
-  motor.frequency.linearRampToValueAtTime(84, now + 0.44)
-  filter.type = 'bandpass'
-  filter.frequency.value = 340
-  filter.Q.value = 1.8
-  g.gain.setValueAtTime(0.0001, now)
-  g.gain.exponentialRampToValueAtTime(0.045, now + 0.04)
-  g.gain.setValueAtTime(0.04, now + 0.36)
-  g.gain.exponentialRampToValueAtTime(0.0001, now + 0.46)
-  motor.connect(filter).connect(g).connect(ctx.destination)
-  motor.start(now)
-  motor.stop(now + 0.48)
-
-  // 相纸弹出瞬间的纸面摩擦气流声
-  const noise = ctx.createBufferSource()
-  noise.buffer = createNoiseBuffer(ctx, 0.45)
-  const nf = ctx.createBiquadFilter()
-  nf.type = 'bandpass'
-  nf.frequency.setValueAtTime(1600, now)
-  nf.frequency.exponentialRampToValueAtTime(900, now + 0.42)
-  nf.Q.value = 1.2
-  const ng = ctx.createGain()
-  ng.gain.setValueAtTime(0.0001, now)
-  ng.gain.exponentialRampToValueAtTime(0.055, now + 0.05)
-  ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.44)
-  noise.connect(nf).connect(ng).connect(ctx.destination)
-  noise.start(now)
-  noise.stop(now + 0.45)
-}
-
 /** 朱砂印章落印 / 卡片锁槽「咚哒」温润触感声 */
 export function playInkStamp(): void {
   const ctx = getCtx()
@@ -225,8 +146,9 @@ export function playInkStamp(): void {
   chime.stop(now + 0.15)
 }
 
-/** 徕卡光圈刻度环阻尼「嗒」细微卡位声 */
-export function playBrassDialTick(): void {
+/** 黄铜刻度环阻尼「嗒」声（仅显式仪器如放大镜调倍率传入 force=true 时发声，普通点击静音） */
+export function playBrassDialTick(force = false): void {
+  if (!force) return
   const ctx = getCtx()
   if (!ctx) return
   const now = ctx.currentTime
@@ -244,24 +166,7 @@ export function playBrassDialTick(): void {
   osc.stop(now + 0.024)
 }
 
-/** 实体机械键帽按压清脆敲击声 */
-export function playTypewriterKey(variation = 0): void {
-  const ctx = getCtx()
-  if (!ctx) return
-  const now = ctx.currentTime
-  const shift = 1 + (variation % 5) * 0.03
-
-  const noise = ctx.createBufferSource()
-  noise.buffer = createNoiseBuffer(ctx, 0.025)
-  const bp = ctx.createBiquadFilter()
-  bp.type = 'bandpass'
-  bp.frequency.value = 2600 * shift
-  bp.Q.value = 2.0
-  const ng = ctx.createGain()
-  ng.gain.setValueAtTime(0.0001, now)
-  ng.gain.exponentialRampToValueAtTime(0.11, now + 0.002)
-  ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.022)
-  noise.connect(bp).connect(ng).connect(ctx.destination)
-  noise.start(now)
-  noise.stop(now + 0.026)
+/** 键盘输入不再产生打字机噪声（保留空函数兼容现有调用方） */
+export function playTypewriterKey(_variation = 0): void {
+  // 高频输入静音
 }

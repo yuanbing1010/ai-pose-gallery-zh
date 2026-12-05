@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
   AlertTriangleIcon,
@@ -7,7 +6,6 @@ import {
   HardDriveIcon,
   LoaderCircleIcon,
   LockIcon,
-  RefreshCwIcon,
   ShieldAlertIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
@@ -17,7 +15,6 @@ import {
   UsersIcon,
 } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'recharts'
-import { invalidateExternalGalleryCaches, invalidateMioGalleryCache, invalidateOutfitDbGalleryCache } from '@/api/gallery'
 import { Button } from '@/components/ui/button'
 import {
   ChartContainer,
@@ -28,20 +25,14 @@ import {
   type ChartConfig,
 } from '@/components/ui/chart'
 import {
-  fetchAdminMioSyncStatusApi,
-  fetchAdminOutfitDbSyncStatusApi,
   fetchAdminOverviewApi,
   fetchAdminR2CleanupApi,
-  runAdminMioSyncApi,
-  runAdminOutfitDbSyncApi,
   runAdminR2CleanupApi,
 } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
 import type {
   AdminOverviewPayload,
   AdminR2CleanupReport,
-  MioSyncStatus,
-  OutfitDbSyncStatus,
 } from '@/types/gallery'
 import { PROVIDER_META } from '../../../../shared/studio'
 import {
@@ -85,29 +76,20 @@ export function AdminOverviewTab({
   onSelectTab,
   onQuickCreateUser,
 }: AdminOverviewTabProps) {
-  const queryClient = useQueryClient()
   const [overview, setOverview] = useState<AdminOverviewPayload | null>(null)
   const [r2Report, setR2Report] = useState<AdminR2CleanupReport | null>(null)
-  const [mioSync, setMioSync] = useState<MioSyncStatus | null>(null)
-  const [outfitDbSync, setOutfitDbSync] = useState<OutfitDbSyncStatus | null>(null)
   const [loadingCleanup, setLoadingCleanup] = useState(false)
   const [runningCleanup, setRunningCleanup] = useState(false)
-  const [syncingMio, setSyncingMio] = useState(false)
-  const [syncingOutfitDb, setSyncingOutfitDb] = useState(false)
 
   const loadData = useCallback(async () => {
     onLoadingChange(true)
     try {
-      const [ov, r2, mio, outfitDb] = await Promise.all([
+      const [ov, r2] = await Promise.all([
         fetchAdminOverviewApi(),
         fetchAdminR2CleanupApi().catch(() => null),
-        fetchAdminMioSyncStatusApi().catch(() => null),
-        fetchAdminOutfitDbSyncStatusApi().catch(() => null),
       ])
       setOverview(ov)
       if (r2) setR2Report(r2)
-      if (mio) setMioSync(mio)
-      if (outfitDb) setOutfitDbSync(outfitDb)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '加载总览数据失败')
     } finally {
@@ -161,69 +143,6 @@ export function AdminOverviewTab({
       destructive: true,
       run: executeRunCleanup,
     })
-  }
-
-  const handleSyncMio = async () => {
-    setSyncingMio(true)
-    try {
-      const res = await runAdminMioSyncApi()
-      setMioSync(res)
-      invalidateMioGalleryCache()
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['gallery', 'poses'] }),
-        queryClient.invalidateQueries({ queryKey: ['gallery', 'costumes'] }),
-      ])
-      toast.success(
-        `同步完成：姿势 ${res.poseCount} 项、服装 ${res.costumeCount} 套（原站更新于 ${res.generated || '未知'}）`
-      )
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '同步霧島澪档案失败')
-    } finally {
-      setSyncingMio(false)
-    }
-  }
-
-  const handleSyncOutfitDb = async () => {
-    setSyncingOutfitDb(true)
-    try {
-      const res = await runAdminOutfitDbSyncApi()
-      setOutfitDbSync(res)
-      invalidateOutfitDbGalleryCache()
-      await queryClient.invalidateQueries({ queryKey: ['gallery', 'costumes'] })
-      toast.success(
-        `同步完成：ChiHAL 服装 ${res.costumeCount} 套 / ${res.familyCount} 类风格（原站更新于 ${res.updated || '未知'}）`
-      )
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '同步 ChiHAL 服装档案失败')
-    } finally {
-      setSyncingOutfitDb(false)
-    }
-  }
-
-  const handleSyncAllExternal = async () => {
-    setSyncingMio(true)
-    setSyncingOutfitDb(true)
-    try {
-      const [mioRes, outfitRes] = await Promise.all([
-        runAdminMioSyncApi(),
-        runAdminOutfitDbSyncApi(),
-      ])
-      setMioSync(mioRes)
-      setOutfitDbSync(outfitRes)
-      invalidateExternalGalleryCaches()
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['gallery', 'poses'] }),
-        queryClient.invalidateQueries({ queryKey: ['gallery', 'costumes'] }),
-      ])
-      toast.success(
-        `全部同步完成：霧島澪 ${mioRes.poseCount} 姿势/${mioRes.costumeCount} 服装；ChiHAL ${outfitRes.costumeCount} 服装`
-      )
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '同步外部参考档案失败')
-    } finally {
-      setSyncingMio(false)
-      setSyncingOutfitDb(false)
-    }
   }
 
   const registrationClosed = overview?.allowRegistration === false
@@ -578,141 +497,6 @@ export function AdminOverviewTab({
                   ({formatAdminBytes(r2Report.totalStitchedBytes)})
                 </span>
               ) : null}
-            </div>
-          </div>
-        </div>
-      </AdminPanel>
-
-      {/* 外部图库定期同步（霧島澪 · 设计档案 + ChiHAL · 服装档案） */}
-      <AdminPanel
-        title="外部参考档案定期同步（sleepyzone.online）"
-        subtitle="每日 21:00 (Asia/Shanghai) 由 Worker Cron 自动拉取 sleepyzone.online/mio-design-archive/ 与 outfit-db-cn/ 最新元数据至 R2；图片均由原站在线加载，版权归原网站及各自原作者所有。"
-        icon={<RefreshCwIcon className="size-3.5" />}
-        headerRight={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              className={ADMIN_BTN_SM_CLS}
-              disabled={syncingMio || syncingOutfitDb}
-              onClick={() => void handleSyncAllExternal()}
-            >
-              {syncingMio || syncingOutfitDb ? (
-                <LoaderCircleIcon className="size-3 animate-spin" />
-              ) : (
-                <RefreshCwIcon className="size-3" />
-              )}
-              全部立即同步
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-4 text-xs">
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
-                <span>霧島澪 · 设计档案（mio-design-archive）</span>
-                {mioSync?.synced ? (
-                  <AdminBadge tone="success">已同步云端增量</AdminBadge>
-                ) : (
-                  <AdminBadge tone="neutral">使用随包静态快照</AdminBadge>
-                )}
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className={ADMIN_BTN_SM_CLS}
-                disabled={syncingMio || syncingOutfitDb}
-                onClick={() => void handleSyncMio()}
-              >
-                {syncingMio ? <LoaderCircleIcon className="size-3 animate-spin" /> : <RefreshCwIcon className="size-3" />}
-                同步霧島澪
-              </Button>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-4">
-              <div className="border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-zinc-500">原站生成日期</div>
-                <div className="mt-1 font-mono text-sm font-bold">{mioSync?.generated || '—'}</div>
-              </div>
-              <div className="border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-zinc-500">同步姿势 / 服装</div>
-                <div className="mt-1 font-mono text-sm font-bold">
-                  {mioSync?.synced ? `${mioSync.poseCount} / ${mioSync.costumeCount}` : '—'}
-                </div>
-              </div>
-              <div className="border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-zinc-500">上次成功同步</div>
-                <div className="mt-1 font-mono text-xs font-semibold">
-                  {mioSync?.syncedAt ? formatAdminDateTime(mioSync.syncedAt) : '尚未触发'}
-                </div>
-              </div>
-              <div className="border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-zinc-500">最近检查状态</div>
-                <div className="mt-1 font-mono text-xs font-semibold">
-                  {mioSync?.lastError
-                    ? `异常：${mioSync.lastError}`
-                    : mioSync?.checkedAt
-                      ? `正常 · ${formatAdminDateTime(mioSync.checkedAt)}`
-                      : '等待 Cron 或手动触发'}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-2 border-t border-zinc-200 pt-4 dark:border-zinc-800">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
-                <span>ChiHAL · 服装档案（outfit-db-cn）</span>
-                {outfitDbSync?.synced ? (
-                  <AdminBadge tone="success">已同步云端增量</AdminBadge>
-                ) : (
-                  <AdminBadge tone="neutral">使用随包静态快照</AdminBadge>
-                )}
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className={ADMIN_BTN_SM_CLS}
-                disabled={syncingMio || syncingOutfitDb}
-                onClick={() => void handleSyncOutfitDb()}
-              >
-                {syncingOutfitDb ? (
-                  <LoaderCircleIcon className="size-3 animate-spin" />
-                ) : (
-                  <RefreshCwIcon className="size-3" />
-                )}
-                同步 ChiHAL
-              </Button>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-4">
-              <div className="border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-zinc-500">原站更新日期</div>
-                <div className="mt-1 font-mono text-sm font-bold">{outfitDbSync?.updated || '—'}</div>
-              </div>
-              <div className="border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-zinc-500">同步套数 / 风格类目</div>
-                <div className="mt-1 font-mono text-sm font-bold">
-                  {outfitDbSync?.synced ? `${outfitDbSync.costumeCount} / ${outfitDbSync.familyCount}` : '—'}
-                </div>
-              </div>
-              <div className="border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-zinc-500">上次成功同步</div>
-                <div className="mt-1 font-mono text-xs font-semibold">
-                  {outfitDbSync?.syncedAt ? formatAdminDateTime(outfitDbSync.syncedAt) : '尚未触发'}
-                </div>
-              </div>
-              <div className="border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-zinc-500">最近检查状态</div>
-                <div className="mt-1 font-mono text-xs font-semibold">
-                  {outfitDbSync?.lastError
-                    ? `异常：${outfitDbSync.lastError}`
-                    : outfitDbSync?.checkedAt
-                      ? `正常 · ${formatAdminDateTime(outfitDbSync.checkedAt)}`
-                      : '等待 Cron 或手动触发'}
-                </div>
-              </div>
             </div>
           </div>
         </div>

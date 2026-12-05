@@ -9,6 +9,7 @@ import {
   LayoutGridIcon,
   ListOrderedIcon,
   LogOutIcon,
+  MegaphoneIcon,
   MoonIcon,
   PaletteIcon,
   RefreshCwIcon,
@@ -34,6 +35,7 @@ const TAB_ICONS: Record<AdminTab, LucideIcon> = {
   users: UsersIcon,
   redeem: TicketIcon,
   gallery: ImagesIcon,
+  community: MegaphoneIcon,
   suppliers: ServerIcon,
   api: CpuIcon,
   jobs: ActivityIcon,
@@ -46,10 +48,11 @@ const TAB_ICONS: Record<AdminTab, LucideIcon> = {
 }
 
 const TAB_KEYWORDS: Record<AdminTab, string> = {
-  overview: 'overview dashboard telemetry stats 概览 总览 统计 趋势 r2 mio outfit-db chihal',
+  overview: 'overview dashboard telemetry stats 概览 总览 统计 趋势 r2',
   users: 'users members credits ledger 成员 用户 账号 积分 流水 备注',
   redeem: 'redeem codes cards voucher 兑换码 卡密 充值',
   gallery: 'gallery review moderate x twitter import prompt 画廊 审核 推文 导入 提示词 博主',
+  community: 'announcements notices feedback updates 公告 更新 日志 通知 反馈 回复 工单',
   suppliers: 'suppliers keys oauth api 供应商 凭证 密钥 中转',
   api: 'providers profiles brushes channels routing 画笔 档位 路由 模型 定价',
   styles: 'styles presets gallery 画风 图鉴 风格 预设',
@@ -172,7 +175,7 @@ export function AdminCommandPalette({
       id: 'act:theme',
       group: 'actions',
       code: 'A3',
-      label: resolvedTheme === 'dark' ? '切换至浅色瑞士画廊主题' : '切换至深色高对比暗房主题',
+      label: resolvedTheme === 'dark' ? '切换至浅色主题' : '切换至深色主题',
       hint: '支持原生 View Transitions 平滑切换',
       keywords: 'theme dark light 主题 浅色 深色 暗色',
       icon: resolvedTheme === 'dark' ? <SunIcon className="size-3.5" /> : <MoonIcon className="size-3.5" />,

@@ -49,8 +49,8 @@ async function sendViaUsRelay(
     relayHeaders.set('x-relay-timeout-ms', String(Math.round(timeoutMs)))
   }
 
-  const shard = Math.floor(Math.random() * 8)
-  const stub = relayNamespace.jurisdiction('us').getByName(`us-egress-${shard}`)
+  // 单实例复用：无状态出站代理 CPU < 1ms，并发请求共享 DO 墙钟时长，避免多分片并行放大计费
+  const stub = relayNamespace.jurisdiction('us').getByName('us-egress-0')
   return stub.fetch('https://us-relay.internal/proxy', {
     method: 'POST',
     headers: relayHeaders,

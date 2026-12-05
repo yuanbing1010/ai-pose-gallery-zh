@@ -23,7 +23,6 @@ import {
   type AnimatedIconHandle,
 } from '@/components/motion/AnimatedLucideIcons'
 import { TactileHoldButton } from '@/components/motion/SignatureBlocks'
-import { FlingableRecipeSlot, MagneticControl } from '@/components/motion/TactileMotion'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,10 +30,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { isContainCostumeSource, selectCostumeView } from '@/lib/costumeSources'
-import { MOTION_EASE_OUT, MOTION_SPRING_TACTILE } from '@/lib/motionTokens'
+import { MOTION_EASE_OUT, MOTION_SPRING_TACTILE, useOffscreenPauseRef } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { hasPoseDepthMap, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
-import { playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 
@@ -72,7 +70,7 @@ function SlotSparkBurst({ slot, burstKey }: { slot: CoreSlot; burstKey: number }
 }
 
 export function RecipeDock() {
-  const { pathname } = useLocation()
+  const { pathname, searchStr } = useLocation()
   const { recipe, hasRunningJob } = useStudioShallow((s) => ({
     recipe: s.recipe,
     hasRunningJob:
@@ -90,6 +88,7 @@ export function RecipeDock() {
   } = useStudioActions()
   const qc = useQueryClient()
   const prefersReduced = useReducedMotion()
+  const dockPauseRef = useOffscreenPauseRef<HTMLDivElement>()
 
   const slotCardExit = prefersReduced
     ? { opacity: 0, transition: { duration: 0.08 } }
@@ -102,20 +101,9 @@ export function RecipeDock() {
         transition: { duration: 0.22, ease: MOTION_EASE_OUT },
       }
 
-  const removePoseCard = () => {
-    playMechanicalSwitch(0.84)
-    setPose(null)
-  }
-
-  const removeCostumeCard = () => {
-    playMechanicalSwitch(0.84)
-    setCostume(null)
-  }
-
-  const removePortraitCard = () => {
-    playMechanicalSwitch(0.84)
-    setPortrait(null)
-  }
+  const removePoseCard = () => setPose(null)
+  const removeCostumeCard = () => setCostume(null)
+  const removePortraitCard = () => setPortrait(null)
 
   const [randomizing, setRandomizing] = useState(false)
   const diceIconRef = useRef<AnimatedIconHandle | null>(null)
@@ -225,8 +213,8 @@ export function RecipeDock() {
     }
   }, [ctaIgniteKey])
 
-  // 严格白名单：仅在三大参考库与盲盒抽卡页出现，防止泄露到首页、画廊、创作台或未来新页面
-  if (!isHome && !isReferenceLibrary) {
+  // 严格白名单：仅在三大参考库与盲盒抽卡页出现，且转绘选图模式 (?pickFor=redraw) 下隐藏
+  if ((!isHome && !isReferenceLibrary) || searchStr.includes('pickFor=redraw')) {
     return null
   }
 
@@ -252,7 +240,6 @@ export function RecipeDock() {
   }
 
   const toggleMinimized = (next: boolean) => {
-    playMechanicalSwitch(next ? 0.92 : 1.06)
     setMinimized(next)
   }
 
@@ -270,58 +257,52 @@ export function RecipeDock() {
           data-frosted-surface
           className="flex items-center gap-1.5 rounded-full border border-border/90 bg-card/95 px-1.5 py-1 text-foreground shadow-[0_12px_32px_-10px_rgba(20,18,14,0.16)] backdrop-blur-md sm:px-2 sm:py-1.5 dark:bg-[#191815]/95 dark:shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
         >
-          <MagneticControl maxOffset={3}>
-            <button
-              type="button"
-              onClick={() => toggleMinimized(false)}
-              aria-label="展开底部配方栏"
-              title="展开底部配方栏"
-              className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full bg-secondary/75 px-3.5 text-xs font-semibold text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-secondary sm:h-8 sm:px-3"
-            >
-              <span className="flex items-center gap-1" aria-hidden="true">
-                <span className={cn('size-2 rounded-full', recipe.pose ? 'bg-[#D9381E]' : 'bg-foreground/20')} />
-                <span className={cn('size-2 rounded-full', recipe.costume ? 'bg-[#19857B]' : 'bg-foreground/20')} />
-                <span className={cn('size-2 rounded-full', recipe.portrait ? 'bg-[#E5A918]' : 'bg-foreground/20')} />
-              </span>
-              <span className="whitespace-nowrap">
-                配方 {coreSlotsFilled}/3{extraCount > 0 ? ` +${extraCount}` : ''}
-              </span>
-              <ChevronUpIcon className="size-3.5 text-muted-foreground" />
-            </button>
-          </MagneticControl>
+          <button
+            type="button"
+            onClick={() => toggleMinimized(false)}
+            aria-label="展开底部配方栏"
+            title="展开底部配方栏"
+            className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full bg-secondary/75 px-3.5 text-xs font-semibold text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-secondary active:scale-[0.97] sm:h-8 sm:px-3"
+          >
+            <span className="flex items-center gap-1" aria-hidden="true">
+              <span className={cn('size-2 rounded-full', recipe.pose ? 'bg-[#D9381E]' : 'bg-foreground/20')} />
+              <span className={cn('size-2 rounded-full', recipe.costume ? 'bg-[#19857B]' : 'bg-foreground/20')} />
+              <span className={cn('size-2 rounded-full', recipe.portrait ? 'bg-[#E5A918]' : 'bg-foreground/20')} />
+            </span>
+            <span className="whitespace-nowrap">
+              配方 {coreSlotsFilled}/3{extraCount > 0 ? ` +${extraCount}` : ''}
+            </span>
+            <ChevronUpIcon className="size-3.5 text-muted-foreground" />
+          </button>
 
-          <MagneticControl foley="tick" maxOffset={3}>
-            <button
-              type="button"
-              disabled={randomizing}
-              onClick={handleRandom}
-              onPointerEnter={() => miniDiceIconRef.current?.startAnimation()}
-              onPointerLeave={() => miniDiceIconRef.current?.stopAnimation()}
-              aria-label="随机抽一套配方"
-              title="随机抽一套配方"
-              className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition-colors duration-150 ease-[var(--ease-out)] hover:bg-muted disabled:cursor-wait disabled:opacity-50 sm:size-8"
-            >
-              <AnimatedDicesIcon
-                ref={miniDiceIconRef}
-                className={cn('size-4 text-[#855B00] sm:size-3.5 dark:text-[#E5A918]', randomizing && 'animate-spin')}
-                size={15}
-              />
-            </button>
-          </MagneticControl>
+          <button
+            type="button"
+            disabled={randomizing}
+            onClick={handleRandom}
+            onPointerEnter={() => miniDiceIconRef.current?.startAnimation()}
+            onPointerLeave={() => miniDiceIconRef.current?.stopAnimation()}
+            aria-label="随机抽一套配方"
+            title="随机抽一套配方"
+            className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95 disabled:cursor-wait disabled:opacity-50 sm:size-8"
+          >
+            <AnimatedDicesIcon
+              ref={miniDiceIconRef}
+              className={cn('size-4 text-[#855B00] sm:size-3.5 dark:text-[#E5A918]', randomizing && 'animate-spin')}
+              size={15}
+            />
+          </button>
 
-          <MagneticControl foley="switch" maxOffset={3.5}>
-            <Link
-              to="/studio"
-              data-dock-cta
-              className={cn(
-                'inline-flex h-11 items-center gap-1 rounded-full px-4 text-xs font-semibold whitespace-nowrap transition-opacity duration-150 ease-[var(--ease-out)] sm:h-8 sm:px-3',
-                isFullReady ? 'skin-accent-btn' : 'bg-foreground text-background hover:opacity-90'
-              )}
-            >
-              <span>{hasRunningJob ? '绘制中…' : '去合成'}</span>
-              <ArrowRightIcon className="size-3" />
-            </Link>
-          </MagneticControl>
+          <Link
+            to="/studio"
+            data-dock-cta
+            className={cn(
+              'inline-flex h-11 items-center gap-1 rounded-full px-4 text-xs font-semibold whitespace-nowrap transition-[scale,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-8 sm:px-3',
+              isFullReady ? 'skin-accent-btn' : 'bg-foreground text-background hover:opacity-90'
+            )}
+          >
+            <span>{hasRunningJob ? '绘制中…' : '去创作台'}</span>
+            <ArrowRightIcon className="size-3" />
+          </Link>
         </div>
       </motion.div>
     )
@@ -329,6 +310,7 @@ export function RecipeDock() {
 
   return (
     <motion.div
+      ref={dockPauseRef}
       key="dock-expanded"
       layout="position"
       initial={prefersReduced ? false : { opacity: 0, y: 12, scale: 0.96 }}
@@ -391,16 +373,15 @@ export function RecipeDock() {
                     transition={MOTION_SPRING_TACTILE}
                     className="relative"
                   >
-                  <FlingableRecipeSlot onFlingRemove={removePoseCard}>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        title={`${recipe.pose.姿势名称}${recipe.pose.角度 ? ` · ${recipe.pose.角度}` : ''}（点击检查，向上轻甩移除）`}
+                        title={`${recipe.pose.姿势名称}${recipe.pose.角度 ? ` · ${recipe.pose.角度}` : ''}`}
                         aria-label={`检查姿势参考：${recipe.pose.姿势名称}`}
                         className={cn(
                           'block h-[58px] w-[44px] cursor-pointer overflow-hidden rounded-lg border border-[#D9381E]/55 shadow-xs ring-1 ring-[#D9381E]/30 transition-transform duration-180 ease-[var(--ease-out)] hover:scale-[1.03] hover:ring-[#D9381E]/75 sm:h-[92px] sm:w-[70px] sm:rounded-xl',
-                          recipe.pose.useDepth ? 'bg-[#2B2B32]' : 'bg-white'
+                          recipe.pose.useDepth ? 'bg-[#2B2B32]' : 'bg-[#F5F2EB] dark:bg-[#EAE5DA]'
                         )}
                       >
                         <img
@@ -421,7 +402,7 @@ export function RecipeDock() {
                           )}
                         />
                         <div className="min-w-0 flex-1 space-y-1">
-                          <div className="text-xs font-semibold text-[#D9381E]">动作姿势</div>
+                          <div className="text-xs font-semibold text-[#D9381E]">姿势</div>
                           <div className="line-clamp-2 text-xs font-bold leading-snug">
                             {recipe.pose.姿势名称}
                           </div>
@@ -475,7 +456,7 @@ export function RecipeDock() {
                         'absolute bottom-1 left-1 z-10 hidden h-5 items-center rounded-md px-1.5 font-mono text-xs font-bold leading-none shadow-xs backdrop-blur-xs transition-colors sm:inline-flex',
                         recipe.pose.useDepth
                           ? 'bg-[#C42F16] text-white'
-                          : 'border border-black/15 bg-white/90 text-zinc-900 hover:bg-white'
+                          : 'border border-white/15 bg-zinc-900/82 text-white hover:bg-zinc-900'
                       )}
                     >
                       {recipe.pose.useDepth ? '深' : '白'}
@@ -490,7 +471,6 @@ export function RecipeDock() {
                   >
                     <XIcon className="size-3" />
                   </button>
-                  </FlingableRecipeSlot>
                 </motion.div>
               ) : (
                 <motion.div
@@ -527,12 +507,11 @@ export function RecipeDock() {
                   transition={MOTION_SPRING_TACTILE}
                   className="relative"
                 >
-                  <FlingableRecipeSlot onFlingRemove={removeCostumeCard}>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        title={`${recipe.costume.服装名称}（点击检查，向上轻甩移除）`}
+                        title={recipe.costume.服装名称}
                         aria-label={`检查服装参考：${recipe.costume.服装名称}`}
                         className="block h-[58px] w-[44px] cursor-pointer overflow-hidden rounded-lg border border-[#19857B]/55 bg-card shadow-xs ring-1 ring-[#19857B]/30 transition-transform duration-180 ease-[var(--ease-out)] hover:scale-[1.03] hover:ring-[#19857B]/75 sm:h-[92px] sm:w-[70px] sm:rounded-xl"
                       >
@@ -542,9 +521,7 @@ export function RecipeDock() {
                           className={cn(
                             'size-full',
                             isContainCostumeSource(recipe.costume.source)
-                              ? recipe.costume.source === 'outfit-db'
-                                ? 'bg-[#181715] object-contain dark:bg-[#141416]'
-                                : 'bg-[#DFDFE2] object-contain dark:bg-[#232328]'
+                              ? 'bg-[#DFDFE2] object-contain dark:bg-[#232328]'
                               : 'object-cover object-[50%_15%]'
                           )}
                         />
@@ -640,7 +617,6 @@ export function RecipeDock() {
                   >
                     <XIcon className="size-3" />
                   </button>
-                  </FlingableRecipeSlot>
                 </motion.div>
               ) : (
                 <motion.div
@@ -677,12 +653,11 @@ export function RecipeDock() {
                   transition={MOTION_SPRING_TACTILE}
                   className="relative"
                 >
-                  <FlingableRecipeSlot onFlingRemove={removePortraitCard}>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        title={`${recipe.portrait.发型名称 || recipe.portrait.标题}（点击检查，向上轻甩移除）`}
+                        title={recipe.portrait.发型名称 || recipe.portrait.标题}
                         aria-label={`检查人像参考：${recipe.portrait.发型名称}`}
                         className="block h-[58px] w-[44px] cursor-pointer overflow-hidden rounded-lg border border-[#E5A918]/55 bg-card shadow-xs ring-1 ring-[#E5A918]/30 transition-transform duration-180 ease-[var(--ease-out)] hover:scale-[1.03] hover:ring-[#E5A918]/75 sm:h-[92px] sm:w-[70px] sm:rounded-xl"
                       >
@@ -740,7 +715,6 @@ export function RecipeDock() {
                   >
                     <XIcon className="size-3" />
                   </button>
-                  </FlingableRecipeSlot>
                 </motion.div>
               ) : (
                 <motion.div
@@ -780,7 +754,7 @@ export function RecipeDock() {
                   <div className="mb-2 flex items-center justify-between text-xs">
                     <span className="font-bold">附加参考图 ({extraCount})</span>
                     <Link to="/studio" className="text-xs text-muted-foreground underline hover:text-foreground">
-                      合成台管理
+                      创作台管理
                     </Link>
                   </div>
                   <div className="max-h-56 space-y-2 overflow-y-auto">
@@ -811,26 +785,24 @@ export function RecipeDock() {
             )}
           </div>
 
-          {/* 右侧上下两行操作区：上排整理配方（磁吸随机 + 长按清空），下排磁吸主 CTA（立即合成） */}
+          {/* 右侧上下两行操作区：上排整理配方，下排主 CTA */}
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 sm:min-w-[208px] sm:gap-2">
             <div className="flex items-center gap-1.5">
-              <MagneticControl foley="tick" maxOffset={3} className="flex-1">
-                <button
-                  type="button"
-                  disabled={randomizing}
-                  onClick={handleRandom}
-                  onPointerEnter={() => diceIconRef.current?.startAnimation()}
-                  onPointerLeave={() => diceIconRef.current?.stopAnimation()}
-                  className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-[background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:bg-muted disabled:cursor-wait disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3.5"
-                >
-                  <AnimatedDicesIcon
-                    ref={diceIconRef}
-                    className={cn('size-3.5 text-[#855B00] dark:text-[#E5A918]', randomizing && 'animate-spin')}
-                    size={14}
-                  />
-                  <span>随机</span>
-                </button>
-              </MagneticControl>
+              <button
+                type="button"
+                disabled={randomizing}
+                onClick={handleRandom}
+                onPointerEnter={() => diceIconRef.current?.startAnimation()}
+                onPointerLeave={() => diceIconRef.current?.stopAnimation()}
+                className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-wait disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3.5"
+              >
+                <AnimatedDicesIcon
+                  ref={diceIconRef}
+                  className={cn('size-3.5 text-[#855B00] dark:text-[#E5A918]', randomizing && 'animate-spin')}
+                  size={14}
+                />
+                <span>随机</span>
+              </button>
 
               {hasAnyItem && (
                 <TactileHoldButton
@@ -844,7 +816,7 @@ export function RecipeDock() {
             </div>
 
             {/* 立即合成主按钮（三槽就位触发冲击波纹 + 周期性高光流光） */}
-            <MagneticControl foley="switch" maxOffset={4} className="relative w-full">
+            <div className="relative w-full">
               {ctaIgniteKey > 0 && isFullReady && (
                 <span
                   key={ctaIgniteKey}
@@ -859,7 +831,7 @@ export function RecipeDock() {
                 onPointerEnter={() => sparklesIconRef.current?.startAnimation()}
                 onPointerLeave={() => sparklesIconRef.current?.stopAnimation()}
                 className={cn(
-                  'group relative inline-flex h-11 w-full items-center justify-center gap-1.5 overflow-hidden rounded-full px-3 text-xs font-semibold whitespace-nowrap transition-[background-color,opacity] duration-150 ease-[var(--ease-out)] sm:h-10 sm:px-5 sm:text-sm',
+                  'group relative inline-flex h-11 w-full items-center justify-center gap-1.5 overflow-hidden rounded-full px-3 text-xs font-semibold whitespace-nowrap transition-[scale,background-color,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-10 sm:px-5 sm:text-sm',
                   isFullReady
                     ? 'skin-accent-btn'
                     : 'bg-foreground text-background hover:opacity-90'
@@ -884,16 +856,16 @@ export function RecipeDock() {
                       size={16}
                     />
                     <span className="relative z-10 sm:hidden">
-                      {`去合成 (${coreSlotsFilled}/3${extraCount > 0 ? `+${extraCount}` : ''})`}
+                      {`去创作台 (${coreSlotsFilled + extraCount})`}
                     </span>
                     <span className="relative z-10 hidden sm:inline">
-                      {`立即合成 (${coreSlotsFilled}/3${extraCount > 0 ? ` +${extraCount}` : ''})`}
+                      {`去创作台 (${coreSlotsFilled + extraCount})`}
                     </span>
                     <ArrowRightIcon className="relative z-10 size-3.5 shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-hover:translate-x-0.5" />
                   </>
                 )}
               </Link>
-            </MagneticControl>
+            </div>
           </div>
         </div>
       </div>

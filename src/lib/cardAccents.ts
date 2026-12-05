@@ -97,15 +97,10 @@ export function getCostumeAccent(category: string, _kind = '', tiltSeed = 0): Ca
 }
 
 /**
- * 按人像分区与发长映射灯条颜色：
- * Top 10 热门鎏金 · 正脸参考霓虹青 · 造型氛围极光紫
+ * 按人像分区映射暖调标签颜色：
+ * 正脸参考鎏金 · 造型氛围绛梅
  */
-export function getPortraitAccent(section: string, _hair = '', hot = false, tiltSeed = 0): CardAccent {
-  let key: PaletteKey = 'cyan'
-  if (hot) {
-    key = 'gold'
-  } else if (section === '造型氛围') {
-    key = 'violet'
-  }
+export function getPortraitAccent(section: string, _hair = '', _hot = false, tiltSeed = 0): CardAccent {
+  const key: PaletteKey = section === '造型氛围' ? 'violet' : 'gold'
   return withTilt(key, tiltSeed)
 }

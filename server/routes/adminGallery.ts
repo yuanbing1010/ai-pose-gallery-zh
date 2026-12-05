@@ -1147,11 +1147,16 @@ adminGalleryRoutes.post('/sync-static-site', async (c) => {
   if (!siteUrl) {
     return c.json({ error: { message: '请输入公开作品站或 JSON 数据源地址' } }, 400)
   }
-  const limit = Math.min(25, Math.max(1, Number(body.limit || 10) || 10))
+  const limit = Math.min(50, Math.max(1, Number(body.limit || 20) || 20))
   // 静态站同步默认直接上架免审核，且支持无词作品 AI 反推
   const publishNow = body.publishNow !== false
   const isFeatured = body.isFeatured === true
   const allowEmptyPrompt = body.allowEmptyPrompt !== false
+  const excludeExternalIds = Array.isArray(body.excludeExternalIds)
+    ? body.excludeExternalIds
+        .filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 200)
+        .slice(0, 2000)
+    : undefined
 
   const matchedSource = await c.env.DB.prepare(
     `SELECT id, display_name FROM x_sync_sources WHERE platform = 'static_site' AND source_url = ? LIMIT 1`
@@ -1170,6 +1175,7 @@ adminGalleryRoutes.post('/sync-static-site', async (c) => {
       reviewedBy: admin.id,
       allowEmptyPrompt,
       defaultAuthorName: matchedSource?.display_name || undefined,
+      excludeExternalIds,
     })
     return c.json({ ok: true, result })
   } catch (err) {

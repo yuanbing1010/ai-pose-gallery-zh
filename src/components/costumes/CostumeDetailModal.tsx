@@ -1,63 +1,68 @@
 import { useState } from 'react'
 import {
-  BoxIcon,
+  ArrowUpRightIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  LayersIcon,
+  ImageIcon,
   ZoomInIcon,
 } from 'lucide-react'
-import Stack from '@/components/cards/Stack'
-import { ShowcaseDialog, ShowcaseStageTabs, type ShowcaseStageTabItem } from '@/components/common/ShowcaseDialog'
+import {
+  ShowcaseArtworkFrame,
+  ShowcaseDialog,
+  ShowcaseStageTabs,
+  type ShowcaseStageTabItem,
+} from '@/components/common/ShowcaseDialog'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
-import { GlowCard3D } from '@/components/costumes/GlowCard3D'
-import { useTheme } from '@/components/theme/ThemeProvider'
 import { getCostumeAccent } from '@/lib/cardAccents'
 import { CHARADB_NOTICE_URL } from '@/lib/charadb'
-import { SHISEI_SOURCE_URLS } from '@/lib/costumeSources'
+import {
+  normalizeCostumeCategory,
+  resolveCostumeStyleLabel,
+} from '@/lib/costumeFrame'
+import { isContainCostumeSource, resolveCostumeSource, SHISEI_SOURCE_URLS } from '@/lib/costumeSources'
 import { downloadFileName, referenceImageUrl } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
 import type { CostumeItem } from '@/types/gallery'
-import { MIO_SOURCE_LABEL } from '../../../shared/mioArchive'
-import { OUTFIT_DB_SOURCE_LABEL } from '../../../shared/outfitDbArchive'
 
 export interface CostumeDetailModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   item: CostumeItem
+  activeTag?: string
+  isRedrawPick?: boolean
   picked: boolean
   pickLabel?: string
   onTogglePick: () => void
   onSelectTag: (tag: string) => void
   selectedViewId: string
   onSelectView: (viewId: string) => void
+  similarItems?: Array<{ item: CostumeItem; index: number }>
+  onSelectSimilar?: (index: number) => void
+  onGoStudio?: () => void
   currentIndex: number
   totalCount: number
   direction?: 1 | -1
   onPrev: () => void
   onNext: () => void
-  stageMode?: '3d' | 'stack' | 'zoom'
-  onStageModeChange?: (next: '3d' | 'stack' | 'zoom') => void
-}
-
-const SOURCE_DISPLAY: Record<string, string> = {
-  shisei: 'Shisei · 中国历代',
-  charadb: 'たき AI · CharaDB',
-  'gia-anime': 'ギア · 动漫服装',
-  mio: MIO_SOURCE_LABEL,
-  'outfit-db': OUTFIT_DB_SOURCE_LABEL,
-  gia: 'ギア（@giaaibusi）· 写实',
+  stageMode?: 'frame' | 'zoom'
+  onStageModeChange?: (next: 'frame' | 'zoom') => void
 }
 
 export function CostumeDetailModal({
   open,
   onOpenChange,
   item,
+  activeTag,
+  isRedrawPick = false,
   picked,
   pickLabel,
   onTogglePick,
   onSelectTag,
   selectedViewId,
   onSelectView,
+  similarItems = [],
+  onSelectSimilar,
+  onGoStudio,
   currentIndex,
   totalCount,
   direction = 1,
@@ -66,10 +71,9 @@ export function CostumeDetailModal({
   stageMode: controlledStageMode,
   onStageModeChange,
 }: CostumeDetailModalProps) {
-  const { resolvedTheme } = useTheme()
-  const [uncontrolledStageMode, setUncontrolledStageMode] = useState<'3d' | 'stack' | 'zoom'>('3d')
+  const [uncontrolledStageMode, setUncontrolledStageMode] = useState<'frame' | 'zoom'>('frame')
   const stageMode = controlledStageMode ?? uncontrolledStageMode
-  const setStageMode = (next: '3d' | 'stack' | 'zoom') => {
+  const setStageMode = (next: 'frame' | 'zoom') => {
     setUncontrolledStageMode(next)
     onStageModeChange?.(next)
   }
@@ -81,25 +85,51 @@ export function CostumeDetailModal({
 
   const views = item.views || []
   const hasMultiViews = views.length > 1
-  const effectiveStageMode = stageMode === 'stack' && !hasMultiViews ? '3d' : stageMode
-  const stageTabItems: ShowcaseStageTabItem<'3d' | 'stack' | 'zoom'>[] = [
-    { id: '3d', label: '3D 卡牌', icon: BoxIcon },
-    ...(hasMultiViews ? [{ id: 'stack' as const, label: '叠牌视角', icon: LayersIcon }] : []),
+  const stageTabItems: ShowcaseStageTabItem<'frame' | 'zoom'>[] = [
+    { id: 'frame', label: '画框预览', icon: ImageIcon },
     { id: 'zoom', label: '细节缩放', icon: ZoomInIcon },
   ]
   const activeViewIdx = hasMultiViews
     ? Math.max(0, views.findIndex((v) => v.id === (selectedViewId || 'front')))
     : 0
-  const isHotlinkSource = ['charadb', 'gia-anime', 'mio', 'outfit-db'].includes(item.source || '')
-  const accent = getCostumeAccent(item.分类, item.一级分类)
-  const sourceLabel = SOURCE_DISPLAY[item.source || 'gia'] || SOURCE_DISPLAY.gia
+  const activeViewLabel = hasMultiViews ? views[activeViewIdx]?.label : undefined
+  const isHotlinkSource = ['charadb', 'gia-anime'].includes(item.source || '')
+  const isCommunitySource = item.source === 'x-community'
+  const displayCategory = normalizeCostumeCategory(item.分类)
+  const visibleTags = (item.标签 || []).filter(
+    (t) => t === activeTag || (t !== displayCategory && t !== item.分类)
+  )
+  const accent = getCostumeAccent(displayCategory, item.一级分类)
+  const sourceLabel = resolveCostumeSource(item).label
+  const styleKind = resolveCostumeStyleLabel(item)
+  const fullImageUrl = referenceImageUrl(item.原图)
 
-  const styleKind =
+  const resolvedPickLabel =
+    pickLabel ??
+    (isRedrawPick
+      ? activeViewLabel
+        ? `选为参考（${activeViewLabel}）`
+        : '选为参考'
+      : picked
+        ? activeViewLabel
+          ? `已选${activeViewLabel} · 移除`
+          : '已选入（点击移除）'
+        : activeViewLabel
+          ? `加入配方（${activeViewLabel}）`
+          : '加入配方')
+
+  const externalHref =
     item.source === 'shisei'
-      ? '中国历代'
-      : item.source === 'charadb' || item.source === 'gia-anime' || item.一级分类 === '二次元'
-        ? '动漫次元'
-        : '现实写真'
+      ? fullImageUrl
+      : isCommunitySource
+        ? item.原帖地址 || item.来源地址 || fullImageUrl
+        : item.来源地址 || fullImageUrl
+
+  const externalLabel = isHotlinkSource
+    ? '原作者站点'
+    : isCommunitySource && (item.原帖地址 || item.来源地址)
+      ? '查看原帖'
+      : '新窗口打开'
 
   const effectiveDir =
     viewDir.itemId === item.id && viewDir.viewId === selectedViewId ? viewDir.dir : direction
@@ -114,103 +144,59 @@ export function CostumeDetailModal({
 
   const handleOpenChange = (next: boolean) => {
     onOpenChange(next)
-    if (!next) setStageMode('3d')
+    if (!next) setStageMode('frame')
   }
+
+  const stageHints = [
+    '点击画框放大',
+    ...(totalCount > 1 ? ['←/→ 切套'] : []),
+    ...(hasMultiViews ? ['↑/↓ 切视角'] : []),
+  ].join(' · ')
 
   return (
     <ShowcaseDialog
       open={open}
       onOpenChange={handleOpenChange}
       accent={accent}
-      categoryLabel={item.分类}
-      secondaryTag={styleKind}
+      categoryLabel={displayCategory}
+      secondaryTag={styleKind !== displayCategory ? styleKind : undefined}
       title={item.服装名称}
       picked={picked}
-      pickLabel={pickLabel ?? (picked ? '已在配方中（点击移除）' : '锁入角色配方')}
+      stampLabel={isRedrawPick ? '已选为参考' : '已加入配方'}
+      pickLabel={resolvedPickLabel}
       onTogglePick={onTogglePick}
-      downloadHref={referenceImageUrl(item.原图)}
+      downloadHref={fullImageUrl}
       downloadName={downloadFileName(item.id, item.原图, 'webp')}
       downloadExternal={isHotlinkSource}
       downloadLabel={isHotlinkSource ? '前往来源原图' : '下载高清原图'}
-      externalHref={
-        item.source === 'shisei'
-          ? referenceImageUrl(item.原图)
-          : item.来源地址 || referenceImageUrl(item.原图)
-      }
-      externalLabel={isHotlinkSource ? '原作者站点' : '新窗口打开'}
+      externalHref={externalHref}
+      externalLabel={externalLabel}
       stageTopLeft={
         <ShowcaseStageTabs
           layoutId="costume-stage-tab"
-          value={effectiveStageMode}
+          value={stageMode}
           onChange={setStageMode}
           items={stageTabItems}
         />
       }
       stageContent={
-        effectiveStageMode === 'zoom' ? (
+        stageMode === 'zoom' ? (
           <div className="w-full pt-2">
             <ZoomViewport
               imageUrl={referenceImageUrl(item.预览图 || item.原图)}
               alt={item.服装名称}
-              className="min-h-0 h-[56dvh] rounded-2xl border border-border bg-card dark:border-white/12 dark:bg-[#161620] p-3"
-            />
-          </div>
-        ) : effectiveStageMode === 'stack' && hasMultiViews ? (
-          <div className="h-[360px] w-[270px] pl-3 pt-2 sm:h-[420px] sm:w-[315px]">
-            <Stack
-              key={item.id}
-              layout="fan"
-              visible={views.length}
-              spread={0.44}
-              depth={0.46}
-              radius={22}
-              frame={4}
-              frameColor={resolvedTheme === 'dark' ? '#242320' : '#E6E2DA'}
-              tilt={22}
-              speed={1.08}
-              sendToBackOnClick
-              objectFit="contain"
-              activeIndex={activeViewIdx}
-              onChange={(nextIdx) => {
-                const nextView = views[nextIdx]
-                if (nextView && nextView.id !== (selectedViewId || 'front')) {
-                  handleViewSwitch(nextView.id)
-                }
-              }}
-              cards={views.map((v, vIdx) => (
-                <div key={v.id} className="relative h-full w-full overflow-hidden rounded-[18px] bg-card dark:bg-[#1C1C19]">
-                  <img
-                    src={referenceImageUrl(v.预览图 || v.原图)}
-                    alt={`${item.服装名称} · ${v.label}`}
-                    draggable={false}
-                    className="h-full w-full object-contain"
-                  />
-                  <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 flex items-center justify-between">
-                    <span className="rounded-full bg-black/75 px-2.5 py-0.5 text-xs font-medium text-white ring-1 ring-white/15 backdrop-blur-md">
-                      {v.label}
-                    </span>
-                    <span className="rounded-full bg-black/75 px-2 py-0.5 font-mono text-xs text-white/95 ring-1 ring-white/15 backdrop-blur-md">
-                      {vIdx + 1}/{views.length}
-                    </span>
-                  </div>
-                </div>
-              ))}
+              className="min-h-0 h-[56dvh]"
             />
           </div>
         ) : (
           <div className="relative -mx-6 flex w-[calc(100%+3rem)] items-center justify-center">
-            {/* 柔和舞台聚光，托起大尺寸 3D 浮空卡牌的悬浮空间感 */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-10 top-1/2 h-72 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(255,255,255,0.065)_0%,transparent_70%)] blur-xl"
-            />
             {totalCount > 1 && (
               <>
                 <button
                   type="button"
                   aria-label="上一套服装"
                   onClick={onPrev}
-                  className="absolute top-1/2 left-4 z-20 flex size-9 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-background/85 text-foreground backdrop-blur-md transition-[transform,background-color,color] duration-150 hover:bg-primary hover:text-primary-foreground active:scale-95"
+                  className="absolute top-1/2 left-4 z-20 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 hover:bg-primary hover:text-primary-foreground active:scale-95"
                 >
                   <ChevronLeftIcon className="size-4" />
                 </button>
@@ -218,45 +204,93 @@ export function CostumeDetailModal({
                   type="button"
                   aria-label="下一套服装"
                   onClick={onNext}
-                  className="absolute top-1/2 right-4 z-20 flex size-9 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-background/85 text-foreground backdrop-blur-md transition-[transform,background-color,color] duration-150 hover:bg-primary hover:text-primary-foreground active:scale-95"
+                  className="absolute top-1/2 right-4 z-20 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 hover:bg-primary hover:text-primary-foreground active:scale-95"
                 >
                   <ChevronRightIcon className="size-4" />
                 </button>
               </>
             )}
-            <GlowCard3D
+            <ShowcaseArtworkFrame
               imageUrl={referenceImageUrl(item.预览图 || item.原图)}
               alt={item.服装名称}
               direction={effectiveDir}
+              onZoom={() => setStageMode('zoom')}
             />
           </div>
         )
       }
       stageFooter={
-        effectiveStageMode !== 'zoom' ? (
+        stageMode !== 'zoom' ? (
           <>
-            {totalCount > 1 && (
-              <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono text-xs font-medium tabular-nums text-foreground backdrop-blur-md">
-                {currentIndex + 1} / {totalCount}
-              </span>
-            )}
-            <p className="text-xs text-muted-foreground">
-              {effectiveStageMode === 'stack'
-                ? '点击或拖拽牌面丝滑切换多视角'
-                : hasMultiViews
-                  ? '悬停倾斜 · 按住拖拽旋转 · ←/→ 切套 · ↑/↓ 切视角'
-                  : '悬停倾斜 · 按住拖拽旋转 · 左右箭头切牌'}
-            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {hasMultiViews && (
+                <div className="flex items-center gap-1.5 rounded-full border border-border bg-background/85 px-3 py-1 backdrop-blur-md">
+                  <div className="flex items-center gap-1">
+                    {views.map((entry, idx) => {
+                      const active = idx === activeViewIdx
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          aria-label={`切换到${entry.label}`}
+                          onClick={() => handleViewSwitch(entry.id)}
+                          className="group/dot inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-full p-1"
+                        >
+                          <span
+                            className={cn(
+                              'h-2 rounded-full transition-colors duration-200 ease-[var(--ease-out)]',
+                              active
+                                ? 'w-5 bg-foreground'
+                                : 'w-2 bg-muted-foreground/35 group-hover/dot:bg-muted-foreground/65'
+                            )}
+                          />
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <span className="pl-0.5 text-xs text-muted-foreground">
+                    {activeViewLabel}{' '}
+                    <span className="font-mono tabular-nums">
+                      {activeViewIdx + 1}/{views.length}
+                    </span>
+                  </span>
+                </div>
+              )}
+              {totalCount > 1 && (
+                <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono text-xs font-medium tabular-nums text-foreground backdrop-blur-md">
+                  {(currentIndex + 1).toLocaleString('zh-CN')} / {totalCount.toLocaleString('zh-CN')}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">{stageHints}</p>
           </>
         ) : null
       }
       sidebarBody={
-        <div className="space-y-5">
+        <div className="space-y-3.5">
+          {!isRedrawPick && picked && onGoStudio && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#19857B]/35 bg-[#19857B]/10 px-3 py-2 text-xs">
+              <span className="font-medium text-[#116E65] dark:text-[#4FD1C5]">
+                已加入当前配方
+              </span>
+              <button
+                type="button"
+                onClick={onGoStudio}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-foreground px-2.5 py-1 text-xs font-semibold text-background transition-opacity hover:opacity-90"
+              >
+                <span>去创作台</span>
+                <ArrowUpRightIcon className="size-3.5" />
+              </button>
+            </div>
+          )}
+
           {hasMultiViews && (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium tracking-wide text-muted-foreground">服装视角</span>
-                <span className="font-mono text-muted-foreground">{views.length} 视角</span>
+                <span className="text-muted-foreground">
+                  <span className="font-mono tabular-nums">{views.length}</span> 视角
+                </span>
               </div>
               <div className="grid grid-cols-4 gap-1.5" aria-label="服装视角">
                 {views.map((entry) => {
@@ -268,7 +302,7 @@ export function CostumeDetailModal({
                       aria-pressed={active}
                       onClick={() => handleViewSwitch(entry.id)}
                       className={cn(
-                        'rounded-xl py-2 text-xs font-medium transition-colors duration-150',
+                        'cursor-pointer rounded-xl py-1.5 text-xs font-medium transition-colors duration-150',
                         active
                           ? 'bg-primary text-primary-foreground shadow-sm'
                           : 'border border-border bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground'
@@ -282,43 +316,83 @@ export function CostumeDetailModal({
             </div>
           )}
 
-          {(item.标签 || []).length > 0 && (
-            <div className="space-y-2.5">
+          {visibleTags.length > 0 && (
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium tracking-wide text-muted-foreground">单品与色彩标签</span>
+                <span className="font-medium tracking-wide text-muted-foreground">单品标签</span>
                 <span className="text-xs text-muted-foreground">点击筛选同款</span>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {(item.标签 || []).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => {
-                      onSelectTag(t)
-                      onOpenChange(false)
-                    }}
-                    className="rounded-full bg-muted/65 px-2.5 py-1 text-xs font-medium text-foreground border border-border transition-colors hover:bg-primary hover:text-primary-foreground"
-                  >
-                    #{t}
-                  </button>
-                ))}
+              <div className="flex flex-wrap gap-1">
+                {visibleTags.map((t) => {
+                  const isCurrentTag = activeTag === t
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      aria-pressed={isCurrentTag}
+                      onClick={() => {
+                        onSelectTag(isCurrentTag ? 'all' : t)
+                        onOpenChange(false)
+                      }}
+                      className={cn(
+                        'cursor-pointer rounded-full border px-2 py-0.5 text-xs font-medium transition-colors',
+                        isCurrentTag
+                          ? 'border-primary bg-primary text-primary-foreground dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
+                          : 'border-border bg-muted/65 text-foreground hover:bg-primary hover:text-primary-foreground'
+                      )}
+                    >
+                      #{t}
+                    </button>
+                  )
+                })}
               </div>
             </div>
           )}
 
-          <div className="space-y-2.5">
-            <div className="text-xs font-medium tracking-wide text-muted-foreground">服装档案</div>
-            <dl className="grid grid-cols-[64px_1fr] gap-y-2 rounded-2xl bg-muted/45 p-3.5 text-xs border border-border">
-              <dt className="text-muted-foreground">编号</dt>
-              <dd className="font-mono text-foreground">{item.id}</dd>
-              <dt className="text-muted-foreground">风格</dt>
-              <dd className="text-foreground">{styleKind}</dd>
-              <dt className="text-muted-foreground">分类</dt>
-              <dd className="text-foreground">{item.分类}</dd>
-              <dt className="text-muted-foreground">来源</dt>
-              <dd className="truncate text-foreground">{sourceLabel}</dd>
-            </dl>
-          </div>
+          <dl className="grid grid-cols-[52px_1fr] gap-y-1.5 rounded-xl border border-border bg-muted/40 px-3 py-2.5 text-xs">
+            <dt className="text-muted-foreground">编号</dt>
+            <dd className="font-mono text-foreground">{item.id}</dd>
+            <dt className="text-muted-foreground">来源</dt>
+            <dd className="truncate text-foreground">{sourceLabel}</dd>
+          </dl>
+
+          {similarItems.length > 0 && onSelectSimilar && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium tracking-wide text-muted-foreground">相近款式</span>
+                <span className="text-xs text-muted-foreground">点击切换</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {similarItems.map(({ item: sim, index: simIdx }) => {
+                  const simContain = isContainCostumeSource(sim.source)
+                  return (
+                    <button
+                      key={sim.id}
+                      type="button"
+                      title={sim.服装名称}
+                      aria-label={`切换到相近款式：${sim.服装名称}`}
+                      onClick={() => onSelectSimilar(simIdx)}
+                      className={cn(
+                        'group relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-lg border border-border transition-[transform,border-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/45 active:scale-[0.96]',
+                        sim.source === 'shisei' ? 'bg-[#E6E6E8]' : 'bg-muted/40'
+                      )}
+                    >
+                      <img
+                        src={referenceImageUrl(sim.缩略图)}
+                        alt={sim.服装名称}
+                        loading="eager"
+                        decoding="async"
+                        className={cn(
+                          'size-full transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-105',
+                          simContain ? 'object-contain' : 'object-cover object-top'
+                        )}
+                      />
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
 
           {item.source === 'shisei' && (
             <div className="space-y-1 text-xs text-muted-foreground">

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { MOTION_SPRING_CRISP, prefersReducedMotionNow } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
 import { useStudio } from '@/store/studioStore'
@@ -133,7 +134,7 @@ export function AuthModal() {
             </DialogTitle>
           </div>
           <DialogDescription className="text-xs text-muted-foreground">
-            登录后即可使用云端生图并在多设备同步作品集；本地已挑好的三轨配方草稿将自动保留。
+            登录后即可使用云端生图并在多设备同步作品集，本地已选的参考草稿会自动保留。
           </DialogDescription>
         </DialogHeader>
 
@@ -155,7 +156,7 @@ export function AuthModal() {
               {effectiveTab === 'login' && (
                 <motion.span
                   layoutId="auth-modal-tab-pill"
-                  transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+                  transition={prefersReducedMotionNow() ? { duration: 0 } : MOTION_SPRING_CRISP}
                   className="ks-paper-keycap pointer-events-none absolute inset-0 rounded-lg bg-card dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/35"
                 />
               )}
@@ -177,7 +178,7 @@ export function AuthModal() {
               {effectiveTab === 'register' && (
                 <motion.span
                   layoutId="auth-modal-tab-pill"
-                  transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+                  transition={prefersReducedMotionNow() ? { duration: 0 } : MOTION_SPRING_CRISP}
                   className="ks-paper-keycap pointer-events-none absolute inset-0 rounded-lg bg-card dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/35"
                 />
               )}
@@ -235,7 +236,7 @@ export function AuthModal() {
                     if (error) setError('')
                   }}
                   placeholder="输入用户名或邮箱"
-                  className="h-9 rounded-xl text-xs"
+                  className="h-10 rounded-xl text-base sm:h-9 sm:text-xs"
                 />
               </div>
 
@@ -255,7 +256,7 @@ export function AuthModal() {
                       if (error) setError('')
                     }}
                     placeholder="输入密码"
-                    className="h-9 rounded-xl pr-9 text-xs"
+                    className="h-10 rounded-xl pr-9 text-base sm:h-9 sm:text-xs"
                   />
                   <button
                     type="button"
@@ -353,7 +354,7 @@ export function AuthModal() {
                     if (error) setError('')
                   }}
                   placeholder="3~32 位字母、数字、下划线"
-                  className="h-9 rounded-xl font-mono text-xs"
+                  className="h-10 rounded-xl font-mono text-base sm:h-9 sm:text-xs"
                 />
               </div>
 
@@ -368,7 +369,7 @@ export function AuthModal() {
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     placeholder="展示名称"
-                    className="h-9 rounded-xl text-xs"
+                    className="h-10 rounded-xl text-base sm:h-9 sm:text-xs"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -385,7 +386,7 @@ export function AuthModal() {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="可用于登录"
-                    className="h-9 rounded-xl text-xs"
+                    className="h-10 rounded-xl text-base sm:h-9 sm:text-xs"
                   />
                 </div>
               </div>
@@ -407,7 +408,7 @@ export function AuthModal() {
                         if (error) setError('')
                       }}
                       placeholder="至少 6 位字符"
-                      className="h-9 rounded-xl pr-9 text-xs"
+                      className="h-10 rounded-xl pr-9 text-base sm:h-9 sm:text-xs"
                     />
                     <button
                       type="button"
@@ -435,7 +436,7 @@ export function AuthModal() {
                         if (error) setError('')
                       }}
                       placeholder="再次输入密码"
-                      className="h-9 rounded-xl pr-9 text-xs"
+                      className="h-10 rounded-xl pr-9 text-base sm:h-9 sm:text-xs"
                     />
                     <button
                       type="button"

@@ -2,10 +2,7 @@ import type { CostumeItem, PortraitItem, PoseItem } from '@/types/gallery'
 
 export interface CuratedFormulaCase {
   id: string
-  indexLabel: string
   title: string
-  focal: string
-  gestureCurveD: string
   resultImage: string
   pose: PoseItem
   costume: CostumeItem
@@ -16,11 +13,7 @@ export interface CuratedFormulaCase {
 export const CURATED_FORMULA_CASES: readonly CuratedFormulaCase[] = [
   {
     id: 'winter-tweed',
-    indexLabel: '01',
     title: '冬日格纹',
-    focal: '85mm · f/1.4',
-    // 双臂上举伸展 + 微扭腰身的优雅竖向 S 动势曲线
-    gestureCurveD: 'M 340 124 C 310 218, 412 318, 344 438 C 304 512, 356 582, 392 634',
     resultImage: '/img/home-showcase/formula-01.jpg',
     pose: {
       id: 'full_sexy_P011_front',
@@ -63,11 +56,7 @@ export const CURATED_FORMULA_CASES: readonly CuratedFormulaCase[] = [
   },
   {
     id: 'caramel-satin',
-    indexLabel: '02',
     title: '焦糖丝缎',
-    focal: '50mm · f/1.8',
-    // 坐姿斜伸双腿的折角舒展曲线
-    gestureCurveD: 'M 294 148 C 306 286, 304 388, 326 456 C 406 474, 488 518, 526 624',
     resultImage: '/img/home-showcase/formula-02.jpg',
     pose: {
       id: 'full_single_P006_front',
@@ -114,11 +103,7 @@ export const CURATED_FORMULA_CASES: readonly CuratedFormulaCase[] = [
   },
   {
     id: 'modern-slate',
-    indexLabel: '03',
     title: '摩登灰黑',
-    focal: '35mm · f/2.0',
-    // 对立式平衡手扶腰的舒展斜立曲线
-    gestureCurveD: 'M 412 138 C 336 254, 428 362, 356 492 C 336 552, 396 598, 434 632',
     resultImage: '/img/home-showcase/formula-03.jpg',
     pose: {
       id: 'full_single_P015_front',

@@ -1,9 +1,3 @@
-import { MIO_ARCHIVE_ORIGIN, MIO_COPYRIGHT_NOTICE, MIO_SOURCE_LABEL } from '../../shared/mioArchive'
-import {
-  OUTFIT_DB_COPYRIGHT_NOTICE,
-  OUTFIT_DB_ORIGIN,
-  OUTFIT_DB_SOURCE_LABEL,
-} from '../../shared/outfitDbArchive'
 import type { CostumeItem, PoseGroup, PoseItem } from '@/types/gallery'
 
 const SHISEI_REPOSITORY = 'https://github.com/wquguru/shisei'
@@ -25,17 +19,10 @@ export interface MaterialSourceMeta {
 const BUILTIN_POSE_SOURCES: Record<string, MaterialSourceMeta> = {
   gia: {
     id: 'gia',
-    label: 'ギア · 素体白模与深度图',
+    label: 'ギア（@giaaibusi）',
     url: 'https://ai-pose-gallery.pages.dev/',
-    notice: 'ギア（@giaaibusi）基础人体动态与 5 视角深度图参考，源自原作者公开图集并作中文本地化整理。',
+    notice: '基础人体动态与多视角姿势参考，源自原作者公开图集并作中文本地化整理。',
     order: 1,
-  },
-  'x:Mio_2am': {
-    id: 'x:Mio_2am',
-    label: MIO_SOURCE_LABEL,
-    url: MIO_ARCHIVE_ORIGIN,
-    notice: MIO_COPYRIGHT_NOTICE,
-    order: 10,
   },
 }
 
@@ -68,30 +55,13 @@ const BUILTIN_COSTUME_SOURCES: Record<string, MaterialSourceMeta> = {
     notice: 'wquguru 历代服饰参考（并非专业历史服饰复原），使用请标注来源。',
     order: 4,
   },
-  'x:Mio_2am': {
-    id: 'x:Mio_2am',
-    label: MIO_SOURCE_LABEL,
-    url: MIO_ARCHIVE_ORIGIN,
-    notice: MIO_COPYRIGHT_NOTICE,
-    order: 10,
-  },
-  'x:chihal_ai0509': {
-    id: 'x:chihal_ai0509',
-    label: OUTFIT_DB_SOURCE_LABEL,
-    url: OUTFIT_DB_ORIGIN,
-    notice: OUTFIT_DB_COPYRIGHT_NOTICE,
-    order: 11,
-  },
 }
 
 export const COSTUME_SOURCES = Object.values(BUILTIN_COSTUME_SOURCES)
 
-/** 兼容旧版 URL 参数（?source=mio / ?source=outfit-db） */
 export function normalizeMaterialSourceParam(raw?: string | null): string | undefined {
   const clean = (raw || '').trim()
   if (!clean || clean === 'all') return undefined
-  if (clean === 'mio') return 'x:Mio_2am'
-  if (clean === 'outfit-db') return 'x:chihal_ai0509'
   return clean
 }
 
@@ -111,7 +81,6 @@ function buildDynamicCreatorSource(item: {
 }
 
 export function resolvePoseSource(item: PoseItem): MaterialSourceMeta {
-  if (item.source === 'mio') return BUILTIN_POSE_SOURCES['x:Mio_2am']
   if (!item.source) return BUILTIN_POSE_SOURCES.gia
   return buildDynamicCreatorSource(item)
 }
@@ -122,8 +91,6 @@ export function resolvePoseGroupSource(group: PoseGroup): MaterialSourceMeta {
 }
 
 export function resolveCostumeSource(item: CostumeItem): MaterialSourceMeta {
-  if (item.source === 'mio') return BUILTIN_COSTUME_SOURCES['x:Mio_2am']
-  if (item.source === 'outfit-db') return BUILTIN_COSTUME_SOURCES['x:chihal_ai0509']
   const key = item.source || 'gia'
   if (BUILTIN_COSTUME_SOURCES[key]) return BUILTIN_COSTUME_SOURCES[key]
   return buildDynamicCreatorSource(item)
@@ -155,9 +122,9 @@ export function aggregateMaterialSources(
   return [{ id: 'all', label: '全部来源', count: totalCount }, ...sorted]
 }
 
-/** 是否使用 object-contain 完整呈现（避免裁切三视图、设计规格板与九宫格信息图）。 */
+/** 是否使用 object-contain 完整呈现（避免裁切三视图与信息图）。 */
 export function isContainCostumeSource(source?: CostumeItem['source']): boolean {
-  return source === 'mio' || source === 'shisei' || source === 'outfit-db' || source === 'x-community'
+  return source === 'shisei' || source === 'x-community'
 }
 
 export function selectCostumeView(item: CostumeItem, id = item.selectedView || 'front'): CostumeItem {

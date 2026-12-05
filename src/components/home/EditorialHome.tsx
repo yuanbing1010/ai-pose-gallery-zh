@@ -1,8 +1,8 @@
 import { Suspense, lazy, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { costumesQuery, homePreviewQuery, portraitsQuery } from '@/api/gallery'
-import type { FormulaApplyPayload } from '@/components/home/FormulaShowcaseStage'
+import type { CuratedFormulaCase } from '@/components/home/curatedFormulaCases'
 import { resolveHomeSprites } from '@/components/home/homeSprites'
 import {
   LivingDarkroomStage,
@@ -14,7 +14,6 @@ import { toast } from '@/lib/notifications'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import { playMechanicalSwitch } from '@/lib/tactileFoley'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
-import type { PoseItem } from '@/types/gallery'
 
 const AttributionDialog = lazy(() =>
   import('@/components/home/AttributionDialog').then((m) => ({ default: m.AttributionDialog }))
@@ -22,30 +21,37 @@ const AttributionDialog = lazy(() =>
 
 const CURRENT_YEAR = new Date().getFullYear()
 
-function scoreHomePose(p: PoseItem): number {
-  if (p.体系 === '全身单人・标准系') return 0
-  if (p.体系 === '上半身单人' && p.分类.includes('可爱')) return 1
-  if (p.体系 === '上半身单人') return 2
-  if (p.体系 === '全身单人・性感系') return 3
-  return 4
+/** 清洗画廊原始标题：剔除长提示词前缀、括号英文截断并在首个标点或 14 字处收束 */
+function cleanPlateTitle(raw: string | null | undefined, fallback = '精选灵感作品'): string {
+  const cleaned = (raw || '')
+    .replace(/^[▼•·\s]+/, '')
+    .replace(/^人物[\s:：]+/, '')
+    .replace(/[（(][^）)]*[）)]?/g, '')
+    .trim()
+  if (!cleaned) return fallback
+  const firstClause = cleaned.split(/[，。,.；;|\n]/)[0]?.trim() || cleaned
+  if (firstClause.length <= 14) return firstClause
+  return `${firstClause.slice(0, 13)}…`
 }
 
 export function EditorialHome() {
   const navigate = useNavigate()
-  const { userPrompt, providers, selectedProvider, selectedProfileByProvider } = useStudioShallow(
-    (s) => ({
+  const { userPrompt, providers, selectedProvider, selectedProfileByProvider, hasExistingRecipe } =
+    useStudioShallow((s) => ({
       userPrompt: s.userPrompt,
       providers: s.providers,
       selectedProvider: s.selectedProvider,
       selectedProfileByProvider: s.selectedProfileByProvider,
-    })
-  )
+      hasExistingRecipe: Boolean(s.recipe.pose || s.recipe.costume || s.recipe.portrait),
+    }))
   const {
     setUserPrompt,
     setSelectedProvider,
     setStudioMode,
     setRemixGallerySource,
     applyRecipe,
+    applyGalleryRemix,
+    clearRecipe,
     setStylePreset,
     setSceneNote,
   } = useStudioActions()
@@ -58,33 +64,31 @@ export function EditorialHome() {
     ? selectedProvider
     : (homeSprites[0]?.providerId ?? selectedProvider)
 
-  const [draftPrompt, setDraftPrompt] = useState(userPrompt)
+  // 避免把画廊同款的长提示词带回首页输入框
+  const [draftPrompt, setDraftPrompt] = useState(() =>
+    userPrompt.length <= 80 ? userPrompt : ''
+  )
   const [attributionOpen, setAttributionOpen] = useState(false)
 
-  const previewRes = useQuery(homePreviewQuery)
-  const costumesRes = useQuery(costumesQuery)
-  const portraitsRes = useQuery(portraitsQuery)
-
   const publicGalleryRes = useQuery({
-    queryKey: ['gallery', 'home-showcase-popular'],
+    queryKey: ['gallery', 'home-showcase-popular-v2'],
     staleTime: 5 * 60_000,
     retry: false,
     queryFn: async () => {
       try {
-        return await fetchPublicGalleryItemsApi({ sort: 'popular', limit: 15 })
+        return await fetchPublicGalleryItemsApi({ sort: 'popular', limit: 20 })
       } catch {
         return null
       }
     },
   })
 
-  // 仅取标准姿势图（彻底不展示深度图，优先展示标准系与上半身姿态）
-  const samplePoses = useMemo<PoseItem[]>(() => {
-    const raw = (previewRes.data?.depthPoses ?? []).filter((p) => Boolean(p.缩略图))
-    return [...raw]
-      .sort((a, b) => scoreHomePose(a) - scoreHomePose(b))
-      .map((p) => ({ ...p, useDepth: false }))
-  }, [previewRes.data])
+  // 仅在公共画廊为空需要兜底时按需拉取静态参考预览与图库 JSON，正常首屏零多余请求
+  const galleryEmpty =
+    publicGalleryRes.isFetched && (publicGalleryRes.data?.items?.length ?? 0) === 0
+  const previewRes = useQuery({ ...homePreviewQuery, enabled: galleryEmpty })
+  const costumesRes = useQuery({ ...costumesQuery, enabled: galleryEmpty })
+  const portraitsRes = useQuery({ ...portraitsQuery, enabled: galleryEmpty })
 
   const sampleCostumes = useMemo(() => {
     const pool = (costumesRes.data ?? []).filter((c) => Boolean(c.缩略图))
@@ -108,24 +112,27 @@ export function EditorialHome() {
       Boolean(it.imageUrl || it.thumbUrl)
     )
     if (live.length > 0) {
-      return live.slice(0, 12).map((it) => ({
+      return live.slice(0, 20).map((it) => ({
         id: `gal-${it.id}`,
         imageUrl: it.thumbUrl || it.imageUrl,
-        title: (it.title || '精选灵感作品').replace(/^▼\s*/, ''),
+        title: cleanPlateTitle(it.title, '精选灵感作品'),
         tag: it.category || '灵感画廊',
         to: '/gallery',
         galleryItem: it,
+        canRemix: Boolean(
+          it.promptText || it.promptZh || (it.sourceType === 'user_recipe' && it.recipePublic)
+        ),
       }))
     }
 
     const fallback: DarkroomPlate[] = []
-    for (let i = 0; i < 8 && fallback.length < 10; i++) {
+    for (let i = 0; i < 12 && fallback.length < 16; i++) {
       const p = samplePortraits[i]
       if (p) {
         fallback.push({
           id: `port-${p.id}`,
           imageUrl: referenceImageUrl(p.缩略图),
-          title: p.发型名称 || p.标题,
+          title: cleanPlateTitle(p.发型名称 || p.标题, '人像样片'),
           tag: p.分区 || '人像样片',
           to: '/gallery',
         })
@@ -135,7 +142,7 @@ export function EditorialHome() {
         fallback.push({
           id: `cost-${c.id}`,
           imageUrl: referenceImageUrl(c.缩略图),
-          title: c.服装名称,
+          title: cleanPlateTitle(c.服装名称, '服饰样片'),
           tag: c.分类 || '服饰样片',
           to: '/gallery',
         })
@@ -144,58 +151,42 @@ export function EditorialHome() {
     return fallback
   }, [publicGalleryRes.data, samplePortraits, sampleCostumes])
 
-  const poseCount = previewRes.data?.counts.poses ?? 1439
-  const costumeCount = previewRes.data?.counts.costumes ?? 3391
-  const portraitCount = previewRes.data?.counts.portraits ?? 1499
-  const totalArchiveCount = poseCount + costumeCount + portraitCount
-
-  const handleLaunchStudio = (mode: 'prompt' | 'edit') => {
-    setStudioMode('prompt')
+  const handleLaunchStudio = (mode: 'prompt' | 'edit' = 'prompt') => {
+    const trimmed = draftPrompt.trim()
     setRemixGallerySource(null)
-    if (draftPrompt.trim()) {
-      setUserPrompt(draftPrompt.trim())
-    } else if (mode === 'edit') {
-      setUserPrompt('')
-    }
-    void navigate({ to: '/studio', search: { mode: 'prompt' } })
-  }
-
-  const handleApplyFormula = (payload: FormulaApplyPayload) => {
-    setRemixGallerySource(null)
-    const hasAnyRef = Boolean(payload.pose || payload.costume || payload.portrait)
-    if (!hasAnyRef) {
-      setStudioMode('prompt')
-      toast.success('已进入自由文生暗房，写下你的「？」即可显影')
-      void navigate({ to: '/studio', search: { mode: 'prompt' } })
+    if (mode === 'prompt' && !trimmed && hasExistingRecipe) {
+      // 未输入新描述且已有未完成的参考配方时，保留现有配方直接进入创作台
+      void navigate({ to: '/studio', search: { mode: 'recipe' } })
       return
     }
+    clearRecipe()
+    setStudioMode('prompt')
+    setUserPrompt(trimmed)
+    void navigate({ to: '/studio', search: { mode } })
+  }
+
+  const handleApplyTheaterRecipe = (item: CuratedFormulaCase) => {
+    setRemixGallerySource(null)
+    setUserPrompt('')
     setStudioMode('recipe')
     applyRecipe({
-      pose: payload.pose ? { ...payload.pose, useDepth: false } : null,
-      costume: payload.costume ?? null,
-      portrait: payload.portrait ?? null,
+      pose: { ...item.pose, useDepth: false },
+      costume: item.costume,
+      portrait: item.portrait,
       extraImages: [],
     })
     setStylePreset('none')
     setSceneNote('')
-    toast.success('已装填所选参考素材，补充你的「？」即可开画')
+    toast.success('已加入参考素材，进入创作台即可生成')
     void navigate({ to: '/studio', search: { mode: 'recipe' } })
   }
 
   const handleQuickRemixPlate = (plate: DarkroomPlate) => {
     playMechanicalSwitch(1.05)
     const item = plate.galleryItem
-    if (item && (item.promptText || item.promptZh)) {
-      const promptStr = (item.promptZh || item.promptText || '').trim()
-      setUserPrompt(promptStr)
-      setStudioMode('prompt')
-      setRemixGallerySource({
-        itemId: item.id,
-        title: plate.title,
-        authorName: item.authorName || '社区创作者',
-        mode: item.creationKind === 'i2i_redraw' ? 'redraw_own' : 't2i',
-      })
-      void navigate({ to: '/studio', search: { mode: 'prompt' } })
+    if (plate.canRemix && item) {
+      applyGalleryRemix(item)
+      void navigate({ to: '/studio' })
       return
     }
     void navigate({ to: plate.to })
@@ -208,36 +199,41 @@ export function EditorialHome() {
         sprites={homeSprites}
         selectedSpriteId={activeSpriteId}
         onSelectSprite={setSelectedProvider}
-        onApplyFormula={handleApplyFormula}
-        atelierPoses={samplePoses}
-        atelierCostumes={sampleCostumes}
-        atelierPortraits={samplePortraits}
-        archiveCounts={{
-          poses: poseCount,
-          costumes: costumeCount,
-          portraits: portraitCount,
-        }}
+        onApplyTheaterRecipe={handleApplyTheaterRecipe}
         draftPrompt={draftPrompt}
         onDraftPromptChange={setDraftPrompt}
         onLaunchStudio={handleLaunchStudio}
         onQuickRemixPlate={handleQuickRemixPlate}
-        totalArchiveCount={totalArchiveCount}
       />
 
-      <footer className="mx-auto flex w-full max-w-[1380px] flex-wrap items-center justify-between gap-4 border-t border-border/70 px-4 py-7 text-xs text-muted-foreground sm:px-6 lg:px-10">
+      <footer className="mx-auto flex w-full max-w-[1476px] flex-wrap items-center justify-between gap-x-6 gap-y-4 border-t border-border/70 px-3 py-8 text-xs text-muted-foreground sm:px-5 lg:px-7">
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="ed-oval-stamp text-foreground/85">CASTDECK © {CURRENT_YEAR}</span>
           <span className="font-editorial-serif text-xs tracking-[0.04em]">
-            和纸金箔暗房 · AI 视觉创作平台
+            AI 视觉创作平台
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => setAttributionOpen(true)}
-          className="ed-underline-stamp cursor-pointer font-medium"
-        >
-          图库数据来源与许可说明
-        </button>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <Link to="/gallery" className="transition-colors hover:text-foreground">
+            灵感画廊
+          </Link>
+          <Link to="/studio" className="transition-colors hover:text-foreground">
+            创作台
+          </Link>
+          <Link to="/canvas" className="transition-colors hover:text-foreground">
+            无限画布
+          </Link>
+          <Link to="/status" className="transition-colors hover:text-foreground">
+            服务状态
+          </Link>
+          <button
+            type="button"
+            onClick={() => setAttributionOpen(true)}
+            className="cursor-pointer font-medium text-muted-foreground underline decoration-border underline-offset-4 transition-colors hover:text-foreground hover:decoration-foreground/60"
+          >
+            图库数据来源与许可说明
+          </button>
+        </div>
       </footer>
 
       {attributionOpen && (

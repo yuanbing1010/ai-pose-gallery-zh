@@ -848,7 +848,7 @@ export function AdminDescriptionsTab({
                 />
               </AdminField>
             </div>
-            <AdminField label="参考图路径或公网 URL（支持 img/...、data/mio/... 或 https://...）">
+            <AdminField label="参考图路径或公网 URL（支持 img/... 或 https://...）">
               <Input
                 value={createPath}
                 onChange={(e) => setCreatePath(e.target.value)}

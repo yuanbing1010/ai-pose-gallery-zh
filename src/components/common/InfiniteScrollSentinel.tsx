@@ -43,7 +43,7 @@ export function InfiniteScrollSentinel({
     return () => observer.disconnect()
   }, [hasMore, shown])
 
-  if (total === 0) return null
+  if (total === 0 || (!hasMore && total <= 60)) return null
 
   return (
     <div ref={sentinelRef} className="flex flex-col items-center gap-3 pt-4">
@@ -54,8 +54,10 @@ export function InfiniteScrollSentinel({
             style={{ transform: `scaleX(${progress / 100})` }}
           />
         </div>
-        <span className="shrink-0 font-mono tabular-nums">
-          {Math.min(shown, total).toLocaleString('zh-CN')} / {total.toLocaleString('zh-CN')}{' '}
+        <span className="shrink-0">
+          <span className="font-mono tabular-nums">
+            {Math.min(shown, total).toLocaleString('zh-CN')} / {total.toLocaleString('zh-CN')}
+          </span>{' '}
           {unitLabel}
         </span>
       </div>
@@ -64,7 +66,7 @@ export function InfiniteScrollSentinel({
         <button
           type="button"
           onClick={onLoadMore}
-          className="ks-paper-keycap inline-flex h-10 items-center gap-2 rounded-full border border-border bg-card px-6 text-xs font-medium text-foreground transition-[transform,background-color] duration-150 hover:bg-muted active:scale-[0.98]"
+          className="ks-paper-keycap inline-flex h-10 cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-6 text-xs font-medium text-foreground transition-[transform,scale,translate,background-color] duration-150 hover:bg-muted active:scale-[0.98]"
         >
           <SparklesIcon className="size-3.5 text-[#E5A918]" />
           <span>

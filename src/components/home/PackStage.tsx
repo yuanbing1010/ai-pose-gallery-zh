@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AnimatePresence, motion } from 'motion/react'
-import { Link } from '@tanstack/react-router'
-import { ArrowRightIcon, CheckIcon, DicesIcon, LayersIcon, Volume2Icon, VolumeXIcon, XIcon } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { CheckIcon, DicesIcon, LayersIcon, Volume2Icon, VolumeXIcon, XIcon } from 'lucide-react'
 import { isContainCostumeSource } from '@/lib/costumeSources'
 import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
@@ -26,6 +25,9 @@ export interface PackStageProps {
   onRedraw: () => void
   onSynthesize: (pack: DrawnPack) => void
   onSynthesizeSlot?: (slot: 'portrait' | 'costume' | 'pose', pack: DrawnPack) => void
+  onRerollSlot?: (slot: 'portrait' | 'costume' | 'pose') => void
+  slotTitleOverrides?: Partial<Record<'portrait' | 'costume' | 'pose', string>>
+  onGoToStudio?: () => void
   onClose?: () => void
   variant?: 'inline' | 'modal'
   className?: string
@@ -268,6 +270,9 @@ export function PackStage({
   onRedraw,
   onSynthesize,
   onSynthesizeSlot,
+  onRerollSlot,
+  slotTitleOverrides,
+  onGoToStudio,
   onClose,
   variant = 'inline',
   className,
@@ -294,6 +299,7 @@ export function PackStage({
 
   const mutedRef = useRef(muted)
   const sfxRef = useRef<ReturnType<typeof createVoices>>(null)
+  const prefersReduced = useReducedMotion()
   const flyTimersRef = useRef<number[]>([])
   const pendingPackRef = useRef<{ pack: DrawnPack; written: Set<'portrait' | 'costume' | 'pose'> } | null>(null)
   const onSynthesizeRef = useRef(onSynthesize)
@@ -349,7 +355,7 @@ export function PackStage({
         dotColor: '#D9381E',
         title: drawn.pose.姿势名称,
         img: referenceImageUrl(poseThumbPath(drawn.pose)),
-        contain: drawn.pose.source === 'mio',
+        contain: drawn.pose.source === 'x-community',
       },
     ]
     return seededShuffle(
@@ -625,6 +631,9 @@ export function PackStage({
     const fxc = fx.getContext('2d')
     if (!fxc) return
 
+    flyTimersRef.current.forEach((id) => window.clearTimeout(id))
+    flyTimersRef.current = []
+    setFlyingClones([])
     setPhase('sealed')
     lockedSlotsRef.current = {}
     setLockedSlots({})
@@ -1052,7 +1061,11 @@ export function PackStage({
         }
       })
       if (reduce) {
+        state = 'spread'
         scene.classList.add('hp-flat')
+        for (const c of cards) {
+          c.el.style.transform = `translate3d(${c.f.x}px,${c.f.y}px,${c.f.z}px) rotateZ(${c.f.rz}deg) scale(${c.f.s})`
+        }
         setPhase('opened')
       }
     }
@@ -1382,6 +1395,7 @@ export function PackStage({
       steer(drag.k)
     }
 
+    let relaxTimer = 0
     const onHitClick = (e: MouseEvent) => {
       if (wasDrag && e.detail) {
         wasDrag = false
@@ -1393,23 +1407,30 @@ export function PackStage({
         state = 'idle'
       }
       if (state !== 'idle') return
+      if (relaxTimer) {
+        window.clearTimeout(relaxTimer)
+        relaxTimer = 0
+      }
+      if (reduce) {
+        triggerOpen()
+        return
+      }
       if (!tear.p.to) tear.dir = Math.random() < 0.5 ? -1 : 1
       startTear()
-      // 首次轻点撕开一半露出一缕彩虹光；再次点击彻底撕开拆封
-      if (tear.p.to < 0.45) {
-        finishTear(0.28, 0.52)
-        const relax = window.setTimeout(() => pack.classList.remove('hp-held', 'hp-tug'), 220)
-        flyTimersRef.current.push(relax)
-      } else {
-        finishTear(0.2, 1)
-      }
+      // 拖拽顶部保留半撕漏光手感；直接点击时一气呵成完成撕开拆封，避免误以为卡顿
+      finishTear(0.24, 1)
     }
 
     const onStagePointerMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') {
+        pointer.in = false
+        pointer.touch = true
+        return
+      }
+      pointer.touch = false
       pointer.x = e.clientX
       pointer.y = e.clientY
       pointer.in = true
-      pointer.touch = e.pointerType !== 'mouse'
     }
     const onStagePointerLeave = () => {
       pointer.in = false
@@ -1534,9 +1555,8 @@ export function PackStage({
       if (pack.style.visibility !== 'hidden') {
         const fy = fall ? fall.y : 0
         pack.style.transform = `translate3d(${P.x.x}px,${P.y.x + fy}px,0) rotateX(${P.rx.x}deg) rotateY(${P.ry.x}deg) rotateZ(${P.rz.x}deg) scale3d(${1 + 0.03 * squeeze.x},${1 - 0.06 * squeeze.x},1)`
-        if (!fall) {
+        if (!fall && motion) {
           pack.style.setProperty('--gx', clamp(-P.ry.x * 0.12, -1.5, 3).toFixed(2))
-          pack.style.setProperty('--sh', clamp(P.ry.x * 1.2 + P.rx.x * 0.8, -22, 22).toFixed(1))
         }
         if (fy > (stage.clientHeight || 600)) pack.style.visibility = 'hidden'
       }
@@ -1669,6 +1689,14 @@ export function PackStage({
         fxUsed = true
         return true
       })
+
+      const canSleep =
+        (drained && !fxUsed && !fly && glow.x < 0.005 && (!fall || fall.y >= (stage.clientHeight || 600))) ||
+        (reduce && state === 'spread' && !fxUsed && !drag && !fly && glow.x < 0.005)
+      if (canSleep && raf) {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
     }
 
     const visObs = new IntersectionObserver((entries) => {
@@ -1699,6 +1727,7 @@ export function PackStage({
       stage.style.cursor = ''
       window.clearTimeout(settleTimer)
       window.clearTimeout(wasDragResetTimer)
+      window.clearTimeout(relaxTimer)
       cancelAnimationFrame(raf)
       visObs.disconnect()
       document.removeEventListener('visibilitychange', onVisibility)
@@ -1743,40 +1772,41 @@ export function PackStage({
           {phase === 'sealed' ? (
             <motion.div
               key="sealed-header"
-              initial={{ opacity: 0, y: -4 }}
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
               transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
               className="flex flex-col items-center gap-1.5"
             >
               <span className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-white/75 px-3 py-0.5 font-mono text-xs font-semibold whitespace-nowrap text-foreground/85 backdrop-blur-md sm:text-xs dark:border-white/15 dark:bg-white/10">
                 <span className="size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
-                <span className="sm:hidden">3-IN-1 配方盲盒 · {totalCount.toLocaleString('zh-CN')} 参考卡</span>
-                <span className="hidden sm:inline">3-IN-1 角色配方盲盒 · {totalCount.toLocaleString('zh-CN')} 中文参考卡</span>
+                <span className="sm:hidden">盲盒抽卡 · {totalCount.toLocaleString('zh-CN')} 参考卡</span>
+                <span className="hidden sm:inline">盲盒抽卡 · {totalCount.toLocaleString('zh-CN')} 套参考素材</span>
               </span>
-              <p className="max-w-[270px] text-balance text-xs leading-relaxed text-muted-foreground sm:max-w-none sm:text-sm">
-                沿顶部铝箔横向划开，或轻点两次直接拆封今日角色配方
+              <p className="max-w-[300px] text-balance text-xs leading-relaxed text-muted-foreground sm:max-w-none sm:text-sm">
+                沿顶部铝箔横向划开，或轻点直接拆封今日角色配方
               </p>
             </motion.div>
           ) : (
             <motion.div
               key="opened-header"
-              initial={{ opacity: 0, y: 6 }}
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
               transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
               className="pointer-events-auto flex flex-col items-center gap-1.5"
             >
               <div className="flex flex-wrap items-center justify-center gap-1.5">
                 {cardSpecs.map((spec, idx) => {
                   const isLocked = Boolean(lockedSlots[spec.slotKey])
-                  const chipDelay = idx === 0 ? 0 : idx === 1 ? 0.036 : 0.064
+                  const displayTitle = slotTitleOverrides?.[spec.slotKey] || spec.title
+                  const chipDelay = prefersReduced ? 0 : idx === 0 ? 0 : idx === 1 ? 0.036 : 0.064
                   return (
                     <motion.button
                       key={spec.slotKey}
                       type="button"
-                      title={`点击单独锁入${spec.kindLabel}：${spec.title}`}
-                      initial={{ opacity: 0, scale: 0.9, y: 4 }}
+                      title={`点击单独锁入${spec.kindLabel}：${displayTitle}`}
+                      initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.92, y: 4 }}
                       animate={{ opacity: 1, scale: 1, y: 0 }}
                       transition={{ duration: 0.22, delay: chipDelay, ease: MOTION_EASE_OUT }}
                       onClick={() => {
@@ -1785,7 +1815,7 @@ export function PackStage({
                       }}
                       disabled={isLocked}
                       className={cn(
-                        'inline-flex max-w-[14rem] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium shadow-2xs backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-95 disabled:cursor-default',
+                        'inline-flex max-w-[14rem] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium shadow-2xs backdrop-blur-md transition-[transform,scale,translate,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-95 disabled:cursor-default',
                         isLocked
                           ? 'border-[#151412] bg-[#151412] text-white dark:border-[#E5A918]/50 dark:bg-[#2A2722] dark:text-[#F5C443]'
                           : 'cursor-pointer border-black/10 bg-white/85 text-foreground hover:bg-white dark:border-white/15 dark:bg-white/10 dark:hover:bg-white/20'
@@ -1795,7 +1825,7 @@ export function PackStage({
                       <span className={cn('shrink-0 font-mono', isLocked ? 'opacity-80' : 'text-muted-foreground')}>
                         {spec.kindLabel}
                       </span>
-                      <span className="truncate font-semibold">{spec.title}</span>
+                      <span className="truncate font-semibold">{displayTitle}</span>
                       {isLocked && <CheckIcon className="size-3 shrink-0" />}
                     </motion.button>
                   )
@@ -1803,8 +1833,8 @@ export function PackStage({
               </div>
               <p className="text-xs text-muted-foreground">
                 {lockedSlots.portrait && lockedSlots.costume && lockedSlots.pose
-                  ? '本包 3 张参考卡已全部收入下方配方槽'
-                  : '轻点单张卡牌或上方标签可单独收入槽位 · 点击「装入配方槽」整包入坞'}
+                  ? '本包 3 张参考卡已加入配方'
+                  : '轻点单张卡牌可单独加入，或点击下方「加入配方」'}
               </p>
             </motion.div>
           )}
@@ -1818,7 +1848,7 @@ export function PackStage({
           aria-label={muted ? '开启音效' : '静音'}
           aria-pressed={muted}
           onClick={onToggleMute}
-          className="flex size-9 items-center justify-center rounded-full border border-black/10 bg-white/75 text-[#141414] backdrop-blur-md transition-[transform,background-color] duration-150 hover:bg-white active:scale-95 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+          className="flex size-9 items-center justify-center rounded-full border border-black/10 bg-white/75 text-[#141414] backdrop-blur-md transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-95 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
         >
           {muted ? <VolumeXIcon className="size-4" /> : <Volume2Icon className="size-4" />}
         </button>
@@ -1827,7 +1857,7 @@ export function PackStage({
             type="button"
             aria-label="关闭抽卡舞台"
             onClick={onClose}
-            className="flex size-9 items-center justify-center rounded-full border border-black/10 bg-white/75 text-[#141414] backdrop-blur-md transition-colors hover:bg-white dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+            className="flex size-9 items-center justify-center rounded-full border border-black/10 bg-white/75 text-[#141414] backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-95 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
           >
             <XIcon className="size-4" />
           </button>
@@ -1849,7 +1879,7 @@ export function PackStage({
               <i ref={bodyLipRef} className="hp-lip" />
             </span>
             <b className="hp-mark">CAST</b>
-            <span className="hp-series">Cobalt</span>
+            <span className="hp-series">CASTDECK</span>
             <div className="hp-orb">
               <div className="hp-orb-core">
                 <span className="hp-orb-rest">
@@ -1857,12 +1887,12 @@ export function PackStage({
                   <small>3-IN-1</small>
                 </span>
                 <span className="hp-orb-ouch">
-                  <b>&gt; &lt;</b>
-                  <small>〰</small>
+                  <b>✦</b>
+                  <small>OPEN</small>
                 </span>
               </div>
             </div>
-            <span className="hp-foot hp-l">角色配方盲盒</span>
+            <span className="hp-foot hp-l">参考盲盒</span>
             <span className="hp-foot hp-r">3 cards</span>
           </div>
 
@@ -1892,60 +1922,86 @@ export function PackStage({
         {phase === 'opened' && lockedSlots.portrait && lockedSlots.costume && lockedSlots.pose && (
           <motion.div
             key="all-docked-badge"
-            initial={{ opacity: 0, scale: 0.92, y: 8 }}
+            initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.92, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.94 }}
+            exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
             transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
             className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-4"
           >
-            <div className="flex flex-col items-center gap-2 rounded-3xl border border-black/10 bg-white/78 px-6 py-4 text-center shadow-sm backdrop-blur-md dark:border-white/12 dark:bg-[#1E1D1A]/82">
+            <div className="pointer-events-auto flex max-w-sm flex-col items-center gap-3 rounded-3xl border border-black/10 bg-white/86 px-6 py-5 text-center shadow-lg backdrop-blur-md dark:border-white/12 dark:bg-[#1E1D1A]/88">
               <span className="inline-flex size-10 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
                 <CheckIcon className="size-5 stroke-[2.5]" />
               </span>
-              <div className="text-sm font-bold text-foreground">本包 3 张参考卡已全部收入配方槽</div>
-              <p className="text-xs text-muted-foreground">可直接点击下方「立即合成」，或再抽一包换一组灵感</p>
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-foreground">本包 3 张参考卡已加入配方</div>
+                <p className="text-xs text-muted-foreground">
+                  不满意某一项可直接单换，无需整包重抽
+                </p>
+              </div>
+              {onRerollSlot && (
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {(
+                    [
+                      { slot: 'portrait', label: '换人像' },
+                      { slot: 'costume', label: '换服装' },
+                      { slot: 'pose', label: '换姿势' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.slot}
+                      type="button"
+                      onClick={() => onRerollSlot(item.slot)}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/70 px-3 text-xs font-semibold text-foreground transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 hover:bg-secondary active:scale-[0.96]"
+                    >
+                      <DicesIcon className="size-3 text-[#D9381E]" />
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {onGoToStudio && (
+                <button
+                  type="button"
+                  onClick={onGoToStudio}
+                  className="skin-accent-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border-0 px-5 text-xs font-bold text-white"
+                >
+                  <LayersIcon className="size-3.5" />
+                  <span>去创作台生成</span>
+                </button>
+              )}
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* 底部操作栏：未开包占位防跳动，开包后提供「再抽一包」与「立即合成」 */}
+      {/* 底部操作栏 */}
       <div className="relative z-30 flex min-h-11 flex-wrap items-center justify-center gap-3 pb-1">
         <AnimatePresence>
           {phase === 'opened' && (
             <motion.div
-              initial={{ opacity: 0, y: 10, scale: 0.94 }}
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.94 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 6, scale: 0.94 }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.94 }}
               transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
               className="flex flex-wrap items-center justify-center gap-3"
             >
               <button
                 type="button"
                 onClick={onRedraw}
-                className="inline-flex h-10 items-center gap-2 rounded-full border border-black/15 bg-white px-5 text-xs font-semibold text-[#141414] shadow-sm transition-[transform,background-color] duration-150 hover:bg-zinc-100 active:scale-[0.97] dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+                className="inline-flex h-10 items-center gap-2 rounded-full border border-black/15 bg-white px-5 text-xs font-semibold text-[#141414] shadow-sm transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-zinc-100 active:scale-[0.97] dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
               >
                 <DicesIcon className="size-3.5" />
                 <span>再抽一包</span>
               </button>
 
-              {lockedSlots.portrait && lockedSlots.costume && lockedSlots.pose ? (
-                <Link
-                  to="/studio"
-                  className="inline-flex h-10 items-center gap-2 rounded-full border border-foreground/20 bg-card px-5 text-xs font-semibold text-foreground shadow-xs transition-[transform,background-color] duration-150 hover:bg-muted active:scale-[0.97]"
-                >
-                  <CheckIcon className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>已装入配方 · 前往合成台</span>
-                  <ArrowRightIcon className="size-3.5" />
-                </Link>
-              ) : (
+              {!(lockedSlots.portrait && lockedSlots.costume && lockedSlots.pose) && (
                 <button
                   type="button"
                   onClick={handleSynthesizeClick}
-                  className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-6 text-xs font-semibold text-background shadow-md transition-[transform,opacity,background-color] duration-150 hover:-translate-y-0.5 hover:opacity-90 active:scale-[0.97] dark:border dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:hover:bg-[#E5A918]/30"
+                  className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-6 text-xs font-semibold text-background shadow-md transition-[transform,scale,translate,opacity,background-color] duration-150 ease-[var(--ease-out)] hover:-translate-y-0.5 hover:opacity-90 active:scale-[0.97] dark:border dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:hover:bg-[#E5A918]/30"
                 >
                   <LayersIcon className="size-3.5" />
-                  <span>装入配方槽</span>
+                  <span>全部加入配方</span>
                 </button>
               )}
             </motion.div>

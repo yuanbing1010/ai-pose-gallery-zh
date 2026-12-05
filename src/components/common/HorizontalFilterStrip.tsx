@@ -57,7 +57,7 @@ export function HorizontalFilterStrip({ children, className }: HorizontalFilterS
           type="button"
           aria-label="向左查看分类"
           onClick={() => scrollByDir(-1)}
-          className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground shadow-xs transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.95] sm:size-7"
+          className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground shadow-xs transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.95] sm:size-7"
         >
           <ChevronLeftIcon className="size-3.5" />
         </button>
@@ -79,7 +79,7 @@ export function HorizontalFilterStrip({ children, className }: HorizontalFilterS
           type="button"
           aria-label="向右查看更多分类"
           onClick={() => scrollByDir(1)}
-          className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground shadow-xs transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.95] sm:size-7"
+          className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground shadow-xs transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.95] sm:size-7"
         >
           <ChevronRightIcon className="size-3.5" />
         </button>

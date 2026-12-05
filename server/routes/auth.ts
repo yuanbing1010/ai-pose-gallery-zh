@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
+import { buildPublicToolCatalog } from '../../shared/characterKit'
 import { mergeVisionFallbackConfig } from '../../shared/studio'
 import {
   SESSION_COOKIE_NAME,
@@ -70,6 +71,8 @@ authRoutes.get('/bootstrap', async (c) => {
     defaultPromptSuffix: '',
     defaultNegativePrompt: '',
     promptTemplate: undefined,
+    toolPrompts: undefined,
+    toolCatalog: buildPublicToolCatalog(platform.toolPrompts),
     poseSanitize: undefined,
     visionFallback: undefined,
     textFallbackEnabled: mergeVisionFallbackConfig(platform.visionFallback).enabled,

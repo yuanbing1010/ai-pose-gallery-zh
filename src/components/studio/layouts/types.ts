@@ -74,10 +74,9 @@ export interface StudioLayoutProps {
   handleTogglePoseFrontOnly: () => Promise<void>
   handleRandom: () => Promise<void>
   handleRandomSlot: (slot: ReferenceSlot, scope: RandomScope) => Promise<void>
-  handleOpenStitchModal: () => void
   triggerSlotUpload: (slot: 'pose' | 'costume' | 'portrait') => void
   triggerExtraFileUpload: () => void
-  openUrlModal: () => void
+  uploadExtraFiles: (files: File[]) => Promise<void>
   updateExtraImageName: (id: string, name: string) => void
   removeExtraImage: (id: string) => void
   handleExtraDragEnd: (event: DragEndEvent) => void
@@ -172,6 +171,8 @@ export interface StudioLayoutProps {
   handleCancelBeforeJob: () => void
   handleCancelForegroundQueued: () => Promise<void>
   clearFailedAndPreview: () => void
+  dismissPreview: () => void
+  setPreviewUrl: (url: string) => void
   selectHistoryPreview: (item: GenerationHistoryItem) => void
   setResultImgLoadedUrl: (url: string) => void
   setZoomImageUrl: (url: string | null) => void
@@ -180,7 +181,7 @@ export interface StudioLayoutProps {
   setShareGalleryJob: (item: GenerationHistoryItem | null) => void
   handleUseImageAsExtraRef: (item: GenerationHistoryItem) => void
   openGalleryModal: () => void
-  openLocalToolsModal: () => void
+  openLocalInpaintModal: () => void
   openAuthModal: (mode: 'login' | 'register') => void
   studioMuted: boolean
   toggleStudioMute: () => void
