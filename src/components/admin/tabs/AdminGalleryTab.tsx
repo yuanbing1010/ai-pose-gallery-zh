@@ -135,6 +135,7 @@ const COMMENTS_PAGE_LIMIT = 50
 const KIND_LABELS: Record<GalleryCreationKind, string> = {
   t2i: '文生图',
   i2i_redraw: '参考图转绘',
+  visual_ref: '纯图参考',
   recipe: '角色配方',
 }
 
@@ -190,7 +191,7 @@ export function AdminGalleryTab({
   const [batchStatus, setBatchStatus] = useState<'__keep__' | GalleryItemStatus>('__keep__')
   const [batchCategory, setBatchCategory] = useState<string>('__keep__')
   const [batchAspectRatio, setBatchAspectRatio] = useState<'__keep__' | StudioAspectRatio>('__keep__')
-  const [batchCreationKind, setBatchCreationKind] = useState<'__keep__' | 't2i' | 'i2i_redraw'>('__keep__')
+  const [batchCreationKind, setBatchCreationKind] = useState<'__keep__' | 't2i' | 'i2i_redraw' | 'visual_ref'>('__keep__')
   const [batchFeatured, setBatchFeatured] = useState<'__keep__' | 'true' | 'false'>('__keep__')
   const [batchEditTitleEnabled, setBatchEditTitleEnabled] = useState(false)
   const [batchTitle, setBatchTitle] = useState('')
@@ -209,6 +210,7 @@ export function AdminGalleryTab({
   const [editTarget, setEditTarget] = useState<GalleryItemDTO | null>(null)
   const [editTitle, setEditTitle] = useState('')
   const [editPromptText, setEditPromptText] = useState('')
+  const [editCreationKind, setEditCreationKind] = useState<GalleryCreationKind>('t2i')
   const [editCategory, setEditCategory] = useState<string>('时尚写真')
   const [editProfileName, setEditProfileName] = useState('')
   const [editAspectRatio, setEditAspectRatio] = useState<StudioAspectRatio>('3:4')
@@ -218,12 +220,12 @@ export function AdminGalleryTab({
   const [editInferWithOriginal, setEditInferWithOriginal] = useState(true)
   const [editInferring, setEditInferring] = useState(false)
 
-  // 外部作品导入表单（支持文生图 & 参考图转绘，支持链接解析 + 本地上传兜底）
+  // 外部作品导入表单（支持文生图 / 参考图转绘 / 纯图参考，支持链接解析 + 本地上传兜底）
   const [xUrlInput, setXUrlInput] = useState('')
   const [parsingX, setParsingX] = useState(false)
   const [parsedPreview, setParsedPreview] = useState<ParsedExternalPostPreview | null>(null)
   const [importPlatform, setImportPlatform] = useState<'x' | 'linux_do' | 'editorial'>('x')
-  const [importCreationKind, setImportCreationKind] = useState<'t2i' | 'i2i_redraw'>('t2i')
+  const [importCreationKind, setImportCreationKind] = useState<'t2i' | 'i2i_redraw' | 'visual_ref'>('t2i')
   const [importImageUrl, setImportImageUrl] = useState('')
   const [importImageBase64, setImportImageBase64] = useState('')
   const [importWidth, setImportWidth] = useState<number | undefined>(undefined)
@@ -611,6 +613,7 @@ export function AdminGalleryTab({
     setEditTarget(item)
     setEditTitle(item.title)
     setEditPromptText(item.promptText)
+    setEditCreationKind(item.creationKind)
     const normalizedCat = (GALLERY_CATEGORIES as readonly string[]).includes(item.category)
       ? item.category
       : '时尚写真'
@@ -650,6 +653,7 @@ export function AdminGalleryTab({
         title: editTitle.trim(),
         ...(editTarget.sourceType !== 'user_recipe'
           ? {
+              creationKind: editCreationKind,
               promptText: editPromptText.trim(),
             }
           : {}),
@@ -850,8 +854,8 @@ export function AdminGalleryTab({
       toast.error('请先选择成品图 HTTPS 地址或上传本地成品图')
       return
     }
-    if (!importPromptText.trim()) {
-      toast.error('请填写作品提示词')
+    if (importCreationKind !== 'visual_ref' && !importPromptText.trim()) {
+      toast.error('请填写作品提示词（无提示词请切换为「纯图参考」）')
       return
     }
     setImportingX(true)
@@ -950,7 +954,13 @@ export function AdminGalleryTab({
         return
       }
       const w = result.works[0]
-      setImportCreationKind(w.creationKind)
+      const resolvedKind: 't2i' | 'i2i_redraw' | 'visual_ref' =
+        w.creationKind === 'i2i_redraw'
+          ? 'i2i_redraw'
+          : w.promptSource === 'ai_inferred' || w.promptSource === 'none' || !w.promptOriginal.trim()
+            ? 'visual_ref'
+            : 't2i'
+      setImportCreationKind(resolvedKind)
       setImportTitle(w.title)
       setImportPromptText(w.promptOriginal)
       setImportCategory(w.category)
@@ -979,7 +989,13 @@ export function AdminGalleryTab({
       })
       setImportRefImages(nextRefs)
       toast.success(
-        `AI 智能拆解完成（${w.creationKind === 'i2i_redraw' ? `参考图转绘 · ${nextRefs.length} 张原图` : '文生图'}）`
+        `AI 智能拆解完成（${
+          resolvedKind === 'i2i_redraw'
+            ? `参考图转绘 · ${nextRefs.length} 张原图`
+            : resolvedKind === 'visual_ref'
+              ? '纯图参考'
+              : '文生图'
+        }）`
       )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'AI 智能拆解失败')
@@ -1488,6 +1504,9 @@ export function AdminGalleryTab({
                   <SelectItem value="i2i_redraw" className="text-xs">
                     参考图转绘
                   </SelectItem>
+                  <SelectItem value="visual_ref" className="text-xs">
+                    纯图参考
+                  </SelectItem>
                   <SelectItem value="recipe" className="text-xs">
                     角色配方
                   </SelectItem>
@@ -1749,6 +1768,11 @@ export function AdminGalleryTab({
 
                       {item.promptText && (
                         <p className="line-clamp-2 border-l-2 border-border pl-2 font-mono text-xs text-muted-foreground">
+                          {item.promptSource === 'ai_inferred' && (
+                            <span className="mr-1.5 inline-block border border-border bg-muted px-1 py-0.5 text-[10px] font-sans font-semibold text-foreground/80">
+                              仅搜索索引
+                            </span>
+                          )}
                           {item.promptText}
                         </p>
                       )}
@@ -1905,7 +1929,7 @@ export function AdminGalleryTab({
       {section === 'import_x' && (
         <div className="space-y-4 border border-border p-4">
           <div className="space-y-1">
-            <h3 className="text-sm font-bold">外部作品导入（支持文生图 & 参考图转绘）</h3>
+            <h3 className="text-sm font-bold">外部作品导入（支持文生图 / 参考图转绘 / 纯图参考）</h3>
             <p className="text-xs text-muted-foreground">
               支持粘贴常见外部社区链接自动提取正文与配图，或直接通过「上传本地图片 / 外链图片」录入任意外部站点的优秀作品；所有成品图与参考原图均自动转存至本站 R2。
             </p>
@@ -1968,6 +1992,7 @@ export function AdminGalleryTab({
                 [
                   ['t2i', '纯文生图'],
                   ['i2i_redraw', '参考图 + 转绘提示词'],
+                  ['visual_ref', '纯图参考'],
                 ] as const
               ).map(([kind, label]) => (
                 <Button
@@ -2367,13 +2392,19 @@ export function AdminGalleryTab({
             <Label className="text-xs font-semibold">
               {importCreationKind === 'i2i_redraw' || importRefImages.length > 0
                 ? '转绘提示词（用于做同款）'
-                : '提示词（用于做同款）'}
+                : importCreationKind === 'visual_ref'
+                  ? '搜索关键词（选填，前台不展示，仅用于站内搜索）'
+                  : '提示词（用于做同款）'}
             </Label>
             <Textarea
               rows={5}
               value={importPromptText}
               onChange={(e) => setImportPromptText(e.target.value)}
-              placeholder="清理后的纯提示词…"
+              placeholder={
+                importCreationKind === 'visual_ref'
+                  ? '可留空，或填 20~45 字画面检索词…'
+                  : '清理后的纯提示词…'
+              }
               className="rounded-none font-mono text-xs"
             />
           </div>
@@ -3233,9 +3264,38 @@ export function AdminGalleryTab({
               </div>
 
               {editTarget.sourceType !== 'user_recipe' && (
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">创作范式</Label>
+                  <Select
+                    value={editCreationKind}
+                    onValueChange={(v) => setEditCreationKind(v as GalleryCreationKind)}
+                  >
+                    <SelectTrigger className={ADMIN_SELECT_CLS}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="rounded-none">
+                      <SelectItem value="t2i" className="text-xs">
+                        {KIND_LABELS.t2i}（公开原始提示词）
+                      </SelectItem>
+                      <SelectItem value="i2i_redraw" className="text-xs">
+                        {KIND_LABELS.i2i_redraw}
+                      </SelectItem>
+                      <SelectItem value="visual_ref" className="text-xs">
+                        {KIND_LABELS.visual_ref}（前台隐藏提示词）
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
+              {editTarget.sourceType !== 'user_recipe' && (
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label className="text-xs font-semibold">提示词</Label>
+                    <Label className="text-xs font-semibold">
+                      {editCreationKind === 'visual_ref'
+                        ? '检索关键词（前台隐藏，仅用于搜索）'
+                        : '提示词'}
+                    </Label>
                     <div className="flex flex-wrap items-center gap-2.5">
                       <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none">
                         <input
@@ -3417,7 +3477,7 @@ export function AdminGalleryTab({
                 <Select
                   value={batchCreationKind}
                   onValueChange={(v) =>
-                    setBatchCreationKind(v as '__keep__' | 't2i' | 'i2i_redraw')
+                    setBatchCreationKind(v as '__keep__' | 't2i' | 'i2i_redraw' | 'visual_ref')
                   }
                 >
                   <SelectTrigger className={ADMIN_SELECT_CLS}>
@@ -3432,6 +3492,9 @@ export function AdminGalleryTab({
                     </SelectItem>
                     <SelectItem value="i2i_redraw" className="text-xs">
                       {KIND_LABELS.i2i_redraw}
+                    </SelectItem>
+                    <SelectItem value="visual_ref" className="text-xs">
+                      {KIND_LABELS.visual_ref}
                     </SelectItem>
                   </SelectContent>
                 </Select>

@@ -94,6 +94,7 @@ const GALLERY_KIND_FILTERS: Array<{ id: 'all' | GalleryCreationKind; label: stri
   { id: 'all', label: '全部' },
   { id: 't2i', label: '文生图' },
   { id: 'i2i_redraw', label: '转绘' },
+  { id: 'visual_ref', label: '纯图参考' },
   { id: 'recipe', label: '配方' },
 ]
 

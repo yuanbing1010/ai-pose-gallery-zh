@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CASTDECK 灵感画廊采集器 (X / Linux.do / 通用提示词站)
 // @namespace    https://castdeck.local/gallery-collector
-// @version      1.6.0
+// @version      1.6.1
 // @description  在 X 推文、Linux.do 帖子以及 aiart.pics / meigen.ai / youmind.com / promptsref.com 等提示词画廊中一键采集图文（支持选成品图/参考图与网页吸管点选），交由 CASTDECK 后台多模态 AI 自动解析并上架。
 // @author       CASTDECK
 // @match        https://x.com/*
@@ -520,7 +520,12 @@
         showHud(`ℹ️ AI 判定跳过：${res.skipReason || '未检测到可用提示词'}`, 'warn')
       } else {
         const first = res.items?.[0]
-        const kindLabel = first?.creationKind === 'i2i_redraw' ? '参考图转绘' : '文生图'
+        const kindLabel =
+          first?.creationKind === 'i2i_redraw'
+            ? '参考图转绘'
+            : first?.creationKind === 'visual_ref'
+              ? '纯图参考'
+              : '文生图'
         btn.textContent = '✅ 已收录'
         showHud(
           `✅ 成功收录 ${res.created || 1} 条（${kindLabel}）\n标题：${first?.title || '已入库'}\n状态：${cfg.autoPublish ? '已直接上架' : '已入待审核队列'}`,
@@ -575,6 +580,52 @@
   function getLinuxDoTopicId() {
     const m = location.pathname.match(/^\/t\/(?:[^/]+\/)?(\d+)/)
     return m ? m[1] : null
+  }
+
+  function extractLinuxDoPromptBlocks(cookedElOrHtml) {
+    const container = document.createElement('div')
+    container.innerHTML =
+      typeof cookedElOrHtml === 'string' ? cookedElOrHtml : cookedElOrHtml?.innerHTML || ''
+    for (const sel of ['aside.quote', '.codeblock-buttons', 'button', 'svg']) {
+      for (const el of container.querySelectorAll(sel)) el.remove()
+    }
+    const blocks = []
+    const seen = new Set()
+    const pushBlock = (raw, minLen) => {
+      const clean = String(raw || '')
+        .replace(/\r\n?/g, '\n')
+        .trim()
+        .slice(0, 8000)
+      if (clean.length < minLen || seen.has(clean)) return
+      seen.add(clean)
+      blocks.push(clean)
+    }
+
+    for (const pre of container.querySelectorAll('pre')) {
+      const code = pre.querySelector('code') || pre
+      pushBlock(code.textContent, 15)
+      if (blocks.length >= 12) return blocks
+    }
+
+    for (const details of container.querySelectorAll('details')) {
+      if (details.querySelector('pre')) continue
+      const clone = details.cloneNode(true)
+      for (const sel of ['summary', '.lightbox-wrapper', '.meta', 'img']) {
+        for (const el of clone.querySelectorAll(sel)) el.remove()
+      }
+      for (const br of clone.querySelectorAll('br')) br.replaceWith('\n')
+      for (const block of clone.querySelectorAll('p, div, li, blockquote, h1, h2, h3, h4, h5, h6')) {
+        block.append('\n')
+      }
+      const text = (clone.textContent || '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+      pushBlock(text, 24)
+      if (blocks.length >= 12) break
+    }
+    return blocks
   }
 
   function extractLinuxDoCookedText(cookedElOrHtml) {
@@ -740,6 +791,10 @@
         authorAvatar: postMeta.authorAvatar,
         title: postMeta.topicTitle,
         mainText: postMeta.mainText,
+        promptBlocks:
+          Array.isArray(postMeta.promptBlocks) && postMeta.promptBlocks.length > 0
+            ? postMeta.promptBlocks
+            : undefined,
         images: chunk,
         autoPublish: cfg.autoPublish,
       })
@@ -809,6 +864,7 @@
       authorAvatar,
       topicTitle,
       mainText: extractLinuxDoCookedText(cooked),
+      promptBlocks: extractLinuxDoPromptBlocks(cooked),
       images,
     }
   }
@@ -837,7 +893,12 @@
       } else {
         const first = res.items?.[0]
         const count = res.created || res.items?.length || 1
-        const kindLabel = first?.creationKind === 'i2i_redraw' ? '参考转绘' : '文生图'
+        const kindLabel =
+          first?.creationKind === 'i2i_redraw'
+            ? '参考转绘'
+            : first?.creationKind === 'visual_ref'
+              ? '纯图参考'
+              : '文生图'
         btn.textContent = `✅ 已收${count}图`
         showHud(
           `✅ 第 ${floorMeta.postNumber} 楼收录成功：共 ${count} 张（${kindLabel}）\n首条标题：${first?.title || ''}`,
@@ -926,7 +987,7 @@
     subEl.style.marginTop = '2px'
     subEl.textContent = floorMeta.mainText
       ? '已检测到本楼文本，点击图片即可勾选或取消（无张数上限，自动分批提交）'
-      : '本楼未附文本提示词，收录后将由 AI 看图反推提示词'
+      : '本楼未附文本提示词，收录后将作为无词参考图入库（仅自动建检索词）'
     titleWrap.appendChild(titleEl)
     titleWrap.appendChild(subEl)
 
@@ -1275,6 +1336,7 @@
               : null,
             topicTitle,
             mainText: extractLinuxDoCookedText(p.cooked || ''),
+            promptBlocks: extractLinuxDoPromptBlocks(p.cooked || ''),
             images: imgs,
           })
         }
@@ -1871,7 +1933,7 @@
       gap: '8px',
     })
     const promptLabel = document.createElement('label')
-    promptLabel.textContent = '提示词正文（留空也可提交，后台多模态 AI 会自动看图反推）'
+    promptLabel.textContent = '提示词正文（留空也可提交，将作为无词参考图入库并仅建检索词）'
     Object.assign(promptLabel.style, { fontSize: '12px', fontWeight: '600', color: '#27272a' })
 
     const pasteBtn = makeSmallBtn('📋 粘贴剪贴板', async () => {

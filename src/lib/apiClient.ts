@@ -1277,7 +1277,7 @@ export function inferAdminGalleryPromptApi(
 export interface AdminGalleryBatchEditPatch {
   title?: string
   status?: GalleryItemStatus
-  creationKind?: Exclude<GalleryCreationKind, 'recipe'>
+  creationKind?: 't2i' | 'i2i_redraw' | 'visual_ref'
   category?: string
   aspectRatio?: StudioAspectRatio
   profileName?: string | null
@@ -1316,7 +1316,7 @@ export function parseAdminExternalPostApi(
 
 export function importAdminExternalPostApi(payload: {
   platform: 'x' | 'linux_do' | 'editorial'
-  creationKind?: 't2i' | 'i2i_redraw'
+  creationKind?: 't2i' | 'i2i_redraw' | 'visual_ref'
   postUrl?: string
   externalId?: string
   tweetId?: string

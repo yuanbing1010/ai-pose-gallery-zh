@@ -73,7 +73,7 @@ Your task is to analyze BOTH the text AND the actual visual content of every ima
       "referenceImageIndices": [],
       "title": "简短有质感的中文作品标题（6~24字）",
       "promptSource": "original" | "ai_inferred",
-      "promptOriginal": "若已填写 sharedPrompt 则填 @shared（且 promptSource 必须为 original）；若原帖明确为本图提供了独立提示词，则优先填 @block:<N> 或一字不改原样照抄该原始提示词（严禁改写、润色、翻译、删减或调整格式/参数，且 promptSource 为 original）；仅当整帖完全没有提供原始提示词（或明确说明本图无提示词）时，才根据画面视觉内容反推一份可直接复现的高精度简体中文结构化提示词（120~240字，涵盖主体、姿态、穿搭、构图景别、光影氛围与画面质感），并把 promptSource 设为 ai_inferred",
+      "promptOriginal": "若已填写 sharedPrompt 则填 @shared（且 promptSource 必须为 original）；若原帖明确为本图提供了独立提示词，则优先填 @block:<N> 或一字不改原样照抄该原始提示词（严禁改写、润色、翻译、删减或调整格式/参数，且 promptSource 为 original）；仅当整帖完全没有提供原始提示词（或明确说明本图无提示词）时，只需输出 20~45 字简短简体中文画面检索关键词（用空格或顿号分隔主体、穿搭、姿态、场景、光影与风格，仅作站内文本搜索索引，不必写成完整生图提示词），并把 promptSource 设为 ai_inferred",
       "modelName": "若可从正文、自回评论、图片标注或博主习惯中推断出该作品所用生图模型，填最具体的模型名（如 GPT Image / Grok Imagine / Nano Banana / Seedream / Muse / Midjourney）；无法判断填空字符串",
       "category": "必须从允许分类中选一个"
     }
@@ -88,8 +88,8 @@ General classification rules (apply automatically to any creator or source):
      * infographics, educational/encyclopedia charts, timelines, algorithm/monetization/ops guides (e.g. X/Blue-check tips, traffic/engagement charts), or text-heavy knowledge posters;
      * follower-milestone thank-you/celebration posters (e.g. "4000+ followers", brand-logo banners) or standalone anniversary number graphics;
      * political/geopolitical/social satire comics, low-effort memes/stickers, or cute anthropomorphic cartoon-animal office/holiday gag illustrations (e.g. capybara/donkey/frog/hamster office-worker memes).
-   - SINGLE-PROMPT MULTI-IMAGE RULE (CRITICAL): When a post provides ONE original prompt and MULTIPLE finished artwork images (and does NOT explicitly assign different prompts to different images), EVERY finished artwork image in "works" MUST share that SAME original prompt via "sharedPrompt" + "promptOriginal": "@shared" and "promptSource": "original". NEVER assign the original prompt only to 1-2 images and set "promptSource": "ai_inferred" to reverse-engineer the remaining images — even if those images vary in pose, framing, seed, lighting, outfit, or model!
-   - Use "promptSource": "ai_inferred" ONLY when the post has NO written prompt at all (e.g. image-only showcase or pure chatter without a prompt), OR when the post explicitly states a specific image has no prompt.
+   - SINGLE-PROMPT MULTI-IMAGE RULE (CRITICAL): When a post provides ONE original prompt and MULTIPLE finished artwork images (and does NOT explicitly assign different prompts to different images), EVERY finished artwork image in "works" MUST share that SAME original prompt via "sharedPrompt" + "promptOriginal": "@shared" and "promptSource": "original". NEVER assign the original prompt only to 1-2 images and set "promptSource": "ai_inferred" for the remaining images — even if those images vary in pose, framing, seed, lighting, outfit, or model!
+   - Use "promptSource": "ai_inferred" ONLY when the post has NO written prompt at all (e.g. image-only showcase or pure chatter without a prompt), OR when the post explicitly states a specific image has no prompt. In that case, put ONLY concise Chinese search keywords (20~45 characters covering subject, outfit, pose, scene, lighting, style) into "promptOriginal" for internal search indexing — do NOT write a long reverse-engineered prompt.
    - Do NOT reject valid art/fashion/cosplay/portrait works for stylistic or maturity preferences.
    - Routing pose cards & costume cards (IMPORTANT):
      * Set "assetTarget": "pose" ONLY when the image is explicitly a POSE REFERENCE CARD / pose sheet / multi-angle pose template / stick-figure or mannequin pose chart / titled "姿势卡 / Pose Ref / Pose Sheet" intended as a reusable body pose reference.
@@ -801,7 +801,7 @@ export interface StaticGalleryWorkEntry {
   height?: number
   promptText: string
   promptZh: string
-  promptSource: 'original' | 'ai_inferred'
+  promptSource: 'original' | 'ai_inferred' | 'none'
   profileName?: string | null
   noteApiUrl?: string
   category: GalleryCategory
@@ -1046,7 +1046,7 @@ function buildStaticWorkEntries(
     strFrom(rawObj, 'catName', 'categoryName'),
     `${title} ${extraMeta} ${rawPrompt.slice(0, 400)}`
   )
-  const promptSource: 'original' | 'ai_inferred' = rawPrompt ? 'original' : 'ai_inferred'
+  const promptSource: 'original' | 'ai_inferred' | 'none' = rawPrompt ? 'original' : 'none'
 
   const paramsRec =
     rawObj.params && typeof rawObj.params === 'object' && !Array.isArray(rawObj.params)
@@ -1611,10 +1611,6 @@ export async function syncStaticSiteGallerySource(
     options.limit === null
       ? Number.POSITIVE_INFINITY
       : Math.min(50, Math.max(1, Math.trunc(options.limit ?? 20)))
-  const aiInferCap =
-    typeof options.aiInferCap === 'number' && options.aiInferCap > 0
-      ? Math.trunc(options.aiInferCap)
-      : limit
   const publishNow = options.publishNow !== false
   const isFeatured = options.isFeatured === true
   const allowEmptyPrompt = options.allowEmptyPrompt !== false
@@ -1671,17 +1667,7 @@ export async function syncStaticSiteGallerySource(
   })
   let alreadyExists = entries.length - pendingEntries.length
 
-  // 在单轮内限制总量与 AI 反推次数，避免单次 Worker 定时触发超时
-  const batch: StaticGalleryWorkEntry[] = []
-  let aiInferredInBatch = 0
-  for (const entry of pendingEntries) {
-    if (batch.length >= limit) break
-    if (!entry.promptText && !entry.noteApiUrl) {
-      if (aiInferredInBatch >= aiInferCap) continue
-      aiInferredInBatch += 1
-    }
-    batch.push(entry)
-  }
+  const batch: StaticGalleryWorkEntry[] = pendingEntries.slice(0, Number.isFinite(limit) ? limit : undefined)
   const remaining = Math.max(0, pendingEntries.length - batch.length)
 
   const itemResults: StaticSiteSyncResult['items'] = []
@@ -1735,8 +1721,8 @@ export async function syncStaticSiteGallerySource(
   const batchSha256Set = new Set<string>()
   let abortedBySubrequest = false
   let cursor = 0
-  // 无视觉反推条目启用 5 并发（贴合 Cloudflare Workers 6 并发连接限制），大幅加速大批量图库冷启动
-  const concurrency = aiInferredInBatch > 0 ? 1 : Math.min(5, Math.max(1, batch.length))
+  // 启用 5 并发（贴合 Cloudflare Workers 6 并发连接限制），无原词条目直接按纯参考图入库，不消耗视觉反推算力
+  const concurrency = Math.min(5, Math.max(1, batch.length))
 
   const processEntry = async (entry: StaticGalleryWorkEntry) => {
     const itemId = crypto.randomUUID()
@@ -1745,7 +1731,7 @@ export async function syncStaticSiteGallerySource(
     try {
       let effectiveImageUrl = entry.imageUrl
       let promptText = entry.promptText
-      let promptSource: 'original' | 'ai_inferred' = entry.promptSource
+      let promptSource: 'original' | 'ai_inferred' | 'none' = entry.promptSource
       let category = entry.category
       let noteModelHint: string | null = null
 
@@ -1857,26 +1843,7 @@ export async function syncStaticSiteGallerySource(
         if (!stored) {
           throw new Error('无图条目缺少提示词')
         }
-        const r2Obj = await env.BUCKET.get(stored.r2Key)
-        if (!r2Obj) {
-          throw new Error('无法读取已转存图片以执行 AI 提示词反推')
-        }
-        const imgBytes = new Uint8Array(await r2Obj.arrayBuffer())
-        const inferred = await inferPromptFromGalleryImage({
-          imageBase64: bytesToBase64(imgBytes),
-          imageMime: stored.mime,
-          includeOriginalPrompt: false,
-          title: entry.title,
-          env,
-        })
-        promptText = inferred.prompt.trim().slice(0, 8000)
-        if (!promptText) {
-          throw new Error('AI 反推提示词为空')
-        }
-        promptSource = 'ai_inferred'
-        if (category === '时尚写真') {
-          category = mapStaticCategory('', '', `${entry.title} ${promptText.slice(0, 400)}`)
-        }
+        promptSource = 'none'
       }
 
       const aspectRatio = inferAspectRatioFromDims(entry.width, entry.height)

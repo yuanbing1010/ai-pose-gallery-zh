@@ -132,8 +132,11 @@ export function GalleryExperience() {
           else delete next.sub
         }
         if ('kind' in patch) {
-          if (patch.kind === 't2i' || patch.kind === 'i2i_redraw') next.kind = patch.kind
-          else delete next.kind
+          if (patch.kind === 't2i' || patch.kind === 'i2i_redraw' || patch.kind === 'visual_ref') {
+            next.kind = patch.kind
+          } else {
+            delete next.kind
+          }
         }
         if ('category' in patch) {
           if (patch.category && patch.category !== '全部') next.category = patch.category

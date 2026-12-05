@@ -2,7 +2,6 @@ import { Hono } from 'hono'
 import type {
   AdminGalleryStatsSummary,
   GalleryCommentDTO,
-  GalleryCreationKind,
   GalleryItemStatus,
   GallerySyncSourcePlatform,
   RawPostBundle,
@@ -14,6 +13,7 @@ import {
 } from '../galleryAiParser'
 import { bytesToBase64, detectImageFormat } from '../crypto'
 import {
+  buildGalleryKindFilterSql,
   cleanTweetTextToPrompt,
   deleteGalleryReferenceImagesFromR2,
   downloadExternalImageToGalleryR2,
@@ -62,9 +62,10 @@ adminGalleryRoutes.get('/', async (c) => {
     where.push(`source_type = ?`)
     binds.push(source)
   }
-  if (kind === 't2i' || kind === 'i2i_redraw' || kind === 'recipe') {
-    where.push(`creation_kind = ?`)
-    binds.push(kind)
+  const kindFilter = buildGalleryKindFilterSql(kind)
+  if (kindFilter) {
+    where.push(kindFilter.clause)
+    binds.push(...kindFilter.binds)
   }
   if (q) {
     const like = `%${q}%`
@@ -86,7 +87,7 @@ adminGalleryRoutes.get('/', async (c) => {
     source === 'x_sync' ||
     source === 'user_t2i' ||
     source === 'user_recipe'
-  const hasKindFilter = kind === 't2i' || kind === 'i2i_redraw' || kind === 'recipe'
+  const hasKindFilter = Boolean(kindFilter)
   const activeFilterCount =
     (hasStatusFilter ? 1 : 0) +
     (hasSourceFilter ? 1 : 0) +
@@ -163,7 +164,7 @@ adminGalleryRoutes.get('/', async (c) => {
 
   const keyInfo = await getOrCreateGalleryIngestKey(c.env, { createIfMissing: false })
   return c.json({
-    items: (listRes.results || []).map((row) => mapGalleryItemRow(row, { isAdmin: true })),
+    items: (listRes.results || []).map((row) => mapGalleryItemRow(row, { isAdmin: true, exposeInferredPrompt: true })),
     total: resolvedTotal,
     stats,
     ingestKeyConfigured: Boolean(keyInfo.key),
@@ -242,14 +243,31 @@ adminGalleryRoutes.patch('/:id', async (c) => {
         ? body.profileName.trim().slice(0, 60)
         : null
       : existing.profile_name
-  const nextCreationKind: GalleryCreationKind =
+  const requestedKind = body.creationKind
+  const nextCreationKind: 't2i' | 'i2i_redraw' | 'recipe' =
     existing.source_type === 'user_recipe'
       ? 'recipe'
-      : body.creationKind === 't2i' || body.creationKind === 'i2i_redraw'
-        ? body.creationKind
-        : existing.creation_kind === 'i2i_redraw'
-          ? 'i2i_redraw'
-          : 't2i'
+      : requestedKind === 't2i' || requestedKind === 'i2i_redraw'
+        ? requestedKind
+        : requestedKind === 'visual_ref'
+          ? 't2i'
+          : existing.creation_kind === 'i2i_redraw'
+            ? 'i2i_redraw'
+            : 't2i'
+
+  const hasPromptBody = Boolean((nextPromptText || nextPromptZh).trim())
+  const nextPromptSource: 'original' | 'ai_inferred' | 'none' =
+    existing.source_type === 'user_recipe'
+      ? (existing.prompt_source ?? 'none')
+      : !hasPromptBody
+        ? 'none'
+        : requestedKind === 'visual_ref'
+          ? 'ai_inferred'
+          : requestedKind === 't2i'
+            ? 'original'
+            : existing.prompt_source === 'ai_inferred'
+              ? 'ai_inferred'
+              : 'original'
 
   const statusChanged = nextStatus !== existing.status
   const nextPublishedAt =
@@ -267,6 +285,7 @@ adminGalleryRoutes.patch('/:id', async (c) => {
       prompt_text = ?,
       prompt_zh = ?,
       prompt_public = ?,
+      prompt_source = ?,
       category = ?,
       aspect_ratio = ?,
       profile_name = ?,
@@ -285,6 +304,7 @@ adminGalleryRoutes.patch('/:id', async (c) => {
       nextPromptText,
       nextPromptZh,
       nextPromptPublic,
+      nextPromptSource,
       nextCategory,
       nextAspectRatio,
       nextProfileName,
@@ -304,7 +324,7 @@ adminGalleryRoutes.patch('/:id', async (c) => {
 
   return c.json({
     ok: true,
-    item: updated ? mapGalleryItemRow(updated, { isAdmin: true }) : null,
+    item: updated ? mapGalleryItemRow(updated, { isAdmin: true, exposeInferredPrompt: true }) : null,
   })
 })
 
@@ -478,13 +498,31 @@ adminGalleryRoutes.post('/batch', async (c) => {
     }
 
     if (patch.creationKind !== undefined) {
-      if (patch.creationKind !== 't2i' && patch.creationKind !== 'i2i_redraw') {
-        return c.json({ error: { message: '创作范式仅支持文生图或参考图转绘' } }, 400)
+      if (
+        patch.creationKind !== 't2i' &&
+        patch.creationKind !== 'i2i_redraw' &&
+        patch.creationKind !== 'visual_ref'
+      ) {
+        return c.json({ error: { message: '创作范式仅支持文生图、参考图转绘或纯图参考' } }, 400)
       }
-      setClauses.push(
-        `creation_kind = CASE WHEN source_type != 'user_recipe' THEN ? ELSE creation_kind END`
-      )
-      setBinds.push(patch.creationKind)
+      if (patch.creationKind === 'visual_ref') {
+        setClauses.push(
+          `creation_kind = CASE WHEN source_type != 'user_recipe' THEN 't2i' ELSE creation_kind END`
+        )
+        setClauses.push(
+          `prompt_source = CASE WHEN source_type != 'user_recipe' THEN (CASE WHEN TRIM(COALESCE(prompt_text, '')) != '' OR TRIM(COALESCE(prompt_zh, '')) != '' THEN 'ai_inferred' ELSE 'none' END) ELSE prompt_source END`
+        )
+      } else {
+        setClauses.push(
+          `creation_kind = CASE WHEN source_type != 'user_recipe' THEN ? ELSE creation_kind END`
+        )
+        setBinds.push(patch.creationKind)
+        if (patch.creationKind === 't2i') {
+          setClauses.push(
+            `prompt_source = CASE WHEN source_type != 'user_recipe' AND (TRIM(COALESCE(prompt_text, '')) != '' OR TRIM(COALESCE(prompt_zh, '')) != '') THEN 'original' ELSE prompt_source END`
+          )
+        }
+      }
     }
 
     if (patch.profileName !== undefined) {
@@ -707,8 +745,9 @@ adminGalleryRoutes.post('/import-post', async (c) => {
     typeof body.promptText === 'string' ? body.promptText : ''
   ).slice(0, 8000)
   const promptZh = typeof body.promptZh === 'string' ? body.promptZh.trim().slice(0, 8000) : ''
-  if (!promptText && !promptZh) {
-    return c.json({ error: { message: '请至少填写原始提示词或中文提示词' } }, 400)
+  const isVisualRefImport = body.creationKind === 'visual_ref'
+  if (!isVisualRefImport && !promptText && !promptZh) {
+    return c.json({ error: { message: '请至少填写原始提示词或中文提示词（无词请切换为「纯图参考」）' } }, 400)
   }
 
   const authorHandle = (
@@ -830,8 +869,16 @@ adminGalleryRoutes.post('/import-post', async (c) => {
     )
   }
 
-  const creationKind: GalleryCreationKind =
+  const creationKind: 't2i' | 'i2i_redraw' =
     storedRefs.length > 0 || body.creationKind === 'i2i_redraw' ? 'i2i_redraw' : 't2i'
+  const promptSource: 'original' | 'ai_inferred' | 'none' =
+    isVisualRefImport && storedRefs.length === 0
+      ? promptText || promptZh
+        ? 'ai_inferred'
+        : 'none'
+      : promptText || promptZh
+        ? 'original'
+        : 'none'
 
   const now = Date.now()
   const status: GalleryItemStatus = publishNow ? 'published' : 'pending'
@@ -841,12 +888,12 @@ adminGalleryRoutes.post('/import-post', async (c) => {
       id, source_type, creation_kind, source_platform, status, author_name,
       x_tweet_id, x_author_handle, x_author_name, x_author_avatar, x_tweet_url,
       external_id, external_url, reference_images_json,
-      title, prompt_text, prompt_zh, prompt_public,
+      title, prompt_text, prompt_zh, prompt_public, prompt_source,
       aspect_ratio, width, height,
       image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
       tags_json, category, is_featured,
       reviewed_by, reviewed_at, created_at, updated_at, published_at, shuffle_key
-    ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
+    ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
   )
     .bind(
       itemId,
@@ -865,6 +912,7 @@ adminGalleryRoutes.post('/import-post', async (c) => {
       title,
       promptText || promptZh,
       promptZh,
+      promptSource,
       aspectRatio,
       width,
       height,
@@ -891,7 +939,7 @@ adminGalleryRoutes.post('/import-post', async (c) => {
   return c.json(
     {
       ok: true,
-      item: created ? mapGalleryItemRow(created, { isAdmin: true }) : null,
+      item: created ? mapGalleryItemRow(created, { isAdmin: true, exposeInferredPrompt: true }) : null,
     },
     201
   )
@@ -1078,7 +1126,7 @@ adminGalleryRoutes.post('/import-x', async (c) => {
   return c.json(
     {
       ok: true,
-      item: created ? mapGalleryItemRow(created, { isAdmin: true }) : null,
+      item: created ? mapGalleryItemRow(created, { isAdmin: true, exposeInferredPrompt: true }) : null,
     },
     201
   )
@@ -1114,6 +1162,12 @@ adminGalleryRoutes.post('/ai-parse', async (c) => {
     authorName: typeof body.authorName === 'string' ? body.authorName.trim() : '',
     title: typeof body.title === 'string' ? body.title.trim() : undefined,
     mainText: typeof body.mainText === 'string' ? body.mainText.trim() : '',
+    promptBlocks: Array.isArray(body.promptBlocks)
+      ? body.promptBlocks
+          .map((x) => String(x || '').replace(/\r\n?/g, '\n').trim().slice(0, 8000))
+          .filter((x) => x.length >= 12)
+          .slice(0, 12)
+      : undefined,
     authorReplies: Array.isArray(body.authorReplies)
       ? body.authorReplies.map((x) => String(x || '').trim()).filter(Boolean)
       : undefined,

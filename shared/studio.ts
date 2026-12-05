@@ -3892,7 +3892,7 @@ export const GALLERY_CATEGORIES = [
 
 export type GalleryCategory = (typeof GALLERY_CATEGORIES)[number]
 export type GalleryItemSourceType = 'user_t2i' | 'user_recipe' | 'x_sync' | 'linux_do'
-export type GalleryCreationKind = 't2i' | 'i2i_redraw' | 'recipe'
+export type GalleryCreationKind = 't2i' | 'i2i_redraw' | 'recipe' | 'visual_ref'
 export type GalleryPromptSource = 'original' | 'ai_inferred' | 'none'
 export type GallerySourcePlatform = 'community' | 'x' | 'linux_do' | 'editorial'
 export type GalleryItemStatus = 'pending' | 'published' | 'rejected' | 'hidden'
@@ -4069,6 +4069,7 @@ export interface RawPostBundle {
   authorAvatar?: string | null
   title?: string
   mainText: string
+  promptBlocks?: string[]
   authorReplies?: string[]
   quoteText?: string
   images: RawPostImageInput[]

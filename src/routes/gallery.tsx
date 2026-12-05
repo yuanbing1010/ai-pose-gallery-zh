@@ -6,7 +6,7 @@ import type { GallerySortOrder } from '@/types/gallery'
 export interface GallerySearchParams {
   tab?: 'mine'
   sub?: 'bookmarks' | 'submissions'
-  kind?: 't2i' | 'i2i_redraw'
+  kind?: 't2i' | 'i2i_redraw' | 'visual_ref'
   category?: string
   sort?: Exclude<GallerySortOrder, 'featured'>
   aspect?: '3:4' | '9:16' | '1:1' | '4:3' | '16:9'
@@ -24,7 +24,9 @@ export const Route = createFileRoute('/gallery')({
     const out: GallerySearchParams = {}
     if (raw.tab === 'mine') out.tab = 'mine'
     if (raw.sub === 'bookmarks' || raw.sub === 'submissions') out.sub = raw.sub
-    if (raw.kind === 't2i' || raw.kind === 'i2i_redraw') out.kind = raw.kind
+    if (raw.kind === 't2i' || raw.kind === 'i2i_redraw' || raw.kind === 'visual_ref') {
+      out.kind = raw.kind
+    }
     if (typeof raw.category === 'string' && VALID_CATEGORIES.has(raw.category.trim())) {
       out.category = raw.category.trim()
     }

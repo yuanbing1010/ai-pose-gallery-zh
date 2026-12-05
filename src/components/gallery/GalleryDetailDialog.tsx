@@ -453,7 +453,10 @@ export function GalleryDetailDialog({
                             ? '参考转绘'
                             : item.creationKind === 'recipe'
                               ? '角色配方'
-                              : '文生图'}
+                              : item.creationKind === 'visual_ref' ||
+                                  !(item.promptText || item.promptZh)
+                                ? '纯图参考'
+                                : '文生图'}
                         </span>
                         <span className="text-xs text-muted-foreground">
                           {formatRelativeTime(item.publishedAt || item.createdAt)}
@@ -660,17 +663,8 @@ export function GalleryDetailDialog({
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-xs font-semibold text-muted-foreground">
-                                {item.promptSource === 'ai_inferred'
-                                  ? 'AI 反推参考词'
-                                  : isDetailRedraw
-                                    ? '转绘提示词'
-                                    : '提示词'}
+                                {isDetailRedraw ? '转绘提示词' : '提示词'}
                               </span>
-                              {item.promptSource === 'ai_inferred' && (
-                                <span className="inline-flex items-center rounded-full border border-border/80 bg-secondary/80 px-2 py-0.5 text-xs text-muted-foreground">
-                                  原帖未附词
-                                </span>
-                              )}
                               {item.promptText && item.promptZh && (
                                 <div className="inline-flex items-center gap-1 rounded-full bg-secondary p-0.5">
                                   <button
@@ -733,7 +727,7 @@ export function GalleryDetailDialog({
                         </div>
                       ) : (
                         <div className="rounded-2xl bg-secondary/50 p-3.5 text-xs text-muted-foreground">
-                          作者未公开原始提示词。
+                          暂无原始提示词，可将此图作为参考图继续创作。
                         </div>
                       ))}
 
@@ -856,7 +850,7 @@ export function GalleryDetailDialog({
                         </>
                       )}
 
-                      {(item.promptText || item.promptZh || item.sourceType === 'user_recipe') && (
+                      {item.promptText || item.promptZh || item.sourceType === 'user_recipe' ? (
                         <Button
                           type="button"
                           onClick={() => onRemix(item, { includeReferenceImages: false })}
@@ -868,15 +862,30 @@ export function GalleryDetailDialog({
                             <span className="font-mono opacity-85">({item.remixCount})</span>
                           )}
                         </Button>
+                      ) : (
+                        item.imageUrl && (
+                          <Button
+                            type="button"
+                            title="以当前成品图作为参考图继续转绘或换装换人"
+                            onClick={() => onRemix(item, { useArtworkAsReference: true })}
+                            className="skin-accent-btn h-10 flex-1 rounded-full border-0 text-xs font-bold"
+                          >
+                            <ImagesIcon className="size-4" />
+                            <span>以此图转绘</span>
+                          </Button>
+                        )
                       )}
                     </div>
 
                     {(() => {
+                      const hasPrimaryRemix = Boolean(
+                        item.promptText || item.promptZh || item.sourceType === 'user_recipe'
+                      )
                       const showReplayWithRef = Boolean(
                         isDetailRedraw && hasDetailRefs && (item.promptText || item.promptZh)
                       )
                       const showRedrawFromResult = Boolean(
-                        item.sourceType !== 'user_recipe' && item.imageUrl
+                        hasPrimaryRemix && item.sourceType !== 'user_recipe' && item.imageUrl
                       )
                       if (!showReplayWithRef && !showRedrawFromResult) return null
                       return (

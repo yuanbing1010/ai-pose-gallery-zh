@@ -223,7 +223,19 @@ export function GalleryMasonryCard({
           {/* 底部动作条：仅桌面端悬停浮现（移动端不遮图）；宽卡双钮、窄卡单钮；双主题下主钮始终亮暖白区分主次 */}
           <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-20 hidden items-center justify-end gap-1.5 opacity-0 transition-opacity duration-200 sm:flex sm:group-hover/card:opacity-100 sm:group-focus-within/card:opacity-100">
             <div className="pointer-events-auto flex max-w-full items-center justify-end gap-1.5">
-              {isRedraw ? (
+              {!(item.promptText || item.promptZh || item.sourceType === 'user_recipe') ? (
+                item.imageUrl && (
+                  <button
+                    type="button"
+                    title="以此成品图作为参考图继续转绘"
+                    onClick={() => onRemix(item, { useArtworkAsReference: true })}
+                    className="group inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-black/10 bg-[#FAF8F3]/95 pr-2 pl-2.5 text-xs font-bold whitespace-nowrap text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-[0.96]"
+                  >
+                    <span>以此图转绘</span>
+                    <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                  </button>
+                )
+              ) : isRedraw ? (
                 <>
                   {(item.promptText || item.promptZh) && (
                     <button
@@ -261,17 +273,15 @@ export function GalleryMasonryCard({
                       <ArrowUpRightIcon className="size-3.5 text-white/80 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                     </button>
                   )}
-                  {(item.promptText || item.promptZh || item.sourceType === 'user_recipe') && (
-                    <button
-                      type="button"
-                      title="套用同款提示词或配方生成"
-                      onClick={() => onRemix(item, { includeReferenceImages: false })}
-                      className="group inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-black/10 bg-[#FAF8F3]/95 pr-2 pl-2.5 text-xs font-bold whitespace-nowrap text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-[0.96]"
-                    >
-                      <span>做同款</span>
-                      <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    title="套用同款提示词或配方生成"
+                    onClick={() => onRemix(item, { includeReferenceImages: false })}
+                    className="group inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-black/10 bg-[#FAF8F3]/95 pr-2 pl-2.5 text-xs font-bold whitespace-nowrap text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-[0.96]"
+                  >
+                    <span>做同款</span>
+                    <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                  </button>
                 </>
               )}
             </div>

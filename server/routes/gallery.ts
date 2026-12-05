@@ -16,6 +16,7 @@ import type { JobRow } from '../db'
 import { lookupCreatorParserRule, parseRawPostWithVisionAi } from '../galleryAiParser'
 import {
   buildGalleryCategoryFilterSql,
+  buildGalleryKindFilterSql,
   buildSanitizedPublicRecipe,
   cleanTweetTextToPrompt,
   deleteGalleryReferenceImagesFromR2,
@@ -94,7 +95,8 @@ galleryRoutes.get('/material-cards', async (c) => {
         来源: authorLabel,
         来源地址: sourceHomeUrl,
         原帖地址: postUrl,
-        描述: (row.prompt_text || '').trim() || undefined,
+        描述:
+          row.prompt_source === 'ai_inferred' ? undefined : (row.prompt_text || '').trim() || undefined,
         检索: `${poseName} ${cat} ${system} ${authorLabel} ${row.prompt_text || ''}`.toLowerCase(),
       })
     } else if (row.asset_target === 'costume') {
@@ -115,7 +117,8 @@ galleryRoutes.get('/material-cards', async (c) => {
         来源: authorLabel,
         来源地址: sourceHomeUrl,
         原帖地址: postUrl,
-        描述: (row.prompt_text || '').trim() || undefined,
+        描述:
+          row.prompt_source === 'ai_inferred' ? undefined : (row.prompt_text || '').trim() || undefined,
         检索: `${costumeName} ${cat} ${authorLabel} ${row.prompt_text || ''}`.toLowerCase(),
       })
     }
@@ -246,9 +249,10 @@ promptGalleryRoutes.get('/items', async (c) => {
     where.push(`source_type = ?`)
     binds.push(source)
   }
-  if (kind === 't2i' || kind === 'i2i_redraw' || kind === 'recipe') {
-    where.push(`creation_kind = ?`)
-    binds.push(kind)
+  const kindFilter = buildGalleryKindFilterSql(kind)
+  if (kindFilter) {
+    where.push(kindFilter.clause)
+    binds.push(...kindFilter.binds)
   }
   if (category && category !== '全部') {
     const catFilter = buildGalleryCategoryFilterSql(category)
@@ -1831,6 +1835,12 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
   }
 
   const incomingMainText = typeof body.mainText === 'string' ? body.mainText.trim().slice(0, 8000) : ''
+  const incomingPromptBlocks = Array.isArray(body.promptBlocks)
+    ? body.promptBlocks
+        .map((x) => String(x || '').replace(/\r\n?/g, '\n').trim().slice(0, 8000))
+        .filter((x) => x.length >= 12)
+        .slice(0, 12)
+    : undefined
   const incomingAuthorReplies = Array.isArray(body.authorReplies)
     ? body.authorReplies
         .map((x) => String(x || '').trim().slice(0, 8000))
@@ -1925,6 +1935,7 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
     authorAvatar,
     title: typeof body.title === 'string' ? body.title.trim().slice(0, 120) : undefined,
     mainText: resolvedMainText,
+    promptBlocks: incomingPromptBlocks && incomingPromptBlocks.length > 0 ? incomingPromptBlocks : undefined,
     authorReplies: incomingAuthorReplies,
     quoteText: typeof body.quoteText === 'string' ? body.quoteText.trim().slice(0, 8000) : undefined,
     images: rawImages,
@@ -2090,7 +2101,9 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
             work.title,
             work.promptOriginal,
             work.promptZh,
-            work.promptSource === 'ai_inferred' ? 'ai_inferred' : 'original',
+            work.promptSource === 'ai_inferred' || work.promptSource === 'none'
+              ? work.promptSource
+              : 'original',
             aspectRatio,
             resultInput?.width ?? null,
             resultInput?.height ?? null,

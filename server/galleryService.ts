@@ -216,6 +216,31 @@ export function normalizeGalleryCategory(raw?: string | null): string {
   return '时尚写真'
 }
 
+/** 构造与 mapGalleryItemRow 一致的 SQL 作品类型条件（零迁移按原词存在性区分文生图与纯图参考） */
+export function buildGalleryKindFilterSql(rawKind: string): {
+  clause: string
+  binds: string[]
+} | null {
+  const hasPublicOriginalPromptSql =
+    "(COALESCE(prompt_source, 'original') = 'original' AND (TRIM(COALESCE(prompt_text, '')) != '' OR TRIM(COALESCE(prompt_zh, '')) != '') AND (source_type != 'user_t2i' OR prompt_public = 1))"
+  if (rawKind === 'visual_ref') {
+    return {
+      clause: `(creation_kind = 't2i' AND source_type != 'user_recipe' AND NOT ${hasPublicOriginalPromptSql})`,
+      binds: [],
+    }
+  }
+  if (rawKind === 't2i') {
+    return {
+      clause: `(creation_kind = 't2i' AND source_type != 'user_recipe' AND ${hasPublicOriginalPromptSql})`,
+      binds: [],
+    }
+  }
+  if (rawKind === 'i2i_redraw' || rawKind === 'recipe') {
+    return { clause: `creation_kind = ?`, binds: [rawKind] }
+  }
+  return null
+}
+
 /** 构造与 normalizeGalleryCategory 完全一致的 SQL 分类条件（兼容历史旧分类与默认回退项） */
 export function buildGalleryCategoryFilterSql(rawCategory: string): {
   clause: string
@@ -292,7 +317,7 @@ export async function deleteGalleryReferenceImagesFromR2(
 
 export function mapGalleryItemRow(
   row: GalleryItemRow,
-  options: { viewerUserId?: string | null; isAdmin?: boolean } = {}
+  options: { viewerUserId?: string | null; isAdmin?: boolean; exposeInferredPrompt?: boolean } = {}
 ): GalleryItemDTO {
   const isOwner = Boolean(options.viewerUserId && row.author_user_id === options.viewerUserId)
   const isAdmin = Boolean(options.isAdmin)
@@ -321,7 +346,7 @@ export function mapGalleryItemRow(
     label: ref.label,
   }))
 
-  const creationKind: GalleryCreationKind =
+  const rawCreationKind: 't2i' | 'i2i_redraw' | 'recipe' =
     row.creation_kind === 't2i' ||
     row.creation_kind === 'i2i_redraw' ||
     row.creation_kind === 'recipe'
@@ -332,12 +357,23 @@ export function mapGalleryItemRow(
           ? 'i2i_redraw'
           : 't2i'
 
-  // 严格遵守安全边界：user_recipe 绝不暴露内部编译指令；user_t2i 仅在公开或本人/管理员可见时返回
+  const hasPublicOriginalPrompt =
+    row.prompt_source !== 'ai_inferred' &&
+    row.prompt_source !== 'none' &&
+    Boolean((row.prompt_text || row.prompt_zh || '').trim()) &&
+    (row.source_type !== 'user_t2i' || promptPublic)
+
+  const creationKind: GalleryCreationKind =
+    rawCreationKind === 't2i' && !hasPublicOriginalPrompt ? 'visual_ref' : rawCreationKind
+
+  // 严格遵守安全边界：user_recipe 绝不暴露内部编译指令；ai_inferred 仅留库作搜索索引，用户端不对外展示
+  const hideInferredPrompt = row.prompt_source === 'ai_inferred' && !options.exposeInferredPrompt
   const canExposePrompt =
-    row.source_type === 'x_sync' ||
-    sourcePlatform === 'linux_do' ||
-    sourcePlatform === 'x' ||
-    (row.source_type === 'user_t2i' && (promptPublic || isOwner || isAdmin))
+    !hideInferredPrompt &&
+    (row.source_type === 'x_sync' ||
+      sourcePlatform === 'linux_do' ||
+      sourcePlatform === 'x' ||
+      (row.source_type === 'user_t2i' && (promptPublic || isOwner || isAdmin)))
 
   // 标签功能已废弃，统一返回空数组
   const tags: string[] = []
@@ -383,8 +419,9 @@ export function mapGalleryItemRow(
     promptText: canExposePrompt ? row.prompt_text || '' : '',
     promptZh: canExposePrompt ? row.prompt_zh || '' : '',
     promptPublic,
-    promptSource:
-      row.prompt_source === 'ai_inferred' || row.prompt_source === 'none'
+    promptSource: hideInferredPrompt
+      ? 'none'
+      : row.prompt_source === 'ai_inferred' || row.prompt_source === 'none'
         ? row.prompt_source
         : (row.prompt_text || row.prompt_zh || '').trim()
           ? 'original'
@@ -978,7 +1015,7 @@ function extractLinuxDoCookedAssets(cookedHtml: string): {
   }
 
   const plainText = htmlToCleanText(cookedHtml)
-  const suggestedPrompt = (codeBlocks.length > 0 ? codeBlocks.join('\n\n') : plainText).slice(0, 3000)
+  const suggestedPrompt = (codeBlocks.length > 0 ? codeBlocks.join('\n\n') : plainText).slice(0, 8000)
 
   return { images: images.slice(0, 12), suggestedPrompt, plainText }
 }

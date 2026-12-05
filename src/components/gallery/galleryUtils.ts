@@ -29,6 +29,7 @@ export const KIND_OPTIONS: Array<{ value: 'all' | GalleryCreationKind; label: st
   { value: 'all', label: '全部类型' },
   { value: 't2i', label: '文生图' },
   { value: 'i2i_redraw', label: '参考转绘' },
+  { value: 'visual_ref', label: '纯图参考' },
 ]
 
 export const SORT_OPTIONS: Array<{ value: GallerySortOrder; label: string }> = [

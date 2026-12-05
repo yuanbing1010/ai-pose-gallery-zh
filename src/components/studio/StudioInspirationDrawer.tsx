@@ -28,11 +28,13 @@ const KIND_OPTIONS: Array<{ id: 'all' | GalleryCreationKind; label: string }> = 
   { id: 'all', label: '全部' },
   { id: 't2i', label: '文生图' },
   { id: 'i2i_redraw', label: '参考转绘' },
+  { id: 'visual_ref', label: '纯图参考' },
   { id: 'recipe', label: '角色配方' },
 ]
 
 function kindLabel(kind: GalleryCreationKind): string {
   if (kind === 'i2i_redraw') return '转绘'
+  if (kind === 'visual_ref') return '纯图参考'
   if (kind === 'recipe') return '配方'
   return '文生图'
 }
@@ -125,12 +127,16 @@ export function StudioInspirationDrawer({
 
   const handleApply = (
     item: GalleryItemDTO,
-    options?: { includeReferenceImages?: boolean }
+    options?: { includeReferenceImages?: boolean; useArtworkAsReference?: boolean }
   ) => {
     playBrassDialTick()
     applyGalleryRemix(item, options)
     onOpenChange(false)
   }
+
+  const isVisualRefItem = (item: GalleryItemDTO): boolean =>
+    item.creationKind === 'visual_ref' ||
+    (item.sourceType !== 'user_recipe' && !resolveItemPrompt(item))
 
   const resolveItemPrompt = (item: GalleryItemDTO): string => {
     if (!item.promptPublic) return ''
@@ -269,14 +275,23 @@ export function StudioInspirationDrawer({
               <Button
                 type="button"
                 size="sm"
-                onClick={() => handleApply(previewItem, { includeReferenceImages: false })}
+                onClick={() =>
+                  handleApply(
+                    previewItem,
+                    isVisualRefItem(previewItem)
+                      ? { useArtworkAsReference: true }
+                      : { includeReferenceImages: false }
+                  )
+                }
                 className="skin-accent-btn h-9 flex-1 rounded-full text-xs font-semibold"
               >
                 <SparklesIcon className="size-3.5" />
                 <span>
-                  {previewItem.creationKind === 'i2i_redraw'
-                    ? '换我的图做同款'
-                    : '填入创作台'}
+                  {isVisualRefItem(previewItem)
+                    ? '以此图转绘'
+                    : previewItem.creationKind === 'i2i_redraw'
+                      ? '换我的图做同款'
+                      : '填入创作台'}
                 </span>
               </Button>
               {previewItem.referenceImages && previewItem.referenceImages.length > 0 && (
@@ -388,11 +403,16 @@ export function StudioInspirationDrawer({
                             size="sm"
                             variant="outline"
                             onClick={() =>
-                              handleApply(item, { includeReferenceImages: false })
+                              handleApply(
+                                item,
+                                isVisualRefItem(item)
+                                  ? { useArtworkAsReference: true }
+                                  : { includeReferenceImages: false }
+                              )
                             }
                             className="h-7 w-full rounded-full px-2.5 text-xs font-semibold"
                           >
-                            一键填入
+                            {isVisualRefItem(item) ? '以此图转绘' : '一键填入'}
                           </Button>
                         </div>
                       </article>
