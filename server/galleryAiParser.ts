@@ -52,6 +52,7 @@ const PROVIDER_MODEL_ALIASES: Record<string, string> = {
 const AI_PARSER_SYSTEM_PROMPT = `You are a precision multimodal curator for an AI image generation prompt gallery.
 You receive a raw external post consisting of:
 - Main post text
+- Optional extracted verbatim prompt blocks ([BLOCK_0], [BLOCK_1], ...) from code blocks or collapsible sections in the post
 - Optional author self-replies (often where the actual prompt is placed, e.g. "Prompt ↓" or "see reply")
 - Optional quoted post text (someone else's post — DO NOT copy quoted text as the prompt unless the author explicitly states they used the quoted prompt)
 - Numbered images [IMG_0], [IMG_1], ...
@@ -62,7 +63,7 @@ Your task is to analyze BOTH the text AND the actual visual content of every ima
 {
   "isValidArtPost": true,
   "skipReason": "",
-  "sharedPrompt": "可选：若本帖多张成品图共用同一份原帖提示词，只需在此处完整填写一次，下方各条 works 的 promptOriginal 留空或填 @shared 即可，避免重复输出超长文本导致截断",
+  "sharedPrompt": "当原帖仅提供一份原始提示词（且未明确为不同图片指定各自独立提示词）时必填：若提供了 [BLOCK_0] 等原始代码块且该块就是提示词，直接填 @block:0（多块合并填 @block:0+@block:1）；否则一字不改原样照抄原始提示词；下方所有成品图的 works 均必须设 promptSource 为 original、promptOriginal 填 @shared",
   "works": [
     {
       "creationKind": "t2i" | "i2i_redraw",
@@ -72,7 +73,7 @@ Your task is to analyze BOTH the text AND the actual visual content of every ima
       "referenceImageIndices": [],
       "title": "简短有质感的中文作品标题（6~24字）",
       "promptSource": "original" | "ai_inferred",
-      "promptOriginal": "若已填写 sharedPrompt 且本图复用该词则填 @shared；若原帖针对本图提供独立提示词则填提纯后的原始提示词（保留英文或中文原貌，剔除寒暄/感叹/Prompt↓/#hashtag/n=6/水印指令）；若原帖未附提示词但图片为高质量成品图或参考卡，则根据画面视觉内容反推一份可直接复现的高精度简体中文结构化提示词（120~240字，涵盖主体、姿态、穿搭、构图景别、光影氛围与画面质感），并把 promptSource 设为 ai_inferred",
+      "promptOriginal": "若已填写 sharedPrompt 则填 @shared（且 promptSource 必须为 original）；若原帖明确为本图提供了独立提示词，则优先填 @block:<N> 或一字不改原样照抄该原始提示词（严禁改写、润色、翻译、删减或调整格式/参数，且 promptSource 为 original）；仅当整帖完全没有提供原始提示词（或明确说明本图无提示词）时，才根据画面视觉内容反推一份可直接复现的高精度简体中文结构化提示词（120~240字，涵盖主体、姿态、穿搭、构图景别、光影氛围与画面质感），并把 promptSource 设为 ai_inferred",
       "modelName": "若可从正文、自回评论、图片标注或博主习惯中推断出该作品所用生图模型，填最具体的模型名（如 GPT Image / Grok Imagine / Nano Banana / Seedream / Muse / Midjourney）；无法判断填空字符串",
       "category": "必须从允许分类中选一个"
     }
@@ -81,14 +82,14 @@ Your task is to analyze BOTH the text AND the actual visual content of every ima
 
 General classification rules (apply automatically to any creator or source):
 1. Artwork quality gate, text-only prompts & promptless artwork reverse-engineering (IMPORTANT):
-   - Text-only prompt posts (Total images provided: 0): If the post has NO images but DOES contain a genuine, reusable AI image generation prompt (detailed visual scene/portrait/style prompt), KEEP it! Set "isValidArtPost": true, "assetTarget": "gallery", "resultImageIndex": null, "referenceImageIndices": [], "creationKind": "t2i", "promptSource": "original", and put the cleaned prompt in "promptOriginal". Set "isValidArtPost": false only if a text-only post is plain chatter/news/opinions with no reusable image generation prompt.
+   - Text-only prompt posts (Total images provided: 0): If the post has NO images but DOES contain a genuine, reusable AI image generation prompt (detailed visual scene/portrait/style prompt), KEEP it! Set "isValidArtPost": true, "assetTarget": "gallery", "resultImageIndex": null, "referenceImageIndices": [], "creationKind": "t2i", "promptSource": "original", and put the verbatim original prompt (or "@block:0") in "promptOriginal". Set "isValidArtPost": false only if a text-only post is plain chatter/news/opinions with no reusable image generation prompt.
    - Set "isValidArtPost": false when the images are NOT high-value visual artworks or pose/costume reference cards, including:
      * software/UI screenshots, error popups, parameter panels, chat screenshots, plain text announcements, or empty/broken images;
      * infographics, educational/encyclopedia charts, timelines, algorithm/monetization/ops guides (e.g. X/Blue-check tips, traffic/engagement charts), or text-heavy knowledge posters;
      * follower-milestone thank-you/celebration posters (e.g. "4000+ followers", brand-logo banners) or standalone anniversary number graphics;
      * political/geopolitical/social satire comics, low-effort memes/stickers, or cute anthropomorphic cartoon-animal office/holiday gag illustrations (e.g. capybara/donkey/frog/hamster office-worker memes).
-   - If the post has NO written prompt and the images ARE genuine high-quality visual artworks or pose/costume reference cards, keep them, set "promptSource": "ai_inferred", and reverse-engineer a reusable prompt in "promptOriginal" describing THAT specific image.
-   - If the post DOES provide a usable prompt for valid artwork, set "promptSource": "original" and faithfully preserve the author's prompt without summarizing or truncating it.
+   - SINGLE-PROMPT MULTI-IMAGE RULE (CRITICAL): When a post provides ONE original prompt and MULTIPLE finished artwork images (and does NOT explicitly assign different prompts to different images), EVERY finished artwork image in "works" MUST share that SAME original prompt via "sharedPrompt" + "promptOriginal": "@shared" and "promptSource": "original". NEVER assign the original prompt only to 1-2 images and set "promptSource": "ai_inferred" to reverse-engineer the remaining images — even if those images vary in pose, framing, seed, lighting, outfit, or model!
+   - Use "promptSource": "ai_inferred" ONLY when the post has NO written prompt at all (e.g. image-only showcase or pure chatter without a prompt), OR when the post explicitly states a specific image has no prompt.
    - Do NOT reject valid art/fashion/cosplay/portrait works for stylistic or maturity preferences.
    - Routing pose cards & costume cards (IMPORTANT):
      * Set "assetTarget": "pose" ONLY when the image is explicitly a POSE REFERENCE CARD / pose sheet / multi-angle pose template / stick-figure or mannequin pose chart / titled "姿势卡 / Pose Ref / Pose Sheet" intended as a reusable body pose reference.
@@ -101,11 +102,11 @@ General classification rules (apply automatically to any creator or source):
    - Choose "i2i_redraw" ONLY when at least one image is clearly a SOURCE REFERENCE image (original real photo, raw portrait, sketch/lineart, or explicitly labeled 原图/参考图/Before/垫图/Face Ref/Outfit Ref/Figure 1 reference) paired with the stylized/edited REDRAW result, OR when the prompt explicitly instructs editing/overlaying an uploaded photo (e.g. "在图片上方加上...", "keep the person in the photo and change..."). Never classify a standalone text-to-image scene/portrait prompt with no reference image as "i2i_redraw".
    - Choose "t2i" when multiple images are variations/outputs of the SAME prompt (e.g. n=4 / n=6 / n=9 batches, multiple poses/looks in one post, or multi-image showcases). By DEFAULT, collect ALL distinct high-quality finished artwork images (at most ONE entry in "works" per distinct resultImageIndex, up to 12 images; NEVER emit multiple works pointing to the same resultImageIndex even if one image is a multi-panel grid/collage; give each image an accurate specific title matching what is in THAT image, and set referenceImageIndices: []). Skip only obvious duplicates, broken images, or non-artwork screenshots.
    - NEVER put resultImageIndex inside referenceImageIndices.
-4. Prompt hygiene & quoted-prompt responses:
-   - If the main post explicitly directs readers to the quoted original post for the prompt (e.g. "click the original post button"), extract the clean prompt from QUOTED POST; otherwise prefer AUTHOR SELF-REPLIES or MAIN POST TEXT and never duplicate the same prompt twice.
-   - Strip conversational intros/outros ("我靠！！", "绝了！！", "不要用gpt", "期待返图", "最终效果：...", hashtags, "Prompt ↓", "Image generation prompt:", model-list headings, and @mentions/thank-yous).
-   - Strip batch generation flags (e.g. "n=4", "n=6", "--v 6", "--ar 3:4") and personal signature/watermark instructions when clearly an author brand overlay.
-   - Keep the FULL detailed structured prompt (including Negative Prompt if present, separated by a blank line) without truncating or summarizing it.
+4. VERBATIM ORIGINAL PROMPT PRESERVATION (CRITICAL — DO NOT MODIFY ORIGINAL PROMPTS):
+   - If the post provides an original prompt, you MUST preserve it 100% VERBATIM (word-for-word, character-for-character) WITHOUT any rewriting, polishing, translating, paraphrasing, typo-fixing, reformatting (keep original JSON/Markdown/line breaks/punctuation), or deleting any parameters/flags/clauses inside the prompt (keep --ar, --v, n=4, Negative Prompt, style tags, etc. intact).
+   - If EXTRACTED VERBATIM PROMPT BLOCKS ([BLOCK_0], [BLOCK_1], ...) are provided and a block IS the original prompt, ALWAYS output "@block:0" (or "@block:0+@block:1" if one prompt spans multiple blocks) instead of retyping it.
+   - If the main post explicitly directs readers to the quoted original post for the prompt (e.g. "click the original post button"), extract the exact prompt verbatim from QUOTED POST; otherwise prefer EXTRACTED VERBATIM PROMPT BLOCKS, AUTHOR SELF-REPLIES, or MAIN POST TEXT and never duplicate the same prompt twice.
+   - Only exclude clearly separate outside-the-prompt forum/tweet chatter lines before or after the prompt body (such as standalone intro/outro lines like "分享一个提示词：", "Prompt ↓", "效果如图，欢迎返图", or standalone trailing #hashtags / @mentions). Never alter anything inside the prompt itself.
 5. Allowed categories (choose EXACT string using this strict top-down priority, no other values): ${GALLERY_CATEGORIES.join(' / ')}:
    - "动漫次元": Non-photorealistic anime, game character art, manga, cel-shaded, illustration, comic, or painterly styles.
    - "创意艺术": Surreal/concept visual art, graphic posters, typography/papercraft/porcelain/embossing/miniature/tilt-shift/tiny-planet, pixel/retro game art, experimental design, OR pure scenery/architecture/animals/food/still-life with NO human subject.
@@ -114,6 +115,218 @@ General classification rules (apply automatically to any creator or source):
    - "日常抓拍": Photorealistic candid everyday life, smartphone/iPhone selfie, bedroom/home casual, street candid, cafe/park casual moment, documentary travel snapshot.
    - "时尚写真": All other photorealistic human portraits (commercial editorial fashion, magazine shoot, couture/gown styling, luxury indoor portrait, studio/cinematic portrait).
 6. Output valid JSON only.`
+
+function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n?/g, '\n').trim()
+}
+
+export function resolvePromptBlockReferences(raw: string, promptBlocks: string[]): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed || promptBlocks.length === 0) return null
+  const tokenRe =
+    /^(?:@?block[:_](\d+)|\[BLOCK_(\d+)\])(?:\s*(?:\+|,|&|\n+)\s*(?:@?block[:_](\d+)|\[BLOCK_(\d+)\]))*$/i
+  if (!tokenRe.test(trimmed)) return null
+  const resolved: string[] = []
+  const seen = new Set<number>()
+  for (const m of trimmed.matchAll(/(?:@?block[:_](\d+)|\[BLOCK_(\d+)\])/gi)) {
+    const idx = Number(m[1] ?? m[2])
+    if (!Number.isInteger(idx) || idx < 0 || idx >= promptBlocks.length || seen.has(idx)) continue
+    seen.add(idx)
+    const block = normalizeLineEndings(promptBlocks[idx] || '')
+    if (block) resolved.push(block)
+  }
+  return resolved.length > 0 ? resolved.join('\n\n') : null
+}
+
+function buildNormalizedCharMap(text: string): { norm: string; origIdx: number[] } {
+  let norm = ''
+  const origIdx: number[] = []
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (/[\p{L}\p{N}]/u.test(ch)) {
+      norm += ch.toLowerCase()
+      origIdx.push(i)
+    }
+  }
+  return { norm, origIdx }
+}
+
+function ngramOverlap(a: string, b: string): number {
+  const n = a.length >= 6 && b.length >= 6 ? 3 : 2
+  if (a.length < n || b.length < n) return a === b ? 1 : 0
+  const setA = new Set<string>()
+  for (let i = 0; i <= a.length - n; i++) setA.add(a.slice(i, i + n))
+  let hits = 0
+  let totalB = 0
+  const seenB = new Set<string>()
+  for (let i = 0; i <= b.length - n; i++) {
+    const g = b.slice(i, i + n)
+    if (seenB.has(g)) continue
+    seenB.add(g)
+    totalB += 1
+    if (setA.has(g)) hits += 1
+  }
+  return hits / Math.max(1, Math.min(setA.size, totalB))
+}
+
+function expandVerbatimBoundaries(source: string, start: number, end: number): string {
+  let s = start
+  let e = end
+  while (s > 0 && /[{[(<"'`“‘「【]/.test(source[s - 1])) {
+    s -= 1
+  }
+  const jsonLead = source.slice(0, s).match(/(?:^|\n)([ \t]*\{[ \t]*\n?[ \t]*)$/)
+  if (jsonLead) {
+    s -= jsonLead[1].length
+  }
+  while (e < source.length && /[}\])>"'`”’」】.。!！?？]/.test(source[e])) {
+    e += 1
+  }
+  const sliceSoFar = source.slice(s, e)
+  if (sliceSoFar.trimStart().startsWith('{') && !sliceSoFar.trimEnd().endsWith('}')) {
+    const jsonTrail = source.slice(e).match(/^([ \t]*\n?[ \t]*\})/)
+    if (jsonTrail) {
+      e += jsonTrail[1].length
+    }
+  }
+  return source.slice(s, e).trim()
+}
+
+/**
+ * 将模型提取的原始提示词对齐回原帖未改动原文，避免大模型暗中润色、改格式或漏字。
+ */
+export function alignPromptToOriginalSource(
+  rawCandidate: string,
+  sources: string[],
+  promptBlocks: string[] = []
+): { text: string; matchedVerbatim: boolean } {
+  const candidate = normalizeLineEndings(rawCandidate)
+  if (candidate.length < 10) return { text: candidate, matchedVerbatim: false }
+  const candMap = buildNormalizedCharMap(candidate)
+  if (candMap.norm.length < 8) return { text: candidate, matchedVerbatim: false }
+
+  // 1. 优先匹配原帖代码块/折叠块（边界最清晰，避免模型改写 JSON 或删参数）
+  for (const block of promptBlocks) {
+    const cleanBlock = normalizeLineEndings(block)
+    if (!cleanBlock) continue
+    if (cleanBlock === candidate) return { text: cleanBlock, matchedVerbatim: true }
+    const blockMap = buildNormalizedCharMap(cleanBlock)
+    if (blockMap.norm.length === 0) continue
+    const lenRatio = candMap.norm.length / blockMap.norm.length
+    if (lenRatio >= 0.65 && lenRatio <= 1.35) {
+      if (
+        blockMap.norm === candMap.norm ||
+        blockMap.norm.includes(candMap.norm) ||
+        ngramOverlap(blockMap.norm, candMap.norm) >= 0.72
+      ) {
+        return { text: cleanBlock, matchedVerbatim: true }
+      }
+    }
+  }
+
+  const cleanSources = sources.map(normalizeLineEndings).filter((s) => s.length >= 12)
+
+  // 2. 原文精确子串命中
+  for (const src of cleanSources) {
+    if (src.includes(candidate)) {
+      return { text: candidate, matchedVerbatim: true }
+    }
+  }
+
+  // 3. 仅标点/引号/换行/空白/大小写被模型改动时，直接按字符索引映射回原文切片
+  for (const src of cleanSources) {
+    const srcMap = buildNormalizedCharMap(src)
+    const pos = srcMap.norm.indexOf(candMap.norm)
+    if (pos !== -1) {
+      const origStart = srcMap.origIdx[pos]
+      const origEnd = srcMap.origIdx[pos + candMap.norm.length - 1] + 1
+      return { text: expandVerbatimBoundaries(src, origStart, origEnd), matchedVerbatim: true }
+    }
+  }
+
+  // 4. 模型对长提示词中段做了轻微增删改写时，用首尾锚点 + n-gram 校验安全回贴原文片段
+  if (candMap.norm.length >= 36) {
+    for (const src of cleanSources) {
+      const srcMap = buildNormalizedCharMap(src)
+      if (srcMap.norm.length < 36) continue
+
+      let startPos = -1
+      let startOff = 0
+      outerStart: for (const anchorLen of [24, 16]) {
+        for (const off of [0, 6, 14]) {
+          if (off + anchorLen > candMap.norm.length) continue
+          const found = srcMap.norm.indexOf(candMap.norm.slice(off, off + anchorLen))
+          if (found !== -1) {
+            startPos = Math.max(0, found - off)
+            startOff = off
+            break outerStart
+          }
+        }
+      }
+      if (startPos === -1) continue
+
+      let endPos = -1
+      let endOff = 0
+      outerEnd: for (const anchorLen of [24, 16]) {
+        for (const off of [0, 6, 14]) {
+          const sliceStart = candMap.norm.length - off - anchorLen
+          if (sliceStart < 0) continue
+          const found = srcMap.norm.lastIndexOf(candMap.norm.slice(sliceStart, sliceStart + anchorLen))
+          if (found !== -1 && found + anchorLen > startPos) {
+            endPos = Math.min(srcMap.norm.length, found + anchorLen + off)
+            endOff = off
+            break outerEnd
+          }
+        }
+      }
+      if (endPos <= startPos) continue
+
+      const spanNorm = srcMap.norm.slice(startPos, endPos)
+      const ratio = spanNorm.length / candMap.norm.length
+      if (ratio < 0.72 || ratio > 1.35) continue
+      if (ngramOverlap(spanNorm, candMap.norm) < 0.65) continue
+
+      let origStart = srcMap.origIdx[startPos]
+      let origEnd = srcMap.origIdx[endPos - 1] + 1
+      if (startOff > 0) {
+        while (origStart > 0 && /[\p{L}\p{N}_-]/u.test(src[origStart - 1])) origStart -= 1
+      }
+      if (endOff > 0) {
+        while (origEnd < src.length && /[\p{L}\p{N}_-]/u.test(src[origEnd])) origEnd += 1
+      }
+      return { text: expandVerbatimBoundaries(src, origStart, origEnd), matchedVerbatim: true }
+    }
+  }
+
+  return { text: candidate, matchedVerbatim: false }
+}
+
+/**
+ * 同帖仅有一份原始提示词时，强制将该原始提示词统一赋予同帖全部成品图，杜绝个别图误走大模型反推。
+ */
+export function enforceSingleOriginalPromptForPost<
+  T extends { promptOriginal: string; promptSource?: 'original' | 'ai_inferred' | 'none' },
+>(works: T[], sharedPrompt: string): T[] {
+  const originalPrompts = new Set<string>()
+  const cleanShared = sharedPrompt.trim()
+  if (cleanShared) originalPrompts.add(cleanShared)
+  for (const w of works) {
+    const p = w.promptOriginal.trim()
+    if (w.promptSource === 'original' && p) {
+      originalPrompts.add(p)
+    }
+  }
+  if (originalPrompts.size === 1) {
+    const [singleOriginal] = originalPrompts
+    for (const w of works) {
+      if (w.promptSource !== 'original' || !w.promptOriginal.trim()) {
+        w.promptOriginal = singleOriginal
+        w.promptSource = 'original'
+      }
+    }
+  }
+  return works.filter((w) => Boolean(w.promptOriginal.trim()))
+}
 
 function toVisionPreviewImageUrl(validUrl: URL): string {
   if (validUrl.hostname.toLowerCase() === 'pbs.twimg.com' && validUrl.pathname.startsWith('/media/')) {
@@ -300,7 +513,27 @@ export async function parseRawPostWithVisionAi(
       `CREATOR HABIT HINTS (soft default for this creator's usual style; if this specific post's images or text clearly show a different paradigm such as i2i redraw/editing, ALWAYS follow the actual post evidence):\n${creatorMeta.parserRule}`
     )
   }
+  const promptBlocks = (bundle.promptBlocks || [])
+    .map((b) => normalizeLineEndings(b).slice(0, 8000))
+    .filter((b) => b.length >= 12)
+    .slice(0, 12)
+  const originalSourceTexts = [
+    bundle.mainText || '',
+    ...(bundle.authorReplies || []),
+    bundle.quoteText || '',
+  ]
+    .map((s) => normalizeLineEndings(s).slice(0, 8000))
+    .filter((s) => s.length >= 12)
+
   promptSections.push(`MAIN POST TEXT:\n${(bundle.mainText || '').trim().slice(0, 8000)}`)
+  if (promptBlocks.length > 0) {
+    const blocksText = promptBlocks
+      .map((b, i) => `[BLOCK_${i}]\n${b}\n[/BLOCK_${i}]`)
+      .join('\n\n')
+    promptSections.push(
+      `EXTRACTED VERBATIM PROMPT BLOCKS FROM POST (if any block is the original prompt, reference it via "@block:0", "@block:1", or "@block:0+@block:1" instead of retyping it):\n${blocksText}`
+    )
+  }
   if (bundle.authorReplies && bundle.authorReplies.length > 0) {
     const repliesText = bundle.authorReplies
       .map((r, i) => `Reply #${i + 1}:\n${r.trim()}`)
@@ -330,9 +563,21 @@ export async function parseRawPostWithVisionAi(
   const rawObj = extractJsonObjectFromModelText(aiResp.text, aiResp.visionModel)
   const isValidArtPost = rawObj.isValidArtPost !== false
   const skipReason = typeof rawObj.skipReason === 'string' ? rawObj.skipReason.trim().slice(0, 200) : ''
-  const sharedPrompt = cleanTweetTextToPrompt(
+  const resolveOriginalPromptText = (rawText: string): string => {
+    const trimmed = rawText.trim()
+    if (!trimmed) return ''
+    const fromBlock = resolvePromptBlockReferences(trimmed, promptBlocks)
+    if (fromBlock) return fromBlock.slice(0, 8000)
+    const aligned = alignPromptToOriginalSource(trimmed, originalSourceTexts, promptBlocks)
+    if (aligned.matchedVerbatim || bundle.platform === 'linux_do') {
+      return aligned.text.slice(0, 8000)
+    }
+    return cleanTweetTextToPrompt(aligned.text).slice(0, 8000)
+  }
+
+  const sharedPrompt = resolveOriginalPromptText(
     typeof rawObj.sharedPrompt === 'string' ? rawObj.sharedPrompt : ''
-  ).slice(0, 8000)
+  )
 
   if (!isValidArtPost) {
     return {
@@ -344,9 +589,8 @@ export async function parseRawPostWithVisionAi(
   }
 
   const rawWorks = Array.isArray(rawObj.works) ? rawObj.works : []
-  const works: AiParsedGalleryWork[] = []
+  const draftWorks: AiParsedGalleryWork[] = []
   const seenResultIndices = new Set<number>()
-  const seenTextPrompts = new Set<string>()
 
   for (const rw of rawWorks.slice(0, MAX_VISION_IMAGE_COUNT)) {
     if (!rw || typeof rw !== 'object') continue
@@ -384,24 +628,33 @@ export async function parseRawPostWithVisionAi(
         : 't2i'
 
     const rawItemPrompt = typeof rec.promptOriginal === 'string' ? rec.promptOriginal.trim() : ''
-    const resolvedItemPrompt =
-      !rawItemPrompt || /^@?shared$/i.test(rawItemPrompt) ? sharedPrompt : rawItemPrompt
-    const promptOriginal = cleanTweetTextToPrompt(resolvedItemPrompt).slice(0, 8000)
+    const isSharedRef = Boolean(sharedPrompt) && (!rawItemPrompt || /^@?shared$/i.test(rawItemPrompt))
+    const resolvedBlockPrompt = isSharedRef
+      ? null
+      : resolvePromptBlockReferences(rawItemPrompt, promptBlocks)
+    const promptSource: 'original' | 'ai_inferred' =
+      resultImageIndex === null || isSharedRef || resolvedBlockPrompt !== null
+        ? 'original'
+        : rec.promptSource === 'ai_inferred'
+          ? 'ai_inferred'
+          : 'original'
+
+    const promptOriginal = isSharedRef
+      ? sharedPrompt
+      : resolvedBlockPrompt !== null
+        ? resolvedBlockPrompt.slice(0, 8000)
+        : promptSource === 'original'
+          ? resolveOriginalPromptText(rawItemPrompt)
+          : cleanTweetTextToPrompt(rawItemPrompt).slice(0, 8000)
     const promptZh =
       typeof rec.promptZh === 'string' ? rec.promptZh.trim().slice(0, 8000) : ''
     const finalPrompt = promptOriginal || promptZh
-    if (!finalPrompt) continue
-    if (resultImageIndex === null) {
-      const dedupKey = finalPrompt.slice(0, 180).toLowerCase()
-      if (seenTextPrompts.has(dedupKey)) continue
-      seenTextPrompts.add(dedupKey)
-    }
 
     const title = (
       typeof rec.title === 'string' && rec.title.trim()
         ? rec.title.trim()
         : bundle.title?.trim() ||
-          promptOriginal.split('\n')[0]?.trim() ||
+          finalPrompt.split('\n')[0]?.trim() ||
           'AI 灵感作品'
     ).slice(0, 80)
 
@@ -417,13 +670,7 @@ export async function parseRawPostWithVisionAi(
     const category = normalizeGalleryCategory(typeof rec.category === 'string' ? rec.category : '')
     const rawModelHint = typeof rec.modelName === 'string' ? rec.modelName.trim() : ''
     const profileName = resolveProfileNameFromModelHint(rawModelHint)
-    const promptSource =
-      resultImageIndex === null
-        ? 'original'
-        : rec.promptSource === 'ai_inferred'
-          ? 'ai_inferred'
-          : 'original'
-    works.push({
+    draftWorks.push({
       creationKind,
       assetTarget,
       materialCategory: materialCategory || undefined,
@@ -438,6 +685,18 @@ export async function parseRawPostWithVisionAi(
       profileName,
       aspectRatio: inferAspectRatioFromDims(resultImgMeta?.width, resultImgMeta?.height),
     })
+  }
+
+  const normalizedWorks = enforceSingleOriginalPromptForPost(draftWorks, sharedPrompt)
+  const seenTextPrompts = new Set<string>()
+  const works: AiParsedGalleryWork[] = []
+  for (const w of normalizedWorks) {
+    if (w.resultImageIndex === null) {
+      const dedupKey = w.promptOriginal.slice(0, 180).toLowerCase()
+      if (seenTextPrompts.has(dedupKey)) continue
+      seenTextPrompts.add(dedupKey)
+    }
+    works.push(w)
   }
 
   return {
@@ -1337,7 +1596,7 @@ export async function syncStaticSiteGallerySource(
   options: {
     siteUrl: string
     sourceId?: string | null
-    limit?: number
+    limit?: number | null
     aiInferCap?: number
     publishNow?: boolean
     isFeatured?: boolean
@@ -1348,7 +1607,10 @@ export async function syncStaticSiteGallerySource(
   }
 ): Promise<StaticSiteSyncResult> {
   const siteUrl = options.siteUrl.trim()
-  const limit = Math.min(50, Math.max(1, Math.trunc(options.limit ?? 20)))
+  const limit =
+    options.limit === null
+      ? Number.POSITIVE_INFINITY
+      : Math.min(50, Math.max(1, Math.trunc(options.limit ?? 20)))
   const aiInferCap =
     typeof options.aiInferCap === 'number' && options.aiInferCap > 0
       ? Math.trunc(options.aiInferCap)
@@ -1737,7 +1999,7 @@ export async function syncStaticSiteGallerySource(
   }
 }
 
-/** Worker 定时任务：按站点轮转增量同步已启用的公开作品站（单轮只排空 1 个有积压站点，避免撞 Worker 子请求上限） */
+/** Worker 定时任务：顺次增量同步所有已启用的公开作品站（不设条数上限，新增多少同步多少） */
 export async function syncScheduledStaticSites(env: Env): Promise<void> {
   const res = await env.DB.prepare(
     `SELECT * FROM x_sync_sources
@@ -1755,14 +2017,14 @@ export async function syncScheduledStaticSites(env: Env): Promise<void> {
       const result = await syncStaticSiteGallerySource(env, {
         siteUrl,
         sourceId: src.id,
-        limit: 50,
+        limit: null,
         aiInferCap: 8,
         publishNow: src.auto_publish === 1,
         allowEmptyPrompt: true,
         defaultAuthorName: src.display_name || undefined,
       })
-      // 若本站点实际发生了同步（或仍有积压），结束本轮把子请求预算留给下一个 5 分钟轮转其他站点
-      if (result.created > 0 || result.failed > 0 || result.remaining > 0) {
+      // 仅在真正触及 Cloudflare 平台子请求上限时提前收尾，留待下次定时自动断点续传
+      if (result.items.some((it) => it.error && /subrequest/i.test(it.error))) {
         break
       }
     } catch (err) {
