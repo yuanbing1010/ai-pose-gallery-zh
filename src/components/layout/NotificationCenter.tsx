@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ActivityIcon,
+  ArrowUpRightIcon,
   BellIcon,
   CheckCheckIcon,
   LoaderCircleIcon,
   MegaphoneIcon,
   MessageSquarePlusIcon,
   PinIcon,
+  RotateCcwIcon,
   SendIcon,
   SparklesIcon,
 } from 'lucide-react'
@@ -48,16 +50,55 @@ import type {
   UserFeedbackDTO,
 } from '@/types/gallery'
 
-type NoticeFilter = 'all' | NotificationKind
+type NoticeFilter = 'all' | 'interaction' | 'system_update' | 'service_notice' | 'feedback_reply'
+
+const INTERACTION_KINDS = new Set<NotificationKind>([
+  'gallery_approved',
+  'gallery_rejected',
+  'gallery_like',
+  'gallery_comment',
+  'gallery_remix',
+])
 
 const FILTER_TABS: Array<{ id: NoticeFilter; label: string }> = [
   { id: 'all', label: '全部' },
+  { id: 'interaction', label: '画廊互动' },
   { id: 'system_update', label: '系统更新' },
   { id: 'service_notice', label: '服务公告' },
   { id: 'feedback_reply', label: '反馈回复' },
 ]
 
 function kindMeta(kind: NotificationKind) {
+  if (kind === 'gallery_approved') {
+    return {
+      label: '过审激励',
+      pill: 'border-[#116E65]/40 bg-[#116E65]/12 text-[#116E65] dark:text-[#4FD1C5]',
+    }
+  }
+  if (kind === 'gallery_rejected') {
+    return {
+      label: '审核提醒',
+      pill: 'border-destructive/35 bg-destructive/10 text-destructive',
+    }
+  }
+  if (kind === 'gallery_remix') {
+    return {
+      label: '同款激励',
+      pill: 'border-[#E5A918]/45 bg-[#E5A918]/14 text-[#7A5200] dark:text-[#F5C443]',
+    }
+  }
+  if (kind === 'gallery_like') {
+    return {
+      label: '获赞',
+      pill: 'border-[#D9381E]/35 bg-[#D9381E]/10 text-[#C42F16] dark:text-[#FF8A75]',
+    }
+  }
+  if (kind === 'gallery_comment') {
+    return {
+      label: '新评论',
+      pill: 'border-border bg-secondary text-foreground',
+    }
+  }
   if (kind === 'service_notice') {
     return {
       label: '服务公告',
@@ -86,24 +127,35 @@ function formatNoticeTime(ts: number): string {
 }
 
 export function NotificationCenter() {
-  const { user, maintenanceMode, maintenanceMessage } = useStudioShallow((s) => ({
+  const navigate = useNavigate()
+  const {
+    user,
+    maintenanceMode,
+    maintenanceMessage,
+    feedbackRewardCredits,
+    feedbackDailyLimit,
+  } = useStudioShallow((s) => ({
     user: s.user,
     maintenanceMode: Boolean(s.platform.maintenanceMode),
     maintenanceMessage: s.platform.maintenanceMessage || '',
+    feedbackRewardCredits: s.platform.feedbackRewardCredits ?? 2,
+    feedbackDailyLimit: s.platform.feedbackDailyLimit ?? 1,
   }))
-  const { openAuthModal } = useStudioActions()
+  const { openAuthModal, refreshBootstrap } = useStudioActions()
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [filter, setFilter] = useState<NoticeFilter>('all')
   const [items, setItems] = useState<NotificationItemDTO[]>([])
   const [unreadCount, setUnreadCount] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [markingAll, setMarkingAll] = useState(false)
 
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const [feedbackView, setFeedbackView] = useState<'list' | 'form'>('list')
   const [myFeedback, setMyFeedback] = useState<UserFeedbackDTO[]>([])
   const [loadingFeedback, setLoadingFeedback] = useState(false)
+  const [feedbackError, setFeedbackError] = useState('')
   const [fbCategory, setFbCategory] = useState<FeedbackCategory>('feature')
   const [fbTitle, setFbTitle] = useState('')
   const [fbContent, setFbContent] = useState('')
@@ -111,12 +163,13 @@ export function NotificationCenter() {
 
   const loadNotifications = useCallback(async () => {
     setLoading(true)
+    setLoadError('')
     try {
       const res = await fetchNotificationsApi()
       setItems(res.items || [])
       setUnreadCount(res.unreadCount || 0)
-    } catch {
-      // keep silent in navbar background fetch
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : '通知加载失败，请重试')
     } finally {
       setLoading(false)
     }
@@ -141,11 +194,13 @@ export function NotificationCenter() {
   const loadMyFeedback = useCallback(async () => {
     if (!userId) return
     setLoadingFeedback(true)
+    setFeedbackError('')
     try {
       const res = await fetchMyFeedbackApi()
       setMyFeedback(res.items || [])
-    } catch {
+    } catch (err) {
       setMyFeedback([])
+      setFeedbackError(err instanceof Error ? err.message : '反馈记录加载失败，请重试')
     } finally {
       setLoadingFeedback(false)
     }
@@ -161,6 +216,7 @@ export function NotificationCenter() {
 
   const filteredItems = useMemo(() => {
     if (filter === 'all') return items
+    if (filter === 'interaction') return items.filter((item) => INTERACTION_KINDS.has(item.kind))
     return items.filter((item) => item.kind === filter)
   }, [items, filter])
 
@@ -224,7 +280,13 @@ export function NotificationCenter() {
       setFbTitle('')
       setFbContent('')
       setFeedbackView('list')
-      toast.success('反馈已提交，管理员回复后会推送到通知中心')
+      const bonus = res.rewardedCredits ?? 0
+      if (bonus > 0) {
+        void refreshBootstrap()
+        toast.success(`反馈已提交，已奖励 +${bonus} 积分，管理员回复后会推送到通知中心`)
+      } else {
+        toast.success('反馈已提交，管理员回复后会推送到通知中心')
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '提交失败')
     } finally {
@@ -236,13 +298,13 @@ export function NotificationCenter() {
     <>
       <button
         type="button"
-        aria-label={unreadCount > 0 ? `通知中心（${unreadCount} 条未读）` : '通知与反馈'}
-        title={unreadCount > 0 ? `通知中心（${unreadCount} 条未读）` : '通知与反馈'}
+        aria-label={unreadCount > 0 ? `通知中心（${unreadCount} 条未读）` : '通知中心'}
+        title={unreadCount > 0 ? `通知中心（${unreadCount} 条未读）` : '通知中心'}
         onClick={() => {
           playBrassDialTick()
           setDrawerOpen(true)
         }}
-        className="relative inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-muted-foreground transition-[transform,scale,translate,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-border/75 hover:bg-card/75 hover:text-foreground active:scale-[0.97]"
+        className="relative inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-muted-foreground transition-[transform,scale,translate,background-color,border-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1 before:content-[''] hover:border-border/75 hover:bg-card/75 hover:text-foreground active:scale-[0.97] sm:before:hidden"
       >
         <BellIcon className="size-4" />
         {unreadCount > 0 && (
@@ -279,19 +341,9 @@ export function NotificationCenter() {
                     className="h-7 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
                   >
                     <CheckCheckIcon className="size-3.5" />
-                    <span>全读</span>
+                    <span>全部已读</span>
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => handleOpenFeedback('list')}
-                  className="h-7 rounded-full px-2.5 text-xs font-semibold"
-                >
-                  <MessageSquarePlusIcon className="size-3.5" />
-                  <span>反馈</span>
-                </Button>
               </div>
             </div>
           </SheetHeader>
@@ -333,6 +385,21 @@ export function NotificationCenter() {
                 <LoaderCircleIcon className="size-5 animate-spin text-[#E5A918]" />
                 <span>正在加载通知…</span>
               </div>
+            ) : loadError && items.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-destructive/30 bg-destructive/5 px-4 py-12 text-center">
+                <div className="text-sm font-bold text-destructive">通知加载失败</div>
+                <p className="text-xs text-muted-foreground">{loadError}</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void loadNotifications()}
+                  className="h-8 rounded-full px-4 text-xs"
+                >
+                  <RotateCcwIcon className="size-3.5" />
+                  <span>重试加载</span>
+                </Button>
+              </div>
             ) : filteredItems.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 py-14 text-center">
                 <SparklesIcon className="size-6 text-muted-foreground/60" />
@@ -345,17 +412,9 @@ export function NotificationCenter() {
               <div className="space-y-2.5">
                 {filteredItems.map((item) => {
                   const meta = kindMeta(item.kind)
-                  return (
-                    <article
-                      key={item.id}
-                      onClick={() => void handleMarkOneRead(item)}
-                      className={cn(
-                        'rounded-2xl border p-3.5 transition-colors',
-                        !item.read
-                          ? 'cursor-pointer border-[#E5A918]/50 bg-[#E5A918]/[0.06] hover:border-[#E5A918]/75'
-                          : 'border-border/80 bg-card'
-                      )}
-                    >
+                  const canMarkRead = Boolean(user && !item.read)
+                  const body = (
+                    <>
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {!item.read && (
@@ -387,6 +446,44 @@ export function NotificationCenter() {
                       <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
                         {item.content}
                       </p>
+                      {item.linkPath && (
+                        <div className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-[#855B00] dark:text-[#F5C443]">
+                          <span>前往查看</span>
+                          <ArrowUpRightIcon className="size-3.5" />
+                        </div>
+                      )}
+                    </>
+                  )
+                  const handleClickNotice = () => {
+                    if (canMarkRead) void handleMarkOneRead(item)
+                    if (item.linkPath) {
+                      setDrawerOpen(false)
+                      void navigate({ to: item.linkPath })
+                    }
+                  }
+                  const clickable = canMarkRead || Boolean(item.linkPath)
+                  return (
+                    <article
+                      key={item.id}
+                      className={cn(
+                        'rounded-2xl border transition-colors',
+                        !item.read
+                          ? 'border-[#E5A918]/50 bg-[#E5A918]/[0.06] hover:border-[#E5A918]/75'
+                          : 'border-border/80 bg-card hover:border-foreground/25'
+                      )}
+                    >
+                      {clickable ? (
+                        <button
+                          type="button"
+                          onClick={handleClickNotice}
+                          aria-label={item.linkPath ? `查看：${item.title}` : `标为已读：${item.title}`}
+                          className="block w-full cursor-pointer rounded-2xl p-3.5 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          {body}
+                        </button>
+                      ) : (
+                        <div className="p-3.5">{body}</div>
+                      )}
                     </article>
                   )
                 })}
@@ -401,14 +498,15 @@ export function NotificationCenter() {
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground hover:underline"
             >
               <ActivityIcon className="size-3.5 text-[#116E65] dark:text-[#4FD1C5]" />
-              <span>查看实时服务状态 →</span>
+              <span>服务状态 →</span>
             </Link>
             <button
               type="button"
               onClick={() => handleOpenFeedback('form')}
-              className="cursor-pointer text-xs font-semibold text-[#C42F16] hover:underline dark:text-[#FF7A63]"
+              className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[#C42F16] hover:underline dark:text-[#FF7A63]"
             >
-              提交意见反馈
+              <MessageSquarePlusIcon className="size-3.5" />
+              <span>意见反馈</span>
             </button>
           </div>
         </SheetContent>
@@ -418,35 +516,42 @@ export function NotificationCenter() {
       <Dialog open={feedbackOpen} onOpenChange={setFeedbackOpen}>
         <DialogContent className="max-h-[88dvh] w-[95vw] max-w-lg overflow-y-auto rounded-2xl p-5">
           <DialogHeader className="space-y-1 text-left">
-            <div className="flex items-center justify-between gap-2 pr-7">
+            <div className="flex items-center justify-between gap-2 pr-10">
               <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
                 <MessageSquarePlusIcon className="size-4 text-[#C42F16] dark:text-[#FF7A63]" />
-                <span>{feedbackView === 'form' ? '提交反馈' : '我的反馈'}</span>
+                <span>{feedbackView === 'form' ? '意见反馈' : '我的反馈'}</span>
               </DialogTitle>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setFeedbackView(feedbackView === 'form' ? 'list' : 'form')}
-                className="h-7 rounded-full px-3 text-xs"
-              >
-                {feedbackView === 'form' ? '查看记录' : '+ 新建反馈'}
-              </Button>
+              {(feedbackView === 'form' || myFeedback.length > 0) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setFeedbackView(feedbackView === 'form' ? 'list' : 'form')}
+                  className="h-7 rounded-full px-3 text-xs"
+                >
+                  {feedbackView === 'form' ? '查看记录' : '新建反馈'}
+                </Button>
+              )}
             </div>
             <DialogDescription className="text-xs">
-              提交功能建议或问题反馈，管理员回复后会直接推送到你的通知中心。
+              提交功能建议或问题反馈，管理员回复后会直接推送到你的通知中心
+              {feedbackRewardCredits > 0 && feedbackDailyLimit > 0
+                ? `；每日提交反馈可获 +${feedbackRewardCredits} 积分（每日限 ${feedbackDailyLimit} 次）。`
+                : '。'}
             </DialogDescription>
           </DialogHeader>
 
           {feedbackView === 'form' ? (
             <form onSubmit={handleSubmitFeedback} className="mt-2 space-y-3.5">
               <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">反馈类型</Label>
+                <Label htmlFor="feedback-category" className="text-xs font-semibold">
+                  反馈类型
+                </Label>
                 <Select
                   value={fbCategory}
                   onValueChange={(val) => setFbCategory(val === 'bug' ? 'bug' : 'feature')}
                 >
-                  <SelectTrigger className="h-9 rounded-xl text-xs">
+                  <SelectTrigger id="feedback-category" className="h-9 rounded-xl text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -486,6 +591,7 @@ export function NotificationCenter() {
                 </div>
                 <Textarea
                   id="feedback-content"
+                  aria-describedby="feedback-content-hint"
                   rows={5}
                   maxLength={5000}
                   value={fbContent}
@@ -493,6 +599,9 @@ export function NotificationCenter() {
                   placeholder="请描述具体场景、复现步骤或期望效果…"
                   className="rounded-xl text-base leading-relaxed sm:text-xs"
                 />
+                <p id="feedback-content-hint" className="text-xs text-muted-foreground">
+                  至少 5 个字，方便管理员快速定位与回复
+                </p>
               </div>
 
               <div className="flex justify-end gap-2 pt-1">
@@ -500,7 +609,7 @@ export function NotificationCenter() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => setFeedbackView('list')}
+                  onClick={() => setFeedbackOpen(false)}
                   className="h-9 rounded-full px-4 text-xs"
                 >
                   取消
@@ -529,6 +638,21 @@ export function NotificationCenter() {
                   <LoaderCircleIcon className="size-4 animate-spin" />
                   <span>正在加载反馈记录…</span>
                 </div>
+              ) : feedbackError ? (
+                <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-destructive/35 bg-destructive/5 px-4 py-10 text-center">
+                  <div className="text-sm font-bold text-destructive">反馈记录加载失败</div>
+                  <p className="text-xs text-muted-foreground">{feedbackError}</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void loadMyFeedback()}
+                    className="mt-1 h-8 rounded-full px-4 text-xs"
+                  >
+                    <RotateCcwIcon className="size-3.5" />
+                    <span>重试加载</span>
+                  </Button>
+                </div>
               ) : myFeedback.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-border py-10 text-center">
                   <div className="text-sm font-bold text-foreground">暂无反馈记录</div>
@@ -541,7 +665,7 @@ export function NotificationCenter() {
                     onClick={() => setFeedbackView('form')}
                     className="skin-accent-btn mt-1 h-8 rounded-full border-0 px-4 text-xs font-semibold text-white"
                   >
-                    + 提交第一条反馈
+                    新建反馈
                   </Button>
                 </div>
               ) : (

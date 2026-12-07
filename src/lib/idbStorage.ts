@@ -33,16 +33,19 @@ export async function idbGet<T>(key: string): Promise<T | undefined> {
 }
 
 export async function idbSet<T>(key: string, value: T): Promise<void> {
+  let db: IDBDatabase | null = null
   try {
-    const db = await openDb()
+    db = await openDb()
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite')
+      const tx = db!.transaction(STORE_NAME, 'readwrite')
       tx.objectStore(STORE_NAME).put(value, key)
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
     })
   } catch {
     // ignore storage errors in private browsing
+  } finally {
+    db?.close()
   }
 }
 

@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { handleGalleryReviewOutcome } from '../communityRewards'
 import type {
   AdminGalleryStatsSummary,
   GalleryCommentDTO,
@@ -318,6 +319,19 @@ adminGalleryRoutes.patch('/:id', async (c) => {
     )
     .run()
 
+  if (statusChanged && (nextStatus === 'published' || nextStatus === 'rejected')) {
+    await handleGalleryReviewOutcome(c.env.DB, {
+      itemId: existing.id,
+      title: nextTitle,
+      authorUserId: existing.author_user_id,
+      sourceType: existing.source_type,
+      prevStatus: existing.status,
+      nextStatus,
+      reviewNote: nextReviewNote,
+      now,
+    })
+  }
+
   const updated = await c.env.DB.prepare(`SELECT * FROM gallery_items WHERE id = ?`)
     .bind(id)
     .first<GalleryItemRow>()
@@ -614,6 +628,40 @@ adminGalleryRoutes.post('/batch', async (c) => {
     return c.json({ ok: true, affected: deletedCount })
   }
 
+  const reviewTargetStatus =
+    action === 'publish'
+      ? 'published'
+      : action === 'reject'
+        ? 'rejected'
+        : null
+
+  const preReviewItems: Array<{
+    id: string
+    title: string
+    author_user_id: string | null
+    source_type: string
+    status: string
+  }> = []
+  if (reviewTargetStatus) {
+    for (const chunk of chunks) {
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rowsRes = await c.env.DB.prepare(
+        `SELECT id, title, author_user_id, source_type, status
+         FROM gallery_items
+         WHERE id IN (${placeholders}) AND author_user_id IS NOT NULL AND source_type != 'x_sync'`
+      )
+        .bind(...chunk)
+        .all<{
+          id: string
+          title: string
+          author_user_id: string | null
+          source_type: string
+          status: string
+        }>()
+      preReviewItems.push(...(rowsRes.results || []))
+    }
+  }
+
   const stmts = chunks.map((chunk) => {
     const placeholders = chunk.map(() => '?').join(', ')
     if (action === 'publish') {
@@ -645,6 +693,22 @@ adminGalleryRoutes.post('/batch', async (c) => {
 
   const results = await c.env.DB.batch(stmts)
   const affected = results.reduce((sum, r) => sum + Number(r.meta?.changes ?? 0), 0)
+
+  if (reviewTargetStatus && preReviewItems.length > 0) {
+    for (const item of preReviewItems) {
+      await handleGalleryReviewOutcome(c.env.DB, {
+        itemId: item.id,
+        title: item.title,
+        authorUserId: item.author_user_id,
+        sourceType: item.source_type,
+        prevStatus: item.status,
+        nextStatus: reviewTargetStatus,
+        reviewNote: reviewTargetStatus === 'rejected' ? reviewNote || '批量驳回' : '',
+        now,
+      })
+    }
+  }
+
   return c.json({ ok: true, affected })
 })
 

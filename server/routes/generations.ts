@@ -8,6 +8,8 @@ import {
 import {
   PROVIDER_ORDER,
   buildTextToImagePrompt,
+  compileCastGroundedPrompt,
+  compileLocalEditPrompts,
   doesChannelSupportImageToImage,
   doesChannelSupportTextToImage,
   formatUserFacingGenerationError,
@@ -19,15 +21,24 @@ import {
   mergeNegativePrompts,
   mergeVisionFallbackConfig,
   resolveStyleInfo,
+  type CastReferenceInput,
+  type CharacterItemKind,
   type GenerationAuditTrace,
   type GenerationAspectRatio,
   type GenerationSnapshot,
   type ImageProviderId,
+  type LocalEditPayload,
+  type LocalEditPinPayload,
   type RecipeState,
+  type ResolvedCastReference,
   type StudioGenerationMode,
   type StudioResolution,
 } from '../../shared/studio'
-import { extractRecipeSources, type ResolvedSource } from '../aiProviders'
+import {
+  extractRecipeSources,
+  resolveLocalEditSources,
+  type ResolvedSource,
+} from '../aiProviders'
 import {
   computeQueuePositions,
   getBeijingDayStartMs,
@@ -61,6 +72,138 @@ import { requireAuth } from '../middleware'
 import type { AppEnv } from '../types'
 
 const VALID_RATIOS = new Set<GenerationAspectRatio>(['3:4', '1:1', '4:3', '9:16', '16:9', 'auto'])
+const MAX_CAST_REFS_PER_GEN = 4
+
+async function resolveCastReferencesFromDb(
+  db: D1Database,
+  userId: string,
+  rawInput: unknown
+): Promise<ResolvedCastReference[]> {
+  if (!Array.isArray(rawInput) || rawInput.length === 0) return []
+  const inputs: CastReferenceInput[] = []
+  const seenChar = new Set<string>()
+  for (const item of rawInput) {
+    if (!item || typeof item !== 'object') continue
+    const cid =
+      typeof (item as { characterId?: unknown }).characterId === 'string'
+        ? (item as { characterId: string }).characterId.trim()
+        : ''
+    if (!cid || seenChar.has(cid)) continue
+    seenChar.add(cid)
+    const itemId =
+      typeof (item as { itemId?: unknown }).itemId === 'string' &&
+      (item as { itemId: string }).itemId.trim()
+        ? (item as { itemId: string }).itemId.trim()
+        : null
+    inputs.push({ characterId: cid, itemId })
+    if (inputs.length >= MAX_CAST_REFS_PER_GEN) break
+  }
+  if (inputs.length === 0) return []
+
+  const resolved: ResolvedCastReference[] = []
+  for (const input of inputs) {
+    const charRow = await db
+      .prepare(
+        `SELECT id, name, identity_prompt, cover_url, cover_r2_key, anchor_item_id, anchor_url, anchor_r2_key
+         FROM user_characters
+         WHERE id = ? AND user_id = ?`
+      )
+      .bind(input.characterId, userId)
+      .first<{
+        id: string
+        name: string
+        identity_prompt: string
+        cover_url: string
+        cover_r2_key: string | null
+        anchor_item_id: string | null
+        anchor_url: string | null
+        anchor_r2_key: string | null
+      }>()
+    if (!charRow) {
+      throw new Error('引用的演员卡不存在或已被删除，请刷新重试')
+    }
+
+    let chosenItem: {
+      id: string
+      kind: CharacterItemKind
+      title: string
+      image_url: string
+      r2_key: string | null
+    } | null = null
+
+    if (input.itemId) {
+      chosenItem = await db
+        .prepare(
+          `SELECT id, kind, title, image_url, r2_key
+           FROM user_character_items
+           WHERE id = ? AND character_id = ? AND user_id = ?`
+        )
+        .bind(input.itemId, charRow.id, userId)
+        .first<{
+          id: string
+          kind: CharacterItemKind
+          title: string
+          image_url: string
+          r2_key: string | null
+        }>()
+    }
+
+    if (!chosenItem && charRow.anchor_item_id) {
+      chosenItem = await db
+        .prepare(
+          `SELECT id, kind, title, image_url, r2_key
+           FROM user_character_items
+           WHERE id = ? AND character_id = ? AND user_id = ?`
+        )
+        .bind(charRow.anchor_item_id, charRow.id, userId)
+        .first<{
+          id: string
+          kind: CharacterItemKind
+          title: string
+          image_url: string
+          r2_key: string | null
+        }>()
+    }
+
+    if (!chosenItem) {
+      chosenItem = await db
+        .prepare(
+          `SELECT id, kind, title, image_url, r2_key
+           FROM user_character_items
+           WHERE character_id = ? AND user_id = ? AND kind = 'sheet'
+           ORDER BY created_at DESC LIMIT 1`
+        )
+        .bind(charRow.id, userId)
+        .first<{
+          id: string
+          kind: CharacterItemKind
+          title: string
+          image_url: string
+          r2_key: string | null
+        }>()
+    }
+
+    const imageUrl = chosenItem?.image_url || charRow.anchor_url || charRow.cover_url
+    const r2Key = chosenItem?.r2_key ?? charRow.anchor_r2_key ?? charRow.cover_r2_key ?? null
+    const anchorKind: CharacterItemKind = chosenItem?.kind ?? 'portrait'
+    const lookTitle = input.itemId && chosenItem ? chosenItem.title || null : null
+
+    resolved.push({
+      characterId: charRow.id,
+      itemId: chosenItem?.id ?? null,
+      name: charRow.name,
+      imageUrl,
+      r2Key,
+      anchorKind,
+      lookTitle,
+      ...(charRow.identity_prompt?.trim()
+        ? { identityPrompt: charRow.identity_prompt.trim() }
+        : {}),
+    })
+  }
+
+  return resolved
+}
 
 export const generationRoutes = new Hono<AppEnv>()
 
@@ -79,6 +222,13 @@ generationRoutes.get('/', async (c) => {
 
   const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || '60') || 60))
   const offset = Math.max(0, Number(c.req.query('offset') || '0') || 0)
+  const sourceKindFilter = c.req.query('sourceKind') || ''
+  const sourceWhereClause =
+    sourceKindFilter === 'extract'
+      ? `AND COALESCE(json_extract(snapshot_json, '$.sourceKind'), '') = 'extract'`
+      : sourceKindFilter === 'all'
+        ? ''
+        : `AND COALESCE(json_extract(snapshot_json, '$.sourceKind'), '') != 'extract'`
 
   const nowMs = Date.now()
   const todayStartMs = getBeijingDayStartMs(nowMs)
@@ -88,7 +238,7 @@ generationRoutes.get('/', async (c) => {
     c.env.DB.prepare(
       `SELECT * FROM generation_jobs
        WHERE user_id = ?
-         AND COALESCE(json_extract(snapshot_json, '$.sourceKind'), '') != 'extract'
+         ${sourceWhereClause}
        ORDER BY created_at DESC LIMIT ? OFFSET ?`
     )
       .bind(user.id, limit, offset)
@@ -96,7 +246,7 @@ generationRoutes.get('/', async (c) => {
     c.env.DB.prepare(
       `SELECT COUNT(*) AS total FROM generation_jobs
        WHERE user_id = ?
-         AND COALESCE(json_extract(snapshot_json, '$.sourceKind'), '') != 'extract'`
+         ${sourceWhereClause}`
     )
       .bind(user.id)
       .first<{ total: number }>(),
@@ -291,7 +441,69 @@ generationRoutes.post('/', async (c) => {
     )
   }
 
-  if (generationMode === 'prompt' && userPrompt.length < 2) {
+  // 局部精修专用通道：前端提交干净原图 + 位置引导图/原生透明蒙版 + 自然语言修改说明，
+  // 服务端独立编译防红印残留与像素锁定指令，历史与对比只展示干净原图与自然语言摘要。
+  let localEditPayload: LocalEditPayload | undefined
+  if (body.localEdit && typeof body.localEdit === 'object') {
+    const raw = body.localEdit as Record<string, unknown>
+    const sourceUrl = typeof raw.sourceUrl === 'string' ? raw.sourceUrl.trim() : ''
+    const sourceR2Key =
+      typeof raw.sourceR2Key === 'string' && raw.sourceR2Key.trim()
+        ? raw.sourceR2Key.trim()
+        : undefined
+    const guideUrl =
+      typeof raw.guideUrl === 'string' && raw.guideUrl.trim() ? raw.guideUrl.trim() : undefined
+    const guideR2Key =
+      typeof raw.guideR2Key === 'string' && raw.guideR2Key.trim()
+        ? raw.guideR2Key.trim()
+        : undefined
+    const alphaMaskR2Key =
+      typeof raw.alphaMaskR2Key === 'string' && raw.alphaMaskR2Key.trim()
+        ? raw.alphaMaskR2Key.trim()
+        : undefined
+    const instruction =
+      typeof raw.instruction === 'string'
+        ? raw.instruction.replace(/\r\n?/g, '\n').trim().slice(0, 2000)
+        : ''
+    const pins: LocalEditPinPayload[] = Array.isArray(raw.pins)
+      ? raw.pins
+          .slice(0, 6)
+          .map((item, idx) => {
+            if (!item || typeof item !== 'object') return null
+            const p = item as Record<string, unknown>
+            const note = typeof p.note === 'string' ? p.note.trim().slice(0, 300) : ''
+            if (!note) return null
+            const nx = typeof p.nx === 'number' && Number.isFinite(p.nx) ? Math.min(1, Math.max(0, p.nx)) : 0.5
+            const ny = typeof p.ny === 'number' && Number.isFinite(p.ny) ? Math.min(1, Math.max(0, p.ny)) : 0.5
+            return { index: idx + 1, nx, ny, note }
+          })
+          .filter((x): x is LocalEditPinPayload => x !== null)
+      : []
+
+    if (!sourceUrl && !sourceR2Key) {
+      return c.json({ error: { message: '缺少待修改原图' } }, 400)
+    }
+    if (!instruction && pins.length === 0) {
+      return c.json({ error: { message: '请输入局部修改说明或填写图钉内容' } }, 400)
+    }
+    localEditPayload = {
+      sourceUrl,
+      ...(sourceR2Key ? { sourceR2Key } : {}),
+      ...(guideUrl ? { guideUrl } : {}),
+      ...(guideR2Key ? { guideR2Key } : {}),
+      ...(alphaMaskR2Key ? { alphaMaskR2Key } : {}),
+      instruction,
+      ...(pins.length > 0 ? { pins } : {}),
+      hasMaskStrokes: raw.hasMaskStrokes === true,
+    }
+  }
+
+  const localEditCompiled = localEditPayload ? compileLocalEditPrompts(localEditPayload) : null
+  if (localEditCompiled) {
+    userPrompt = localEditCompiled.summary
+  }
+
+  if (!localEditPayload && generationMode === 'prompt' && userPrompt.length < 2) {
     return c.json({ error: { message: '请输入文生图提示词（至少 2 个字符）' } }, 400)
   }
   const visionCfg = mergeVisionFallbackConfig(platform.visionFallback)
@@ -331,8 +543,21 @@ generationRoutes.post('/', async (c) => {
       : resolvedStyleInfo.poseMode === 'adaptive'
   const stitchedR2Key = typeof body.stitchedR2Key === 'string' ? body.stitchedR2Key.trim() : undefined
 
-  const recipe: RecipeState =
-    generationMode === 'prompt'
+  const recipe: RecipeState = localEditPayload
+    ? {
+        portrait: null,
+        costume: null,
+        pose: null,
+        extraImages: [
+          {
+            id: 'local_edit_source',
+            name: '原图',
+            url: localEditPayload.sourceUrl,
+            ...(localEditPayload.sourceR2Key ? { r2Key: localEditPayload.sourceR2Key } : {}),
+          },
+        ],
+      }
+    : generationMode === 'prompt'
       ? {
           portrait: (body.recipe as RecipeState | undefined)?.portrait ?? null,
           costume: (body.recipe as RecipeState | undefined)?.costume ?? null,
@@ -346,11 +571,45 @@ generationRoutes.post('/', async (c) => {
     return c.json({ error: { message: '缺少角色配方信息' } }, 400)
   }
 
-  let extractedSources: { refs: ResolvedSource[]; stitched?: ResolvedSource }
+  let resolvedCastRefs: ResolvedCastReference[] = []
+  if (!localEditPayload) {
+    try {
+      resolvedCastRefs = await resolveCastReferencesFromDb(c.env.DB, user.id, body.castRefs)
+    } catch (err) {
+      return c.json(
+        { error: { message: err instanceof Error ? err.message : '引用的演员卡无效' } },
+        400
+      )
+    }
+  }
+
+  let extractedSources: {
+    refs: ResolvedSource[]
+    stitched?: ResolvedSource
+    castImageIndices: number[]
+  }
+  let nativeInpaint: { mask: ResolvedSource; prompt: string } | undefined
   try {
-    extractedSources = extractRecipeSources(recipe, user.id, stitchedR2Key)
-    if (generationMode === 'recipe' && extractedSources.refs.length === 0) {
-      return c.json({ error: { message: '请至少选择或上传 1 张参考图' } }, 400)
+    if (localEditPayload && localEditCompiled) {
+      const resolvedLocal = resolveLocalEditSources(localEditPayload, user.id)
+      extractedSources = {
+        refs: resolvedLocal.guide
+          ? [resolvedLocal.source, resolvedLocal.guide]
+          : [resolvedLocal.source],
+        castImageIndices: [],
+      }
+      const hasPins = Boolean(localEditPayload.pins && localEditPayload.pins.length > 0)
+      if (resolvedLocal.alphaMask && !hasPins) {
+        nativeInpaint = {
+          mask: resolvedLocal.alphaMask,
+          prompt: localEditCompiled.nativeMaskPrompt,
+        }
+      }
+    } else {
+      extractedSources = extractRecipeSources(recipe, user.id, stitchedR2Key, resolvedCastRefs)
+      if (generationMode === 'recipe' && extractedSources.refs.length === 0) {
+        return c.json({ error: { message: '请至少选择或上传 1 张参考图' } }, 400)
+      }
     }
   } catch (err) {
     return c.json(
@@ -358,6 +617,10 @@ generationRoutes.post('/', async (c) => {
       400
     )
   }
+
+  const indexedCastRefs = resolvedCastRefs
+    .map((ref, i) => ({ ...ref, imageIndex: extractedSources.castImageIndices[i] ?? -1 }))
+    .filter((ref) => ref.imageIndex > 0)
 
   const providerRow = await c.env.DB.prepare(
     `SELECT * FROM provider_configs WHERE provider_id = ?`
@@ -476,19 +739,42 @@ generationRoutes.post('/', async (c) => {
 
   const appendDirectorDirectives = (base: string) =>
     directorDirectives ? `${base}\n\n${directorDirectives}` : base
+  const applyCastGrounding = (base: string) =>
+    indexedCastRefs.length > 0 ? compileCastGroundedPrompt(base, indexedCastRefs) : base
 
   const { promptBuildOptions, finalPrompt, multiPrompt, stitchedSinglePrompt } =
-    generationMode === 'prompt'
+    localEditCompiled
+      ? {
+          promptBuildOptions: {
+            prefix: '',
+            suffix: '',
+            negativePrompt: '',
+            promptTemplate: platform.promptTemplate,
+            poseSanitize: platform.poseSanitize,
+            sceneNote: '',
+            allowFaceStyleShift: false,
+            allowPoseStyleShift: false,
+            stylePresets: platform.stylePresets,
+            styleCategories: platform.styleCategories,
+            styleSubcategories: platform.styleSubcategories,
+          },
+          finalPrompt: localEditCompiled.visualGuidePrompt,
+          multiPrompt: localEditCompiled.visualGuidePrompt,
+          stitchedSinglePrompt: localEditCompiled.visualGuidePrompt,
+        }
+      : generationMode === 'prompt'
       ? (() => {
-          const t2iPrompt = appendDirectorDirectives(
-            buildTextToImagePrompt(userPrompt, stylePreset, {
-              stylePresets: platform.stylePresets,
-              styleCategories: platform.styleCategories,
-              styleSubcategories: platform.styleSubcategories,
-              hasReferenceImages: extractedSources.refs.length > 0,
-              cameraDirective,
-              customStyleDirective,
-            })
+          const t2iPrompt = applyCastGrounding(
+            appendDirectorDirectives(
+              buildTextToImagePrompt(userPrompt, stylePreset, {
+                stylePresets: platform.stylePresets,
+                styleCategories: platform.styleCategories,
+                styleSubcategories: platform.styleSubcategories,
+                hasReferenceImages: extractedSources.refs.length > 0,
+                cameraDirective,
+                customStyleDirective,
+              })
+            )
           )
           return {
             promptBuildOptions: {
@@ -527,9 +813,11 @@ generationRoutes.post('/', async (c) => {
           })
           return {
             promptBuildOptions: built.promptBuildOptions,
-            finalPrompt: appendDirectorDirectives(built.finalPrompt),
-            multiPrompt: appendDirectorDirectives(built.multiPrompt),
-            stitchedSinglePrompt: appendDirectorDirectives(built.stitchedSinglePrompt),
+            finalPrompt: applyCastGrounding(appendDirectorDirectives(built.finalPrompt)),
+            multiPrompt: applyCastGrounding(appendDirectorDirectives(built.multiPrompt)),
+            stitchedSinglePrompt: applyCastGrounding(
+              appendDirectorDirectives(built.stitchedSinglePrompt)
+            ),
           }
         })()
 
@@ -548,8 +836,14 @@ generationRoutes.post('/', async (c) => {
   const kitLabel =
     typeof body.kitLabel === 'string' ? body.kitLabel.trim().slice(0, 48) : ''
 
-  const recipeSummary =
-    sourceKind === 'extract'
+  const castTagPrefix =
+    resolvedCastRefs.length > 0
+      ? resolvedCastRefs.map((c) => `@${c.name}`).join(' ')
+      : ''
+
+  const recipeSummary = localEditCompiled
+    ? `局部改图 · ${localEditCompiled.summary.replace(/\s+/g, ' ').slice(0, 48)}${localEditCompiled.summary.length > 48 ? '…' : ''}`
+    : sourceKind === 'extract'
       ? extractLabel
         ? `拆图 · ${extractLabel}`
         : '拆图资产'
@@ -560,8 +854,9 @@ generationRoutes.post('/', async (c) => {
             : `角色衍生 · ${kitLabel}`
           : '角色衍生'
         : generationMode === 'prompt'
-          ? `${extractedSources.refs.length > 0 ? '参考转绘' : '文生图'} · ${userPrompt.replace(/\s+/g, ' ').slice(0, 48)}${userPrompt.length > 48 ? '…' : ''}`
+          ? `${resolvedCastRefs.length > 0 ? '演员出场' : extractedSources.refs.length > 0 ? '参考转绘' : '文生图'} · ${userPrompt.replace(/\s+/g, ' ').slice(0, 48)}${userPrompt.length > 48 ? '…' : ''}`
           : [
+              castTagPrefix,
               recipe.pose?.姿势名称,
               recipe.costume?.服装名称,
               recipe.portrait?.发型名称,
@@ -570,13 +865,23 @@ generationRoutes.post('/', async (c) => {
               .join(' + ') || '自定义合成'
 
   const snapshot: GenerationSnapshot = {
-    generationMode,
+    generationMode: localEditPayload ? 'prompt' : generationMode,
     ...(sourceKind ? { sourceKind } : {}),
-    ...(generationMode === 'prompt' && sourceKind !== 'extract' && sourceKind !== 'kit'
-      ? { userPrompt }
-      : {}),
+    ...(localEditCompiled
+      ? {
+          userPrompt: localEditCompiled.summary,
+          localEdit: {
+            summary: localEditCompiled.summary,
+            ...(localEditPayload?.pins?.length ? { pinCount: localEditPayload.pins.length } : {}),
+            ...(localEditPayload?.hasMaskStrokes ? { hasMaskStrokes: true } : {}),
+          },
+        }
+      : generationMode === 'prompt' && sourceKind !== 'extract' && sourceKind !== 'kit'
+        ? { userPrompt }
+        : {}),
     ...(remixGalleryItemId ? { remixGalleryItemId } : {}),
     recipe,
+    ...(resolvedCastRefs.length > 0 ? { castRefs: resolvedCastRefs } : {}),
     prompt: finalPrompt,
     stylePreset,
     allowFaceStyleShift,
@@ -674,7 +979,11 @@ generationRoutes.post('/', async (c) => {
     requestOrigin,
     ...(stitchedR2Key ? { stitchedR2Key } : {}),
     ...(textFallbackOnly ? { textFallbackOnly: true } : {}),
-    ...(generationMode === 'prompt' ? { generationMode: 'prompt', userPrompt } : {}),
+    ...(localEditPayload
+      ? { generationMode: 'prompt' as const, userPrompt: localEditCompiled?.summary || userPrompt, localEdit: localEditPayload }
+      : generationMode === 'prompt'
+        ? { generationMode: 'prompt' as const, userPrompt }
+        : {}),
     ...(remixGalleryItemId ? { remixGalleryItemId } : {}),
   }
 
@@ -1028,6 +1337,7 @@ generationRoutes.post('/', async (c) => {
             remixGalleryItemId,
             recipe,
             extractedSources,
+            nativeInpaint,
             stylePreset,
             aspectRatio,
             stitchedR2Key,

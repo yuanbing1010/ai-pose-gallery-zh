@@ -3,16 +3,18 @@ import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { motion } from 'motion/react'
 import {
+  ArrowUpRightIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   Columns2Icon,
   ImageIcon,
   ImageOffIcon,
+  RotateCwIcon,
   UsersRoundIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ANGLES, posesQuery } from '@/api/gallery'
 import { EmptyState } from '@/components/common/EmptyState'
 import { GalleryDensityControl } from '@/components/common/GalleryDensityControl'
@@ -43,6 +45,7 @@ import {
   aggregateMaterialSources,
   normalizeMaterialSourceParam,
   resolvePoseGroupSource,
+  resolvePoseSource,
 } from '@/lib/costumeSources'
 import { hasPoseDepthMap, poseImagePath, poseThumbPath, referenceImageUrl, downloadFileName } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
@@ -127,16 +130,35 @@ function PoseCardImage({
   className?: string
 }) {
   const [failed, setFailed] = useState(false)
+  const [retryTick, setRetryTick] = useState(0)
+  const [prevSrc, setPrevSrc] = useState(src)
+  if (src !== prevSrc) {
+    setPrevSrc(src)
+    setFailed(false)
+  }
   if (failed) {
     return (
-      <div className="flex size-full flex-col items-center justify-center gap-1.5 bg-muted/60 px-3 text-center text-muted-foreground">
+      <div className="flex size-full flex-col items-center justify-center gap-2 bg-muted/60 px-3 text-center text-muted-foreground">
         <ImageOffIcon className="size-5 opacity-60" />
         <span className="text-xs">姿势图暂不可用</span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            setFailed(false)
+            setRetryTick((t) => t + 1)
+          }}
+          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+        >
+          <RotateCwIcon className="size-3" />
+          <span>重试</span>
+        </button>
       </div>
     )
   }
   return (
     <img
+      key={`${src}-${retryTick}`}
       src={src}
       alt={alt}
       loading={loading}
@@ -208,16 +230,49 @@ function PosesPage() {
   const [desktopCols, setDesktopCols] = useGalleryDesktopCols()
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('public')
   const [privateQuery, setPrivateQuery] = useState('')
+  const [searchInput, setSearchInput] = useState(query)
+  const [prevUrlQuery, setPrevUrlQuery] = useState(query)
+  const pendingQueryRef = useRef<string | null>(null)
+  if (query !== prevUrlQuery) {
+    setPrevUrlQuery(query)
+    setSearchInput(query)
+  }
+  useEffect(() => {
+    pendingQueryRef.current = null
+  }, [query])
   const [shown, setShown] = useState(60)
   const [filterOpen, setFilterOpen] = useState(false)
-  const [viewer, setViewer] = useState<{ groupIndex: number; item: PoseItem; dir?: 1 | -1; depth?: boolean } | null>(null)
+  const [viewer, setViewer] = useState<{ groupIndex: number; item: PoseItem; dir?: 1 | -1 } | null>(null)
   const [viewerOpen, setViewerOpen] = useState(false)
   const [viewerStageMode, setViewerStageMode] = useState<'frame' | 'compare' | 'zoom'>('frame')
   const searchInputRef = useRef<HTMLInputElement>(null)
 
-  const openViewer = (next: { groupIndex: number; item: PoseItem; depth?: boolean }) => {
+  const syncDebouncedSearch = useEffectEvent((trimmed: string) => {
+    setQuery(trimmed)
+    setShown(60)
+    setViewerOpen(false)
+  })
+
+  useEffect(() => {
+    if (libraryScope !== 'public') return
+    const trimmed = searchInput.trim()
+    if (pendingQueryRef.current !== null && trimmed === pendingQueryRef.current) {
+      if (trimmed === query) pendingQueryRef.current = null
+      return
+    }
+    if (trimmed === query) return
+    const timer = window.setTimeout(() => syncDebouncedSearch(trimmed), trimmed ? 200 : 0)
+    return () => window.clearTimeout(timer)
+  }, [libraryScope, searchInput, query])
+
+  const poseSupportsDepth = (it: PoseItem) => it.source !== 'x-community' && hasPoseDepthMap(it)
+
+  const openViewer = (next: { groupIndex: number; item: PoseItem }) => {
     setViewer({ ...next, dir: 1 })
     setViewerOpen(true)
+    if (!poseSupportsDepth(next.item)) {
+      setViewerStageMode((m) => (m === 'compare' ? 'frame' : m))
+    }
   }
 
   const activeLine = line
@@ -357,6 +412,8 @@ function PosesPage() {
   }
 
   const resetFilters = () => {
+    pendingQueryRef.current = ''
+    setSearchInput('')
     void navigate({ search: isRedrawPick ? { pickFor: 'redraw' } : {}, replace: true })
     setShown(60)
     setViewerOpen(false)
@@ -381,7 +438,9 @@ function PosesPage() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return
       if (viewer && viewerOpen) {
-        if (viewerStageMode === 'zoom' || viewerStageMode === 'compare') return
+        const viewerHasDepth = viewer.item.source !== 'x-community' && hasPoseDepthMap(viewer.item)
+        const activeStageMode = viewerStageMode === 'compare' && !viewerHasDepth ? 'frame' : viewerStageMode
+        if (activeStageMode === 'zoom' || activeStageMode === 'compare') return
         const resolvedIdx =
           filteredGroups[viewer.groupIndex]?.items.some((x) => x.id === viewer.item.id)
             ? viewer.groupIndex
@@ -395,7 +454,10 @@ function PosesPage() {
             const nextIdx = (resolvedIdx + dir + filteredGroups.length) % filteredGroups.length
             const nextGrp = filteredGroups[nextIdx]
             const nextItem = nextGrp.angles[viewer.item.角度] || nextGrp.order[0]
-            setViewer((prev) => ({ groupIndex: nextIdx, item: nextItem, dir, depth: prev?.depth }))
+            if (nextItem.source === 'x-community' || !hasPoseDepthMap(nextItem)) {
+              setViewerStageMode((m) => (m === 'compare' ? 'frame' : m))
+            }
+            setViewer({ groupIndex: nextIdx, item: nextItem, dir })
             return
           }
           if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && grp.order.length > 1) {
@@ -404,7 +466,10 @@ function PosesPage() {
             const idx = grp.order.findIndex((x) => x.id === viewer.item.id)
             const nextItem = grp.order[(idx + dir + grp.order.length) % grp.order.length]
             if (nextItem) {
-              setViewer((prev) => ({ groupIndex: resolvedIdx, item: nextItem, dir, depth: prev?.depth }))
+              if (nextItem.source === 'x-community' || !hasPoseDepthMap(nextItem)) {
+                setViewerStageMode((m) => (m === 'compare' ? 'frame' : m))
+              }
+              setViewer({ groupIndex: resolvedIdx, item: nextItem, dir })
             }
             return
           }
@@ -415,8 +480,17 @@ function PosesPage() {
       const typing =
         target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      const hasOpenDialog = Boolean(document.querySelector('[role="dialog"]'))
 
-      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !viewerOpen) {
+      if (
+        e.key === '/' &&
+        !typing &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !viewerOpen &&
+        !hasOpenDialog
+      ) {
         e.preventDefault()
         searchInputRef.current?.focus()
         return
@@ -429,6 +503,7 @@ function PosesPage() {
         !e.ctrlKey &&
         !e.altKey &&
         !viewerOpen &&
+        !hasOpenDialog &&
         libraryScope === 'public'
       ) {
         e.preventDefault()
@@ -474,7 +549,10 @@ function PosesPage() {
         (queryAngle && group.angles[queryAngle]) ||
         group.order[0]
       const bounds = getPoseFrameBounds(item.id)
-      const ratio = !hasPoseDepthMap(item) ? 1 + 0.34 : bounds.cropH / POSE_THUMB_WIDTH + 0.34
+      const ratio =
+        item.source === 'x-community' || !hasPoseDepthMap(item)
+          ? 1 + 0.34
+          : bounds.cropH / POSE_THUMB_WIDTH + 0.34
       let minCol = 0
       for (let c = 1; c < masonryCols; c++) {
         if (heights[c] < heights[minCol]) minCol = c
@@ -521,7 +599,7 @@ function PosesPage() {
             },
           })),
         ]}
-        searchValue={libraryScope === 'private' ? privateQuery : query}
+        searchValue={libraryScope === 'private' ? privateQuery : searchInput}
         searchPlaceholder={libraryScope === 'private' ? '搜索我的姿势素材…' : '搜索姿势名称、分类…'}
         searchInputRef={searchInputRef}
         onSearchChange={(val) => {
@@ -529,9 +607,13 @@ function PosesPage() {
             setPrivateQuery(val)
             return
           }
-          setQuery(val)
-          setShown(60)
-          setViewerOpen(false)
+          setSearchInput(val)
+          if (!val.trim()) {
+            pendingQueryRef.current = ''
+            setQuery('')
+            setShown(60)
+            setViewerOpen(false)
+          }
         }}
         onOpenFilter={() => setFilterOpen(true)}
         activeFilterCount={activeFilterCount}
@@ -542,9 +624,7 @@ function PosesPage() {
         extraControls={
           <>
             <LibraryScopeToggle value={libraryScope} onChange={setLibraryScope} />
-            {libraryScope === 'public' && (
-              <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
-            )}
+            <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
           </>
         }
         tabsRightSlot={
@@ -556,16 +636,31 @@ function PosesPage() {
                   aria-label="拍摄视角"
                   className="no-scrollbar inline-flex h-9 max-w-full shrink-0 items-center gap-0.5 overflow-x-auto rounded-full border border-border/80 bg-card/90 p-1"
                 >
+                  <button
+                    type="button"
+                    aria-pressed={angle === ''}
+                    onClick={() => {
+                      setAngle('')
+                      setShown(60)
+                    }}
+                    className={cn(
+                      'h-7 shrink-0 cursor-pointer rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors',
+                      angle === ''
+                        ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    全部
+                  </button>
                   {visibleAngles.map((a) => {
-                    const isDefaultFront = a === '正面'
-                    const isActive = isDefaultFront ? angle === '' || angle === '正面' : angle === a
+                    const isActive = angle === a
                     return (
                       <button
                         key={a}
                         type="button"
                         aria-pressed={isActive}
                         onClick={() => {
-                          setAngle(isDefaultFront || isActive ? '' : a)
+                          setAngle(isActive ? '' : a)
                           setShown(60)
                         }}
                         className={cn(
@@ -635,6 +730,7 @@ function PosesPage() {
           isRedrawPick={isRedrawPick}
           searchQuery={privateQuery}
           desktopCols={desktopCols}
+          onClearSearch={() => setPrivateQuery('')}
         />
       ) : (
       <>
@@ -726,7 +822,7 @@ function PosesPage() {
               {colItems.map(({ group, gIdx }) => {
                 const item = getActiveGroupItem(group)
                 const isCardPose = item.source === 'x-community'
-                const hasDepth = hasPoseDepthMap(item)
+                const hasDepth = !isCardPose && hasPoseDepthMap(item)
                 const activeLayerIsDepth = hasDepth && poseDepthMode
                 const picked = isItemPicked(item, activeLayerIsDepth)
                 const secondaryPickedLabel = picked
@@ -739,7 +835,7 @@ function PosesPage() {
                     ? { ...rawAccent, dot: 'bg-[#9B4D5B]' }
                     : rawAccent
                 const bounds = getPoseFrameBounds(item.id)
-                const frontSrc = referenceImageUrl(poseThumbPath(item, isCardPose ? false : poseDepthMode))
+                const frontSrc = referenceImageUrl(poseThumbPath(item, activeLayerIsDepth))
                 const showExplicitAngle = Boolean(angle || (item.id !== group.order[0]?.id && item.角度))
                 return (
                   <GalleryHoloCard
@@ -759,7 +855,7 @@ function PosesPage() {
                     pickLabel={isRedrawPick ? '选为参考' : '加入配方'}
                     pickedLabel={isRedrawPick ? '已选为参考' : '已选入'}
                     onPickToggle={() => handlePickPose(item, activeLayerIsDepth)}
-                    onOpenViewer={() => openViewer({ groupIndex: gIdx, item, depth: activeLayerIsDepth })}
+                    onOpenViewer={() => openViewer({ groupIndex: gIdx, item })}
                     media={
                       isCardPose ? (
                         <div className="relative aspect-square w-full overflow-hidden bg-[#F4F1EA] dark:bg-[#232328]">
@@ -777,7 +873,7 @@ function PosesPage() {
                           style={{ aspectRatio: `${POSE_THUMB_WIDTH} / ${bounds.cropH}` }}
                           className={cn(
                             'relative w-full overflow-hidden',
-                            poseDepthMode ? 'bg-[#2B2B32]' : 'bg-[#FAF9F5] dark:bg-[#E7E4DC]'
+                            activeLayerIsDepth ? 'bg-[#2B2B32]' : 'bg-[#FAF9F5] dark:bg-[#E7E4DC]'
                           )}
                         >
                           <PoseCardImage
@@ -796,7 +892,7 @@ function PosesPage() {
                             }}
                             className={cn(
                               'pointer-events-none block select-none object-cover',
-                              !poseDepthMode && 'dark:brightness-[0.88] dark:contrast-[1.04] dark:sepia-[0.06]'
+                              !activeLayerIsDepth && 'dark:brightness-[0.88] dark:contrast-[1.04] dark:sepia-[0.06]'
                             )}
                           />
                         </div>
@@ -826,11 +922,12 @@ function PosesPage() {
             : filteredGroups.findIndex((g) => g.items.some((x) => x.id === it.id))
         const grp = resolvedGroupIdx >= 0 ? filteredGroups[resolvedGroupIdx] : undefined
         const isCommunityPose = it.source === 'x-community'
-        const hasDepth = hasPoseDepthMap(it)
-        const viewerDepth = hasDepth ? (viewer.depth ?? poseDepthMode) : false
+        const hasDepth = !isCommunityPose && hasPoseDepthMap(it)
+        const viewerDepth = hasDepth && poseDepthMode
         const picked = isItemPicked(it, viewerDepth)
         const activeImgPath = poseImagePath(it, viewerDepth)
         const activeImgUrl = referenceImageUrl(activeImgPath)
+        const sourceLabel = resolvePoseSource(it).label
         const accent = getPoseAccent(it.分类, it.体系)
         const stackItems = grp && grp.order.length > 0 ? grp.order : [it]
         const hasMultiAngles = stackItems.length > 1
@@ -850,10 +947,12 @@ function PosesPage() {
           const nextIdx = (resolvedGroupIdx + delta + filteredGroups.length) % filteredGroups.length
           const nextGrp = filteredGroups[nextIdx]
           const nextItem = nextGrp.angles[it.角度] || nextGrp.order[0]
-          setViewer((prev) => ({ groupIndex: nextIdx, item: nextItem, dir: delta, depth: prev?.depth }))
+          if (!poseSupportsDepth(nextItem)) {
+            setViewerStageMode((m) => (m === 'compare' ? 'frame' : m))
+          }
+          setViewer({ groupIndex: nextIdx, item: nextItem, dir: delta })
         }
-        const stageFrameHints = [
-          '点击画框放大',
+        const keyboardHints = [
           ...(canSwitchGroup ? ['←/→ 换姿势'] : []),
           ...(hasMultiAngles ? ['↑/↓ 切视角'] : []),
         ].join(' · ')
@@ -877,7 +976,7 @@ function PosesPage() {
                   ? `选为参考（${viewerDepth ? '深度图' : '原图'}）`
                   : '选为参考'
                 : picked
-                  ? '已选入（点击移除）'
+                  ? '移除已选'
                   : hasDepth
                     ? `加入配方（${viewerDepth ? '深度图' : '原图'}）`
                     : '加入配方'
@@ -921,7 +1020,7 @@ function PosesPage() {
                   />
                 </div>
               ) : (
-                <div className="relative -mx-6 flex w-[calc(100%+3rem)] items-center justify-center">
+                <div className="relative -mx-4 flex w-[calc(100%+2rem)] items-center justify-center sm:-mx-6 sm:w-[calc(100%+3rem)]">
                   {canSwitchGroup && (
                     <>
                       <button
@@ -954,11 +1053,38 @@ function PosesPage() {
             }
             stageFooter={
               effectiveStageMode === 'frame' ? (
-                <p className="text-xs text-muted-foreground">{stageFrameHints}</p>
+                <p className="text-xs text-muted-foreground">
+                  <span>点击画框放大</span>
+                  {keyboardHints && (
+                    <span className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline">
+                      {' · '}
+                      {keyboardHints}
+                    </span>
+                  )}
+                </p>
               ) : null
             }
             sidebarBody={
               <div className="space-y-5">
+                {!isRedrawPick && picked && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[#19857B]/35 bg-[#19857B]/10 px-3 py-2 text-xs">
+                    <span className="font-medium text-[#116E65] dark:text-[#4FD1C5]">
+                      已加入当前配方
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewerOpen(false)
+                        void navigate({ to: '/studio' })
+                      }}
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-foreground px-2.5 py-1 text-xs font-semibold text-background transition-opacity hover:opacity-90"
+                    >
+                      <span>去创作台</span>
+                      <ArrowUpRightIcon className="size-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {hasDepth && (
                   <div className="space-y-2.5">
                     <div className="text-xs font-medium tracking-wide text-muted-foreground">参考底图</div>
@@ -970,9 +1096,7 @@ function PosesPage() {
                       <button
                         type="button"
                         aria-pressed={!viewerDepth}
-                        onClick={() => {
-                          setViewer((v) => (v ? { ...v, depth: false } : v))
-                        }}
+                        onClick={() => setPoseDepthMode(false)}
                         className={cn(
                           'cursor-pointer rounded-xl py-2 text-xs font-medium transition-colors duration-150',
                           !viewerDepth ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
@@ -983,9 +1107,7 @@ function PosesPage() {
                       <button
                         type="button"
                         aria-pressed={viewerDepth}
-                        onClick={() => {
-                          setViewer((v) => (v ? { ...v, depth: true } : v))
-                        }}
+                        onClick={() => setPoseDepthMode(true)}
                         className={cn(
                           'cursor-pointer rounded-xl py-2 text-xs font-medium transition-colors duration-150',
                           viewerDepth ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
@@ -1001,7 +1123,9 @@ function PosesPage() {
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-medium tracking-wide text-muted-foreground">快速切换视角</span>
-                      <span className="font-mono text-muted-foreground">↑ / ↓</span>
+                      <span className="hidden font-mono text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:inline">
+                        ↑ / ↓
+                      </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {stackItems.map((angItem, idx) => {
@@ -1013,7 +1137,10 @@ function PosesPage() {
                             aria-pressed={isCurrent}
                             onClick={() => {
                               const dir: 1 | -1 = idx < activeAngleIdx ? -1 : 1
-                              setViewer((v) => ({ groupIndex: resolvedGroupIdx, item: angItem, dir, depth: v?.depth }))
+                              if (!poseSupportsDepth(angItem)) {
+                                setViewerStageMode((m) => (m === 'compare' ? 'frame' : m))
+                              }
+                              setViewer({ groupIndex: resolvedGroupIdx, item: angItem, dir })
                             }}
                             className={cn(
                               'min-w-[52px] flex-1 cursor-pointer rounded-xl py-2 text-xs font-medium transition-colors duration-150',
@@ -1068,10 +1195,10 @@ function PosesPage() {
                     <dd className="text-foreground">{it.体系}</dd>
                     <dt className="text-muted-foreground">来源</dt>
                     <dd
-                      title={it.来源 || 'ギア（@giaaibusi）'}
+                      title={sourceLabel}
                       className="truncate text-foreground"
                     >
-                      {it.来源 || 'ギア（@giaaibusi）'}
+                      {sourceLabel}
                     </dd>
                   </dl>
                 </div>
@@ -1086,7 +1213,7 @@ function PosesPage() {
                       onClick={() => {
                         setViewerOpen(false)
                         void navigate({
-                          to: '/two-shot',
+                          to: '/group-shot',
                           search: {
                             compRef: referenceImageUrl(poseImagePath(it, false)),
                             compLabel: it.姿势名称,

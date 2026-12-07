@@ -128,7 +128,7 @@ export function PoseFilterModal({
               type="button"
               aria-label="清空筛选项搜索"
               onClick={() => setFilterSearch('')}
-              className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors hover:text-foreground"
+              className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors hover:text-foreground"
             >
               <XIcon className="size-3.5" />
             </button>
@@ -136,7 +136,7 @@ export function PoseFilterModal({
           <button
             type="button"
             onClick={() => onOpenChange(false)}
-            className="shrink-0 rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground transition-[transform,scale,translate,color] duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-[0.96]"
+            className="shrink-0 cursor-pointer rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground transition-[transform,scale,translate,color] duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-[0.96]"
           >
             esc
           </button>
@@ -153,7 +153,7 @@ export function PoseFilterModal({
                   type="button"
                   onClick={() => setSection(item.id)}
                   className={cn(
-                    'relative flex shrink-0 items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-sm transition-colors',
+                    'relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-sm transition-colors',
                     active
                       ? 'font-medium text-foreground'
                       : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
@@ -192,7 +192,7 @@ export function PoseFilterModal({
                       role="radio"
                       aria-checked={line === ''}
                       onClick={() => onSelectLine('')}
-                      className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
+                      className="flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
                     >
                       <span className="flex items-center gap-2.5">
                         <span
@@ -223,7 +223,7 @@ export function PoseFilterModal({
                         role="radio"
                         aria-checked={checked}
                         onClick={() => onSelectLine(checked ? '' : l.label)}
-                        className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
+                        className="flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
                       >
                         <span className="flex items-center gap-2.5">
                           <span
@@ -265,7 +265,7 @@ export function PoseFilterModal({
                         role="radio"
                         aria-checked={checked}
                         onClick={() => onSelectSource(checked && s.id !== 'all' ? 'all' : s.id)}
-                        className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
+                        className="flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
                       >
                         <span className="flex items-center gap-2.5">
                           <span
@@ -304,7 +304,7 @@ export function PoseFilterModal({
                       role="radio"
                       aria-checked={category === 'all'}
                       onClick={() => onSelectCategory('all')}
-                      className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
+                      className="flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
                     >
                       <span className="flex items-center gap-2.5">
                         <span
@@ -332,7 +332,7 @@ export function PoseFilterModal({
                         role="radio"
                         aria-checked={checked}
                         onClick={() => onSelectCategory(checked ? 'all' : c.label)}
-                        className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
+                        className="flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
                       >
                         <span className="flex items-center gap-2.5">
                           <span
@@ -371,7 +371,7 @@ export function PoseFilterModal({
                       role="radio"
                       aria-checked={angle === ''}
                       onClick={() => onSelectAngle('')}
-                      className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
+                      className="flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
                     >
                       <span className="flex items-center gap-2.5">
                         <span
@@ -399,7 +399,7 @@ export function PoseFilterModal({
                         role="radio"
                         aria-checked={checked}
                         onClick={() => onSelectAngle(checked ? '' : a)}
-                        className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
+                        className="flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-sm transition-colors hover:bg-muted/70"
                       >
                         <span className="flex items-center gap-2.5">
                           <span
@@ -438,15 +438,18 @@ export function PoseFilterModal({
           <button
             type="button"
             disabled={!hasActiveFilters}
-            onClick={onReset}
-            className="h-9 rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground transition-[transform,scale,translate,background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
+            onClick={() => {
+              setFilterSearch('')
+              onReset()
+            }}
+            className="h-9 cursor-pointer rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground transition-[transform,scale,translate,background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
           >
             重置
           </button>
           <button
             type="button"
             onClick={() => onOpenChange(false)}
-            className="h-9 rounded-full bg-primary px-5 text-xs font-semibold text-primary-foreground transition-[transform,scale,translate,opacity] duration-150 hover:opacity-90 active:scale-[0.97]"
+            className="h-9 cursor-pointer rounded-full bg-primary px-5 text-xs font-semibold text-primary-foreground transition-[transform,scale,translate,opacity] duration-150 hover:opacity-90 active:scale-[0.97]"
           >
             显示 {resultCount.toLocaleString('zh-CN')} 组
           </button>

@@ -12,6 +12,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { fetchUserAssetsApi } from '@/lib/apiClient'
 import { MOTION_EASE_OUT, MOTION_SPRING_CRISP } from '@/lib/motionTokens'
+import { toast } from '@/lib/notifications'
 import { getVisualStylePresets, type VisualStyleItem } from '@/lib/stylePresets'
 import { playBrassDialTick, playInkStamp, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -206,7 +207,7 @@ export const StylePresetSelector = memo(function StylePresetSelector({
     ? '我的画风'
     : !isNone && resolved.categoryLabel && resolved.subcategoryLabel
       ? `${resolved.categoryLabel} · ${resolved.subcategoryLabel}`
-      : '默认直出'
+      : ''
 
   const displayVisual = hoveredVisual ?? activeVisual
   const displayKey = hoveredVisual ? `hover-${hoveredVisual.key}` : effectiveKey
@@ -219,9 +220,10 @@ export const StylePresetSelector = memo(function StylePresetSelector({
     (isCustomActive ? activeCustomStyleCard!.tags.slice(0, 2).join(' · ') : resolved.tagline) ||
     ''
   ).trim()
-  const displayDetail = displayTagline
-    ? `${displayCategory} · ${displayTagline}`
-    : displayCategory
+  const displayDetail =
+    displayCategory && displayTagline
+      ? `${displayCategory} · ${displayTagline}`
+      : displayCategory || displayTagline
 
   const handleSelectMyStyleKey = (key: string) => {
     const rawId = key.startsWith('custom:') ? key.slice('custom:'.length) : key
@@ -239,7 +241,15 @@ export const StylePresetSelector = memo(function StylePresetSelector({
   }
 
   const pickRandomStyle = () => {
-    if (styleTab === 'mine' && myVisualStyles.length > 0) {
+    if (styleTab === 'mine') {
+      if (loadingMyStyles) {
+        toast.info('正在加载我的画风，请稍候')
+        return
+      }
+      if (myVisualStyles.length === 0) {
+        toast.info('我的画风中暂无收藏，请先收藏或切换到精选画风')
+        return
+      }
       const candidates = myVisualStyles.map((s) => s.key).filter((k) => k !== effectiveKey)
       const pool = candidates.length > 0 ? candidates : myVisualStyles.map((s) => s.key)
       playBrassDialTick()
@@ -250,7 +260,6 @@ export const StylePresetSelector = memo(function StylePresetSelector({
     const candidates = visualStyles.map((s) => s.key).filter((k) => k !== effectiveKey)
     const pool = candidates.length > 0 ? candidates : visualStyles.map((s) => s.key)
     if (!pool.length) return
-    if (styleTab !== 'public') setStyleTab('public')
     playBrassDialTick()
     setDiceSpin((s) => s + 1)
     onChange(pool[Math.floor(Math.random() * pool.length)])
@@ -271,7 +280,7 @@ export const StylePresetSelector = memo(function StylePresetSelector({
           >
             {(
               [
-                { id: 'public', label: '精选' },
+                { id: 'public', label: '精选画风' },
                 { id: 'mine', label: '我的' },
               ] as const
             ).map((tab) => {
@@ -315,19 +324,19 @@ export const StylePresetSelector = memo(function StylePresetSelector({
               <button
                 type="button"
                 onClick={() => onOpenBrowser('all')}
-                title="更换画风（打开全部画风图鉴）"
-                aria-label="更换画风（打开全部画风图鉴）"
+                title="全部画风"
+                aria-label="打开全部画风"
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2.5 text-xs font-medium text-foreground/80 transition-[transform,scale,translate,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/40 hover:text-foreground active:scale-[0.97] dark:border-white/18 dark:bg-white/[0.08] dark:text-foreground/90 dark:hover:border-white/35 dark:hover:text-white"
               >
                 <LayersIcon className="size-3 text-[var(--skin-accent)]" />
-                <span>全部</span>
+                <span>画风图鉴</span>
               </button>
 
               <button
                 type="button"
                 onClick={pickRandomStyle}
-                disabled={styleTab === 'mine' ? myVisualStyles.length === 0 && visualStyles.length === 0 : visualStyles.length === 0}
-                title="盲选：随机切换一种画风"
+                disabled={styleTab === 'public' && visualStyles.length === 0}
+                title="随机切换一种画风"
                 aria-label="随机切换一种画风"
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2.5 text-xs font-medium text-foreground/80 transition-[transform,scale,translate,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/70 hover:text-foreground active:scale-[0.97] disabled:opacity-40 dark:border-white/18 dark:bg-white/[0.08] dark:text-foreground/90 dark:hover:border-[#E5A918]/70 dark:hover:text-white"
               >
@@ -350,12 +359,12 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                       onChange('none')
                       setActiveCustomStyleCard(null)
                     }}
-                    title="清除已选画风，恢复无预设画风"
-                    aria-label="清除已选画风，恢复无预设画风"
+                    title="恢复无预设画风"
+                    aria-label="清除画风"
                     className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/55 px-2.5 text-xs font-medium text-muted-foreground transition-[transform,scale,translate,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/40 hover:text-foreground active:scale-[0.97] dark:bg-muted/40"
                   >
                     <RotateCcwIcon className="size-3" />
-                    <span>清除</span>
+                    <span>清除画风</span>
                   </button>
 
                   {showReferenceLocks && (
@@ -393,8 +402,8 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                         </TooltipTrigger>
                         <TooltipContent side="top" className="max-w-[260px] text-xs leading-relaxed">
                           {faceLocked
-                            ? '已锁定「外貌」：严格按人像与服装参考图还原（点击解锁，允许长相和服装随当前画风调整）'
-                            : '已解锁「外貌」：允许人物长相、肤色和服装细节随当前画风调整（点击重新锁定原图）'}
+                            ? '已锁定外貌：严格还原参考图中的长相与服装'
+                            : '已解锁外貌：允许人物外貌与服装细节随当前画风调整'}
                         </TooltipContent>
                       </Tooltip>
 
@@ -429,8 +438,8 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                         </TooltipTrigger>
                         <TooltipContent side="top" className="max-w-[260px] text-xs leading-relaxed">
                           {poseLocked
-                            ? '已锁定「姿势」：严格按姿势图动作与机位生成（点击解锁，允许动作与机位配合当前画风微调）'
-                            : '已解锁「姿势」：保留核心动态，允许微调动作与机位配合自拍、监控等画风（点击重新锁定姿势）'}
+                            ? '已锁定姿势：严格按参考图动作与机位生成'
+                            : '已解锁姿势：保留核心动态，允许动作与机位配合当前画风微调'}
                         </TooltipContent>
                       </Tooltip>
                     </>
@@ -445,14 +454,18 @@ export const StylePresetSelector = memo(function StylePresetSelector({
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.14 }}
           data-style-caption="true"
-          title={`${displayTitle} · ${displayDetail}`}
+          title={displayDetail ? `${displayTitle} · ${displayDetail}` : displayTitle}
           className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-secondary/55 px-2.5 py-0.5 text-xs dark:bg-muted/50"
         >
           <span className="max-w-[10rem] shrink-0 truncate font-semibold text-foreground">
             {displayTitle}
           </span>
-          <span className="shrink-0 text-muted-foreground/50">·</span>
-          <span className="truncate text-muted-foreground">{displayDetail}</span>
+          {displayDetail && (
+            <>
+              <span className="shrink-0 text-muted-foreground/50">·</span>
+              <span className="truncate text-muted-foreground">{displayDetail}</span>
+            </>
+          )}
         </motion.div>
       </div>
 

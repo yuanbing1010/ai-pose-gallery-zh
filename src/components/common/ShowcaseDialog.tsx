@@ -216,11 +216,11 @@ export function ShowcaseDialog({
             <VermilionHankoStamp
               stampTick={stampTick}
               label={stampLabel}
-              sublabel="ARCHIVE"
+              sublabel="归档"
               className="right-6 bottom-6"
             />
 
-            {stageTopLeft && <div className="absolute top-3 left-3 z-20 pr-12 sm:top-4 sm:left-4 sm:pr-0">{stageTopLeft}</div>}
+            {stageTopLeft && <div className="absolute top-3 left-3 z-20 pr-12 sm:top-4 sm:left-4 md:pr-0">{stageTopLeft}</div>}
 
             <div className="relative z-10 flex w-full flex-1 items-center justify-center">{stageContent}</div>
 
@@ -228,25 +228,29 @@ export function ShowcaseDialog({
           </div>
 
           {/* 右侧：克制编排的信息与行动栏 */}
-          <div className="flex flex-col justify-between gap-4 border-t border-border bg-card p-4 sm:gap-6 sm:p-7 md:border-t-0 md:border-l">
+          <div className="flex flex-col justify-between gap-4 border-t border-border bg-card p-4 sm:gap-6 sm:p-7 md:max-h-[84dvh] md:overflow-y-auto md:overscroll-contain md:border-t-0 md:border-l lg:max-h-[82vh]">
             <div className="space-y-5">
               <DialogHeader className="space-y-3 pr-9 text-left">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={cn(
-                      'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ring-1',
-                      accent.pill
+                {(categoryLabel || secondaryTag) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {categoryLabel && (
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ring-1',
+                          accent.pill
+                        )}
+                      >
+                        <span className={cn('size-1.5 rounded-full', accent.dot)} />
+                        {categoryLabel}
+                      </span>
                     )}
-                  >
-                    <span className={cn('size-1.5 rounded-full', accent.dot)} />
-                    {categoryLabel}
-                  </span>
-                  {secondaryTag && (
-                    <span className="rounded-full border border-border bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground">
-                      {secondaryTag}
-                    </span>
-                  )}
-                </div>
+                    {secondaryTag && (
+                      <span className="rounded-full border border-border bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground">
+                        {secondaryTag}
+                      </span>
+                    )}
+                  </div>
+                )}
                 <DialogTitle className="text-lg leading-snug font-semibold tracking-tight text-foreground sm:text-xl">
                   {title}
                 </DialogTitle>
@@ -258,7 +262,7 @@ export function ShowcaseDialog({
               {sidebarBody}
             </div>
 
-            <div className="sticky bottom-0 z-20 -mx-4 flex items-center gap-2 border-t border-border bg-card/95 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-md md:static md:mx-0 md:border-t-0 md:bg-transparent md:p-0 md:pt-2 md:backdrop-blur-none">
+            <div className="sticky bottom-0 z-20 -mx-4 flex items-center gap-2 border-t border-border bg-card/95 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:-mx-7 sm:px-7 md:static md:mx-0 md:border-t-0 md:bg-transparent md:p-0 md:pt-2 md:backdrop-blur-none">
               <button
                 type="button"
                 onClick={handleTogglePick}
@@ -286,23 +290,24 @@ export function ShowcaseDialog({
                 <span>{pickLabel}</span>
               </button>
 
-              <Button
-                variant="outline"
-                size="icon"
-                title={downloadLabel}
-                aria-label={downloadLabel}
-                className="size-11 shrink-0 rounded-full"
-                asChild
-              >
-                <a
-                  href={downloadHref}
-                  download={downloadExternal ? undefined : downloadName}
-                  target={downloadExternal ? '_blank' : undefined}
-                  rel="noopener noreferrer"
+              {!downloadExternal && (
+                <Button
+                  variant="outline"
+                  size="icon"
+                  title={downloadLabel}
+                  aria-label={downloadLabel}
+                  className="size-11 shrink-0 rounded-full"
+                  asChild
                 >
-                  <DownloadIcon className="size-4" />
-                </a>
-              </Button>
+                  <a
+                    href={downloadHref}
+                    download={downloadName}
+                    rel="noopener noreferrer"
+                  >
+                    <DownloadIcon className="size-4" />
+                  </a>
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="icon"

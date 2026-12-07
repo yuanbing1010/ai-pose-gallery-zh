@@ -222,7 +222,7 @@ export async function tryAutoSaveJobImage(job: GenerationHistoryItem): Promise<b
       if (perm !== 'granted') {
         if (!permissionWarnedInSession) {
           permissionWarnedInSession = true
-          toast.info('本地自动保存权限已过期，请在「个人中心」重新授权文件夹')
+          toast.info('本地自动保存权限已过期，请在「个人账户」重新授权文件夹')
         }
         return false
       }

@@ -436,7 +436,7 @@ export function AdminPromptsTab({
       <AdminPageHeader
         eyebrow="SECTION 07 // PROMPT TEMPLATES"
         title="提示词模板"
-        description="统一管理创作台、角色设定、表情包与灵感拆图的服务端提示词模板，修改保存后立即生效且不下发至前端。"
+        description="统一管理创作台、角色设定、表情包与逆向拆图的服务端提示词模板，修改保存后立即生效且不下发至前端。"
       />
 
       <div className="flex flex-wrap border-b border-zinc-200 dark:border-zinc-800">
@@ -445,7 +445,7 @@ export function AdminPromptsTab({
             ['recipe', '创作台配方'],
             ['sheet', '角色设定'],
             ['stickers', '表情包'],
-            ['extract', '灵感拆图'],
+            ['extract', '逆向拆图'],
           ] as const
         ).map(([secId, secLabel]) => {
           const active = activePromptSection === secId
@@ -1583,8 +1583,8 @@ export function AdminPromptsTab({
 
       {activePromptSection === 'extract' && (
         <AdminPanel
-          title="灵感拆图预设指令"
-          subtitle="对应 /extract 的 4 维 10 项拆图输出形态，服务端按预设 ID 实时读取。"
+          title="逆向拆图预设指令"
+          subtitle="对应 /extract 的 4 维 8 项拆图输出形态，服务端按预设 ID 实时读取。"
           headerRight={
             <Button
               type="button"
@@ -1593,8 +1593,8 @@ export function AdminPromptsTab({
               className={ADMIN_BTN_SM_CLS}
               onClick={() =>
                 onConfirm({
-                  title: '恢复默认灵感拆图提示词？',
-                  description: '将全部 10 项拆图预设指令重置为系统默认版本（需点击底部保存生效）。',
+                  title: '恢复默认逆向拆图提示词？',
+                  description: '将全部 8 项拆图预设指令重置为系统默认版本（需点击底部保存生效）。',
                   confirmLabel: '确认恢复默认',
                   destructive: true,
                   run: async () => {
@@ -1602,7 +1602,7 @@ export function AdminPromptsTab({
                       ...toolTpl,
                       extract: createDefaultToolPromptTemplates().extract,
                     })
-                    toast.info('已填入默认灵感拆图提示词，请点击底部保存按钮')
+                    toast.info('已填入默认逆向拆图提示词，请点击底部保存按钮')
                   },
                 })
               }

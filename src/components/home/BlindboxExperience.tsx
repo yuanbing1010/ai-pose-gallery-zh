@@ -1,23 +1,42 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { useSuspenseQuery } from '@tanstack/react-query'
+import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
+import { DicesIcon, RefreshCwIcon } from 'lucide-react'
 import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
-import { PackStage, type DrawnPack } from '@/components/home/PackStage'
+import { EmptyState } from '@/components/common/EmptyState'
+import { PackStage, type DrawnPack, type PackSlotSnapshot } from '@/components/home/PackStage'
+import { Button } from '@/components/ui/button'
+import { isContainCostumeSource } from '@/lib/costumeSources'
 import { toast } from '@/lib/notifications'
-import { hasPoseDepthMap } from '@/lib/recipeImages'
+import { hasPoseDepthMap, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { getStudioMuted, setStudioMuted } from '@/lib/studioAudio'
 import { playBrassDialTick } from '@/lib/tactileFoley'
-import { useStudio } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
+import type { PortraitItem } from '@/types/gallery'
+
+function resolvePortraitLabel(p: PortraitItem): string {
+  return p.发型名称 === '标准基础款'
+    ? p.标题 || [p.发长, p.分区].filter(Boolean).join(' · ') || p.发型名称
+    : p.发型名称 || p.标题
+}
 
 export function BlindboxExperience() {
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const { data: posesData } = useSuspenseQuery(posesQuery)
   const { data: costumes } = useSuspenseQuery(costumesQuery)
   const { data: portraits } = useSuspenseQuery(portraitsQuery)
-  const { recipe, setPortrait, setCostume, setPose, poseDepthMode } = useStudio()
+  const { recipe, poseDepthMode } = useStudioShallow((s) => ({
+    recipe: s.recipe,
+    poseDepthMode: s.poseDepthMode,
+  }))
+  const { setPortrait, setCostume, setPose } = useStudioActions()
 
   const [packSeed, setPackSeed] = useState(0)
   const [slotTitleOverrides, setSlotTitleOverrides] = useState<
+    Partial<Record<'portrait' | 'costume' | 'pose', string>>
+  >({})
+  const [acceptedSlotIds, setAcceptedSlotIds] = useState<
     Partial<Record<'portrait' | 'costume' | 'pose', string>>
   >({})
   const [muted, setMuted] = useState(() => getStudioMuted())
@@ -42,24 +61,47 @@ export function BlindboxExperience() {
     if (next) {
       setDrawnPack(next)
       setSlotTitleOverrides({})
+      setAcceptedSlotIds({})
       setPackSeed((s) => s + 1)
     }
   }, [rollDrawnPack])
+
+  const handleRetryLoad = useCallback(() => {
+    void Promise.all([
+      qc.invalidateQueries({ queryKey: posesQuery.queryKey }),
+      qc.invalidateQueries({ queryKey: costumesQuery.queryKey }),
+      qc.invalidateQueries({ queryKey: portraitsQuery.queryKey }),
+    ]).then(() => {
+      handleRedraw()
+    })
+  }, [handleRedraw, qc])
 
   const handleSynthesize = useCallback(
     (pack: DrawnPack) => {
       setPortrait(pack.portrait)
       setCostume(pack.costume)
       setPose(pack.pose)
+      setAcceptedSlotIds({
+        portrait: pack.portrait.id,
+        costume: pack.costume.id,
+        pose: pack.pose.id,
+      })
     },
     [setPortrait, setCostume, setPose]
   )
 
   const handleSynthesizeSlot = useCallback(
     (slot: 'portrait' | 'costume' | 'pose', pack: DrawnPack) => {
-      if (slot === 'portrait') setPortrait(pack.portrait)
-      else if (slot === 'costume') setCostume(pack.costume)
-      else setPose(pack.pose)
+      if (slot === 'portrait') {
+        setPortrait(pack.portrait)
+        setAcceptedSlotIds((prev) => ({ ...prev, portrait: pack.portrait.id }))
+      } else if (slot === 'costume') {
+        setCostume(pack.costume)
+        setAcceptedSlotIds((prev) => ({ ...prev, costume: pack.costume.id }))
+      } else {
+        setPose(pack.pose)
+        setAcceptedSlotIds((prev) => ({ ...prev, pose: pack.pose.id }))
+      }
     },
     [setPortrait, setCostume, setPose]
   )
@@ -72,8 +114,9 @@ export function BlindboxExperience() {
         const pick = (pool.length > 0 ? pool : portraits)[Math.floor(Math.random() * (pool.length || portraits.length))]
         if (pick) {
           setPortrait(pick)
-          const label = pick.发型名称 === '标准基础款' ? pick.标题 || pick.发型名称 : pick.发型名称 || pick.标题
+          const label = resolvePortraitLabel(pick)
           setSlotTitleOverrides((prev) => ({ ...prev, portrait: label }))
+          setAcceptedSlotIds((prev) => ({ ...prev, portrait: pick.id }))
           toast.success(`已单换人像：${label}`)
         }
       } else if (slot === 'costume' && costumes.length > 0) {
@@ -82,6 +125,7 @@ export function BlindboxExperience() {
         if (pick) {
           setCostume(pick)
           setSlotTitleOverrides((prev) => ({ ...prev, costume: pick.服装名称 }))
+          setAcceptedSlotIds((prev) => ({ ...prev, costume: pick.id }))
           toast.success(`已单换服装：${pick.服装名称}`)
         }
       } else if (slot === 'pose' && posesData.items.length > 0) {
@@ -93,6 +137,7 @@ export function BlindboxExperience() {
             useDepth: hasPoseDepthMap(pick) ? poseDepthMode : false,
           })
           setSlotTitleOverrides((prev) => ({ ...prev, pose: pick.姿势名称 }))
+          setAcceptedSlotIds((prev) => ({ ...prev, pose: pick.id }))
           toast.success(`已单换姿势：${pick.姿势名称}`)
         }
       }
@@ -105,12 +150,41 @@ export function BlindboxExperience() {
     [costumes, poseDepthMode, portraits, posesData.items, recipe.costume?.id, recipe.portrait?.id, recipe.pose?.id, setCostume, setPortrait, setPose]
   )
 
+  const recipeSlots = useMemo<Record<'portrait' | 'costume' | 'pose', PackSlotSnapshot | null>>(
+    () => ({
+      portrait: recipe.portrait
+        ? {
+            id: recipe.portrait.id,
+            title: resolvePortraitLabel(recipe.portrait),
+            img: referenceImageUrl(recipe.portrait.缩略图),
+          }
+        : null,
+      costume: recipe.costume
+        ? {
+            id: recipe.costume.id,
+            title: recipe.costume.服装名称,
+            img: referenceImageUrl(recipe.costume.缩略图),
+            contain: isContainCostumeSource(recipe.costume.source),
+          }
+        : null,
+      pose: recipe.pose
+        ? {
+            id: recipe.pose.id,
+            title: recipe.pose.姿势名称,
+            img: referenceImageUrl(poseThumbPath(recipe.pose)),
+            contain: recipe.pose.source === 'x-community',
+          }
+        : null,
+    }),
+    [recipe.costume, recipe.portrait, recipe.pose]
+  )
+
   const totalReferenceCount = posesData.items.length + costumes.length + portraits.length
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <h1 className="sr-only">CASTDECK 盲盒抽卡</h1>
-      {drawnPack && (
+      <h1 className="sr-only">盲盒抽卡</h1>
+      {drawnPack ? (
         <PackStage
           variant="inline"
           drawn={drawnPack}
@@ -129,8 +203,28 @@ export function BlindboxExperience() {
           onSynthesizeSlot={handleSynthesizeSlot}
           onRerollSlot={handleRerollSlot}
           slotTitleOverrides={slotTitleOverrides}
+          recipeSlots={recipeSlots}
+          acceptedSlotIds={acceptedSlotIds}
           onGoToStudio={() => void navigate({ to: '/studio', search: { mode: 'recipe' } })}
         />
+      ) : (
+        <div className="flex flex-1 items-center justify-center px-4 py-12">
+          <EmptyState
+            icon={DicesIcon}
+            title="暂无可抽取的盲盒卡包"
+            description="姿势、服装或人像素材库暂未加载完成，请点击重新加载后再试。"
+            action={
+              <Button
+                type="button"
+                onClick={handleRetryLoad}
+                className="skin-accent-btn h-10 rounded-full border-0 px-5 text-xs font-semibold text-white"
+              >
+                <RefreshCwIcon className="size-3.5" />
+                <span>重新加载卡包</span>
+              </Button>
+            }
+          />
+        </div>
       )}
     </div>
   )

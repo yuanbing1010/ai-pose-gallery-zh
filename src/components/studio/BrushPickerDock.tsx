@@ -36,6 +36,8 @@ export interface BrushPickerDockProps {
   onSelectResolution?: (resolution: StudioResolution) => void
   onSelectProvider: (providerId: ImageProviderId) => void
   onSelectProfile: (providerId: ImageProviderId, profileId: string) => void
+  /** 模式兼容校验：默认 'recipe'（需参考图），纯文生图场景传 'prompt' */
+  studioMode?: 'recipe' | 'prompt'
   disabled?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -48,6 +50,8 @@ export interface BrushPickerDockProps {
 }
 
 const BRUSH_PANEL_IDEAL_WIDTH = 740
+const BRUSH_PANEL_COMFORT_HEIGHT = 410
+const TOP_NAV_CLEARANCE = 76
 const VIEWPORT_MARGIN = 12
 const PANEL_GAP = 10
 
@@ -72,6 +76,7 @@ export function BrushPickerDock({
   onSelectResolution,
   onSelectProvider,
   onSelectProfile,
+  studioMode = 'recipe',
   disabled = false,
   open: controlledOpen,
   onOpenChange,
@@ -108,9 +113,10 @@ export function BrushPickerDock({
       VIEWPORT_MARGIN,
       Math.min(rect.left, vw - width - VIEWPORT_MARGIN)
     )
-    const spaceAbove = rect.top - VIEWPORT_MARGIN - PANEL_GAP
+    const spaceAboveSafe = rect.top - TOP_NAV_CLEARANCE - PANEL_GAP
+    const spaceAboveFull = rect.top - VIEWPORT_MARGIN - PANEL_GAP
     const spaceBelow = vh - rect.bottom - VIEWPORT_MARGIN - PANEL_GAP
-    const openBelow = spaceAbove < 280 && spaceBelow > spaceAbove
+    const openBelow = spaceAboveSafe < BRUSH_PANEL_COMFORT_HEIGHT && spaceBelow > spaceAboveSafe
 
     if (openBelow) {
       setPanelGeom({
@@ -118,7 +124,7 @@ export function BrushPickerDock({
         width,
         placement: 'bottom',
         top: rect.bottom + PANEL_GAP,
-        maxHeight: Math.min(460, Math.max(220, spaceBelow)),
+        maxHeight: Math.min(480, Math.max(240, spaceBelow)),
       })
     } else {
       setPanelGeom({
@@ -126,7 +132,7 @@ export function BrushPickerDock({
         width,
         placement: 'top',
         bottom: vh - rect.top + PANEL_GAP,
-        maxHeight: Math.min(460, Math.max(220, spaceAbove)),
+        maxHeight: Math.min(480, Math.max(240, spaceAboveFull)),
       })
     }
   }, [])
@@ -168,7 +174,7 @@ export function BrushPickerDock({
       if (!target) return
       if (
         target.closest('[data-radix-popper-content-wrapper]') ||
-        target.closest('[role="dialog"]')
+        target.closest('[data-brush-picker-panel]')
       ) {
         return
       }
@@ -198,11 +204,15 @@ export function BrushPickerDock({
           (m) =>
             m.enabled &&
             m.configured &&
-            getProfileModeCompatibility(m, 'recipe', { textFallbackEnabled: false }).compatible
+            getProfileModeCompatibility(m, studioMode, { textFallbackEnabled: false }).compatible
         )
     )
     if (!hasCompatible) {
-      toast.info('该分组暂无支持参考图的画笔，已保持当前可用画笔')
+      toast.info(
+        studioMode === 'prompt'
+          ? '该分组暂无支持文生图的画笔，已保持当前可用画笔'
+          : '该分组暂无支持参考图的画笔，已保持当前可用画笔'
+      )
       return
     }
     onSelectProvider(providerId)
@@ -216,9 +226,13 @@ export function BrushPickerDock({
       !prov.configured ||
       !prof?.enabled ||
       !prof.configured ||
-      !getProfileModeCompatibility(prof, 'recipe', { textFallbackEnabled: false }).compatible
+      !getProfileModeCompatibility(prof, studioMode, { textFallbackEnabled: false }).compatible
     ) {
-      toast.info('该画笔仅支持纯文生图，请选择支持图生图的画笔')
+      toast.info(
+        studioMode === 'prompt'
+          ? '该画笔仅支持参考图生图，请选择支持文生图的画笔'
+          : '该画笔仅支持纯文字描述，请选择支持参考图的画笔'
+      )
       return
     }
     // 保持抽屉展开：让画笔飞入精灵手心的 420ms 动效完整播放，也方便顺手切换下方清晰度
@@ -248,7 +262,9 @@ export function BrushPickerDock({
               <motion.div
                 ref={panelRef}
                 role="dialog"
+                data-brush-picker-panel="true"
                 aria-label={title}
+                onPointerDown={(e) => e.stopPropagation()}
                 initial={
                   prefersReduced
                     ? { opacity: 0 }
@@ -271,7 +287,7 @@ export function BrushPickerDock({
                 transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
                 style={panelStyle}
                 className={cn(
-                  '@container/controls fixed z-50 overflow-y-auto overscroll-contain rounded-[22px] border border-border/90 bg-card/98 p-3.5 shadow-[0_18px_56px_rgba(20,18,14,0.22)] backdrop-blur-xl sm:p-4 dark:border-white/14 dark:bg-[#191815]/98 dark:shadow-[0_18px_64px_rgba(0,0,0,0.68)]',
+                  '@container/controls pointer-events-auto fixed z-[60] overflow-y-auto overscroll-contain rounded-[22px] border border-border/90 bg-card/98 p-3.5 shadow-[0_18px_56px_rgba(20,18,14,0.22)] backdrop-blur-xl sm:p-4 dark:border-white/14 dark:bg-[#191815]/98 dark:shadow-[0_18px_64px_rgba(0,0,0,0.68)]',
                   panelGeom.placement === 'top' ? 'origin-bottom' : 'origin-top'
                 )}
               >
@@ -294,47 +310,13 @@ export function BrushPickerDock({
                   selectedProvider={activeProviderId}
                   selectedProfileId={activeProfileId}
                   selectedProfileByProvider={selectedProfileByProvider}
-                  studioMode="recipe"
+                  studioMode={studioMode}
                   textFallbackEnabled={false}
                   activeBrushColorHex={activeBrushPalette?.hex}
                   activeBrushGlowHex={activeBrushPalette?.glowHex}
                   onSelectProvider={handleSelectProviderSafe}
                   onSelectProfile={handleSelectProfileSafe}
                 />
-
-                {showResolutionPicker && resolutionOptions && onSelectResolution && (
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/75 pt-2.5">
-                    <span className="text-xs font-medium text-muted-foreground">清晰度</span>
-                    <div
-                      role="group"
-                      aria-label="清晰度"
-                      className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-secondary/50 p-0.5"
-                    >
-                      {resolutionOptions.map((opt) => {
-                        const isCurrent = activeResolution === opt.resolution
-                        return (
-                          <button
-                            key={opt.resolution}
-                            type="button"
-                            aria-pressed={isCurrent}
-                            onClick={() => {
-                              playBrassDialTick()
-                              onSelectResolution(opt.resolution)
-                            }}
-                            className={cn(
-                              'h-6.5 cursor-pointer rounded-full px-2.5 font-mono text-xs font-semibold transition-colors',
-                              isCurrent
-                                ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                                : 'text-muted-foreground hover:text-foreground'
-                            )}
-                          >
-                            {opt.resolution}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
               </motion.div>
             )}
           </AnimatePresence>,
@@ -343,10 +325,10 @@ export function BrushPickerDock({
       : null
 
   return (
-    <div ref={dockRef} className={cn('relative', className)}>
+    <div ref={dockRef} className={cn('@container/dock relative', className)}>
       {panelPortal}
 
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-2.5 @[500px]/dock:flex-row @[500px]/dock:items-center @[500px]/dock:justify-between">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <button
             ref={triggerRef}
@@ -360,7 +342,7 @@ export function BrushPickerDock({
               setOpen((o) => !o)
             }}
             className={cn(
-              'inline-flex h-10 w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-full border px-3.5 text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto sm:justify-start',
+              'inline-flex h-10 min-w-[132px] flex-1 cursor-pointer items-center justify-between gap-2 rounded-full border px-3.5 text-xs font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 @[500px]/dock:min-w-0 @[500px]/dock:flex-initial @[500px]/dock:justify-start',
               effectiveOpen
                 ? 'border-[#E5A918]/75 bg-card text-foreground shadow-xs'
                 : 'border-border/85 bg-secondary/55 text-foreground hover:border-foreground/30 hover:bg-card'
@@ -372,12 +354,7 @@ export function BrushPickerDock({
                 className="size-2 shrink-0 rounded-full"
                 style={{ backgroundColor: activeBrushColor }}
               />
-              <span className="truncate sm:max-w-[180px]">{activeBrushName}</span>
-              {showResolutionPicker && activeResolution && (
-                <span className="shrink-0 font-mono text-xs font-medium text-muted-foreground">
-                  {activeResolution}
-                </span>
-              )}
+              <span className="truncate @[500px]/dock:max-w-[180px]">{activeBrushName}</span>
             </span>
             <ChevronDownIcon
               className={cn(
@@ -387,6 +364,38 @@ export function BrushPickerDock({
             />
           </button>
 
+          {showResolutionPicker && resolutionOptions && onSelectResolution && (
+            <div
+              role="group"
+              aria-label="清晰度"
+              className="inline-flex h-10 shrink-0 items-center gap-0.5 rounded-full border border-border/85 bg-secondary/55 p-1"
+            >
+              {resolutionOptions.map((opt) => {
+                const isCurrent = activeResolution === opt.resolution
+                return (
+                  <button
+                    key={opt.resolution}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={isCurrent}
+                    onClick={() => {
+                      playBrassDialTick()
+                      onSelectResolution(opt.resolution)
+                    }}
+                    className={cn(
+                      'inline-flex h-full cursor-pointer items-center rounded-full px-2.5 font-mono text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+                      isCurrent
+                        ? 'bg-foreground text-background shadow-2xs dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {opt.resolution}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
           {extraControls}
         </div>
 
@@ -394,7 +403,7 @@ export function BrushPickerDock({
           onClick={() => {
             if (effectiveOpen) setOpen(false)
           }}
-          className="flex w-full sm:w-auto sm:shrink-0"
+          className="flex w-full @[500px]/dock:w-auto @[500px]/dock:shrink-0"
         >
           {action}
         </div>

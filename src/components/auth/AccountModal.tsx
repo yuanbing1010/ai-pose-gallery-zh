@@ -41,7 +41,7 @@ import {
 import { toast } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
 import { sanitizeCreditLedgerNote } from '../../../shared/studio'
-import { useStudio, type AccountModalTab } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow, type AccountModalTab } from '@/store/studioStore'
 import type { CreditLedgerItem, CreditLedgerType, DailyCheckinStatusDTO } from '@/types/gallery'
 import { WechatIcon } from './WechatIcon'
 import { WechatQrPanel } from './WechatQrPanel'
@@ -49,7 +49,8 @@ import { WechatQrPanel } from './WechatQrPanel'
 const LEDGER_LABELS: Record<CreditLedgerType, string> = {
   register_bonus: '注册赠送',
   daily_checkin: '每日签到',
-  redeem_code: '卡密兑换',
+  gallery_reward: '社区激励',
+  redeem_code: '积分兑换',
   admin_adjust: '后台调整',
   generate_deduct: '生图消耗',
   generate_refund: '失败退还',
@@ -65,19 +66,17 @@ function formatTime(ts: number): string {
 }
 
 export function AccountModal() {
-  const {
-    user,
-    wechatLogin,
-    accountModalOpen,
-    accountModalTab,
-    openAccountModal,
-    closeAccountModal,
-    refreshBootstrap,
-    redeemCode,
-    unbindWechat,
-    logout,
-    history,
-  } = useStudio()
+  const { user, wechatLogin, accountModalOpen, accountModalTab, history, historyStats } =
+    useStudioShallow((s) => ({
+      user: s.user,
+      wechatLogin: s.wechatLogin,
+      accountModalOpen: s.accountModalOpen,
+      accountModalTab: s.accountModalTab,
+      history: s.history,
+      historyStats: s.historyStats,
+    }))
+  const { openAccountModal, closeAccountModal, refreshBootstrap, redeemCode, unbindWechat, logout } =
+    useStudioActions()
 
   const [code, setCode] = useState('')
   const [redeeming, setRedeeming] = useState(false)
@@ -101,6 +100,8 @@ export function AccountModal() {
   const [avatarErrorForUrl, setAvatarErrorForUrl] = useState<string | null>(null)
   const [checkinStatus, setCheckinStatus] = useState<DailyCheckinStatusDTO | null>(null)
   const [loadingCheckin, setLoadingCheckin] = useState(false)
+  const [checkinError, setCheckinError] = useState('')
+  const [checkinReloadTick, setCheckinReloadTick] = useState(0)
   const [claimingCheckin, setClaimingCheckin] = useState(false)
   const [autoSaveState, setAutoSaveState] = useState<AutoSaveState>({
     supported: false,
@@ -110,6 +111,12 @@ export function AccountModal() {
   })
 
   const userId = user?.id ?? null
+  const [prevCheckinUserId, setPrevCheckinUserId] = useState<string | null>(userId)
+  if (userId !== prevCheckinUserId) {
+    setPrevCheckinUserId(userId)
+    setCheckinStatus(null)
+    setCheckinError('')
+  }
 
   useEffect(() => {
     if (!accountModalOpen || !userId) return
@@ -132,12 +139,15 @@ export function AccountModal() {
     let active = true
     const timer = window.setTimeout(() => {
       setLoadingCheckin((prev) => (checkinStatus === null ? true : prev))
+      setCheckinError('')
       void fetchDailyCheckinStatusApi()
         .then((res) => {
           if (active) setCheckinStatus(res)
         })
-        .catch(() => {
-          // ignore transient error
+        .catch((err) => {
+          if (active) {
+            setCheckinError(err instanceof Error ? err.message : '签到状态加载失败')
+          }
         })
         .finally(() => {
           if (active) setLoadingCheckin(false)
@@ -149,10 +159,12 @@ export function AccountModal() {
     }
     // checkinStatus 仅用于首屏判断是否展示初始加载态，不作为依赖避免重复触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountModalOpen, accountModalTab, userId])
+  }, [accountModalOpen, accountModalTab, userId, checkinReloadTick])
 
   const handleDailyCheckin = async () => {
-    if (claimingCheckin) return
+    if (claimingCheckin || !checkinStatus || checkinStatus.checkedInToday || checkinStatus.rewardCredits <= 0) {
+      return
+    }
     setClaimingCheckin(true)
     try {
       const res = await claimDailyCheckinApi()
@@ -165,7 +177,9 @@ export function AccountModal() {
         recentDates: [res.checkinDate, ...(prev?.recentDates || []).filter((d) => d !== res.checkinDate)],
       }))
       await refreshBootstrap()
-      toast.success(`签到成功！获得 +${res.credits} 积分（连续 ${res.streakDays} 天）`)
+      toast.success(
+        `签到成功，获得 +${res.credits.toLocaleString('zh-CN')} 积分（连续 ${res.streakDays} 天）`
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '签到失败')
     } finally {
@@ -211,7 +225,9 @@ export function AccountModal() {
     try {
       const res = await redeemCode(code.trim())
       setCode('')
-      toast.success(`兑换成功！获得 ${res.credits} 积分，当前余额 ${res.creditBalance} 积分`)
+      toast.success(
+        `兑换成功，获得 ${res.credits.toLocaleString('zh-CN')} 积分，当前余额 ${res.creditBalance.toLocaleString('zh-CN')} 积分`
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '兑换失败')
     } finally {
@@ -244,6 +260,7 @@ export function AccountModal() {
       setConfirmNewPassword('')
       setShowCurPwd(false)
       setShowNewPwd(false)
+      setShowConfirmPwd(false)
       await refreshBootstrap()
       toast.success(hasPassword ? '密码已修改' : '登录密码已设置')
     } catch (err) {
@@ -299,7 +316,7 @@ export function AccountModal() {
         {user ? (
         <>
         <DialogHeader className="space-y-1">
-          <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
+          <div className="flex flex-wrap items-center justify-between gap-2 pr-11 sm:pr-10">
             <DialogTitle className="flex min-w-0 items-center gap-2 text-base font-extrabold">
               {showAvatar && user.avatarUrl ? (
                 <img
@@ -312,9 +329,9 @@ export function AccountModal() {
               ) : null}
               <span className="truncate">{user.displayName}</span>
               {user.role === 'admin' && (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-foreground px-2 py-0.5 font-mono text-xs font-semibold text-background">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-foreground px-2 py-0.5 text-xs font-semibold text-background">
                   <ShieldCheckIcon className="size-3" />
-                  ADMIN
+                  管理员
                 </span>
               )}
               {user.wechatBound && (
@@ -326,7 +343,7 @@ export function AccountModal() {
             </DialogTitle>
             <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#E5A918]/40 bg-[#E5A918]/12 px-3 py-1 font-mono text-xs font-bold text-[#7A5200] dark:text-[#E5A918]">
               <CoinsIcon className="size-3.5" />
-              <span>{user.creditBalance} 积分</span>
+              <span>{user.creditBalance.toLocaleString('zh-CN')} 积分</span>
             </div>
           </div>
           <DialogDescription className="truncate font-mono text-xs text-muted-foreground">
@@ -371,16 +388,26 @@ export function AccountModal() {
           })}
         </div>
 
-        {accountModalTab === 'overview' && (
+        {accountModalTab === 'overview' && (() => {
+          const succeededFallback = history.filter((h) => h.status === 'succeeded').length
+          const totalSucceededCount = historyStats?.totalSucceeded ?? succeededFallback
+          const checkinUnavailable = Boolean(checkinStatus && checkinStatus.rewardCredits <= 0)
+          const checkinDisabled =
+            (loadingCheckin && !checkinStatus) ||
+            claimingCheckin ||
+            !checkinStatus ||
+            checkinStatus.checkedInToday ||
+            checkinUnavailable
+
+          return (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="relative overflow-hidden rounded-xl border border-[#E5A918]/35 bg-gradient-to-br from-[#FAF8F4] via-card to-[#E5A918]/[0.08] p-4 dark:from-[#1B1A16] dark:via-card dark:to-[#E5A918]/[0.09]">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span>可用积分余额</span>
-                  <span className="hidden font-mono text-xs text-[#7A5200] sm:inline dark:text-[#E5A918]">CREDITS</span>
                 </div>
                 <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums text-foreground">
-                  {user.creditBalance}
+                  {user.creditBalance.toLocaleString('zh-CN')}
                 </div>
                 <button
                   type="button"
@@ -392,18 +419,18 @@ export function AccountModal() {
               </div>
               <div className="relative overflow-hidden rounded-xl border border-border bg-gradient-to-br from-[#FAF8F4] to-card p-4 dark:from-[#1B1A16] dark:to-card">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>云端已存作品</span>
-                  <span className="hidden font-mono text-xs text-[#116E65] sm:inline dark:text-[#4FD1C5]">ARCHIVE</span>
+                  <span>成功成图</span>
+                  <span className="hidden text-xs text-[#116E65] sm:inline dark:text-[#4FD1C5]">作品归档</span>
                 </div>
                 <div className="mt-1.5 font-mono text-2xl font-extrabold tabular-nums text-foreground">
-                  {history.filter((h) => h.status === 'succeeded').length}
+                  {totalSucceededCount.toLocaleString('zh-CN')}
                 </div>
                 <Link
-                  to="/studio"
+                  to="/works"
                   onClick={() => closeAccountModal()}
                   className="mt-2 inline-block text-xs font-semibold text-[#116E65] hover:underline dark:text-[#4FD1C5]"
                 >
-                  前往创作台查看 →
+                  前往我的作品 →
                 </Link>
               </div>
             </div>
@@ -420,43 +447,55 @@ export function AccountModal() {
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-muted-foreground">
+                <p className={cn('text-xs', checkinError && !checkinStatus ? 'text-destructive' : 'text-muted-foreground')}>
                   {loadingCheckin && !checkinStatus
                     ? '正在读取签到状态…'
-                    : checkinStatus?.checkedInToday
-                      ? `今日已完成签到 · 累计签到 ${checkinStatus.totalCheckins} 天`
-                      : checkinStatus && checkinStatus.rewardCredits > 0
-                        ? `每日签到可领 ${checkinStatus.rewardCredits} 积分 · 累计签到 ${checkinStatus.totalCheckins} 天`
-                        : '每日签到领积分暂未开启'}
+                    : checkinError && !checkinStatus
+                      ? checkinError
+                      : checkinStatus?.checkedInToday
+                        ? `今日已完成签到 · 累计签到 ${checkinStatus.totalCheckins} 天`
+                        : checkinStatus && checkinStatus.rewardCredits > 0
+                          ? `每日签到可领 ${checkinStatus.rewardCredits.toLocaleString('zh-CN')} 积分 · 累计签到 ${checkinStatus.totalCheckins} 天`
+                          : '每日签到领积分暂未开启'}
                 </p>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                disabled={
-                  (loadingCheckin && !checkinStatus) ||
-                  claimingCheckin ||
-                  Boolean(checkinStatus?.checkedInToday) ||
-                  (checkinStatus !== null && checkinStatus.rewardCredits <= 0)
-                }
-                onClick={() => void handleDailyCheckin()}
-                className={cn(
-                  'h-8 min-w-[104px] shrink-0 rounded-full px-3.5 text-xs font-semibold tabular-nums',
-                  (loadingCheckin && !checkinStatus) || checkinStatus?.checkedInToday
-                    ? 'border border-border bg-secondary text-muted-foreground'
-                    : 'skin-accent-btn border-0 text-white'
-                )}
-              >
-                {claimingCheckin ? (
-                  <LoaderCircleIcon className="size-3.5 animate-spin" />
-                ) : loadingCheckin && !checkinStatus ? (
-                  '读取中…'
-                ) : checkinStatus?.checkedInToday ? (
-                  '今日已签'
-                ) : (
-                  `立即签到 +${checkinStatus?.rewardCredits ?? 10}`
-                )}
-              </Button>
+              {checkinError && !checkinStatus ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setCheckinReloadTick((n) => n + 1)}
+                  className="h-8 shrink-0 rounded-full px-3.5 text-xs font-semibold"
+                >
+                  <RotateCcwIcon className="size-3" />
+                  <span>重试</span>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={checkinDisabled}
+                  onClick={() => void handleDailyCheckin()}
+                  className={cn(
+                    'h-8 min-w-[104px] shrink-0 rounded-full px-3.5 text-xs font-semibold tabular-nums',
+                    checkinDisabled
+                      ? 'border border-border bg-secondary text-muted-foreground'
+                      : 'skin-accent-btn border-0 text-white'
+                  )}
+                >
+                  {claimingCheckin ? (
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                  ) : loadingCheckin || !checkinStatus ? (
+                    '读取中…'
+                  ) : checkinStatus.checkedInToday ? (
+                    '今日已签'
+                  ) : checkinUnavailable ? (
+                    '暂未开启'
+                  ) : (
+                    `立即签到 +${checkinStatus.rewardCredits}`
+                  )}
+                </Button>
+              )}
             </div>
 
             {/* 生成后自动保存到本地文件夹 */}
@@ -472,7 +511,7 @@ export function AccountModal() {
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {!autoSaveState.supported
-                    ? '仅桌面版 Chrome / Edge 支持绑定本地文件夹自动落盘'
+                    ? '仅桌面版 Chrome / Edge 支持绑定本地文件夹自动保存'
                     : autoSaveState.directoryName
                       ? autoSaveState.enabled
                         ? autoSaveState.permission === 'granted'
@@ -502,9 +541,17 @@ export function AccountModal() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() =>
-                        void setAutoSaveEnabled(!autoSaveState.enabled).then(setAutoSaveState)
-                      }
+                      onClick={() => {
+                        const nextEnabled = !autoSaveState.enabled
+                        void setAutoSaveEnabled(nextEnabled).then((st) => {
+                          setAutoSaveState(st)
+                          if (nextEnabled && st.enabled) {
+                            toast.success('已开启本地自动保存')
+                          } else if (!nextEnabled && !st.enabled) {
+                            toast.info('已暂停本地自动保存')
+                          }
+                        })
+                      }}
                       className="h-8 rounded-full px-3 text-xs"
                     >
                       {autoSaveState.enabled ? '暂停' : '开启'}
@@ -538,13 +585,13 @@ export function AccountModal() {
               )}
             </div>
 
-            {(wechatReady || user.wechatBound) && (
+            {((wechatReady && !user.wechatBound) || (user.wechatBound && !hasPassword)) && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-[#FAF8F4] px-3.5 py-2.5 text-xs dark:bg-muted/30">
                 <div className="flex min-w-0 items-center gap-2">
                   <WechatIcon className="size-4 text-[#07C160]" />
                   <span className="truncate text-muted-foreground">
                     {user.wechatBound
-                      ? `已绑定微信（${user.wechatNickname || '微信用户'}）${!hasPassword ? ' · 建议设置登录密码' : ''}`
+                      ? '尚未设置登录密码，建议补充密码以便账号登录'
                       : '尚未绑定微信，绑定后支持微信扫码快捷登录'}
                   </span>
                 </div>
@@ -553,7 +600,7 @@ export function AccountModal() {
                   onClick={() => openAccountModal('security')}
                   className="shrink-0 font-semibold text-[#059449] hover:underline dark:text-[#34D399]"
                 >
-                  {user.wechatBound ? '管理绑定 →' : '立即绑定 →'}
+                  {user.wechatBound ? '设置密码 →' : '立即绑定 →'}
                 </button>
               </div>
             )}
@@ -586,7 +633,8 @@ export function AccountModal() {
               </Button>
             </div>
           </div>
-        )}
+          )
+        })()}
 
         {accountModalTab === 'redeem' && (
           <form onSubmit={handleRedeem} className="space-y-4">
@@ -657,7 +705,7 @@ export function AccountModal() {
                         </span>
                       </div>
                       <div className="mt-0.5 font-mono text-xs text-muted-foreground">
-                        {formatTime(item.createdAt)} · 余额 {item.balanceAfter}
+                        {formatTime(item.createdAt)} · 余额 {item.balanceAfter.toLocaleString('zh-CN')}
                       </div>
                     </div>
                     <span
@@ -668,7 +716,9 @@ export function AccountModal() {
                           : 'text-[#B82914] dark:text-[#FF7A59]'
                       )}
                     >
-                      {item.delta >= 0 ? `+${item.delta}` : item.delta}
+                      {item.delta >= 0
+                        ? `+${item.delta.toLocaleString('zh-CN')}`
+                        : item.delta.toLocaleString('zh-CN')}
                     </span>
                   </div>
                 ))}
@@ -785,6 +835,8 @@ export function AccountModal() {
                         id="acct-cur-pwd"
                         type={showCurPwd ? 'text' : 'password'}
                         autoComplete="current-password"
+                        enterKeyHint="next"
+                        placeholder="输入当前密码"
                         value={currentPassword}
                         onChange={(e) => setCurrentPassword(e.target.value)}
                         className="h-10 rounded-xl pr-9 text-base sm:h-9 sm:text-xs"
@@ -793,7 +845,7 @@ export function AccountModal() {
                         type="button"
                         aria-label={showCurPwd ? '隐藏当前密码' : '显示当前密码'}
                         onClick={() => setShowCurPwd((v) => !v)}
-                        className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                        className="absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground"
                       >
                         {showCurPwd ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
                       </button>
@@ -804,13 +856,15 @@ export function AccountModal() {
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <Label htmlFor="acct-new-pwd" className="text-xs font-semibold">
-                      {hasPassword ? '新密码（至少 6 位）' : '设置登录密码（至少 6 位）'}
+                      {hasPassword ? '新密码' : '设置登录密码'}
                     </Label>
                     <div className="relative">
                       <Input
                         id="acct-new-pwd"
                         type={showNewPwd ? 'text' : 'password'}
                         autoComplete="new-password"
+                        enterKeyHint="next"
+                        placeholder="至少 6 位字符"
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         className="h-10 rounded-xl pr-9 text-base sm:h-9 sm:text-xs"
@@ -819,7 +873,7 @@ export function AccountModal() {
                         type="button"
                         aria-label={showNewPwd ? '隐藏新密码' : '显示新密码'}
                         onClick={() => setShowNewPwd((v) => !v)}
-                        className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                        className="absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground"
                       >
                         {showNewPwd ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
                       </button>
@@ -834,6 +888,7 @@ export function AccountModal() {
                         id="acct-confirm-pwd"
                         type={showConfirmPwd ? 'text' : 'password'}
                         autoComplete="new-password"
+                        enterKeyHint="done"
                         value={confirmNewPassword}
                         onChange={(e) => setConfirmNewPassword(e.target.value)}
                         placeholder="再次输入密码"
@@ -843,7 +898,7 @@ export function AccountModal() {
                         type="button"
                         aria-label={showConfirmPwd ? '隐藏确认密码' : '显示确认密码'}
                         onClick={() => setShowConfirmPwd((v) => !v)}
-                        className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                        className="absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground"
                       >
                         {showConfirmPwd ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
                       </button>

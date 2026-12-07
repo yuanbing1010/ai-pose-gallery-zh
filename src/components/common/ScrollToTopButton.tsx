@@ -33,7 +33,7 @@ export function ScrollToTopButton() {
           whileHover={prefersReduced ? undefined : { y: -2 }}
           whileTap={prefersReduced ? undefined : { scale: 0.96 }}
           onClick={() => window.scrollTo({ top: 0, behavior: prefersReducedMotionNow() ? 'auto' : 'smooth' })}
-          className="md-glass fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(7rem+env(safe-area-inset-bottom,0px))] z-25 flex size-11 items-center justify-center rounded-full border border-border text-foreground shadow-md transition-colors hover:bg-card sm:right-6 sm:bottom-[calc(6rem+env(safe-area-inset-bottom,0px))] sm:size-10 lg:bottom-[max(1.5rem,env(safe-area-inset-bottom))]"
+          className="md-glass fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(7rem+env(safe-area-inset-bottom,0px))] z-25 flex size-11 items-center justify-center rounded-full border border-border text-foreground shadow-md transition-colors hover:bg-card sm:right-6 sm:bottom-[calc(9.5rem+env(safe-area-inset-bottom,0px))] sm:size-10 lg:bottom-[max(1.5rem,env(safe-area-inset-bottom))]"
         >
           <ArrowUpIcon className="size-4" />
         </motion.button>

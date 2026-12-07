@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   AnimatePresence,
@@ -8,7 +8,7 @@ import {
   useSpring,
   useTransform,
 } from 'motion/react'
-import { ArrowDownIcon, ArrowUpRightIcon } from 'lucide-react'
+import { ArrowUpRightIcon, EqualIcon, ImageOffIcon, PlusIcon } from 'lucide-react'
 import {
   CURATED_FORMULA_CASES,
   type CuratedFormulaCase,
@@ -76,6 +76,77 @@ function buildCasePlates(item: CuratedFormulaCase): readonly PlateSpec[] {
   ] as const
 }
 
+function PlateMotionImage({
+  src,
+  alt,
+  contain,
+}: {
+  src: string
+  alt: string
+  contain: boolean
+}) {
+  const [failed, setFailed] = useState(false)
+  if (failed) {
+    return (
+      <div className="flex size-full flex-col items-center justify-center gap-1.5 bg-muted p-3 text-center text-muted-foreground">
+        <ImageOffIcon className="size-5 opacity-60" />
+        <span className="text-xs font-medium">{alt}</span>
+      </div>
+    )
+  }
+  return (
+    <motion.img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      draggable={false}
+      onError={() => setFailed(true)}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.22, ease: MOTION_EASE_OUT }}
+      className={cn(
+        'size-full select-none transition-transform duration-300 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none',
+        contain
+          ? 'object-contain p-2 dark:brightness-[0.88] dark:contrast-[1.04]'
+          : 'object-cover object-top'
+      )}
+    />
+  )
+}
+
+function ResultMotionImage({
+  src,
+  alt,
+}: {
+  src: string
+  alt: string
+}) {
+  const [failed, setFailed] = useState(false)
+  if (failed) {
+    return (
+      <div className="flex size-full flex-col items-center justify-center gap-2 bg-muted p-4 text-center text-muted-foreground">
+        <ImageOffIcon className="size-6 opacity-60" />
+        <span className="text-xs font-medium">{alt}</span>
+      </div>
+    )
+  }
+  return (
+    <motion.img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      draggable={false}
+      onError={() => setFailed(true)}
+      initial={{ opacity: 0, scale: 1.03 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.99 }}
+      transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
+      className="size-full object-cover object-top select-none"
+    />
+  )
+}
+
 function ReferencePlateCard({
   plate,
   caseId,
@@ -109,22 +180,11 @@ function ReferencePlateCard({
       >
         {plate.src ? (
           <AnimatePresence mode="wait" initial={false}>
-            <motion.img
-              key={`${caseId}-${plate.id}`}
+            <PlateMotionImage
+              key={`${caseId}-${plate.id}-${plate.src}`}
               src={plate.src}
               alt={plate.label}
-              loading="lazy"
-              draggable={false}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.22, ease: MOTION_EASE_OUT }}
-              className={cn(
-                'size-full select-none transition-transform duration-300 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none',
-                plate.contain
-                  ? 'object-contain p-2 dark:brightness-[0.88] dark:contrast-[1.04]'
-                  : 'object-cover object-top'
-              )}
+              contain={plate.contain}
             />
           </AnimatePresence>
         ) : (
@@ -155,6 +215,20 @@ function CaseSwitcher({
   activeIdx: number
   onChange: (idx: number) => void
 }) {
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const total = CURATED_FORMULA_CASES.length
+
+  const selectTab = (nextIdx: number, focusTab = false) => {
+    const normalized = ((nextIdx % total) + total) % total
+    if (normalized !== activeIdx) {
+      playBrassDialTick()
+      onChange(normalized)
+    }
+    if (focusTab) {
+      tabRefs.current[normalized]?.focus()
+    }
+  }
+
   return (
     <div
       role="tablist"
@@ -166,17 +240,33 @@ function CaseSwitcher({
         return (
           <button
             key={item.id}
+            ref={(el) => {
+              tabRefs.current[idx] = el
+            }}
+            id={`theater-tab-${item.id}`}
             type="button"
             role="tab"
             aria-selected={active}
-            onClick={() => {
-              if (!active) {
-                playBrassDialTick()
-                onChange(idx)
+            aria-controls="theater-case-panel"
+            tabIndex={active ? 0 : -1}
+            onClick={() => selectTab(idx)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowRight') {
+                e.preventDefault()
+                selectTab(idx + 1, true)
+              } else if (e.key === 'ArrowLeft') {
+                e.preventDefault()
+                selectTab(idx - 1, true)
+              } else if (e.key === 'Home') {
+                e.preventDefault()
+                selectTab(0, true)
+              } else if (e.key === 'End') {
+                e.preventDefault()
+                selectTab(total - 1, true)
               }
             }}
             className={cn(
-              'relative inline-flex h-8 cursor-pointer items-center rounded-full px-3.5 text-xs whitespace-nowrap transition-colors',
+              'relative inline-flex h-8 cursor-pointer items-center rounded-full px-3.5 text-xs whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none',
               active
                 ? 'font-semibold text-background dark:text-[#F5C443]'
                 : 'font-medium text-muted-foreground hover:text-foreground'
@@ -197,7 +287,51 @@ function CaseSwitcher({
   )
 }
 
-function ResultShowcaseCard({
+function ResultArtworkFrame({
+  activeCase,
+  plates,
+  showConvergenceLabel = true,
+}: {
+  activeCase: CuratedFormulaCase
+  plates: readonly PlateSpec[]
+  showConvergenceLabel?: boolean
+}) {
+  return (
+    <div className="w-full overflow-hidden rounded-[22px] bg-card p-2.5 shadow-[0_2.8px_2.2px_rgba(0,0,0,0.03),0_6.7px_5.3px_rgba(0,0,0,0.044),0_12.5px_10px_rgba(0,0,0,0.055),0_22.3px_17.9px_rgba(0,0,0,0.068),0_41.8px_33.4px_rgba(0,0,0,0.08)] ring-1 ring-[#C79326]/35 dark:bg-[#191815] dark:ring-[#E5A918]/35 dark:shadow-[0_28px_68px_-18px_rgba(0,0,0,0.82)]">
+      <div className="relative aspect-[3/4] overflow-hidden rounded-[14px] bg-muted">
+        <AnimatePresence mode="wait" initial={false}>
+          <ResultMotionImage
+            key={`${activeCase.id}-${activeCase.resultImage}`}
+            src={activeCase.resultImage}
+            alt={activeCase.title}
+          />
+        </AnimatePresence>
+      </div>
+      <div className="mt-2.5 flex items-center justify-between gap-2 px-1.5">
+        <span className="inline-flex items-center gap-1" aria-hidden="true">
+          {plates.map((plate) => (
+            <span
+              key={plate.id}
+              className={cn('size-1.5 rounded-full', plate.dotClass)}
+            />
+          ))}
+        </span>
+        <span className="truncate text-xs font-semibold text-foreground">
+          {activeCase.title}
+        </span>
+        {showConvergenceLabel ? (
+          <span className="shrink-0 text-xs font-medium text-[#855B00] dark:text-[#F5C443]">
+            合流成片
+          </span>
+        ) : (
+          <span aria-hidden="true" className="w-9 shrink-0" />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ApplyRecipeButton({
   activeCase,
   prefersReduced,
   onApplyTheaterRecipe,
@@ -206,52 +340,27 @@ function ResultShowcaseCard({
   prefersReduced: boolean | null
   onApplyTheaterRecipe?: (item: CuratedFormulaCase) => void
 }) {
+  if (!onApplyTheaterRecipe) return null
   return (
-    <div className="flex flex-col items-center">
-      <div className="w-full overflow-hidden rounded-[22px] bg-card p-2.5 shadow-[0_2.8px_2.2px_rgba(0,0,0,0.03),0_6.7px_5.3px_rgba(0,0,0,0.044),0_12.5px_10px_rgba(0,0,0,0.055),0_22.3px_17.9px_rgba(0,0,0,0.068),0_41.8px_33.4px_rgba(0,0,0,0.08)] ring-1 ring-[#C79326]/35 dark:bg-[#191815] dark:ring-[#E5A918]/35 dark:shadow-[0_28px_68px_-18px_rgba(0,0,0,0.82)]">
-        <div className="relative aspect-[3/4] overflow-hidden rounded-[14px] bg-muted">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.img
-              key={activeCase.id}
-              src={activeCase.resultImage}
-              alt={activeCase.title}
-              loading="lazy"
-              draggable={false}
-              initial={{ opacity: 0, scale: 1.03 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.99 }}
-              transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
-              className="size-full object-cover object-top select-none"
-            />
-          </AnimatePresence>
-        </div>
-        <div className="mt-2.5 px-1 text-center text-xs font-semibold text-foreground">
-          {activeCase.title}
-        </div>
-      </div>
-
-      {onApplyTheaterRecipe && (
-        <motion.div
-          whileHover={prefersReduced ? undefined : 'hover'}
-          whileTap={prefersReduced ? undefined : { scale: 0.97 }}
-          initial="rest"
-          className="mt-5 inline-flex"
-        >
-          <button
-            type="button"
-            onClick={() => {
-              playCameraShutter()
-              onApplyTheaterRecipe(activeCase)
-            }}
-            className="ed-viewfinder-clip group relative inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full bg-[#121110] px-5 text-xs font-semibold text-[#fafafa] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_10px_24px_-10px_rgba(18,17,16,0.38)] transition-colors hover:bg-[#23211d] dark:bg-[#f6f4f0] dark:text-[#121110] dark:hover:bg-white"
-          >
-            <ViewfinderCorners tone="obsidian" />
-            <KineticRollText text="带上这组去创作" className="relative z-10" />
-            <ArrowUpRightIcon className="relative z-10 size-3.5" />
-          </button>
-        </motion.div>
-      )}
-    </div>
+    <motion.div
+      whileHover={prefersReduced ? undefined : 'hover'}
+      whileTap={prefersReduced ? undefined : { scale: 0.97 }}
+      initial="rest"
+      className="inline-flex"
+    >
+      <button
+        type="button"
+        onClick={() => {
+          playCameraShutter()
+          onApplyTheaterRecipe(activeCase)
+        }}
+        className="ed-viewfinder-clip group relative inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-5 text-xs font-semibold text-background shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_10px_24px_-10px_rgba(18,17,16,0.38)] transition-opacity hover:opacity-90"
+      >
+        <ViewfinderCorners tone="obsidian" />
+        <KineticRollText text="带上这组去创作" className="relative z-10" />
+        <ArrowUpRightIcon className="relative z-10 size-3.5" />
+      </button>
+    </motion.div>
   )
 }
 
@@ -276,19 +385,31 @@ function StaticMuseumComposition({
 
       <div className="my-6 flex items-center justify-center gap-3 text-xs text-muted-foreground">
         <span className="h-px flex-1 bg-border/70" />
-        <span className="inline-flex items-center gap-1 text-[#855B00] dark:text-[#F5C443]">
-          <ArrowDownIcon className="size-3.5" />
+        <span className="inline-flex items-center gap-2 font-semibold text-foreground">
+          <span
+            aria-hidden="true"
+            className="flex size-8 items-center justify-center rounded-full bg-foreground text-background shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_18px_-8px_rgba(18,17,16,0.4)]"
+          >
+            <EqualIcon className="size-4" strokeWidth={2.5} />
+          </span>
           <span>合流成片</span>
         </span>
         <span className="h-px flex-1 bg-border/70" />
       </div>
 
-      <div className="mx-auto max-w-[330px]">
-        <ResultShowcaseCard
+      <div className="mx-auto flex max-w-[330px] flex-col items-center">
+        <ResultArtworkFrame
           activeCase={activeCase}
-          prefersReduced={prefersReduced}
-          onApplyTheaterRecipe={onApplyTheaterRecipe}
+          plates={plates}
+          showConvergenceLabel={false}
         />
+        <div className="mt-5">
+          <ApplyRecipeButton
+            activeCase={activeCase}
+            prefersReduced={prefersReduced}
+            onApplyTheaterRecipe={onApplyTheaterRecipe}
+          />
+        </div>
       </div>
     </div>
   )
@@ -308,12 +429,13 @@ export function GoldenThreadTheater({ onApplyTheaterRecipe }: GoldenThreadTheate
   })
   const smoothScroll = useSpring(scrollYProgress, MOTION_SPRING_SCROLL)
 
-  // 无套壳三栏合流：滚动进入视口时左右翼展板轻盈收束、中轴实拍成片稳步浮起，任意桌面宽屏零裁切零打架
-  const leftWingX = useTransform(smoothScroll, [0.12, 0.5], [-26, 0])
-  const rightWingX = useTransform(smoothScroll, [0.12, 0.5], [26, 0])
-  const wingY = useTransform(smoothScroll, [0.12, 0.5], [16, 0])
-  const heroScale = useTransform(smoothScroll, [0.16, 0.52], [0.93, 1])
-  const heroY = useTransform(smoothScroll, [0.16, 0.52], [28, 0])
+  // 从左到右视觉公式流：4 张参考要素相加随滚轻盈收束，右侧实拍成片稳步浮起定格
+  const inputsX = useTransform(smoothScroll, [0.12, 0.48], [-18, 0])
+  const inputsY = useTransform(smoothScroll, [0.12, 0.48], [14, 0])
+  const equalsOpacity = useTransform(smoothScroll, [0.16, 0.46], [0.3, 1])
+  const equalsScale = useTransform(smoothScroll, [0.16, 0.46], [0.86, 1])
+  const heroScale = useTransform(smoothScroll, [0.16, 0.52], [0.94, 1])
+  const heroY = useTransform(smoothScroll, [0.16, 0.52], [22, 0])
 
   return (
     <section ref={trackRef} className="relative w-full border-t border-border/60 py-14 lg:py-20">
@@ -324,68 +446,84 @@ export function GoldenThreadTheater({ onApplyTheaterRecipe }: GoldenThreadTheate
             参考合流，一镜成片。
           </h2>
           <p className="mt-2 text-sm text-muted-foreground">
-            姿势、服装、人像与自由灵感任意搭配，直出完整成图。
+            姿势、服装、人像与任意灵感相加，直接合成完整成图。
           </p>
         </div>
 
         <CaseSwitcher activeIdx={caseIdx} onChange={setCaseIdx} />
       </div>
 
-      {/* 手机/平板或减弱动效偏好：直接展示静雅四联展板 + 成片 */}
-      {prefersReduced ? (
-        <StaticMuseumComposition
-          activeCase={activeCase}
-          plates={plates}
-          prefersReduced={prefersReduced}
-          onApplyTheaterRecipe={onApplyTheaterRecipe}
-        />
-      ) : (
-        <>
-          <div className="lg:hidden">
-            <StaticMuseumComposition
-              activeCase={activeCase}
-              plates={plates}
-              prefersReduced={prefersReduced}
-              onApplyTheaterRecipe={onApplyTheaterRecipe}
-            />
-          </div>
-
-          {/* 桌面端（lg+）：无盒中套盒、轻微拱形错落的三栏对称博物馆展墙（偏移与卡片 hover 解耦） */}
-          <div className="mx-auto hidden w-full max-w-[1476px] grid-cols-[minmax(0,1.06fr)_minmax(264px,312px)_minmax(0,1.06fr)] items-center gap-7 px-3 pt-2 pb-4 sm:px-5 lg:grid lg:px-7 xl:gap-10">
-            <motion.div
-              style={{ x: leftWingX, y: wingY }}
-              className="grid grid-cols-2 items-center gap-3.5 xl:gap-4"
-            >
-              <div className="translate-y-4">
-                <ReferencePlateCard plate={plates[0]!} caseId={activeCase.id} />
-              </div>
-              <div className="-translate-y-2">
-                <ReferencePlateCard plate={plates[1]!} caseId={activeCase.id} />
-              </div>
-            </motion.div>
-
-            <motion.div style={{ scale: heroScale, y: heroY }}>
-              <ResultShowcaseCard
+      {/* 手机/平板或减弱动效偏好：上方四联参考 → 中间「= 合流成片」→ 下方实拍成片 */}
+      <div
+        role="tabpanel"
+        id="theater-case-panel"
+        aria-labelledby={`theater-tab-${activeCase.id}`}
+      >
+        {prefersReduced ? (
+          <StaticMuseumComposition
+            activeCase={activeCase}
+            plates={plates}
+            prefersReduced={prefersReduced}
+            onApplyTheaterRecipe={onApplyTheaterRecipe}
+          />
+        ) : (
+          <>
+            <div className="lg:hidden">
+              <StaticMuseumComposition
                 activeCase={activeCase}
+                plates={plates}
                 prefersReduced={prefersReduced}
                 onApplyTheaterRecipe={onApplyTheaterRecipe}
               />
-            </motion.div>
+            </div>
 
-            <motion.div
-              style={{ x: rightWingX, y: wingY }}
-              className="grid grid-cols-2 items-center gap-3.5 xl:gap-4"
-            >
-              <div className="-translate-y-2">
-                <ReferencePlateCard plate={plates[2]!} caseId={activeCase.id} />
+            {/* 桌面端（lg+）：顺读视觉公式流「姿势 + 服装 + 人像 + 自由灵感 = 实拍成片」，所有画框与符号绝对水平居中 */}
+            <div className="mx-auto hidden w-full max-w-[1476px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(244px,304px)] items-center gap-x-1.5 px-3 pt-2 pb-4 sm:px-5 lg:grid lg:px-7 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(280px,336px)] xl:gap-x-2.5">
+              {plates.map((plate, idx) => (
+                <Fragment key={plate.id}>
+                  <motion.div style={{ x: inputsX, y: inputsY }}>
+                    <ReferencePlateCard plate={plate} caseId={activeCase.id} />
+                  </motion.div>
+
+                  {idx < plates.length - 1 && (
+                    <motion.div
+                      aria-hidden="true"
+                      style={{ x: inputsX, y: inputsY }}
+                      className="flex shrink-0 items-center justify-center"
+                    >
+                      <span className="flex size-7 select-none items-center justify-center rounded-full border border-border/80 bg-card/95 text-foreground/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.7),0_4px_12px_-4px_rgba(24,20,14,0.16)] xl:size-8 dark:border-white/15 dark:bg-[#1f1c17] dark:text-[#F5C443]/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_6px_14px_-4px_rgba(0,0,0,0.45)]">
+                        <PlusIcon className="size-3.5 xl:size-4" strokeWidth={2.4} />
+                      </span>
+                    </motion.div>
+                  )}
+                </Fragment>
+              ))}
+
+              <motion.div
+                aria-hidden="true"
+                style={{ opacity: equalsOpacity, scale: equalsScale }}
+                className="flex items-center justify-center px-1 xl:px-1.5"
+              >
+                <span className="flex size-10 shrink-0 select-none items-center justify-center rounded-full bg-foreground text-background shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_12px_26px_-10px_rgba(18,17,16,0.45)] xl:size-12 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_12px_26px_-10px_rgba(0,0,0,0.55)]">
+                  <EqualIcon className="size-5 xl:size-6" strokeWidth={2.5} />
+                </span>
+              </motion.div>
+
+              <motion.div style={{ scale: heroScale, y: heroY }}>
+                <ResultArtworkFrame activeCase={activeCase} plates={plates} />
+              </motion.div>
+
+              <div className="col-start-9 mt-5 flex justify-center">
+                <ApplyRecipeButton
+                  activeCase={activeCase}
+                  prefersReduced={prefersReduced}
+                  onApplyTheaterRecipe={onApplyTheaterRecipe}
+                />
               </div>
-              <div className="translate-y-4">
-                <ReferencePlateCard plate={plates[3]!} caseId={activeCase.id} />
-              </div>
-            </motion.div>
-          </div>
-        </>
-      )}
+            </div>
+          </>
+        )}
+      </div>
     </section>
   )
 }

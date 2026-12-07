@@ -751,7 +751,7 @@ export function AdminStylesTab({
                 标准风格预览基准图（围巾头像原图）
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                用户在「灵感拆图」提取个人风格时，系统会用这张基准图套用新风格生成统一预览图，与创作台轮盘完全对齐。
+                用户在「逆向拆图」提取个人风格时，系统会用这张基准图套用新风格生成统一预览图，与创作台轮盘完全对齐。
               </p>
             </div>
           </div>

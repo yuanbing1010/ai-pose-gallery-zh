@@ -774,6 +774,47 @@ export async function getPlatformConfig(db: D1Database): Promise<PlatformConfig>
         typeof parsed.dailyCheckinCredits === 'number' && parsed.dailyCheckinCredits >= 0
           ? Math.floor(parsed.dailyCheckinCredits)
           : DEFAULT_PLATFORM_CONFIG.dailyCheckinCredits,
+      galleryPublishRewardCredits:
+        typeof parsed.galleryPublishRewardCredits === 'number' &&
+        parsed.galleryPublishRewardCredits >= 0
+          ? Math.floor(parsed.galleryPublishRewardCredits)
+          : DEFAULT_PLATFORM_CONFIG.galleryPublishRewardCredits,
+      galleryPublishDailyLimit:
+        typeof parsed.galleryPublishDailyLimit === 'number' &&
+        parsed.galleryPublishDailyLimit >= 0
+          ? Math.floor(parsed.galleryPublishDailyLimit)
+          : DEFAULT_PLATFORM_CONFIG.galleryPublishDailyLimit,
+      galleryRemixMilestoneStep:
+        typeof parsed.galleryRemixMilestoneStep === 'number' &&
+        parsed.galleryRemixMilestoneStep >= 1
+          ? Math.floor(parsed.galleryRemixMilestoneStep)
+          : DEFAULT_PLATFORM_CONFIG.galleryRemixMilestoneStep,
+      galleryRemixRewardCredits:
+        typeof parsed.galleryRemixRewardCredits === 'number' &&
+        parsed.galleryRemixRewardCredits >= 0
+          ? Math.floor(parsed.galleryRemixRewardCredits)
+          : DEFAULT_PLATFORM_CONFIG.galleryRemixRewardCredits,
+      galleryRemixDailyLimit:
+        typeof parsed.galleryRemixDailyLimit === 'number' &&
+        parsed.galleryRemixDailyLimit >= 0
+          ? Math.floor(parsed.galleryRemixDailyLimit)
+          : DEFAULT_PLATFORM_CONFIG.galleryRemixDailyLimit,
+      feedbackRewardCredits:
+        typeof parsed.feedbackRewardCredits === 'number' && parsed.feedbackRewardCredits >= 0
+          ? Math.floor(parsed.feedbackRewardCredits)
+          : DEFAULT_PLATFORM_CONFIG.feedbackRewardCredits,
+      feedbackDailyLimit:
+        typeof parsed.feedbackDailyLimit === 'number' && parsed.feedbackDailyLimit >= 0
+          ? Math.floor(parsed.feedbackDailyLimit)
+          : DEFAULT_PLATFORM_CONFIG.feedbackDailyLimit,
+      wechatBindRewardCredits:
+        typeof parsed.wechatBindRewardCredits === 'number' && parsed.wechatBindRewardCredits >= 0
+          ? Math.floor(parsed.wechatBindRewardCredits)
+          : DEFAULT_PLATFORM_CONFIG.wechatBindRewardCredits,
+      firstCastRewardCredits:
+        typeof parsed.firstCastRewardCredits === 'number' && parsed.firstCastRewardCredits >= 0
+          ? Math.floor(parsed.firstCastRewardCredits)
+          : DEFAULT_PLATFORM_CONFIG.firstCastRewardCredits,
       maintenanceMode:
         typeof parsed.maintenanceMode === 'boolean'
           ? parsed.maintenanceMode

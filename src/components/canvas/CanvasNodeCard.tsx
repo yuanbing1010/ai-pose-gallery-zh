@@ -1,4 +1,9 @@
 import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -18,14 +23,19 @@ import {
   GitBranchIcon,
   GroupIcon,
   ImageIcon,
+  ImageOffIcon,
+  InfoIcon,
   Link2Icon,
   LoaderCircleIcon,
+  LogInIcon,
   MoreHorizontalIcon,
   Paintbrush2Icon,
+  PencilIcon,
   PlusIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   ScissorsIcon,
-  Share2Icon,
+  SendIcon,
   SmileIcon,
   SparklesIcon,
   UngroupIcon,
@@ -41,6 +51,17 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { NAV_ITEM_BY_PATH } from '@/components/layout/nav'
+import { CastMentionPopover } from '@/components/cast/CastMentionPopover'
+import {
+  detectActiveMention,
+  extractMentionedActors,
+  filterMentionCandidates,
+  insertActorMention,
+  recordRecentActorUse,
+  type ActiveMentionRange,
+} from '@/lib/castMentions'
 import {
   MechanicalCameraShutter,
   VermilionHankoStamp,
@@ -61,6 +82,7 @@ import type {
   StudioAspectRatio,
   StudioResolution,
   StylePresetItem,
+  UserCharacterDTO,
 } from '@/types/gallery'
 import {
   getNodeDimensions,
@@ -80,18 +102,41 @@ export interface FlatCanvasBrushOption {
   profile: ProviderModelPublicInfo
 }
 
+// oxlint-disable-next-line react/only-export-components
+export function pickDefaultCanvasBrush(
+  brushes: FlatCanvasBrushOption[]
+): FlatCanvasBrushOption | undefined {
+  return (
+    brushes.find((b) => b.profile.isDefault && b.profile.supportsTextToImage !== false) ??
+    brushes.find((b) => b.profile.isDefault) ??
+    brushes.find((b) => b.profile.supportsTextToImage !== false) ??
+    brushes[0]
+  )
+}
+
 export interface CanvasNodeCardProps {
   node: CanvasNode
   allNodes: CanvasNode[]
   allEdges: CanvasEdge[]
   selected: boolean
+  selectedCount: number
   isConnecting: boolean
   isValidDropTarget: boolean
+  isWireTargetHovered?: boolean
   pickingTargetId: string | null
   isPickedUpstream: boolean
   canPickAsUpstream: boolean
   brushes: FlatCanvasBrushOption[]
   stylePresets: StylePresetItem[]
+  userCharacters?: readonly UserCharacterDTO[]
+  isAuthenticated: boolean
+  isAdmin?: boolean
+  userCredits: number
+  providersLoaded: boolean
+  isCancelling?: boolean
+  measuredHeights?: ReadonlyMap<string, number>
+  onRegisterNodeEl?: (nodeId: string, el: HTMLDivElement | null) => void
+  shouldSuppressClick?: () => boolean
   onPointerDownNode: (e: ReactPointerEvent<HTMLDivElement>, node: CanvasNode) => void
   onContextMenuNode: (e: ReactMouseEvent<HTMLDivElement>, node: CanvasNode) => void
   onStartWireFromOut: (e: ReactPointerEvent<HTMLButtonElement>, node: CanvasNode) => void
@@ -114,10 +159,91 @@ export interface CanvasNodeCardProps {
   onOpenInpaint: (node: CanvasImageNode) => void
 }
 
+function EditableNodeTitle({
+  title,
+  ariaLabel,
+  onCommit,
+}: {
+  title: string
+  ariaLabel: string
+  onCommit: (nextTitle: string) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(title)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (editing) {
+      inputRef.current?.focus()
+      inputRef.current?.select()
+    }
+  }, [editing])
+
+  const startEdit = (e: ReactMouseEvent) => {
+    e.stopPropagation()
+    setDraft(title)
+    setEditing(true)
+  }
+
+  const commit = () => {
+    setEditing(false)
+    const clean = draft.trim().slice(0, 64)
+    if (clean && clean !== title) {
+      onCommit(clean)
+    }
+  }
+
+  if (editing) {
+    return (
+      <input
+        ref={inputRef}
+        value={draft}
+        aria-label={ariaLabel}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            commit()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            setEditing(false)
+          }
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        className="min-w-0 flex-1 rounded bg-background/85 px-1.5 py-0.5 text-base font-bold text-foreground ring-1 ring-[#E5A918] outline-none sm:text-xs"
+      />
+    )
+  }
+
+  return (
+    <div className="group/title flex min-w-0 flex-1 items-center gap-1">
+      <span
+        onDoubleClick={startEdit}
+        title="双击重命名"
+        className="min-w-0 truncate text-xs font-bold text-foreground select-none"
+      >
+        {title}
+      </span>
+      <button
+        type="button"
+        aria-label={`重命名${ariaLabel}`}
+        title="重命名"
+        onClick={startEdit}
+        className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-60 transition-opacity hover:bg-secondary hover:text-foreground hover:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/title:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
+      >
+        <PencilIcon className="size-2.5" />
+      </button>
+    </div>
+  )
+}
+
 function PortHandle({
   side,
   topPx,
   activeTarget,
+  hoveredTarget,
   title,
   onPointerDown,
   onPointerUp,
@@ -125,6 +251,7 @@ function PortHandle({
   side: 'in' | 'out'
   topPx: number
   activeTarget?: boolean
+  hoveredTarget?: boolean
   title: string
   onPointerDown?: (e: ReactPointerEvent<HTMLButtonElement>) => void
   onPointerUp?: (e: ReactPointerEvent<HTMLButtonElement>) => void
@@ -145,13 +272,15 @@ function PortHandle({
       }}
       style={{ top: `${topPx}px` }}
       className={cn(
-        "absolute z-30 flex size-5 -translate-y-1/2 cursor-crosshair items-center justify-center rounded-full border-2 transition-transform before:absolute before:-inset-2.5 before:content-[''] hover:scale-125",
+        "absolute z-30 flex size-5 -translate-y-1/2 touch-none cursor-crosshair items-center justify-center rounded-full border-2 transition-transform before:absolute before:-inset-2.5 before:content-[''] hover:scale-125",
         side === 'in' ? '-left-2.5' : '-right-2.5',
-        activeTarget
-          ? 'scale-125 border-[#FDE68A] bg-[#D9381E] shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
-          : side === 'out'
-            ? 'border-[#FAF8F2] bg-[#E5A918] shadow-[0_2px_6px_rgba(0,0,0,0.35)] dark:border-[#151412]'
-            : 'border-[#FAF8F2] bg-[#19857B] shadow-[0_2px_6px_rgba(0,0,0,0.35)] dark:border-[#151412]'
+        hoveredTarget
+          ? 'scale-135 border-[#FDE68A] bg-[#D9381E] shadow-[0_0_12px_rgba(217,56,30,0.65)]'
+          : activeTarget
+            ? 'scale-125 border-[#FDE68A] bg-[#D9381E] shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
+            : side === 'out'
+              ? 'border-[#FAF8F2] bg-[#E5A918] shadow-[0_2px_6px_rgba(0,0,0,0.35)] dark:border-[#151412]'
+              : 'border-[#FAF8F2] bg-[#19857B] shadow-[0_2px_6px_rgba(0,0,0,0.35)] dark:border-[#151412]'
       )}
     >
       <span className="size-1.5 rounded-full bg-white" />
@@ -159,18 +288,29 @@ function PortHandle({
   )
 }
 
-export function CanvasNodeCard({
+export const CanvasNodeCard = memo(function CanvasNodeCard({
   node,
   allNodes,
   allEdges,
   selected,
+  selectedCount,
   isConnecting,
   isValidDropTarget,
+  isWireTargetHovered = false,
   pickingTargetId,
   isPickedUpstream,
   canPickAsUpstream,
   brushes,
   stylePresets,
+  userCharacters = [],
+  isAuthenticated,
+  isAdmin = false,
+  userCredits,
+  providersLoaded,
+  isCancelling = false,
+  measuredHeights,
+  onRegisterNodeEl,
+  shouldSuppressClick,
   onPointerDownNode,
   onContextMenuNode,
   onStartWireFromOut,
@@ -195,16 +335,166 @@ export function CanvasNodeCard({
   const [shutterTick, setShutterTick] = useState(0)
   const [stampTick, setStampTick] = useState(0)
   const [prevStatus, setPrevStatus] = useState(node.kind === 'image' ? node.status : 'idle')
+  const [failedThumbSrc, setFailedThumbSrc] = useState<string | null>(null)
+  const [failedResultSrc, setFailedResultSrc] = useState<string | null>(null)
+  const [imgRetryTick, setImgRetryTick] = useState(0)
+  const [brokenPreviewIds, setBrokenPreviewIds] = useState<Record<string, boolean>>({})
+  const [errorExpanded, setErrorExpanded] = useState(false)
   const glintPauseRef = useOffscreenPauseRef<HTMLButtonElement>()
+  const mentionInputRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null)
+  const isComposingRef = useRef(false)
+  const [activeMention, setActiveMention] = useState<ActiveMentionRange | null>(null)
+  const [mentionIdx, setMentionIdx] = useState(0)
+  const [mentionExpandedCharId, setMentionExpandedCharId] = useState<string | null>(null)
 
-  if (node.kind === 'image' && node.status !== prevStatus) {
-    setPrevStatus(node.status)
-    if (node.status === 'succeeded' && prevStatus === 'generating') {
-      setStampTick((t) => t + 1)
+  // 稳定 DOM ref 回调，避免每次节点重渲染触发 ResizeObserver 卸载再重绑风暴
+  const nodeElRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      onRegisterNodeEl?.(node.id, el)
+    },
+    [node.id, onRegisterNodeEl]
+  )
+
+  const mentionCandidates = useMemo(
+    () =>
+      activeMention
+        ? filterMentionCandidates(activeMention, userCharacters, mentionExpandedCharId)
+        : { mode: 'actors' as const, actors: [], looks: [] },
+    [activeMention, userCharacters, mentionExpandedCharId]
+  )
+  const resolvedUpstream = useMemo(
+    () =>
+      node.kind === 'image'
+        ? resolveUpstreamInputs(node, allNodes, allEdges, measuredHeights)
+        : null,
+    [node, allNodes, allEdges, measuredHeights]
+  )
+  const boundActors = useMemo(
+    () =>
+      resolvedUpstream ? extractMentionedActors(resolvedUpstream.combinedPrompt, userCharacters) : [],
+    [resolvedUpstream, userCharacters]
+  )
+  const mentionListLength =
+    mentionCandidates.mode === 'looks'
+      ? mentionCandidates.looks.length
+      : mentionCandidates.actors.length
+  const safeMentionIdx = mentionListLength > 0 ? Math.min(mentionIdx, mentionListLength - 1) : 0
+
+  const syncNodeMention = (val: string, cursor: number | null | undefined) => {
+    if (!isAuthenticated || isComposingRef.current) {
+      setActiveMention(null)
+      return
+    }
+    const detected = detectActiveMention(val, typeof cursor === 'number' ? cursor : val.length)
+    setActiveMention(detected)
+    if (!detected) {
+      setMentionExpandedCharId(null)
+      setMentionIdx(0)
+    } else if (detected.hasLookSlash) {
+      setMentionIdx(0)
     }
   }
 
-  const dims = getNodeDimensions(node)
+  const handleSelectNodeMention = (
+    currentText: string,
+    applyText: (nextText: string) => void,
+    char: UserCharacterDTO,
+    lookItem?: UserCharacterDTO['previewItems'][number] | null
+  ) => {
+    const range = activeMention ?? { start: currentText.length, end: currentText.length }
+    const { nextText, nextCursor } = insertActorMention(
+      currentText,
+      range,
+      char.name,
+      lookItem && lookItem.id !== char.anchorItemId ? lookItem.title || null : null
+    )
+    playBrassDialTick()
+    recordRecentActorUse(char.id)
+    applyText(nextText)
+    setActiveMention(null)
+    setMentionExpandedCharId(null)
+    setMentionIdx(0)
+    window.requestAnimationFrame(() => {
+      const el = mentionInputRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange(nextCursor, nextCursor)
+      }
+    })
+  }
+
+  const handleNodeMentionKeyDown = (
+    e: React.KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>,
+    currentText: string,
+    applyText: (nextText: string) => void
+  ) => {
+    if (!activeMention || !isAuthenticated || isComposingRef.current) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      setActiveMention(null)
+      setMentionExpandedCharId(null)
+      return
+    }
+    if (e.key === 'ArrowDown' && mentionListLength > 0) {
+      e.preventDefault()
+      setMentionIdx((prev) => (prev + 1) % mentionListLength)
+      return
+    }
+    if (e.key === 'ArrowUp' && mentionListLength > 0) {
+      e.preventDefault()
+      setMentionIdx((prev) => (prev - 1 + mentionListLength) % mentionListLength)
+      return
+    }
+    if (
+      e.key === 'ArrowRight' &&
+      mentionCandidates.mode === 'actors' &&
+      mentionCandidates.actors[safeMentionIdx]
+    ) {
+      const focused = mentionCandidates.actors[safeMentionIdx]!
+      if ((focused.previewItems?.length ?? 0) > 1) {
+        e.preventDefault()
+        setMentionExpandedCharId(focused.id)
+        setMentionIdx(0)
+      }
+      return
+    }
+    if (e.key === 'ArrowLeft' && mentionCandidates.mode === 'looks') {
+      e.preventDefault()
+      setMentionExpandedCharId(null)
+      setMentionIdx(0)
+      return
+    }
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.metaKey && !e.ctrlKey && mentionListLength > 0) {
+      e.preventDefault()
+      if (mentionCandidates.mode === 'looks' && mentionCandidates.targetActor) {
+        handleSelectNodeMention(
+          currentText,
+          applyText,
+          mentionCandidates.targetActor,
+          mentionCandidates.looks[safeMentionIdx] ?? null
+        )
+      } else if (mentionCandidates.actors[safeMentionIdx]) {
+        handleSelectNodeMention(
+          currentText,
+          applyText,
+          mentionCandidates.actors[safeMentionIdx]!,
+          null
+        )
+      }
+    }
+  }
+
+  if (node.kind === 'image' && node.status !== prevStatus) {
+    setPrevStatus(node.status)
+    if (node.status === 'succeeded' && (prevStatus === 'generating' || prevStatus === 'queued')) {
+      setStampTick((t) => t + 1)
+    }
+    if (node.status !== 'failed') {
+      setErrorExpanded(false)
+    }
+  }
+
+  const dims = getNodeDimensions(node, measuredHeights)
   const portTopPx = Math.min(118, Math.round(dims.height * 0.42))
   const isPickingSelf = pickingTargetId === node.id
   const isPickingMode = Boolean(pickingTargetId)
@@ -218,6 +508,13 @@ export function CanvasNodeCard({
       return
     }
     onPointerDownNode(e, node)
+  }
+
+  const handleRootClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (shouldSuppressClick?.()) {
+      e.stopPropagation()
+      e.preventDefault()
+    }
   }
 
   const pickOverlayBadge =
@@ -248,8 +545,11 @@ export function CanvasNodeCard({
   if (node.kind === 'group') {
     return (
       <div
+        ref={nodeElRef}
         data-canvas-interactive="true"
+        data-canvas-node-id={node.id}
         onPointerDown={handleRootPointerDown}
+        onClickCapture={handleRootClickCapture}
         onContextMenu={(e) => onContextMenuNode(e, node)}
         style={{
           transform: `translate3d(${node.x}px, ${node.y}px, 0)`,
@@ -270,18 +570,27 @@ export function CanvasNodeCard({
       >
         {pickOverlayBadge}
         <div className="flex items-center justify-between gap-2 rounded-t-[22px] border-b border-[#E5A918]/25 bg-[#E5A918]/12 px-3.5 py-2">
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <GroupIcon className="size-3.5 shrink-0 text-[#B88300] dark:text-[#F5C443]" />
-            <input
-              value={node.title}
-              aria-label="编组名称"
-              onChange={(e) => onUpdateNode(node.id, { title: e.target.value })}
-              className="min-w-0 flex-1 bg-transparent text-base font-bold text-foreground outline-none sm:text-xs"
+            <EditableNodeTitle
+              title={node.title}
+              ariaLabel="编组名称"
+              onCommit={(nextTitle) => onUpdateNode(node.id, { title: nextTitle })}
             />
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
+              aria-label="复制编组"
+              title="复制编组"
+              onClick={() => onDuplicateNode(node.id)}
+              className="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-card/80 hover:text-foreground"
+            >
+              <CopyIcon className="size-3" />
+            </button>
+            <button
+              type="button"
+              aria-label="解散编组"
               title="解散编组"
               onClick={() => onUngroupNode(node.id)}
               className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card/90 px-2 text-xs font-medium text-foreground hover:border-foreground/40"
@@ -292,6 +601,7 @@ export function CanvasNodeCard({
             <button
               type="button"
               aria-label="删除编组"
+              title="删除编组"
               onClick={() => onDeleteNode(node.id)}
               className="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
             >
@@ -309,12 +619,15 @@ export function CanvasNodeCard({
 
         {/* 右下角尺寸缩放拉手 */}
         <div
+          role="button"
+          tabIndex={0}
+          aria-label="拖动调整编组尺寸"
           onPointerDown={(e) => {
             e.stopPropagation()
             onResizeGroupStart?.(e, node)
           }}
           title="拖动调整编组尺寸"
-          className="absolute right-2 bottom-2 flex size-5 cursor-nwse-resize items-center justify-center rounded-md border border-[#E5A918]/45 bg-card/85 font-mono text-xs text-[#8A5A00] dark:text-[#F5C443]"
+          className="absolute right-2 bottom-2 flex size-5 touch-none cursor-nwse-resize items-center justify-center rounded-md border border-[#E5A918]/45 bg-card/85 font-mono text-xs text-[#8A5A00] dark:text-[#F5C443]"
         >
           ⤡
         </div>
@@ -322,22 +635,25 @@ export function CanvasNodeCard({
     )
   }
 
-  /* ====================== 2. 文本 / 提示词节点（TEXT） ====================== */
+  /* ====================== 2. 文本 / 画面描述节点（TEXT） ====================== */
   if (node.kind === 'text') {
     const accent =
       node.role === 'optics' ? '#E5A918' : node.role === 'atmos' ? '#19857B' : '#D9381E'
 
     return (
       <div
+        ref={nodeElRef}
         data-canvas-interactive="true"
+        data-canvas-node-id={node.id}
         onPointerDown={handleRootPointerDown}
+        onClickCapture={handleRootClickCapture}
         onContextMenu={(e) => onContextMenuNode(e, node)}
         style={{
           transform: `translate3d(${node.x}px, ${node.y}px, 0)`,
           width: dims.width,
         }}
         className={cn(
-          'absolute top-0 left-0 rounded-[18px] border bg-card/96 p-3 shadow-[0_14px_30px_rgba(20,16,10,0.1)] backdrop-blur-md transition-[border-color] duration-150 dark:bg-[#191714]/96 dark:shadow-[0_18px_36px_rgba(0,0,0,0.58)]',
+          'absolute top-0 left-0 rounded-[18px] border bg-card/98 p-3 shadow-[0_10px_24px_rgba(20,16,10,0.09)] transition-[border-color] duration-150 dark:bg-[#191714]/98 dark:shadow-[0_12px_28px_rgba(0,0,0,0.45)]',
           isPickingMode && canPickAsUpstream
             ? 'cursor-pointer'
             : 'cursor-grab active:cursor-grabbing',
@@ -354,7 +670,8 @@ export function CanvasNodeCard({
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <button
               type="button"
-              title={node.muted ? '恢复参与生成' : '临时静音'}
+              aria-label={node.muted ? '恢复参与' : '暂停参与'}
+              title={node.muted ? '恢复参与' : '暂停参与'}
               onClick={() => {
                 playMechanicalSwitch(node.muted ? 1.08 : 0.92)
                 onUpdateNode(node.id, { muted: !node.muted })
@@ -369,11 +686,10 @@ export function CanvasNodeCard({
                 }}
               />
             </button>
-            <input
-              value={node.title}
-              aria-label="节点标题"
-              onChange={(e) => onUpdateNode(node.id, { title: e.target.value })}
-              className="min-w-0 flex-1 text-ellipsis bg-transparent text-base font-bold text-foreground outline-none sm:text-xs"
+            <EditableNodeTitle
+              title={node.title}
+              ariaLabel="节点标题"
+              onCommit={(nextTitle) => onUpdateNode(node.id, { title: nextTitle })}
             />
           </div>
 
@@ -381,8 +697,8 @@ export function CanvasNodeCard({
             {onSavePromptToVault && (
               <button
                 type="button"
-                aria-label="存入素材库"
-                title="存为我的词条"
+                aria-label="存入我的素材"
+                title="存入我的素材"
                 onClick={() => onSavePromptToVault(node)}
                 className="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-[#855B00] dark:hover:text-[#F5C443]"
               >
@@ -410,13 +726,64 @@ export function CanvasNodeCard({
           </div>
         </div>
 
-        <textarea
-          rows={3}
-          value={node.text}
-          onChange={(e) => onUpdateNode(node.id, { text: e.target.value })}
-          placeholder="输入主体、光影、氛围或画面描述…"
-          className="min-h-[84px] w-full resize-none rounded-xl border border-border/80 bg-background/85 px-2.5 py-2 text-base leading-relaxed text-foreground outline-none focus:border-[#E5A918] sm:min-h-0 sm:text-xs"
-        />
+        <div className="relative">
+          <CastMentionPopover
+            open={Boolean(activeMention && isAuthenticated)}
+            mention={activeMention}
+            characters={userCharacters}
+            activeIndex={safeMentionIdx}
+            expandedCharId={mentionExpandedCharId}
+            onActiveIndexChange={setMentionIdx}
+            onExpandedCharChange={setMentionExpandedCharId}
+            onSelectActor={(char, look) =>
+              handleSelectNodeMention(
+                node.text,
+                (nextText) => onUpdateNode(node.id, { text: nextText }),
+                char,
+                look
+              )
+            }
+            onClose={() => {
+              setActiveMention(null)
+              setMentionExpandedCharId(null)
+            }}
+            placement="top"
+          />
+          <textarea
+            ref={(el) => {
+              mentionInputRef.current = el
+            }}
+            rows={3}
+            aria-label="画面描述内容"
+            value={node.text}
+            onCompositionStart={() => {
+              isComposingRef.current = true
+            }}
+            onCompositionEnd={(e) => {
+              isComposingRef.current = false
+              syncNodeMention(e.currentTarget.value, e.currentTarget.selectionStart)
+            }}
+            onChange={(e) => {
+              const val = e.target.value
+              onUpdateNode(node.id, { text: val })
+              syncNodeMention(val, e.target.selectionStart)
+            }}
+            onClick={(e) => syncNodeMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+            onBlur={() => {
+              window.setTimeout(() => {
+                setActiveMention(null)
+                setMentionExpandedCharId(null)
+              }, 120)
+            }}
+            onKeyDown={(e) =>
+              handleNodeMentionKeyDown(e, node.text, (nextText) =>
+                onUpdateNode(node.id, { text: nextText })
+              )
+            }
+            placeholder="输入主体、光影、氛围，支持 @ 引用演员…"
+            className="min-h-[84px] w-full resize-none rounded-xl border border-border/80 bg-background/85 px-2.5 py-2 text-base leading-relaxed text-foreground outline-none focus:border-[#E5A918] sm:min-h-0 sm:text-xs"
+          />
+        </div>
 
         <div className="mt-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
@@ -426,6 +793,7 @@ export function CanvasNodeCard({
             {(node.role === 'optics' || node.role === 'atmos') && (
               <button
                 type="button"
+                aria-label="切换下一档预设"
                 onClick={() => onCycleTextPreset(node)}
                 title="切换下一档预设"
                 className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/75 px-2 text-xs font-semibold text-foreground transition-[transform,scale,translate,border-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/35 active:scale-[0.97]"
@@ -449,7 +817,7 @@ export function CanvasNodeCard({
         <PortHandle
           side="out"
           topPx={portTopPx}
-          title="拖线连接到生图节点左侧端口"
+          title="拖线连接到生图节点"
           onPointerDown={(e) => onStartWireFromOut(e, node)}
         />
       </div>
@@ -464,18 +832,22 @@ export function CanvasNodeCard({
       assetNode.sourceKind === 'pose' && assetNode.poseItem
         ? poseThumbPath(assetNode.poseItem, Boolean(assetNode.useDepth))
         : assetNode.thumbUrl
+    const thumbBroken = !activeThumb || failedThumbSrc === activeThumb
 
     return (
       <div
+        ref={nodeElRef}
         data-canvas-interactive="true"
+        data-canvas-node-id={node.id}
         onPointerDown={handleRootPointerDown}
+        onClickCapture={handleRootClickCapture}
         onContextMenu={(e) => onContextMenuNode(e, node)}
         style={{
           transform: `translate3d(${node.x}px, ${node.y}px, 0)`,
           width: dims.width,
         }}
         className={cn(
-          'absolute top-0 left-0 rounded-[18px] border bg-card/96 p-2.5 shadow-[0_14px_30px_rgba(20,16,10,0.1)] backdrop-blur-md transition-[border-color] duration-150 dark:bg-[#191714]/96 dark:shadow-[0_18px_36px_rgba(0,0,0,0.58)]',
+          'absolute top-0 left-0 rounded-[18px] border bg-card/98 p-2.5 shadow-[0_10px_24px_rgba(20,16,10,0.09)] transition-[border-color] duration-150 dark:bg-[#191714]/98 dark:shadow-[0_12px_28px_rgba(0,0,0,0.45)]',
           isPickingMode && canPickAsUpstream
             ? 'cursor-pointer'
             : 'cursor-grab active:cursor-grabbing',
@@ -489,10 +861,11 @@ export function CanvasNodeCard({
       >
         {pickOverlayBadge}
         <div className="mb-2 flex items-center justify-between gap-1.5 border-b border-border/75 pb-1.5">
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <button
               type="button"
-              title={node.muted ? '恢复参与生成' : '临时忽略'}
+              aria-label={node.muted ? '恢复参与' : '暂停参与'}
+              title={node.muted ? '恢复参与' : '暂停参与'}
               onClick={() => {
                 playMechanicalSwitch(node.muted ? 1.06 : 0.92)
                 onUpdateNode(node.id, { muted: !node.muted })
@@ -507,9 +880,11 @@ export function CanvasNodeCard({
                 }}
               />
             </button>
-            <span className="truncate text-xs font-bold text-foreground">
-              {assetNode.title}
-            </span>
+            <EditableNodeTitle
+              title={assetNode.title}
+              ariaLabel="参考节点名称"
+              onCommit={(nextTitle) => onUpdateNode(node.id, { title: nextTitle })}
+            />
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
             <button
@@ -534,31 +909,55 @@ export function CanvasNodeCard({
         </div>
 
         <div className="ed-mat group relative aspect-[4/3.6] w-full overflow-hidden rounded-xl p-1">
-          <img
-            src={activeThumb}
-            alt={assetNode.caption}
-            draggable={false}
-            onClick={(e) => {
-              if (isPickingMode) return
-              e.stopPropagation()
-              onZoomImage(assetNode.fullUrl || activeThumb, assetNode.caption)
-            }}
-            className={cn(
-              'size-full rounded-lg',
-              isPickingMode ? 'cursor-pointer' : 'cursor-zoom-in',
-              assetNode.contain || assetNode.sourceKind === 'pose'
-                ? 'bg-secondary/70 object-contain p-1 dark:bg-[#121110]'
-                : 'object-cover object-top'
-            )}
-          />
+          {thumbBroken ? (
+            <div className="flex size-full flex-col items-center justify-center gap-1.5 rounded-lg bg-secondary/70 text-xs text-muted-foreground">
+              <ImageOffIcon className="size-5 opacity-60" />
+              <span>图片加载失败</span>
+              {activeThumb && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setFailedThumbSrc(null)
+                    setImgRetryTick((t) => t + 1)
+                  }}
+                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2 text-xs text-foreground"
+                >
+                  <RotateCcwIcon className="size-3" />
+                  <span>重试</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <img
+              key={`${activeThumb}-${imgRetryTick}`}
+              src={activeThumb}
+              alt={assetNode.caption}
+              draggable={false}
+              onError={() => setFailedThumbSrc(activeThumb)}
+              onClick={(e) => {
+                if (isPickingMode || shouldSuppressClick?.()) return
+                e.stopPropagation()
+                onZoomImage(assetNode.fullUrl || activeThumb, assetNode.caption)
+              }}
+              className={cn(
+                'size-full rounded-lg',
+                isPickingMode ? 'cursor-pointer' : 'cursor-zoom-in',
+                assetNode.contain || assetNode.sourceKind === 'pose'
+                  ? 'bg-secondary/70 object-contain p-1 dark:bg-[#121110]'
+                  : 'object-cover object-top'
+              )}
+            />
+          )}
           {canToggleDepth && (
             <button
               type="button"
+              aria-label="切换原图或深度图"
               onClick={() => {
                 playMechanicalSwitch(assetNode.useDepth ? 0.94 : 1.08)
                 onUpdateNode(node.id, { useDepth: !assetNode.useDepth })
               }}
-              className="absolute bottom-2 left-2 cursor-pointer rounded-full border border-[#E5A918]/50 bg-black/75 px-2 py-0.5 text-xs font-bold text-[#F5C443] backdrop-blur-md hover:bg-black"
+              className="absolute bottom-2 left-2 cursor-pointer rounded-full border border-[#E5A918]/55 bg-background/88 px-2 py-0.5 text-xs font-bold text-[#855B00] backdrop-blur-md hover:bg-background dark:bg-[#161513]/88 dark:text-[#F5C443]"
             >
               {assetNode.useDepth ? '深度图 ⇄' : '原图 ⇄'}
             </button>
@@ -574,7 +973,7 @@ export function CanvasNodeCard({
             onClick={() => onSpawnImageFromNode(node)}
             className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/70 px-2 text-xs font-semibold text-foreground hover:border-[#19857B]"
           >
-            <span>生图</span>
+            <span>派生生图</span>
             <ArrowRightIcon className="size-3" />
           </button>
         </div>
@@ -582,7 +981,7 @@ export function CanvasNodeCard({
         <PortHandle
           side="out"
           topPx={portTopPx}
-          title="拖线连接到生图节点左侧端口"
+          title="拖线连接到生图节点"
           onPointerDown={(e) => onStartWireFromOut(e, node)}
         />
       </div>
@@ -591,13 +990,13 @@ export function CanvasNodeCard({
 
   /* ====================== 4. 生图 / 成品节点（IMAGE / RENDER） ====================== */
   const imgNode: CanvasImageNode = node
-  const resolved = resolveUpstreamInputs(imgNode, allNodes, allEdges)
+  const resolved = resolvedUpstream!
 
   // 解析当前节点选中的画笔（仅展示管理员配置的画笔名称，绝不暴露画师名）
   const activeBrush =
     brushes.find(
       (b) => b.providerId === imgNode.providerId && b.profile.profileId === imgNode.profileId
-    ) ?? brushes[0]
+    ) ?? pickDefaultCanvasBrush(brushes)
   const activeResolution: StudioResolution | undefined =
     activeBrush?.profile.resolutions.find((r) => r.resolution === imgNode.resolution)?.resolution ??
     activeBrush?.profile.defaultResolution ??
@@ -607,6 +1006,18 @@ export function CanvasNodeCard({
     ? getEffectiveProfileCreditCost(activeBrush.profile, activeResolution)
     : 0
   const isBusy = imgNode.status === 'generating' || imgNode.status === 'queued'
+  const isPrimarySelected = selected && selectedCount === 1
+  const effectiveRefCount = resolved.refCount + boundActors.length
+  const isKnownStyle =
+    imgNode.stylePreset === 'none' || stylePresets.some((st) => st.id === imgNode.stylePreset)
+  const effectiveStyleValue = isKnownStyle ? imgNode.stylePreset : 'none'
+  const resultBroken = Boolean(imgNode.resultUrl) && failedResultSrc === imgNode.resultUrl
+  const hasMetadata = Boolean(
+    imgNode.resultUrl &&
+      (imgNode.lastProfileName ||
+        typeof imgNode.lastRefCount === 'number' ||
+        imgNode.lastPromptUsed)
+  )
 
   const handleRunClick = () => {
     setShutterTick((t) => t + 1)
@@ -618,29 +1029,37 @@ export function CanvasNodeCard({
     })
   }
 
+  const insufficientCredits =
+    isAuthenticated && !isAdmin && creditCost > 0 && userCredits < creditCost
+
   return (
     <div
+      ref={nodeElRef}
       data-canvas-interactive="true"
+      data-canvas-node-id={node.id}
       onPointerDown={handleRootPointerDown}
+      onClickCapture={handleRootClickCapture}
       onContextMenu={(e) => onContextMenuNode(e, node)}
       style={{
         transform: `translate3d(${node.x}px, ${node.y}px, 0)`,
         width: dims.width,
       }}
       className={cn(
-        'atelier-glass absolute top-0 left-0 rounded-[22px] border bg-card/95 p-3.5 text-foreground shadow-[0_22px_52px_rgba(20,18,14,0.14)] transition-[border-color] duration-150 dark:bg-[#1E1E25]/95 dark:shadow-[0_24px_60px_rgba(0,0,0,0.52)]',
+        'absolute top-0 left-0 rounded-[22px] border bg-card/98 p-3.5 text-foreground shadow-[0_14px_34px_rgba(20,18,14,0.12)] transition-[border-color] duration-150 dark:bg-[#161513]/98 dark:shadow-[0_16px_38px_rgba(0,0,0,0.46)]',
         isPickingMode && !isPickingSelf && canPickAsUpstream
           ? 'cursor-pointer'
           : 'cursor-grab active:cursor-grabbing',
-        isPickingSelf
-          ? 'z-25 border-[#D9381E] ring-2 ring-[#D9381E]/35'
-          : isPickedUpstream
-            ? 'z-25 border-[#19857B] ring-2 ring-[#19857B]/35'
-            : selected
-              ? 'z-25 border-[#E5A918] ring-2 ring-[#E5A918]/35'
-              : isValidDropTarget && isConnecting
-                ? 'z-20 border-[#D9381E] ring-2 ring-[#D9381E]/40'
-                : 'z-15 border-[#E5A918]/38'
+        isWireTargetHovered && isConnecting && isValidDropTarget
+          ? 'z-30 border-[#D9381E] ring-2 ring-[#D9381E]/60'
+          : isPickingSelf
+            ? 'z-25 border-[#D9381E] ring-2 ring-[#D9381E]/35'
+            : isPickedUpstream
+              ? 'z-25 border-[#19857B] ring-2 ring-[#19857B]/35'
+              : selected
+                ? 'z-25 border-[#E5A918] ring-2 ring-[#E5A918]/35'
+                : isValidDropTarget && isConnecting
+                  ? 'z-20 border-[#D9381E] ring-2 ring-[#D9381E]/40'
+                  : 'z-15 border-[#E5A918]/38'
       )}
     >
       {pickOverlayBadge}
@@ -660,7 +1079,8 @@ export function CanvasNodeCard({
         side="in"
         topPx={portTopPx}
         activeTarget={isConnecting && isValidDropTarget}
-        title="松开鼠标将上游节点接入此生图节点"
+        hoveredTarget={isWireTargetHovered && isConnecting && isValidDropTarget}
+        title="松开将上游节点接入此生图节点"
         onPointerUp={(e) => onCompleteWireToIn(e, node)}
       />
       <PortHandle
@@ -672,16 +1092,59 @@ export function CanvasNodeCard({
 
       {/* 节点顶条 */}
       <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border/80 pb-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <ApertureIcon className="size-3.5 shrink-0 text-[#B88300] dark:text-[#E5A918]" />
-          <input
-            value={imgNode.title}
-            aria-label="生图节点标题"
-            onChange={(e) => onUpdateNode(node.id, { title: e.target.value })}
-            className="min-w-0 flex-1 bg-transparent text-base font-bold text-foreground outline-none sm:text-xs"
+          <EditableNodeTitle
+            title={imgNode.title}
+            ariaLabel="生图节点标题"
+            onCommit={(nextTitle) => onUpdateNode(node.id, { title: nextTitle })}
           />
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {hasMetadata && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="本次生成记录"
+                  title="本次生成记录"
+                  className="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-[#855B00] dark:hover:text-[#F5C443]"
+                >
+                  <InfoIcon className="size-3" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                side="top"
+                align="end"
+                data-canvas-interactive="true"
+                className="w-64 rounded-2xl border border-border bg-popover p-3 text-xs shadow-xl"
+              >
+                <div className="mb-2 font-bold text-foreground">本次生成记录</div>
+                <dl className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">使用画笔</dt>
+                    <dd className="truncate font-medium text-foreground">
+                      {imgNode.lastProfileName || '默认画笔'}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">参考数量</dt>
+                    <dd className="font-mono tabular-nums text-foreground">
+                      {imgNode.lastRefCount ?? 0} 张
+                    </dd>
+                  </div>
+                  {imgNode.lastPromptUsed && (
+                    <div className="space-y-1 pt-1">
+                      <dt className="text-muted-foreground">画面描述</dt>
+                      <dd className="max-h-28 overflow-y-auto rounded-lg border border-border/70 bg-secondary/50 p-2 leading-relaxed text-foreground">
+                        {imgNode.lastPromptUsed}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              </PopoverContent>
+            </Popover>
+          )}
           <button
             type="button"
             aria-label="复制此生图分支"
@@ -707,8 +1170,9 @@ export function CanvasNodeCard({
       <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
         <button
           type="button"
+          aria-label={isPickingSelf ? '结束选择参考' : '选择上游参考'}
           onClick={() => onStartPickRefs(node.id)}
-          title={isPickingSelf ? '结束选择参考' : '点击画布上的节点快速连线'}
+          title={isPickingSelf ? '结束选择参考' : '点选画布上的节点快速连线'}
           className={cn(
             'inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 text-xs font-semibold transition-colors',
             isPickingSelf
@@ -731,17 +1195,20 @@ export function CanvasNodeCard({
 
         {resolved.previews.length === 0 ? (
           <span className="truncate text-xs text-muted-foreground">
-            未接入上游参考
+            {resolved.pendingImageNodeCount > 0 ? '上游待生成' : '未接入上游参考'}
           </span>
         ) : (
           <>
             {resolved.previews.slice(0, 4).map((p) =>
-              p.thumbUrl ? (
+              p.thumbUrl && !brokenPreviewIds[p.nodeId] ? (
                 <img
                   key={p.nodeId}
                   src={p.thumbUrl}
                   alt={p.label}
                   title={`已接入：${p.label}`}
+                  onError={() =>
+                    setBrokenPreviewIds((prev) => ({ ...prev, [p.nodeId]: true }))
+                  }
                   className="size-6 rounded-md border border-[#E5A918]/45 object-cover"
                 />
               ) : (
@@ -759,6 +1226,11 @@ export function CanvasNodeCard({
                 +{resolved.previews.length - 4}
               </span>
             )}
+            {resolved.pendingImageNodeCount > 0 && (
+              <span className="rounded-full border border-border bg-secondary/60 px-1.5 py-0.5 text-xs text-muted-foreground">
+                {resolved.pendingImageNodeCount} 路待出图
+              </span>
+            )}
           </>
         )}
       </div>
@@ -766,7 +1238,7 @@ export function CanvasNodeCard({
       {/* 图像视窗 */}
       <div
         data-impeccable-ignore="nested-cards"
-        className="relative overflow-hidden rounded-xl bg-[#EAE5DA] shadow-[inset_0_1px_3px_rgba(20,18,14,0.12)] dark:bg-[#131318] dark:shadow-[inset_0_1px_4px_rgba(0,0,0,0.68)]"
+        className="relative overflow-hidden rounded-xl bg-[#EAE5DA] shadow-[inset_0_1px_3px_rgba(20,18,14,0.12)] dark:bg-[#121110] dark:shadow-[inset_0_1px_4px_rgba(0,0,0,0.68)]"
       >
         <MechanicalCameraShutter triggerTick={shutterTick} />
         <VermilionHankoStamp
@@ -778,30 +1250,50 @@ export function CanvasNodeCard({
 
         {imgNode.resultUrl ? (
           <div className="group relative aspect-[4/4.2] w-full overflow-hidden bg-secondary">
-            <img
-              src={imgNode.resultUrl}
-              alt={imgNode.title}
-              draggable={false}
-              onClick={(e) => {
-                if (isPickingMode) return
-                e.stopPropagation()
-                onZoomImage(imgNode.resultUrl!, imgNode.title)
-              }}
-              className={cn(
-                'size-full object-cover',
-                isPickingMode ? 'cursor-pointer' : 'cursor-zoom-in'
-              )}
-            />
+            {resultBroken ? (
+              <div className="flex size-full flex-col items-center justify-center gap-2 px-3 text-center text-xs text-muted-foreground">
+                <ImageOffIcon className="size-6 opacity-60" />
+                <span>成品图片加载失败</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFailedResultSrc(null)
+                    setImgRetryTick((t) => t + 1)
+                  }}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-semibold text-foreground"
+                >
+                  <RotateCcwIcon className="size-3" />
+                  <span>重新加载</span>
+                </button>
+              </div>
+            ) : (
+              <img
+                key={`${imgNode.resultUrl}-${imgRetryTick}`}
+                src={imgNode.resultUrl}
+                alt={imgNode.title}
+                draggable={false}
+                onError={() => setFailedResultSrc(imgNode.resultUrl || null)}
+                onClick={(e) => {
+                  if (isPickingMode || shouldSuppressClick?.()) return
+                  e.stopPropagation()
+                  onZoomImage(imgNode.resultUrl!, imgNode.title)
+                }}
+                className={cn(
+                  'size-full object-cover',
+                  isPickingMode ? 'cursor-pointer' : 'cursor-zoom-in'
+                )}
+              />
+            )}
 
-            {/* 成品操作浮条（精简主动作 + 更多下拉收口，避免窄卡溢出） */}
-            <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1 rounded-full border border-white/15 bg-black/78 px-2 py-1 opacity-100 backdrop-blur-md transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+            {/* 成品操作浮条（平板常显，桌面悬停浮现） */}
+            <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1 rounded-full border border-border/60 bg-background/88 px-2 py-1 text-foreground opacity-100 shadow-lg backdrop-blur-md transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100 dark:border-white/15 dark:bg-[#161513]/88 dark:text-white">
               <div className="flex items-center gap-0.5">
                 <button
                   type="button"
                   title="放大查看"
                   aria-label="放大查看"
                   onClick={() => onZoomImage(imgNode.resultUrl!, imgNode.title)}
-                  className="flex size-7 cursor-pointer items-center justify-center rounded-full text-white hover:bg-white/15"
+                  className="flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground hover:bg-secondary dark:text-white dark:hover:bg-white/15"
                 >
                   <ZoomInIcon className="size-3.5" />
                 </button>
@@ -810,7 +1302,7 @@ export function CanvasNodeCard({
                   title="局部改图"
                   aria-label="局部改图"
                   onClick={() => onOpenInpaint(imgNode)}
-                  className="flex size-7 cursor-pointer items-center justify-center rounded-full text-[#FF8A75] hover:bg-white/15 hover:text-white"
+                  className="flex size-7 cursor-pointer items-center justify-center rounded-full text-[#C42F16] hover:bg-secondary dark:text-[#FF8A75] dark:hover:bg-white/15"
                 >
                   <Paintbrush2Icon className="size-3.5" />
                 </button>
@@ -819,7 +1311,7 @@ export function CanvasNodeCard({
                   download={downloadFileName(imgNode.title || 'canvas-render', imgNode.resultUrl, 'png')}
                   title="下载原图"
                   aria-label="下载原图"
-                  className="flex size-7 items-center justify-center rounded-full text-white hover:bg-white/15"
+                  className="flex size-7 items-center justify-center rounded-full text-foreground hover:bg-secondary dark:text-white dark:hover:bg-white/15"
                 >
                   <DownloadIcon className="size-3.5" />
                 </a>
@@ -829,7 +1321,7 @@ export function CanvasNodeCard({
                       type="button"
                       title="更多操作"
                       aria-label="更多操作"
-                      className="flex size-7 cursor-pointer items-center justify-center rounded-full text-white hover:bg-white/15"
+                      className="flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground hover:bg-secondary dark:text-white dark:hover:bg-white/15"
                     >
                       <MoreHorizontalIcon className="size-3.5" />
                     </button>
@@ -844,7 +1336,7 @@ export function CanvasNodeCard({
                       onClick={() => onSpawnBranchesFromNode(imgNode)}
                       className="cursor-pointer rounded-lg text-xs"
                     >
-                      <GitBranchIcon className="mr-2 size-3.5 text-[#E5A918]" />
+                      <GitBranchIcon className="mr-2 size-3.5 text-muted-foreground" />
                       <span>衍生 3 路分支</span>
                     </DropdownMenuItem>
                     {imgNode.resultJob && (
@@ -852,33 +1344,33 @@ export function CanvasNodeCard({
                         onClick={() => onPublishJob(imgNode.resultJob!)}
                         className="cursor-pointer rounded-lg text-xs"
                       >
-                        <Share2Icon className="mr-2 size-3.5 text-[#E5A918]" />
-                        <span>分享画廊</span>
+                        <SendIcon className="mr-2 size-3.5 text-muted-foreground" />
+                        <span>投稿画廊</span>
                       </DropdownMenuItem>
                     )}
                     <DropdownMenuSeparator />
                     <DropdownMenuItem asChild className="cursor-pointer rounded-lg text-xs">
                       <Link to="/character-sheet" search={{ source: imgNode.resultUrl }}>
                         <UsersIcon className="mr-2 size-3.5" />
-                        <span>角色设定</span>
+                        <span>{NAV_ITEM_BY_PATH['/character-sheet']?.title ?? '角色设定'}</span>
                       </Link>
                     </DropdownMenuItem>
                     <DropdownMenuItem asChild className="cursor-pointer rounded-lg text-xs">
-                      <Link to="/two-shot" search={{ source: imgNode.resultUrl }}>
+                      <Link to="/group-shot" search={{ source: imgNode.resultUrl }}>
                         <UsersRoundIcon className="mr-2 size-3.5" />
-                        <span>多人合影</span>
+                        <span>{NAV_ITEM_BY_PATH['/group-shot']?.title ?? '多人合影'}</span>
                       </Link>
                     </DropdownMenuItem>
                     <DropdownMenuItem asChild className="cursor-pointer rounded-lg text-xs">
                       <Link to="/stickers" search={{ source: imgNode.resultUrl }}>
                         <SmileIcon className="mr-2 size-3.5" />
-                        <span>表情包</span>
+                        <span>{NAV_ITEM_BY_PATH['/stickers']?.title ?? '表情包'}</span>
                       </Link>
                     </DropdownMenuItem>
                     <DropdownMenuItem asChild className="cursor-pointer rounded-lg text-xs">
                       <Link to="/extract" search={{ source: imgNode.resultUrl }}>
                         <ScissorsIcon className="mr-2 size-3.5" />
-                        <span>灵感拆图</span>
+                        <span>{NAV_ITEM_BY_PATH['/extract']?.title ?? '逆向拆图'}</span>
                       </Link>
                     </DropdownMenuItem>
                   </DropdownMenuContent>
@@ -891,7 +1383,7 @@ export function CanvasNodeCard({
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[#E5A918] px-2.5 text-xs font-bold text-[#151412] hover:bg-[#F5C443]"
               >
                 <GitBranchIcon className="size-3" />
-                <span>衍生</span>
+                <span>派生生图</span>
               </button>
             </div>
           </div>
@@ -904,50 +1396,141 @@ export function CanvasNodeCard({
           </div>
         )}
 
-        {/* 生成中 / 排队中暗房遮罩 */}
+        {/* 生成中 / 排队中进度遮罩 */}
         {isBusy && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-black/82 px-4 text-center backdrop-blur-sm">
-            <LoaderCircleIcon className="size-6 animate-spin text-[#E5A918]" />
-            <div className="text-xs font-bold text-white">
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-background/88 px-4 text-center text-foreground backdrop-blur-md dark:bg-[#161513]/88 dark:text-white">
+            <LoaderCircleIcon className="size-6 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+            <div className="text-xs font-bold">
               {imgNode.progressMessage || (imgNode.status === 'queued' ? '排队等待生成…' : '正在绘制成图…')}
             </div>
-            <div className="h-1.5 w-full max-w-[200px] overflow-hidden rounded-full bg-white/15">
+            <div className="h-1.5 w-full max-w-[200px] overflow-hidden rounded-full bg-foreground/15 dark:bg-white/15">
               <motion.div
                 className="h-full w-full origin-left rounded-full bg-gradient-to-r from-[#D9381E] via-[#E5A918] to-[#FDE68A]"
                 animate={{ scaleX: Math.max(0.12, (imgNode.progressPercent ?? 18) / 100) }}
                 transition={{ duration: 0.3, ease: MOTION_EASE_OUT }}
               />
             </div>
-            <button
-              type="button"
-              onClick={() => onCancelImageNode(imgNode.id)}
-              className="cursor-pointer rounded-full border border-white/20 px-3 py-0.5 text-xs text-[#D6CEC0] hover:border-white/45 hover:text-white"
-            >
-              取消
-            </button>
+            {imgNode.status === 'queued' ? (
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={() => onCancelImageNode(imgNode.id)}
+                className="cursor-pointer rounded-full border border-border bg-card/90 px-3 py-0.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/40 disabled:opacity-50 dark:border-white/25 dark:bg-white/10 dark:text-[#EAE5DA] dark:hover:border-white/50 dark:hover:text-white"
+              >
+                {isCancelling ? '正在取消…' : '取消排队并退还积分'}
+              </button>
+            ) : (
+              <div className="rounded-full border border-border/70 bg-card/75 px-3 py-0.5 text-xs text-muted-foreground dark:border-white/15 dark:bg-white/8 dark:text-[#D6CEC0]">
+                后台继续生成中，刷新页面也不会中断
+              </div>
+            )}
           </div>
         )}
       </div>
 
       {imgNode.status === 'failed' && imgNode.errorMessage && (
-        <div
-          title={imgNode.errorMessage}
-          className="mt-2 flex items-start gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/12 px-2.5 py-1.5 text-xs text-rose-700 dark:text-rose-200"
-        >
-          <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-          <span className="line-clamp-3 break-words">{imgNode.errorMessage}</span>
+        <div className="mt-2 rounded-xl border border-rose-500/35 bg-rose-500/12 px-2.5 py-1.5 text-xs text-rose-700 dark:text-rose-200">
+          <div className="flex items-start gap-1.5">
+            <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+            <span className={cn('min-w-0 flex-1 break-words', !errorExpanded && 'line-clamp-2')}>
+              {imgNode.errorMessage}
+            </span>
+          </div>
+          {imgNode.errorMessage.length > 42 && (
+            <button
+              type="button"
+              onClick={() => setErrorExpanded((v) => !v)}
+              className="mt-1 cursor-pointer text-xs font-semibold text-rose-700 underline-offset-2 hover:underline dark:text-rose-300"
+            >
+              {errorExpanded ? '收起详情' : '查看完整原因'}
+            </button>
+          )}
         </div>
       )}
 
-      {/* 节点局部微调词 */}
-      <input
-        type="text"
-        aria-label="本节点专属微调词"
-        value={imgNode.localPrompt}
-        onChange={(e) => onUpdateNode(node.id, { localPrompt: e.target.value })}
-        placeholder="节点微调词（如：换红礼服、特写）…"
-        className="mt-2.5 h-9 w-full rounded-xl border border-border/85 bg-secondary/55 px-2.5 text-base text-foreground placeholder:text-muted-foreground focus:border-[#E5A918]/65 focus:outline-none sm:h-8 sm:text-xs dark:bg-[#131318]"
-      />
+      {resolved.truncatedRefCount > 0 && (
+        <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
+          <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>已超 6 张上限，仅前 6 张生效</span>
+        </div>
+      )}
+
+      {/* 节点局部微调词（支持 @ 点名演员） */}
+      <div className="relative mt-2.5">
+        <CastMentionPopover
+          open={Boolean(activeMention && isAuthenticated)}
+          mention={activeMention}
+          characters={userCharacters}
+          activeIndex={safeMentionIdx}
+          expandedCharId={mentionExpandedCharId}
+          onActiveIndexChange={setMentionIdx}
+          onExpandedCharChange={setMentionExpandedCharId}
+          onSelectActor={(char, look) =>
+            handleSelectNodeMention(
+              imgNode.localPrompt,
+              (nextText) => onUpdateNode(node.id, { localPrompt: nextText }),
+              char,
+              look
+            )
+          }
+          onClose={() => {
+            setActiveMention(null)
+            setMentionExpandedCharId(null)
+          }}
+          placement="top"
+        />
+        <input
+          ref={(el) => {
+            mentionInputRef.current = el
+          }}
+          type="text"
+          aria-label="补充局部画面描述"
+          value={imgNode.localPrompt}
+          onCompositionStart={() => {
+            isComposingRef.current = true
+          }}
+          onCompositionEnd={(e) => {
+            isComposingRef.current = false
+            syncNodeMention(e.currentTarget.value, e.currentTarget.selectionStart)
+          }}
+          onChange={(e) => {
+            const val = e.target.value
+            onUpdateNode(node.id, { localPrompt: val })
+            syncNodeMention(val, e.target.selectionStart)
+          }}
+          onClick={(e) => syncNodeMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+          onBlur={() => {
+            window.setTimeout(() => {
+              setActiveMention(null)
+              setMentionExpandedCharId(null)
+            }, 120)
+          }}
+          onKeyDown={(e) =>
+            handleNodeMentionKeyDown(e, imgNode.localPrompt, (nextText) =>
+              onUpdateNode(node.id, { localPrompt: nextText })
+            )
+          }
+          placeholder="补充局部描述，支持 @ 引用演员…"
+          className="h-9 w-full rounded-xl border border-border/85 bg-secondary/55 px-2.5 text-base text-foreground placeholder:text-muted-foreground focus:border-[#E5A918]/65 focus:outline-none sm:h-8 sm:text-xs dark:bg-[#121110]"
+        />
+        {boundActors.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {boundActors.map((m) => (
+              <span
+                key={m.character.id}
+                className="inline-flex items-center gap-1 rounded-full border border-[#E5A918]/50 bg-[#E5A918]/12 py-0.5 pr-2 pl-1 text-xs font-semibold text-[#7A5200] dark:text-[#F5C443]"
+              >
+                <img
+                  src={m.imageUrl}
+                  alt={m.character.name}
+                  className="size-4 rounded-full object-cover object-top"
+                />
+                <span className="max-w-[72px] truncate">@{m.character.name}</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* 精密参数选择行（画笔名 + 画幅 + 清晰度 + 画风） */}
       <div className="mt-2 grid grid-cols-[1.32fr_1fr] gap-1.5">
@@ -969,10 +1552,10 @@ export function CanvasNodeCard({
               })
             }
           }}
-          className="h-9 w-full truncate rounded-lg border border-border/85 bg-secondary/65 px-2 text-base whitespace-nowrap text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#15151B]"
+          className="h-9 w-full truncate rounded-lg border border-border/85 bg-secondary/65 px-2 text-base whitespace-nowrap text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#181715]"
         >
           {brushes.length === 0 ? (
-            <option value="">暂无可用画笔</option>
+            <option value="">{providersLoaded ? '暂无可用画笔' : '画笔加载中…'}</option>
           ) : (
             (() => {
               const groups = new Map<ImageProviderId, FlatCanvasBrushOption[]>()
@@ -986,7 +1569,7 @@ export function CanvasNodeCard({
                   {list.map((b) => {
                     const modeSuffix =
                       b.profile.supportsTextToImage === false
-                        ? ' · 仅图生图'
+                        ? ' · 仅参考转绘'
                         : b.profile.supportsImageToImage === false
                           ? ' · 仅文生图'
                           : ''
@@ -1013,7 +1596,7 @@ export function CanvasNodeCard({
               playBrassDialTick()
               onUpdateNode(node.id, { aspectRatio: e.target.value as StudioAspectRatio })
             }}
-            className="h-9 min-w-0 flex-1 rounded-lg border border-border/85 bg-secondary/65 px-1.5 font-mono text-base text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#15151B]"
+            className="h-9 min-w-0 flex-1 rounded-lg border border-border/85 bg-secondary/65 px-1.5 font-mono text-base text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#181715]"
           >
             {STUDIO_ASPECT_RATIOS.map((r) => (
               <option key={r.id} value={r.id}>
@@ -1030,7 +1613,7 @@ export function CanvasNodeCard({
                 playBrassDialTick()
                 onUpdateNode(node.id, { resolution: e.target.value as StudioResolution })
               }}
-              className="h-9 w-[58px] shrink-0 rounded-lg border border-border/85 bg-secondary/65 px-1 font-mono text-base text-[#855B00] outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#15151B] dark:text-[#F5C443]"
+              className="h-9 w-[58px] shrink-0 rounded-lg border border-border/85 bg-secondary/65 px-1 font-mono text-base text-[#855B00] outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#181715] dark:text-[#F5C443]"
             >
               {activeBrush.profile.resolutions.map((res) => (
                 <option key={res.resolution} value={res.resolution}>
@@ -1045,15 +1628,15 @@ export function CanvasNodeCard({
       {stylePresets.length > 0 && (
         <select
           aria-label="选择画风预设"
-          value={imgNode.stylePreset}
+          value={effectiveStyleValue}
           onChange={(e) => {
             playBrassDialTick()
             onUpdateNode(node.id, { stylePreset: e.target.value })
           }}
-          className="mt-1.5 h-9 w-full rounded-lg border border-border/85 bg-secondary/65 px-2 text-base text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#15151B]"
+          className="mt-1.5 h-9 w-full rounded-lg border border-border/85 bg-secondary/65 px-2 text-base text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#181715]"
         >
           <option value="none">画风：默认直出</option>
-          {stylePresets.slice(0, 40).map((st) => (
+          {stylePresets.map((st) => (
             <option key={st.id} value={st.id}>
               画风：{st.label}
             </option>
@@ -1061,24 +1644,31 @@ export function CanvasNodeCard({
         </select>
       )}
 
-      {activeBrush && resolved.refCount === 0 && activeBrush.profile.supportsTextToImage === false && (
+      {brushes.length === 0 && providersLoaded && (
         <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
           <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-          <span>该画笔仅支持图生图，请连入参考图或更换文生图画笔</span>
+          <span>当前暂无可用画笔，请稍后刷新或联系管理员开启画笔</span>
         </div>
       )}
-      {activeBrush && resolved.refCount > 0 && activeBrush.profile.supportsImageToImage === false && (
+
+      {activeBrush && effectiveRefCount === 0 && activeBrush.profile.supportsTextToImage === false && (
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
+          <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>该画笔仅支持参考转绘，请连入参考图、@ 演员或更换画笔</span>
+        </div>
+      )}
+      {activeBrush && effectiveRefCount > 0 && activeBrush.profile.supportsImageToImage === false && (
         <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
           <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
             {resolved.combinedPrompt
-              ? '该画笔仅支持纯文生图，请断开图片连线或更换图生图画笔'
-              : '纯文生图画笔 · 将自动走图转文模式生成'}
+              ? '该画笔仅支持纯文生图，请断开图片/演员引用或更换画笔'
+              : '纯文生图画笔 · 将自动识别参考图内容后生成'}
           </span>
         </div>
       )}
 
-      {/* 唯一展示积分费用的主行动生成按钮（仅选中节点呈朱砂红，避免多红按钮竞争） */}
+      {/* 唯一展示积分费用的主行动生成按钮（仅单选时呈朱砂红，避免多红按钮竞争） */}
       <button
         ref={glintPauseRef}
         type="button"
@@ -1086,7 +1676,7 @@ export function CanvasNodeCard({
         onClick={handleRunClick}
         className={cn(
           'group relative mt-3 flex h-9.5 w-full cursor-pointer items-center justify-center gap-1.5 overflow-hidden rounded-full text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-45',
-          selected
+          isPrimarySelected
             ? 'skin-accent-btn'
             : 'bg-foreground text-background hover:opacity-90'
         )}
@@ -1095,16 +1685,33 @@ export function CanvasNodeCard({
           aria-hidden="true"
           className="ks-cta-glint pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-transparent via-white/35 to-transparent"
         />
-        {imgNode.resultUrl ? (
+        {!isAuthenticated ? (
+          <LogInIcon className="relative z-10 size-3.5" />
+        ) : imgNode.resultUrl ? (
           <RefreshCwIcon className="relative z-10 size-3.5" />
         ) : (
           <CameraIcon className="relative z-10 size-3.5" />
         )}
         <span className="relative z-10">
-          {imgNode.resultUrl ? '重新生成' : '生成图片'}
-          {creditCost > 0 ? ` · ${creditCost} 积分` : ''}
+          {brushes.length === 0
+            ? '暂无可用画笔'
+            : !isAuthenticated
+              ? '登录后生成'
+              : insufficientCredits
+                ? `积分不足（需 ${creditCost} 积分）`
+                : imgNode.status === 'failed'
+                  ? creditCost > 0
+                    ? `重试 · ${creditCost} 积分`
+                    : '重试'
+                  : imgNode.resultUrl
+                    ? creditCost > 0
+                      ? `重新生成 · ${creditCost} 积分`
+                      : '重新生成'
+                    : creditCost > 0
+                      ? `生成图片 · ${creditCost} 积分`
+                      : '生成图片'}
         </span>
       </button>
     </div>
   )
-}
+})

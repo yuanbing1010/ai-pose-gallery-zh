@@ -13,8 +13,7 @@ import type {
   GallerySortOrder,
 } from '@/types/gallery'
 
-export type GalleryMainTab = 'public' | 'mine'
-export type MineSubTab = 'works' | 'bookmarks' | 'submissions'
+export type GalleryMainTab = 'public' | 'bookmarks' | 'submissions'
 export type DetailViewMode = 'result' | 'curtain' | 'side_by_side'
 
 export interface GalleryRemixOptions {
@@ -29,6 +28,7 @@ export const KIND_OPTIONS: Array<{ value: 'all' | GalleryCreationKind; label: st
   { value: 'all', label: '全部类型' },
   { value: 't2i', label: '文生图' },
   { value: 'i2i_redraw', label: '参考转绘' },
+  { value: 'recipe', label: '参考组合' },
   { value: 'visual_ref', label: '纯图参考' },
 ]
 

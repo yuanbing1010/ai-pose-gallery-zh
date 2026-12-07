@@ -132,7 +132,6 @@ function ComparisonContent({ result }: { result: GenerationHistoryItem }) {
               value={reference.id}
               onValueChange={(v) => {
                 setSelected(v)
-                update(initialView)
               }}
             >
               <SelectTrigger
@@ -234,7 +233,7 @@ function ComparisonContent({ result }: { result: GenerationHistoryItem }) {
 
       {!reference && (
         <p role="status" className="shrink-0 rounded-xl border border-border/75 bg-secondary/45 px-3.5 py-2 text-xs text-muted-foreground">
-          {result.snapshot ? '这条提交快照没有可用的参考图，仅展示生成结果。' : '这条旧记录没有保存参考快照，仅展示生成结果。'}
+          这条记录未保存参考图，仅展示生成结果。
         </p>
       )}
 

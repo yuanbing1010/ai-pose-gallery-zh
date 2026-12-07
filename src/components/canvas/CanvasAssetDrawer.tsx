@@ -1,20 +1,24 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   BookmarkIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  ContactRoundIcon,
   CopyIcon,
   FileTextIcon,
   HistoryIcon,
+  ImageOffIcon,
   ImagesIcon,
   LoaderCircleIcon,
   LogInIcon,
   PaletteIcon,
   PersonStandingIcon,
   PlusIcon,
+  RotateCcwIcon,
   SearchIcon,
   ShirtIcon,
   SparklesIcon,
@@ -25,7 +29,11 @@ import {
   XIcon,
 } from 'lucide-react'
 import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
-import { fetchPublicGalleryItemsApi, fetchUserAssetsApi } from '@/lib/apiClient'
+import {
+  fetchCharactersApi,
+  fetchPublicGalleryItemsApi,
+  fetchUserAssetsApi,
+} from '@/lib/apiClient'
 import { MOTION_EASE_DRAWER } from '@/lib/motionTokens'
 import { isContainCostumeSource } from '@/lib/costumeSources'
 import { toast } from '@/lib/notifications'
@@ -38,7 +46,7 @@ import {
 } from '@/lib/recipeImages'
 import { playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
-import { useStudio } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import type {
   CostumeItem,
   GalleryCreationKind,
@@ -51,7 +59,15 @@ import type {
 } from '@/types/gallery'
 import type { CanvasAssetNode, CanvasTextRole } from './types'
 
-type DrawerTab = 'pose' | 'costume' | 'portrait' | 'gallery' | 'history' | 'vault'
+export type CanvasDrawerTab =
+  | 'pose'
+  | 'costume'
+  | 'portrait'
+  | 'cast'
+  | 'gallery'
+  | 'history'
+  | 'vault'
+type DrawerTab = CanvasDrawerTab
 type VaultFilter = 'all' | 'image' | 'prompt_card'
 
 export const CANVAS_ASSET_DRAG_MIME = 'application/x-castdeck-canvas-asset'
@@ -64,9 +80,37 @@ export interface CanvasAssetInsertPayload {
 }
 
 export interface CanvasGalleryWorkflowPayload {
-  promptText: string
+  promptText?: string
   promptTitle: string
-  refAsset?: Omit<CanvasAssetNode, 'id' | 'kind' | 'x' | 'y'>
+  refAssets?: Array<Omit<CanvasAssetNode, 'id' | 'kind' | 'x' | 'y'>>
+}
+
+function DrawerThumbImage({
+  src,
+  alt,
+  className,
+}: {
+  src: string
+  alt: string
+  className?: string
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  if (!src || failedSrc === src) {
+    return (
+      <div className="flex size-full items-center justify-center bg-secondary/70 text-muted-foreground">
+        <ImageOffIcon className="size-4 opacity-60" />
+      </div>
+    )
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setFailedSrc(src)}
+      className={className}
+    />
+  )
 }
 
 function attachAssetDragPayload(
@@ -82,6 +126,7 @@ function attachAssetDragPayload(
 }
 
 const DRAWER_TABS: Array<{ id: DrawerTab; label: string; icon: typeof PersonStandingIcon }> = [
+  { id: 'cast', label: '演员', icon: ContactRoundIcon },
   { id: 'pose', label: '姿势', icon: PersonStandingIcon },
   { id: 'costume', label: '服装', icon: ShirtIcon },
   { id: 'portrait', label: '人像', icon: UserRoundIcon },
@@ -125,8 +170,9 @@ function vaultCardLabel(asset: UserAssetDTO): string {
   return VAULT_DIM_LABELS[asset.dimension] || '素材'
 }
 
-export function CanvasAssetDrawer({
+export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
   open,
+  requestedTab,
   onClose,
   history,
   activeFillTargetLabel,
@@ -136,6 +182,7 @@ export function CanvasAssetDrawer({
   onUploadLocalFiles,
 }: {
   open: boolean
+  requestedTab?: { tab: CanvasDrawerTab; seq: number } | null
   onClose: () => void
   history: GenerationHistoryItem[]
   activeFillTargetLabel?: string | null
@@ -144,8 +191,15 @@ export function CanvasAssetDrawer({
   onInsertWorkflow?: (payload: CanvasGalleryWorkflowPayload) => void
   onUploadLocalFiles: (files: FileList | File[]) => void
 }) {
-  const { user, openAuthModal } = useStudio()
+  const { user } = useStudioShallow((s) => ({ user: s.user }))
+  const { openAuthModal, refreshHistory } = useStudioActions()
   const [tab, setTab] = useState<DrawerTab>('pose')
+  const lastAppliedTabSeqRef = useRef<number>(0)
+  useEffect(() => {
+    if (!requestedTab || requestedTab.seq === lastAppliedTabSeqRef.current) return
+    lastAppliedTabSeqRef.current = requestedTab.seq
+    setTab(requestedTab.tab)
+  }, [requestedTab])
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [poseDepthDefault, setPoseDepthDefault] = useState(false)
@@ -153,6 +207,8 @@ export function CanvasAssetDrawer({
   const [galleryItems, setGalleryItems] = useState<GalleryItemDTO[]>([])
   const [galleryTotal, setGalleryTotal] = useState(0)
   const [galleryLoading, setGalleryLoading] = useState(false)
+  const [galleryError, setGalleryError] = useState<string | null>(null)
+  const [galleryRetryTick, setGalleryRetryTick] = useState(0)
   const [galleryLoadingMore, setGalleryLoadingMore] = useState(false)
   const [expandedGalleryId, setExpandedGalleryId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -173,12 +229,19 @@ export function CanvasAssetDrawer({
     enabled: open && tab === 'vault' && Boolean(user),
     staleTime: 25_000,
   })
+  const castRes = useQuery({
+    queryKey: ['user-characters', Boolean(user)],
+    queryFn: () => fetchCharactersApi(),
+    enabled: open && tab === 'cast' && Boolean(user),
+    staleTime: 20_000,
+  })
 
   useEffect(() => {
     if (!open || tab !== 'gallery') return
     let alive = true
     const timer = window.setTimeout(() => {
       setGalleryLoading(true)
+      setGalleryError(null)
       void fetchPublicGalleryItemsApi({
         source: 'all',
         kind: galleryKind,
@@ -194,10 +257,11 @@ export function CanvasAssetDrawer({
           setGalleryItems(res.items || [])
           setGalleryTotal(res.total || 0)
         })
-        .catch(() => {
+        .catch((err) => {
           if (!alive) return
           setGalleryItems([])
           setGalleryTotal(0)
+          setGalleryError(err instanceof Error ? err.message : '画廊加载失败，请重试')
         })
         .finally(() => {
           if (alive) setGalleryLoading(false)
@@ -207,7 +271,7 @@ export function CanvasAssetDrawer({
       alive = false
       window.clearTimeout(timer)
     }
-  }, [open, tab, galleryKind, debouncedSearch])
+  }, [open, tab, galleryKind, debouncedSearch, galleryRetryTick])
 
   const handleLoadMoreGallery = async () => {
     if (galleryLoadingMore || galleryItems.length >= galleryTotal) return
@@ -229,6 +293,8 @@ export function CanvasAssetDrawer({
         return [...prev, ...added]
       })
       setGalleryTotal(res.total || galleryTotal)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '加载更多失败，请重试')
     } finally {
       setGalleryLoadingMore(false)
     }
@@ -238,55 +304,71 @@ export function CanvasAssetDrawer({
     try {
       await navigator.clipboard.writeText(text)
       setCopiedId(id)
-      toast.success('已复制提示词')
+      toast.success('已复制画面描述')
       window.setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1400)
     } catch {
       toast.error('复制失败，请手动选中复制')
     }
   }
 
-  const q = search.trim().toLowerCase()
+  const q = debouncedSearch.trim().toLowerCase()
 
-  const filteredPoses = useMemo<PoseItem[]>(() => {
+  const { filteredPoses, totalMatchingPoses } = useMemo<{
+    filteredPoses: PoseItem[]
+    totalMatchingPoses: number
+  }>(() => {
+    if (!open || tab !== 'pose') return { filteredPoses: [], totalMatchingPoses: 0 }
     const list = posesRes.data?.items ?? []
     const scoped = poseDepthDefault
       ? list.filter((p) => !p.source && hasPoseDepthMap(p))
       : list
-    if (!q) return scoped.slice(0, 48)
-    return scoped
-      .filter((p) =>
-        `${p.姿势名称} ${p.分类} ${p.角度} ${p.体系} ${p.检索 || ''}`.toLowerCase().includes(q)
-      )
-      .slice(0, 48)
-  }, [posesRes.data?.items, poseDepthDefault, q])
+    const matched = !q
+      ? scoped
+      : scoped.filter((p) =>
+          `${p.姿势名称} ${p.分类} ${p.角度} ${p.体系} ${p.检索 || ''}`.toLowerCase().includes(q)
+        )
+    return { filteredPoses: matched.slice(0, 48), totalMatchingPoses: matched.length }
+  }, [open, tab, posesRes.data?.items, poseDepthDefault, q])
 
-  const filteredCostumes = useMemo<CostumeItem[]>(() => {
+  const { filteredCostumes, totalMatchingCostumes } = useMemo<{
+    filteredCostumes: CostumeItem[]
+    totalMatchingCostumes: number
+  }>(() => {
+    if (!open || tab !== 'costume') return { filteredCostumes: [], totalMatchingCostumes: 0 }
     const list = costumesRes.data ?? []
-    if (!q) return list.slice(0, 48)
-    return list
-      .filter((c) => `${c.服装名称} ${c.分类} ${c.关键词 || ''} ${c.检索 || ''}`.toLowerCase().includes(q))
-      .slice(0, 48)
-  }, [costumesRes.data, q])
+    const matched = !q
+      ? list
+      : list.filter((c) =>
+          `${c.服装名称} ${c.分类} ${c.关键词 || ''} ${c.检索 || ''}`.toLowerCase().includes(q)
+        )
+    return { filteredCostumes: matched.slice(0, 48), totalMatchingCostumes: matched.length }
+  }, [open, tab, costumesRes.data, q])
 
-  const filteredPortraits = useMemo<PortraitItem[]>(() => {
+  const { filteredPortraits, totalMatchingPortraits } = useMemo<{
+    filteredPortraits: PortraitItem[]
+    totalMatchingPortraits: number
+  }>(() => {
+    if (!open || tab !== 'portrait') return { filteredPortraits: [], totalMatchingPortraits: 0 }
     const list = portraitsRes.data ?? []
-    if (!q) return list.slice(0, 48)
-    return list
-      .filter((p) =>
-        `${p.标题} ${p.发型名称} ${p.分区} ${p.检索 || ''}`.toLowerCase().includes(q)
-      )
-      .slice(0, 48)
-  }, [portraitsRes.data, q])
+    const matched = !q
+      ? list
+      : list.filter((p) =>
+          `${p.标题} ${p.发型名称} ${p.分区} ${p.检索 || ''}`.toLowerCase().includes(q)
+        )
+    return { filteredPortraits: matched.slice(0, 48), totalMatchingPortraits: matched.length }
+  }, [open, tab, portraitsRes.data, q])
 
-  const succeededHistory = useMemo(() => {
+  const { succeededHistory, totalMatchingHistory } = useMemo(() => {
+    if (!open || tab !== 'history') return { succeededHistory: [], totalMatchingHistory: 0 }
     const list = history.filter((h) => h.status === 'succeeded' && h.imageUrl)
-    if (!q) return list.slice(0, 40)
-    return list
-      .filter((h) => `${h.recipeSummary} ${h.snapshot?.sceneNote || ''}`.toLowerCase().includes(q))
-      .slice(0, 40)
-  }, [history, q])
+    const matched = !q
+      ? list
+      : list.filter((h) => `${h.recipeSummary} ${h.snapshot?.sceneNote || ''}`.toLowerCase().includes(q))
+    return { succeededHistory: matched.slice(0, 40), totalMatchingHistory: matched.length }
+  }, [open, tab, history, q])
 
-  const filteredVault = useMemo(() => {
+  const { filteredVault, totalMatchingVault } = useMemo(() => {
+    if (!open || tab !== 'vault') return { filteredVault: [], totalMatchingVault: 0 }
     const list = (vaultRes.data?.assets ?? []).filter((a) => {
       const valid =
         (a.assetFormat === 'image' && Boolean(a.imageUrl)) ||
@@ -296,15 +378,15 @@ export function CanvasAssetDrawer({
       if (vaultFilter === 'prompt_card') return a.assetFormat === 'prompt_card'
       return true
     })
-    if (!q) return list.slice(0, 60)
-    return list
-      .filter((a) =>
-        `${a.title} ${vaultCardLabel(a)} ${a.promptPayload || ''} ${(a.tags || []).join(' ')}`
-          .toLowerCase()
-          .includes(q)
-      )
-      .slice(0, 60)
-  }, [vaultRes.data?.assets, vaultFilter, q])
+    const matched = !q
+      ? list
+      : list.filter((a) =>
+          `${a.title} ${vaultCardLabel(a)} ${a.promptPayload || ''} ${(a.tags || []).join(' ')}`
+            .toLowerCase()
+            .includes(q)
+        )
+    return { filteredVault: matched.slice(0, 60), totalMatchingVault: matched.length }
+  }, [open, tab, vaultRes.data?.assets, vaultFilter, q])
 
   const prefersReduced = useReducedMotion()
 
@@ -314,12 +396,13 @@ export function CanvasAssetDrawer({
         <motion.aside
           data-canvas-interactive="true"
           data-canvas-scrollable="true"
+          data-canvas-drawer="true"
           onPointerDown={(e) => e.stopPropagation()}
           initial={prefersReduced ? { opacity: 0 } : { x: 340, opacity: 0 }}
           animate={{ x: 0, opacity: 1 }}
           exit={prefersReduced ? { opacity: 0 } : { x: 340, opacity: 0 }}
           transition={{ duration: prefersReduced ? 0.14 : 0.22, ease: MOTION_EASE_DRAWER }}
-          className="atelier-glass absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 flex w-[328px] max-w-[calc(100vw-24px)] flex-col overflow-hidden overscroll-contain rounded-[22px] border border-border bg-card/95 text-foreground shadow-2xl"
+          className="atelier-glass absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-35 flex w-[328px] max-w-[calc(100vw-24px)] flex-col overflow-hidden overscroll-contain rounded-[22px] border border-border bg-card/95 text-foreground shadow-2xl"
         >
           <span
             aria-hidden="true"
@@ -350,6 +433,7 @@ export function CanvasAssetDrawer({
               />
               <button
                 type="button"
+                aria-label="上传本地参考图"
                 onClick={() => fileInputRef.current?.click()}
                 title="上传本地参考图"
                 className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/45 bg-[#E5A918]/15 px-2.5 text-xs font-semibold text-[#855B00] transition-[transform,scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#E5A918]/25 active:scale-[0.96] dark:text-[#F5C443]"
@@ -368,8 +452,8 @@ export function CanvasAssetDrawer({
             </div>
           </div>
 
-          {/* 6 路资产源切换 */}
-          <div className="grid grid-cols-6 gap-1 border-b border-border/80 bg-secondary/45 p-1.5">
+          {/* 7 路资产源切换 */}
+          <div className="grid grid-cols-7 gap-0.5 border-b border-border/80 bg-secondary/45 p-1.5">
             {DRAWER_TABS.map((item) => {
               const Icon = item.icon
               const active = tab === item.id
@@ -401,6 +485,7 @@ export function CanvasAssetDrawer({
               <SearchIcon className="pointer-events-none absolute left-3 size-3.5 text-muted-foreground" />
               <input
                 type="search"
+                aria-label="搜索素材"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={`检索${DRAWER_TABS.find((t) => t.id === tab)?.label}关键词…`}
@@ -491,150 +576,252 @@ export function CanvasAssetDrawer({
           {/* 素材网格列表 */}
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
             {tab === 'pose' && (
-              <div className="grid grid-cols-2 gap-2">
-                {filteredPoses.map((pose) => {
-                  const useDepth = poseDepthDefault && hasPoseDepthMap(pose)
-                  const thumb = poseThumbPath(pose, useDepth)
-                  const full = referenceImageUrl(poseImagePath(pose, useDepth))
-                  const payload: CanvasAssetInsertPayload = {
-                    asset: {
-                      title: `姿势 · ${pose.角度 || pose.分类}`,
-                      sourceKind: 'pose',
-                      thumbUrl: thumb,
-                      fullUrl: full,
-                      caption: pose.姿势名称,
-                      poseItem: pose,
-                      useDepth,
-                    },
-                  }
-                  return (
-                    <button
-                      key={pose.id}
-                      type="button"
-                      draggable
-                      onDragStart={(e) => attachAssetDragPayload(e, payload)}
-                      onClick={() => onInsert(payload)}
-                      className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
-                    >
-                      <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
-                        <img
-                          src={thumb}
-                          alt={pose.姿势名称}
-                          loading="lazy"
-                          className="size-full object-contain p-1 transition-transform duration-300 group-hover:scale-105"
-                        />
-                        <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#D9381E] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
-                          <PlusIcon className="size-3.5" />
-                        </span>
-                      </div>
-                      <div className="truncate px-2 py-1.5 text-xs font-medium text-foreground">
-                        {pose.姿势名称}
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
+              posesRes.isLoading ? (
+                <div className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                  <span>加载姿势库中…</span>
+                </div>
+              ) : posesRes.isError ? (
+                <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
+                  <span>姿势库加载失败，请重试</span>
+                  <button
+                    type="button"
+                    onClick={() => void posesRes.refetch()}
+                    className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground hover:border-foreground/35"
+                  >
+                    <RotateCcwIcon className="size-3" />
+                    <span>重新加载</span>
+                  </button>
+                </div>
+              ) : filteredPoses.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground">
+                  <PersonStandingIcon className="size-6 opacity-60" />
+                  <span>暂无匹配的姿势参考</span>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    {filteredPoses.map((pose) => {
+                      const useDepth = poseDepthDefault && hasPoseDepthMap(pose)
+                      const thumb = poseThumbPath(pose, useDepth)
+                      const full = referenceImageUrl(poseImagePath(pose, useDepth))
+                      const payload: CanvasAssetInsertPayload = {
+                        asset: {
+                          title: `姿势 · ${pose.角度 || pose.分类}`,
+                          sourceKind: 'pose',
+                          thumbUrl: thumb,
+                          fullUrl: full,
+                          caption: pose.姿势名称,
+                          poseItem: pose,
+                          useDepth,
+                        },
+                      }
+                      return (
+                        <button
+                          key={pose.id}
+                          type="button"
+                          draggable
+                          onDragStart={(e) => attachAssetDragPayload(e, payload)}
+                          onClick={() => onInsert(payload)}
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
+                        >
+                          <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
+                            <DrawerThumbImage
+                              src={thumb}
+                              alt={pose.姿势名称}
+                              className="size-full object-contain p-1 transition-transform duration-300 group-hover:scale-105"
+                            />
+                            <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#D9381E] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
+                              <PlusIcon className="size-3.5" />
+                            </span>
+                          </div>
+                          <div className="truncate px-2 py-1.5 text-xs font-medium text-foreground">
+                            {pose.姿势名称}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {totalMatchingPoses > 48 && (
+                    <div className="py-1 text-center text-xs text-muted-foreground">
+                      已显示前 48 项（共 {totalMatchingPoses} 项），可输入关键词进一步筛选
+                    </div>
+                  )}
+                </div>
+              )
             )}
 
             {tab === 'costume' && (
-              <div className="grid grid-cols-2 gap-2">
-                {filteredCostumes.map((costume) => {
-                  const thumb = referenceImageUrl(costume.缩略图)
-                  const full = referenceImageUrl(costume.原图 || costume.预览图 || costume.缩略图)
-                  const contain = isContainCostumeSource(costume.source)
-                  const payload: CanvasAssetInsertPayload = {
-                    asset: {
-                      title: `服装 · ${costume.分类 || '穿搭'}`,
-                      sourceKind: 'costume',
-                      thumbUrl: thumb,
-                      fullUrl: full,
-                      contain,
-                      caption: costume.服装名称,
-                      costumeItem: costume,
-                    },
-                  }
-                  return (
-                    <button
-                      key={costume.id}
-                      type="button"
-                      draggable
-                      onDragStart={(e) => attachAssetDragPayload(e, payload)}
-                      onClick={() => onInsert(payload)}
-                      className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#2DD4BF]/65 active:scale-[0.98]"
-                    >
-                      <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
-                        <img
-                          src={thumb}
-                          alt={costume.服装名称}
-                          loading="lazy"
-                          className={cn(
-                            'size-full transition-transform duration-300 group-hover:scale-105',
-                            contain ? 'bg-white object-contain p-1' : 'object-cover object-top'
-                          )}
-                        />
-                        <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#19857B] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
-                          <PlusIcon className="size-3.5" />
-                        </span>
-                      </div>
-                      <div className="truncate px-2 py-1.5 text-xs font-medium text-foreground">
-                        {costume.服装名称}
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
+              costumesRes.isLoading ? (
+                <div className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                  <span>加载服装库中…</span>
+                </div>
+              ) : costumesRes.isError ? (
+                <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
+                  <span>服装库加载失败，请重试</span>
+                  <button
+                    type="button"
+                    onClick={() => void costumesRes.refetch()}
+                    className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground hover:border-foreground/35"
+                  >
+                    <RotateCcwIcon className="size-3" />
+                    <span>重新加载</span>
+                  </button>
+                </div>
+              ) : filteredCostumes.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground">
+                  <ShirtIcon className="size-6 opacity-60" />
+                  <span>暂无匹配的服装参考</span>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    {filteredCostumes.map((costume) => {
+                      const thumb = referenceImageUrl(costume.缩略图)
+                      const full = referenceImageUrl(costume.原图 || costume.预览图 || costume.缩略图)
+                      const contain = isContainCostumeSource(costume.source)
+                      const payload: CanvasAssetInsertPayload = {
+                        asset: {
+                          title: `服装 · ${costume.分类 || '穿搭'}`,
+                          sourceKind: 'costume',
+                          thumbUrl: thumb,
+                          fullUrl: full,
+                          contain,
+                          caption: costume.服装名称,
+                          costumeItem: costume,
+                        },
+                      }
+                      return (
+                        <button
+                          key={costume.id}
+                          type="button"
+                          draggable
+                          onDragStart={(e) => attachAssetDragPayload(e, payload)}
+                          onClick={() => onInsert(payload)}
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#2DD4BF]/65 active:scale-[0.98]"
+                        >
+                          <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
+                            <DrawerThumbImage
+                              src={thumb}
+                              alt={costume.服装名称}
+                              className={cn(
+                                'size-full transition-transform duration-300 group-hover:scale-105',
+                                contain ? 'bg-white object-contain p-1' : 'object-cover object-top'
+                              )}
+                            />
+                            <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#19857B] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
+                              <PlusIcon className="size-3.5" />
+                            </span>
+                          </div>
+                          <div className="truncate px-2 py-1.5 text-xs font-medium text-foreground">
+                            {costume.服装名称}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {totalMatchingCostumes > 48 && (
+                    <div className="py-1 text-center text-xs text-muted-foreground">
+                      已显示前 48 项（共 {totalMatchingCostumes} 项），可输入关键词进一步筛选
+                    </div>
+                  )}
+                </div>
+              )
             )}
 
             {tab === 'portrait' && (
-              <div className="grid grid-cols-2 gap-2">
-                {filteredPortraits.map((portrait) => {
-                  const thumb = referenceImageUrl(portrait.缩略图)
-                  const full = referenceImageUrl(portrait.原图 || portrait.缩略图)
-                  const name = portrait.标题 || portrait.发型名称 || '人像参考'
-                  const payload: CanvasAssetInsertPayload = {
-                    asset: {
-                      title: `人像 · ${portrait.分区 || '肖像'}`,
-                      sourceKind: 'portrait',
-                      thumbUrl: thumb,
-                      fullUrl: full,
-                      caption: name,
-                      portraitItem: portrait,
-                    },
-                  }
-                  return (
-                    <button
-                      key={portrait.id}
-                      type="button"
-                      draggable
-                      onDragStart={(e) => attachAssetDragPayload(e, payload)}
-                      onClick={() => onInsert(payload)}
-                      className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
-                    >
-                      <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
-                        <img
-                          src={thumb}
-                          alt={name}
-                          loading="lazy"
-                          className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
-                        />
-                        <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#E5A918] text-[#151412] opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
-                          <PlusIcon className="size-3.5" />
-                        </span>
-                      </div>
-                      <div className="truncate px-2 py-1.5 text-xs font-medium text-foreground">
-                        {name}
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
+              portraitsRes.isLoading ? (
+                <div className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                  <span>加载人像库中…</span>
+                </div>
+              ) : portraitsRes.isError ? (
+                <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
+                  <span>人像库加载失败，请重试</span>
+                  <button
+                    type="button"
+                    onClick={() => void portraitsRes.refetch()}
+                    className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground hover:border-foreground/35"
+                  >
+                    <RotateCcwIcon className="size-3" />
+                    <span>重新加载</span>
+                  </button>
+                </div>
+              ) : filteredPortraits.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground">
+                  <UserRoundIcon className="size-6 opacity-60" />
+                  <span>暂无匹配的人像参考</span>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    {filteredPortraits.map((portrait) => {
+                      const thumb = referenceImageUrl(portrait.缩略图)
+                      const full = referenceImageUrl(portrait.原图 || portrait.缩略图)
+                      const name = portrait.标题 || portrait.发型名称 || '人像参考'
+                      const payload: CanvasAssetInsertPayload = {
+                        asset: {
+                          title: `人像 · ${portrait.分区 || '肖像'}`,
+                          sourceKind: 'portrait',
+                          thumbUrl: thumb,
+                          fullUrl: full,
+                          caption: name,
+                          portraitItem: portrait,
+                        },
+                      }
+                      return (
+                        <button
+                          key={portrait.id}
+                          type="button"
+                          draggable
+                          onDragStart={(e) => attachAssetDragPayload(e, payload)}
+                          onClick={() => onInsert(payload)}
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
+                        >
+                          <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
+                            <DrawerThumbImage
+                              src={thumb}
+                              alt={name}
+                              className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
+                            />
+                            <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#E5A918] text-[#151412] opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
+                              <PlusIcon className="size-3.5" />
+                            </span>
+                          </div>
+                          <div className="truncate px-2 py-1.5 text-xs font-medium text-foreground">
+                            {name}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {totalMatchingPortraits > 48 && (
+                    <div className="py-1 text-center text-xs text-muted-foreground">
+                      已显示前 48 项（共 {totalMatchingPortraits} 项），可输入关键词进一步筛选
+                    </div>
+                  )}
+                </div>
+              )
             )}
 
             {tab === 'gallery' && (
               galleryLoading ? (
                 <div className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
                   <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
-                  <span>加载灵感词库中…</span>
+                  <span>加载画廊灵感中…</span>
+                </div>
+              ) : galleryError ? (
+                <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
+                  <span>{galleryError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setGalleryRetryTick((t) => t + 1)}
+                    className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground hover:border-foreground/35"
+                  >
+                    <RotateCcwIcon className="size-3" />
+                    <span>重新加载</span>
+                  </button>
                 </div>
               ) : galleryItems.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground">
@@ -644,18 +831,22 @@ export function CanvasAssetDrawer({
               ) : (
                 <div className="space-y-2.5">
                   {galleryItems.map((item) => {
-                    const promptText = (item.promptText || item.promptZh || '').trim()
+                    const promptText = item.promptPublic
+                      ? (item.promptText || item.promptZh || '').trim()
+                      : ''
                     const hasImage = Boolean(item.thumbUrl || item.imageUrl)
                     const kindBadge =
                       item.creationKind === 'i2i_redraw'
                         ? '转绘'
-                        : item.creationKind === 'recipe'
-                          ? '配方'
-                          : '文生图'
+                        : item.creationKind === 'visual_ref'
+                          ? '纯图参考'
+                          : item.creationKind === 'recipe'
+                            ? '配方'
+                            : '文生图'
                     const promptPayload: CanvasAssetInsertPayload | null = promptText
                       ? {
                           promptText,
-                          promptTitle: `画廊词 · ${item.title?.slice(0, 12) || '灵感'}`,
+                          promptTitle: `画廊 · ${item.title?.slice(0, 12) || '灵感'}`,
                         }
                       : null
                     const imgPayload: CanvasAssetInsertPayload | null = hasImage
@@ -671,11 +862,33 @@ export function CanvasAssetDrawer({
                       : null
                     const dragPayload = imgPayload ?? promptPayload
                     const isExpanded = expandedGalleryId === item.id
-                    const primaryRef = item.referenceImages?.[0]
-                    const workflowRefUrl =
-                      primaryRef?.url || (item.creationKind === 'i2i_redraw' ? item.imageUrl : '')
-                    const workflowRefThumb =
-                      primaryRef?.thumbUrl || primaryRef?.url || item.thumbUrl || item.imageUrl
+                    const workflowRefAssets: Array<Omit<CanvasAssetNode, 'id' | 'kind' | 'x' | 'y'>> =
+                      item.referenceImages && item.referenceImages.length > 0
+                        ? item.referenceImages
+                            .filter((ref) => Boolean(ref.url))
+                            .map((ref, idx) => ({
+                              title: ref.label || `画廊参考 ${idx + 1}`,
+                              sourceKind: 'gallery' as const,
+                              thumbUrl: ref.thumbUrl || ref.url,
+                              fullUrl: ref.url,
+                              ...(ref.r2Key ? { r2Key: ref.r2Key } : {}),
+                              caption: ref.label || item.title || '画廊参考图',
+                            }))
+                        : (item.creationKind === 'i2i_redraw' || item.creationKind === 'visual_ref') &&
+                            (item.imageUrl || item.thumbUrl)
+                          ? [
+                              {
+                                title: item.creationKind === 'visual_ref' ? '纯图参考' : '画廊参考',
+                                sourceKind: 'gallery' as const,
+                                thumbUrl: item.thumbUrl || item.imageUrl,
+                                fullUrl: item.imageUrl || item.thumbUrl,
+                                caption: item.title || '画廊参考图',
+                              },
+                            ]
+                          : []
+                    const canBuildWorkflow = Boolean(
+                      onInsertWorkflow && (promptText || workflowRefAssets.length > 0)
+                    )
 
                     return (
                       <div
@@ -687,13 +900,14 @@ export function CanvasAssetDrawer({
                         className="rounded-xl border border-border bg-secondary/45 p-2.5 transition-colors hover:border-foreground/25"
                       >
                         <div className="flex gap-2.5">
-                          {hasImage && (
-                            <img
-                              src={item.thumbUrl || item.imageUrl}
-                              alt={item.title}
-                              loading="lazy"
-                              className="h-20 w-16 shrink-0 cursor-grab rounded-lg object-cover active:cursor-grabbing"
-                            />
+                          {hasImage && imgPayload && (
+                            <div className="relative h-20 w-16 shrink-0 overflow-hidden rounded-lg bg-secondary">
+                              <DrawerThumbImage
+                                src={item.thumbUrl || item.imageUrl}
+                                alt={item.title || '画廊作品'}
+                                className="size-full object-cover"
+                              />
+                            </div>
                           )}
                           <div className="flex min-w-0 flex-1 flex-col justify-between gap-1.5">
                             <div className="flex items-start justify-between gap-1.5">
@@ -749,13 +963,13 @@ export function CanvasAssetDrawer({
                               className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/45 bg-[#E5A918]/15 px-2 text-xs font-semibold text-[#855B00] hover:bg-[#E5A918]/25 dark:text-[#F5C443]"
                             >
                               <SparklesIcon className="size-3" />
-                              <span>提示词</span>
+                              <span>画面描述</span>
                             </button>
                           )}
                           {promptText && activeFillTargetLabel && onFillSelectedNode && (
                             <button
                               type="button"
-                              title={`直接填入「${activeFillTargetLabel}」`}
+                              title={`填入「${activeFillTargetLabel}」`}
                               onClick={() => onFillSelectedNode(promptText)}
                               className="inline-flex h-6.5 max-w-[116px] cursor-pointer items-center gap-1 rounded-full border border-[#19857B]/45 bg-[#19857B]/12 px-2 text-xs font-semibold text-[#116E65] hover:bg-[#19857B]/20 dark:text-[#5EEAD4]"
                             >
@@ -763,25 +977,16 @@ export function CanvasAssetDrawer({
                               <span className="truncate">填入选中</span>
                             </button>
                           )}
-                          {promptText && onInsertWorkflow && (
+                          {canBuildWorkflow && (
                             <button
                               type="button"
-                              title="一键创建并连线提示词与生图节点"
+                              title="一键创建并连线工作流节点"
                               onClick={() =>
-                                onInsertWorkflow({
-                                  promptText,
-                                  promptTitle: item.title?.slice(0, 14) || '画廊提示词',
-                                  ...(workflowRefUrl
-                                    ? {
-                                        refAsset: {
-                                          title: primaryRef?.label || '画廊参考',
-                                          sourceKind: 'gallery',
-                                          thumbUrl: workflowRefThumb,
-                                          fullUrl: workflowRefUrl,
-                                          ...(primaryRef?.r2Key ? { r2Key: primaryRef.r2Key } : {}),
-                                          caption: item.title || '画廊参考图',
-                                        },
-                                      }
+                                onInsertWorkflow?.({
+                                  ...(promptText ? { promptText } : {}),
+                                  promptTitle: item.title?.slice(0, 14) || '画廊画面描述',
+                                  ...(workflowRefAssets.length > 0
+                                    ? { refAssets: workflowRefAssets }
                                     : {}),
                                 })
                               }
@@ -794,8 +999,8 @@ export function CanvasAssetDrawer({
                           {promptText && (
                             <button
                               type="button"
-                              aria-label="复制提示词"
-                              title="复制提示词"
+                              aria-label="复制画面描述"
+                              title="复制画面描述"
                               onClick={() => void handleCopyPromptText(item.id, promptText)}
                               className="ml-auto flex size-6.5 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground hover:text-foreground"
                             >
@@ -834,11 +1039,118 @@ export function CanvasAssetDrawer({
               )
             )}
 
+            {tab === 'cast' && (
+              !user ? (
+                <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-xs text-muted-foreground">
+                  <ContactRoundIcon className="size-6 opacity-60" />
+                  <span>登录后可将个人演员卡直接拖入画布连线创作</span>
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal('login')}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-3.5 text-xs font-semibold text-background hover:opacity-90"
+                  >
+                    <LogInIcon className="size-3.5" />
+                    <span>立即登录</span>
+                  </button>
+                </div>
+              ) : castRes.isLoading ? (
+                <div className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                  <span>加载演员卡中…</span>
+                </div>
+              ) : (() => {
+                const q = debouncedSearch.toLowerCase()
+                const list = (castRes.data?.characters ?? []).filter((c) => {
+                  if (!q) return true
+                  return (
+                    c.name.toLowerCase().includes(q) ||
+                    c.tagline.toLowerCase().includes(q) ||
+                    c.tags.some((t) => t.toLowerCase().includes(q))
+                  )
+                })
+                if (list.length === 0) {
+                  const hasAnyCast = (castRes.data?.characters ?? []).length > 0
+                  return (
+                    <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
+                      <ContactRoundIcon className="size-6 opacity-50" />
+                      <span>
+                        {!hasAnyCast
+                          ? '还没有演员卡，建档后可随时拖入画布'
+                          : '没有匹配的演员卡'}
+                      </span>
+                      {!hasAnyCast && (
+                        <Link
+                          to="/cast"
+                          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-foreground px-3.5 text-xs font-semibold text-background hover:opacity-90"
+                        >
+                          <span>前往我的演员卡</span>
+                        </Link>
+                      )}
+                    </div>
+                  )
+                }
+                return (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {list.map((char) => {
+                      const buildCastPayload = (): CanvasAssetInsertPayload => {
+                        const refs = uploadedReferences(
+                          char.name,
+                          char.coverUrl,
+                          1024,
+                          1365,
+                          0,
+                          char.coverR2Key ?? undefined
+                        )
+                        return {
+                          asset: {
+                            title: `演员 · ${char.name}`,
+                            sourceKind: 'portrait',
+                            thumbUrl: char.coverUrl,
+                            fullUrl: char.coverUrl,
+                            r2Key: char.coverR2Key ?? undefined,
+                            caption: char.tagline || char.name,
+                            portraitItem: refs.portrait,
+                          },
+                        }
+                      }
+                      return (
+                        <button
+                          key={char.id}
+                          type="button"
+                          draggable
+                          onDragStart={(e) => attachAssetDragPayload(e, buildCastPayload())}
+                          onClick={() => onInsert(buildCastPayload())}
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
+                        >
+                          <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
+                            <DrawerThumbImage
+                              src={char.coverUrl}
+                              alt={char.name}
+                              className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
+                            />
+                            <span className="absolute top-1.5 left-1.5 rounded-full border border-border/60 bg-background/88 px-2 py-0.5 font-mono text-xs text-foreground backdrop-blur-xs dark:border-white/15 dark:bg-[#161513]/88 dark:text-white">
+                              {char.itemCount} 造型
+                            </span>
+                            <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#D9381E] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
+                              <PlusIcon className="size-3.5" />
+                            </span>
+                          </div>
+                          <div className="truncate px-2 py-1.5 text-xs font-semibold text-foreground">
+                            {char.name}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )
+              })()
+            )}
+
             {tab === 'vault' && (
               !user ? (
                 <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-xs text-muted-foreground">
                   <BookmarkIcon className="size-6 opacity-60" />
-                  <span>登录后可复用拆图素材、画风卡与画布收藏词条</span>
+                  <span>登录后可复用拆图素材、画风卡与画布收藏内容</span>
                   <button
                     type="button"
                     onClick={() => openAuthModal('login')}
@@ -853,14 +1165,26 @@ export function CanvasAssetDrawer({
                   <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
                   <span>加载我的素材中…</span>
                 </div>
+              ) : vaultRes.isError ? (
+                <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
+                  <span>我的素材加载失败，请重试</span>
+                  <button
+                    type="button"
+                    onClick={() => void vaultRes.refetch()}
+                    className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground hover:border-foreground/35"
+                  >
+                    <RotateCcwIcon className="size-3" />
+                    <span>重新加载</span>
+                  </button>
+                </div>
               ) : filteredVault.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground">
                   <PaletteIcon className="size-6 opacity-55" />
-                  <span>暂无匹配的私人素材，可在灵感拆图、角色设定或画布词节点中存入</span>
+                  <span>暂无匹配的我的素材，可在逆向拆图、角色设定或画布文本节点中存入</span>
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {/* 词卡类素材（画风卡 / 光影卡 / 氛围卡 / 收藏词条） */}
+                  {/* 词卡类素材 */}
                   {filteredVault.some((a) => a.assetFormat === 'prompt_card') && (
                     <div className="space-y-2">
                       {filteredVault
@@ -920,7 +1244,7 @@ export function CanvasAssetDrawer({
                                 {activeFillTargetLabel && onFillSelectedNode && (
                                   <button
                                     type="button"
-                                    title={`直接填入「${activeFillTargetLabel}」`}
+                                    title={`填入「${activeFillTargetLabel}」`}
                                     onClick={() => onFillSelectedNode(asset.promptPayload)}
                                     className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full border border-[#19857B]/45 bg-[#19857B]/12 px-2 text-xs font-semibold text-[#116E65] hover:bg-[#19857B]/20 dark:text-[#5EEAD4]"
                                   >
@@ -930,8 +1254,8 @@ export function CanvasAssetDrawer({
                                 )}
                                 <button
                                   type="button"
-                                  aria-label="复制词条"
-                                  title="复制词条"
+                                  aria-label="复制内容"
+                                  title="复制内容"
                                   onClick={() => void handleCopyPromptText(asset.id, asset.promptPayload)}
                                   className="ml-auto flex size-6.5 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground hover:text-foreground"
                                 >
@@ -1027,13 +1351,12 @@ export function CanvasAssetDrawer({
                               className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
                             >
                               <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
-                                <img
+                                <DrawerThumbImage
                                   src={asset.imageUrl!}
                                   alt={asset.title}
-                                  loading="lazy"
                                   className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
                                 />
-                                <span className="absolute top-1.5 left-1.5 rounded-full bg-black/72 px-2 py-0.5 text-xs text-white">
+                                <span className="absolute top-1.5 left-1.5 rounded-full border border-border/60 bg-background/88 px-2 py-0.5 text-xs text-foreground backdrop-blur-xs dark:border-white/15 dark:bg-[#161513]/88 dark:text-white">
                                   {dimLabel}
                                 </span>
                                 <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#D9381E] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
@@ -1046,6 +1369,12 @@ export function CanvasAssetDrawer({
                             </button>
                           )
                         })}
+                    </div>
+                  )}
+
+                  {totalMatchingVault > 60 && (
+                    <div className="py-1 text-center text-xs text-muted-foreground">
+                      已显示前 60 项（共 {totalMatchingVault} 项），可输入关键词进一步筛选
                     </div>
                   )}
                 </div>
@@ -1067,52 +1396,66 @@ export function CanvasAssetDrawer({
                   </button>
                 </div>
               ) : succeededHistory.length === 0 ? (
-                <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground">
+                <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
                   <HistoryIcon className="size-6 opacity-60" />
                   <span>暂无云端历史作品，生成图片后会显示在这里</span>
+                  <button
+                    type="button"
+                    onClick={() => void refreshHistory()}
+                    className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground hover:border-foreground/35"
+                  >
+                    <RotateCcwIcon className="size-3" />
+                    <span>刷新作品记录</span>
+                  </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2">
-                  {succeededHistory.map((job) => {
-                    const r2Key = job.imageUrl.startsWith('/api/files/')
-                      ? job.imageUrl.slice('/api/files/'.length)
-                      : undefined
-                    const payload: CanvasAssetInsertPayload = {
-                      asset: {
-                        title: '历史作品',
-                        sourceKind: 'history',
-                        thumbUrl: job.imageUrl,
-                        fullUrl: job.imageUrl,
-                        r2Key,
-                        caption: job.recipeSummary || '云端作品',
-                      },
-                    }
-                    return (
-                      <button
-                        key={job.id}
-                        type="button"
-                        draggable
-                        onDragStart={(e) => attachAssetDragPayload(e, payload)}
-                        onClick={() => onInsert(payload)}
-                        className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
-                      >
-                      <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
-                        <img
-                          src={job.imageUrl}
-                          alt={job.recipeSummary || '历史成图'}
-                          loading="lazy"
-                          className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                        <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#D9381E] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
-                          <PlusIcon className="size-3.5" />
-                        </span>
-                      </div>
-                      <div className="truncate px-2 py-1.5 text-xs font-medium text-foreground">
-                        {job.recipeSummary || '云端作品'}
-                      </div>
-                    </button>
-                    )
-                  })}
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    {succeededHistory.map((job) => {
+                      const r2Key = job.imageUrl.startsWith('/api/files/')
+                        ? job.imageUrl.slice('/api/files/'.length)
+                        : undefined
+                      const payload: CanvasAssetInsertPayload = {
+                        asset: {
+                          title: '历史作品',
+                          sourceKind: 'history',
+                          thumbUrl: job.imageUrl,
+                          fullUrl: job.imageUrl,
+                          r2Key,
+                          caption: job.recipeSummary || '云端作品',
+                        },
+                      }
+                      return (
+                        <button
+                          key={job.id}
+                          type="button"
+                          draggable
+                          onDragStart={(e) => attachAssetDragPayload(e, payload)}
+                          onClick={() => onInsert(payload)}
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
+                        >
+                          <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
+                            <DrawerThumbImage
+                              src={job.imageUrl}
+                              alt={job.recipeSummary || '历史成图'}
+                              className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
+                            />
+                            <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#D9381E] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
+                              <PlusIcon className="size-3.5" />
+                            </span>
+                          </div>
+                          <div className="truncate px-2 py-1.5 text-xs font-medium text-foreground">
+                            {job.recipeSummary || '云端作品'}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {totalMatchingHistory > 40 && (
+                    <div className="py-1 text-center text-xs text-muted-foreground">
+                      已显示最近 40 项（共 {totalMatchingHistory} 项），可输入关键词进一步筛选
+                    </div>
+                  )}
                 </div>
               )
             )}
@@ -1121,4 +1464,4 @@ export function CanvasAssetDrawer({
       )}
     </AnimatePresence>
   )
-}
+})

@@ -10,7 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import {
@@ -40,6 +40,7 @@ import {
   MinusIcon,
   MousePointer2Icon,
   NetworkIcon,
+  PencilIcon,
   PlusIcon,
   Redo2Icon,
   SparklesIcon,
@@ -83,14 +84,22 @@ import {
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
+  cancelQueuedGenerationApi,
   createUserAssetApi,
   deleteCloudCanvasProjectApi,
   fetchCloudCanvasProjectsApi,
+  fetchCharactersApi,
   fetchGenerationByIdApi,
   saveCloudCanvasProjectApi,
   startGenerationStreamApi,
   uploadReferenceFileApi,
+  ApiError,
 } from '@/lib/apiClient'
+import {
+  extractMentionedActors,
+  recordRecentActorUse,
+  toCastReferenceInputs,
+} from '@/lib/castMentions'
 import { idbGet, idbSet } from '@/lib/idbStorage'
 import { toast } from '@/lib/notifications'
 import {
@@ -100,27 +109,35 @@ import {
   playTypewriterKey,
 } from '@/lib/tactileFoley'
 import { cn, formatShortcut } from '@/lib/utils'
-import { useStudio } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { getEffectiveProfileCreditCost, getEffectiveStyleCatalog } from '../../../shared/studio'
 import type { CostumeItem, GenerationHistoryItem, PortraitItem, PoseItem } from '@/types/gallery'
 import {
   CANVAS_ASSET_DRAG_MIME,
   CanvasAssetDrawer,
   type CanvasAssetInsertPayload,
+  type CanvasDrawerTab,
   type CanvasGalleryWorkflowPayload,
 } from './CanvasAssetDrawer'
 import { CanvasInpaintDialog, type InpaintSubmission } from './CanvasInpaintDialog'
 import { CanvasMiniMap } from './CanvasMiniMap'
-import { CanvasNodeCard, type FlatCanvasBrushOption } from './CanvasNodeCard'
+import {
+  CanvasNodeCard,
+  pickDefaultCanvasBrush,
+  type FlatCanvasBrushOption,
+} from './CanvasNodeCard'
 import {
   ATMOS_PRESETS,
   autoLayoutCanvas,
   buildBezierPath,
+  buildGroupMemberMap,
   buildWorkflowTemplateProject,
   CANVAS_PROJECTS_IDB_KEY,
   CANVAS_WORKFLOW_TEMPLATES,
   cloneNodesSubset,
+  compactResultJobForStorage,
   createAssetNodeFromExternal,
+  createBlankProject,
   createGroupNode,
   createImageNode,
   createStarterProject,
@@ -132,12 +149,14 @@ import {
   getPortCoords,
   makeId,
   OPTICS_PRESETS,
+  parseAndValidateCanvasProjectJson,
   resolveUpstreamInputs,
   sanitizeProjectForStorage,
   wouldCreateCycle,
   type CanvasWorkflowTemplateId,
 } from './canvasEngine'
 import type {
+  CanvasAssetNode,
   CanvasBgPattern,
   CanvasEdge,
   CanvasGroupNode,
@@ -155,24 +174,120 @@ const BG_CYCLE: Array<{ id: CanvasBgPattern; label: string }> = [
   { id: 'blank', label: '纯纸' },
 ]
 
-export function InfiniteCanvasWorkbench() {
+function getProjectContentFingerprint(project: CanvasProject): string {
+  const clean = sanitizeProjectForStorage(project)
+  return JSON.stringify({
+    id: clean.id,
+    name: clean.name,
+    bgPattern: clean.bgPattern,
+    nodes: clean.nodes,
+    edges: clean.edges,
+  })
+}
+
+function getStarterShapeFingerprint(project: CanvasProject): string {
+  const clean = sanitizeProjectForStorage(project)
+  return JSON.stringify({
+    name: clean.name,
+    bgPattern: clean.bgPattern,
+    nodes: clean.nodes,
+    edges: clean.edges,
+  })
+}
+
+function getNextCanvasName(projects: CanvasProject[]): string {
+  let maxNum = 0
+  for (const p of projects) {
+    const m = p.name.match(/^创作画布\s*(\d+)$/)
+    if (m) {
+      const num = Number.parseInt(m[1], 10)
+      if (Number.isFinite(num) && num > maxNum) maxNum = num
+    }
+  }
+  return `创作画布 ${maxNum + 1}`
+}
+
+function mergeLiveImageStateOnRestore(
+  restoredNodes: CanvasNode[],
+  currentNodes: CanvasNode[]
+): CanvasNode[] {
+  const liveImageMap = new Map<string, CanvasImageNode>()
+  for (const n of currentNodes) {
+    if (n.kind === 'image') liveImageMap.set(n.id, n)
+  }
+  return restoredNodes.map((n) => {
+    if (n.kind !== 'image') return n
+    const live = liveImageMap.get(n.id)
+    if (!live) return n
+    return {
+      ...n,
+      status: live.status,
+      jobId: live.jobId,
+      progressPercent: live.progressPercent,
+      progressMessage: live.progressMessage,
+      errorMessage: live.errorMessage,
+      resultUrl: live.resultUrl,
+      resultR2Key: live.resultR2Key,
+      resultJob: live.resultJob,
+      lastPromptUsed: live.lastPromptUsed,
+      lastProfileName: live.lastProfileName,
+      lastRefCount: live.lastRefCount,
+    }
+  })
+}
+
+export function InfiniteCanvasWorkbench({
+  initialSourceUrl,
+  initialSourceLabel,
+}: {
+  initialSourceUrl?: string
+  initialSourceLabel?: string
+} = {}) {
   const prefersReduced = useReducedMotion()
   const qc = useQueryClient()
-  const {
-    user,
-    providers,
-    platform,
-    history,
-    openAuthModal,
-    openAccountModal,
-    refreshBootstrap,
-    refreshHistory,
-  } = useStudio()
+  const { user, bootstrapLoaded, providersLoaded, providers, platform, history } =
+    useStudioShallow((s) => ({
+      user: s.user,
+      bootstrapLoaded: s.bootstrapLoaded,
+      providersLoaded: s.providersLoaded,
+      providers: s.providers,
+      platform: s.platform,
+      history: s.history,
+    }))
+  const { openAuthModal, openAccountModal, refreshBootstrap, refreshHistory } = useStudioActions()
+  const guestBlobUrlsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const blobSet = guestBlobUrlsRef.current
+    return () => {
+      for (const url of blobSet) {
+        try {
+          URL.revokeObjectURL(url)
+        } catch {}
+      }
+      blobSet.clear()
+    }
+  }, [])
+
+  const userCharactersQuery = useQuery({
+    queryKey: ['user-characters', Boolean(user)],
+    enabled: Boolean(user),
+    staleTime: 30_000,
+    queryFn: () => fetchCharactersApi(),
+  })
+  const userCharacters = useMemo(
+    () => userCharactersQuery.data?.characters ?? [],
+    [userCharactersQuery.data?.characters]
+  )
 
   const starter = useMemo(() => createStarterProject('创作画布 1'), [])
+  const starterShapeFingerprint = useMemo(
+    () => getStarterShapeFingerprint(starter),
+    [starter]
+  )
   const [projects, setProjects] = useState<CanvasProject[]>([starter])
   const [activeProjectId, setActiveProjectId] = useState<string>(starter.id)
   const [hydrated, setHydrated] = useState(false)
+  const [cloudInitialSettled, setCloudInitialSettled] = useState(false)
   const [cloudSyncState, setCloudSyncState] = useState<'local' | 'syncing' | 'synced' | 'error'>(
     'local'
   )
@@ -180,7 +295,19 @@ export function InfiniteCanvasWorkbench() {
     ? cloudSyncState
     : 'local'
   const cloudLoadedUserRef = useRef<string | null>(null)
-  const lastCloudPushedRef = useRef<string>('')
+  const lastCloudFingerprintByIdRef = useRef<Map<string, string>>(new Map())
+  const dirtyProjectIdsRef = useRef<Set<string>>(new Set())
+  const lastSyncErrorMsgRef = useRef<string>('')
+  const projectsRef = useRef<CanvasProject[]>(projects)
+  const activeProjectIdRef = useRef<string>(activeProjectId)
+
+  useEffect(() => {
+    projectsRef.current = projects
+  }, [projects])
+
+  useEffect(() => {
+    activeProjectIdRef.current = activeProjectId
+  }, [activeProjectId])
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? projects[0],
@@ -193,10 +320,17 @@ export function InfiniteCanvasWorkbench() {
   const [pickingTargetId, setPickingTargetId] = useState<string | null>(null)
   const [minimapOpen, setMinimapOpen] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [drawerRequestedTab, setDrawerRequestedTab] = useState<{
+    tab: CanvasDrawerTab
+    seq: number
+  } | null>(null)
+  const autoConnectNextUploadRef = useRef(false)
   const [viewportSize, setViewportSize] = useState({ width: 1280, height: 760 })
   const [zoomUrl, setZoomUrl] = useState<{ url: string; title: string } | null>(null)
   const [publishJob, setPublishJob] = useState<GenerationHistoryItem | null>(null)
   const [inpaintNode, setInpaintNode] = useState<CanvasImageNode | null>(null)
+  const reopenInpaintNodeIdRef = useRef<string | null>(null)
+  const [cancellingNodeIds, setCancellingNodeIds] = useState<Set<string>>(() => new Set())
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [renameDialogOpen, setRenameDialogOpen] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
@@ -220,13 +354,89 @@ export function InfiniteCanvasWorkbench() {
     x2: number
     y2: number
   } | null>(null)
+  const wiringDraftRef = useRef(wiringDraft)
+  useEffect(() => {
+    wiringDraftRef.current = wiringDraft
+  }, [wiringDraft])
+  const [hoveredWireTargetId, setHoveredWireTargetId] = useState<string | null>(null)
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [isDraggingFileOver, setIsDraggingFileOver] = useState(false)
+  const fileDragDepthRef = useRef(0)
+
+  // 真实节点 DOM 高度测量（ResizeObserver）
+  const nodeHeightsRef = useRef<Map<string, number>>(new Map())
+  const nodeElMapRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  const nodeResizeObserverRef = useRef<ResizeObserver | null>(null)
+  const measureFlushRafRef = useRef<number | null>(null)
+  const [measuredHeights, setMeasuredHeights] = useState<Map<string, number>>(() => new Map())
+
+  useEffect(() => {
+    const observer = new ResizeObserver((entries) => {
+      let changed = false
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement
+        const id = el.dataset.canvasNodeId
+        if (!id) continue
+        const boxHeight = entry.borderBoxSize?.[0]?.blockSize
+        const h = Math.round(
+          typeof boxHeight === 'number' && boxHeight > 0
+            ? boxHeight
+            : entry.contentRect.height > 0
+              ? entry.contentRect.height
+              : el.offsetHeight
+        )
+        if (h <= 0) continue
+        const prev = nodeHeightsRef.current.get(id)
+        if (prev === undefined || Math.abs(prev - h) >= 2) {
+          nodeHeightsRef.current.set(id, h)
+          changed = true
+        }
+      }
+      if (changed && measureFlushRafRef.current === null) {
+        measureFlushRafRef.current = requestAnimationFrame(() => {
+          measureFlushRafRef.current = null
+          setMeasuredHeights(new Map(nodeHeightsRef.current))
+        })
+      }
+    })
+    nodeResizeObserverRef.current = observer
+    for (const el of nodeElMapRef.current.values()) {
+      observer.observe(el)
+    }
+    return () => {
+      observer.disconnect()
+      nodeResizeObserverRef.current = null
+      if (measureFlushRafRef.current !== null) {
+        cancelAnimationFrame(measureFlushRafRef.current)
+        measureFlushRafRef.current = null
+      }
+    }
+  }, [])
+
+  const registerNodeEl = useCallback((nodeId: string, el: HTMLDivElement | null) => {
+    const prevEl = nodeElMapRef.current.get(nodeId)
+    if (prevEl === el) return
+    if (prevEl) {
+      nodeResizeObserverRef.current?.unobserve(prevEl)
+      nodeElMapRef.current.delete(nodeId)
+    }
+    if (el) {
+      el.dataset.canvasNodeId = nodeId
+      nodeElMapRef.current.set(nodeId, el)
+      nodeResizeObserverRef.current?.observe(el)
+    }
+  }, [])
 
   // 撤销 / 重做历史栈与画布内剪贴板
   const undoStackRef = useRef<CanvasHistorySnapshot[]>([])
   const redoStackRef = useRef<CanvasHistorySnapshot[]>([])
-  const clipboardRef = useRef<{ nodes: CanvasNode[]; edges: CanvasEdge[] } | null>(null)
+  const clipboardRef = useRef<{
+    nodes: CanvasNode[]
+    edges: CanvasEdge[]
+    markerText: string
+    copiedAt: number
+    markerSynced: boolean
+  } | null>(null)
   const [hasClipboard, setHasClipboard] = useState(false)
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 })
 
@@ -250,8 +460,19 @@ export function InfiniteCanvasWorkbench() {
   const pendingPanRef = useRef<{ x: number; y: number } | null>(null)
   const dragMoveRafRef = useRef<number | null>(null)
   const pendingPointerPosRef = useRef<{ clientX: number; clientY: number } | null>(null)
+  const suppressClickUntilRef = useRef<number>(0)
+  const touchPointersRef = useRef<Map<number, { clientX: number; clientY: number }>>(new Map())
+  const pinchStateRef = useRef<{
+    startDist: number
+    startZoom: number
+    midWorldX: number
+    midWorldY: number
+    latestZoom: number
+    latestPan: { x: number; y: number }
+  } | null>(null)
   const fileUploadInputRef = useRef<HTMLInputElement | null>(null)
   const jsonImportInputRef = useRef<HTMLInputElement | null>(null)
+  const initialSourceAppliedRef = useRef<string | null>(null)
 
   const dragRef = useRef<
     | {
@@ -275,6 +496,7 @@ export function InfiniteCanvasWorkbench() {
         startClientY: number
         originW: number
         originH: number
+        moved: boolean
       }
     | {
         mode: 'marquee'
@@ -336,15 +558,54 @@ export function InfiniteCanvasWorkbench() {
     return () => window.clearTimeout(timer)
   }, [projects, activeProjectId, hydrated])
 
-  // 登录后自动从 D1 拉取并合并云端画布项目（同 ID 取更新时间戳较新者）
+  const flushProjectToCloud = useCallback(
+    async (
+      projectId: string,
+      opts?: { showSuccessToast?: boolean; forceErrorToast?: boolean }
+    ) => {
+      if (!user?.id) return
+      const target = projectsRef.current.find((p) => p.id === projectId)
+      if (!target) return
+      const clean = sanitizeProjectForStorage(target)
+      const fp = getProjectContentFingerprint(clean)
+      if (!opts?.showSuccessToast && lastCloudFingerprintByIdRef.current.get(projectId) === fp) {
+        dirtyProjectIdsRef.current.delete(projectId)
+        return
+      }
+      setCloudSyncState('syncing')
+      try {
+        await saveCloudCanvasProjectApi(clean)
+        lastCloudFingerprintByIdRef.current.set(projectId, fp)
+        dirtyProjectIdsRef.current.delete(projectId)
+        lastSyncErrorMsgRef.current = ''
+        setCloudSyncState('synced')
+        if (opts?.showSuccessToast) {
+          toast.success('已将当前画布同步至云端')
+        }
+      } catch (err) {
+        setCloudSyncState('error')
+        const msg = err instanceof Error ? err.message : '云端同步失败，请稍后重试'
+        const isLimitErr = err instanceof ApiError && (err.status === 400 || err.status === 413)
+        if (opts?.forceErrorToast || (isLimitErr && lastSyncErrorMsgRef.current !== msg)) {
+          lastSyncErrorMsgRef.current = msg
+          toast.error(msg)
+        }
+      }
+    },
+    [user?.id]
+  )
+
+  // 登录后自动从 D1 拉取并合并云端画布项目（仅当引导画布未被编辑时自动切到云端首个画布）
   useEffect(() => {
-    if (!hydrated) return
+    if (!hydrated || !bootstrapLoaded) return
     if (!user?.id) {
       cloudLoadedUserRef.current = null
+      setCloudInitialSettled(true)
       return
     }
     if (cloudLoadedUserRef.current === user.id) return
     cloudLoadedUserRef.current = user.id
+    setCloudInitialSettled(false)
 
     let alive = true
     void Promise.resolve()
@@ -355,10 +616,27 @@ export function InfiniteCanvasWorkbench() {
       .then((res) => {
         if (!alive) return
         const cloudProjects = (res.projects || []) as unknown as CanvasProject[]
+        for (const cp of cloudProjects) {
+          lastCloudFingerprintByIdRef.current.set(cp.id, getProjectContentFingerprint(cp))
+        }
+
+        const currLocal = projectsRef.current
+        const currId = activeProjectIdRef.current
+        const currStarter = currLocal.find((p) => p.id === starter.id)
+        const isStarterUntouched = Boolean(
+          currId === starter.id &&
+            currStarter &&
+            getStarterShapeFingerprint(currStarter) === starterShapeFingerprint
+        )
+
         if (cloudProjects.length > 0) {
           setProjects((localProjects) => {
             const merged = new Map<string, CanvasProject>()
-            for (const lp of localProjects) merged.set(lp.id, lp)
+            for (const lp of localProjects) {
+              // 仅在默认引导画布完全未修改时丢弃它，避免每次登录堆出多余空白模板
+              if (isStarterUntouched && lp.id === starter.id) continue
+              merged.set(lp.id, lp)
+            }
             for (const cp of cloudProjects) {
               const existing = merged.get(cp.id)
               if (!existing || cp.updatedAt >= existing.updatedAt) {
@@ -367,21 +645,9 @@ export function InfiniteCanvasWorkbench() {
             }
             return Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt)
           })
-          // 若当前仍是未修改的默认引导空项目，则优先切到最新云端画布，并同步指纹避免首屏多余推送
-          const firstCloudClean = sanitizeProjectForStorage(cloudProjects[0])
-          lastCloudPushedRef.current = JSON.stringify({
-            id: firstCloudClean.id,
-            name: firstCloudClean.name,
-            bgPattern: firstCloudClean.bgPattern,
-            nodes: firstCloudClean.nodes,
-            edges: firstCloudClean.edges,
-          })
-          setActiveProjectId((currId) => {
-            if (currId === starter.id) {
-              return cloudProjects[0].id
-            }
-            return currId
-          })
+          if (isStarterUntouched) {
+            setActiveProjectId(cloudProjects[0].id)
+          }
         }
         setCloudSyncState('synced')
       })
@@ -389,38 +655,56 @@ export function InfiniteCanvasWorkbench() {
         if (!alive) return
         setCloudSyncState('error')
       })
+      .finally(() => {
+        if (alive) setCloudInitialSettled(true)
+      })
 
     return () => {
       alive = false
     }
-  }, [hydrated, user?.id, starter.id])
+  }, [hydrated, bootstrapLoaded, user?.id, starter.id, starterShapeFingerprint])
 
-  // 登录后自动防抖推送当前活跃画布至 Cloudflare D1
+  // 按项目追踪脏状态并自动防抖推送当前活跃画布至 Cloudflare D1（把 JSON.stringify 延迟到防抖回调内，避免滚轮缩放/60fps 拖拽每帧同步序列化）
   useEffect(() => {
-    if (!hydrated || !user?.id || !activeProject) return
-    const clean = sanitizeProjectForStorage(activeProject)
-    const fingerprint = JSON.stringify({
-      id: clean.id,
-      name: clean.name,
-      bgPattern: clean.bgPattern,
-      nodes: clean.nodes,
-      edges: clean.edges,
-    })
-    if (fingerprint === lastCloudPushedRef.current) return
-
+    if (!hydrated || !user?.id || !cloudInitialSettled) return
     const timer = window.setTimeout(() => {
-      setCloudSyncState('syncing')
-      void saveCloudCanvasProjectApi(clean)
-        .then(() => {
-          lastCloudPushedRef.current = fingerprint
-          setCloudSyncState('synced')
-        })
-        .catch(() => {
-          setCloudSyncState('error')
-        })
+      for (const proj of projects) {
+        const isUntouchedStarter =
+          proj.id === starter.id && getStarterShapeFingerprint(proj) === starterShapeFingerprint
+        if (isUntouchedStarter) continue
+        const fp = getProjectContentFingerprint(proj)
+        if (lastCloudFingerprintByIdRef.current.get(proj.id) !== fp) {
+          dirtyProjectIdsRef.current.add(proj.id)
+        } else {
+          dirtyProjectIdsRef.current.delete(proj.id)
+        }
+      }
+    }, 450)
+    return () => window.clearTimeout(timer)
+  }, [hydrated, user?.id, cloudInitialSettled, projects, starter.id, starterShapeFingerprint])
+
+  useEffect(() => {
+    if (!hydrated || !user?.id || !cloudInitialSettled || !activeProject) return
+    const projId = activeProject.id
+    const timer = window.setTimeout(() => {
+      const isUntouchedStarter =
+        projId === starter.id &&
+        getStarterShapeFingerprint(activeProject) === starterShapeFingerprint
+      if (isUntouchedStarter) return
+      const fp = getProjectContentFingerprint(activeProject)
+      if (lastCloudFingerprintByIdRef.current.get(projId) === fp) return
+      void flushProjectToCloud(projId)
     }, 950)
     return () => window.clearTimeout(timer)
-  }, [hydrated, user?.id, activeProject])
+  }, [
+    hydrated,
+    user?.id,
+    cloudInitialSettled,
+    activeProject,
+    starter.id,
+    starterShapeFingerprint,
+    flushProjectToCloud,
+  ])
 
   const handleManualCloudSync = async () => {
     if (!user) {
@@ -428,23 +712,10 @@ export function InfiniteCanvasWorkbench() {
       toast.info('登录后即可开启画布项目跨设备云端同步')
       return
     }
-    setCloudSyncState('syncing')
-    try {
-      const clean = sanitizeProjectForStorage(activeProject)
-      await saveCloudCanvasProjectApi(clean)
-      lastCloudPushedRef.current = JSON.stringify({
-        id: clean.id,
-        name: clean.name,
-        bgPattern: clean.bgPattern,
-        nodes: clean.nodes,
-        edges: clean.edges,
-      })
-      setCloudSyncState('synced')
-      toast.success('已将当前画布同步至云端')
-    } catch (err) {
-      setCloudSyncState('error')
-      toast.error(err instanceof Error ? err.message : '云端同步失败，请稍后重试')
-    }
+    await flushProjectToCloud(activeProject.id, {
+      showSuccessToast: true,
+      forceErrorToast: true,
+    })
   }
 
   // 监听视口尺寸以驱动小地图
@@ -539,7 +810,12 @@ export function InfiniteCanvasWorkbench() {
       list.map((proj) => {
         if (proj.id !== activeProject.id) return proj
         redoStackRef.current.push({ nodes: proj.nodes, edges: proj.edges })
-        return { ...proj, nodes: snap.nodes, edges: snap.edges, updatedAt: Date.now() }
+        return {
+          ...proj,
+          nodes: mergeLiveImageStateOnRestore(snap.nodes, proj.nodes),
+          edges: snap.edges,
+          updatedAt: Date.now(),
+        }
       })
     )
     syncHistoryCounts()
@@ -553,7 +829,12 @@ export function InfiniteCanvasWorkbench() {
       list.map((proj) => {
         if (proj.id !== activeProject.id) return proj
         undoStackRef.current.push({ nodes: proj.nodes, edges: proj.edges })
-        return { ...proj, nodes: snap.nodes, edges: snap.edges, updatedAt: Date.now() }
+        return {
+          ...proj,
+          nodes: mergeLiveImageStateOnRestore(snap.nodes, proj.nodes),
+          edges: snap.edges,
+          updatedAt: Date.now(),
+        }
       })
     )
     syncHistoryCounts()
@@ -580,21 +861,21 @@ export function InfiniteCanvasWorkbench() {
     let maxX = -Infinity
     let maxY = -Infinity
     for (const n of picked) {
-      const dims = getNodeDimensions(n)
+      const dims = getNodeDimensions(n, measuredHeights)
       minX = Math.min(minX, n.x)
       minY = Math.min(minY, n.y)
       maxX = Math.max(maxX, n.x + dims.width)
       maxY = Math.max(maxY, n.y + dims.height)
     }
     const padX = 28
-    const padTop = 52
-    const padBottom = 28
+    const padTop = 56
+    const padBottom = 32
     const group = createGroupNode(
       minX - padX,
       minY - padTop,
       maxX - minX + padX * 2,
       maxY - minY + padTop + padBottom,
-      `素材编组（${picked.length} 项）`
+      '素材编组'
     )
     updateActiveProject(
       (p) => ({
@@ -604,8 +885,8 @@ export function InfiniteCanvasWorkbench() {
       true
     )
     setSelectedIds(new Set([group.id]))
-    toast.success('已创建编组：拖出编组右端即可打包连线')
-  }, [activeProject.nodes, selectedIds, updateActiveProject])
+    toast.success('已创建编组，拖出编组右端即可打包连线')
+  }, [activeProject.nodes, measuredHeights, selectedIds, updateActiveProject])
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedIds.size === 0) return
@@ -633,17 +914,50 @@ export function InfiniteCanvasWorkbench() {
     setSelectedIds(new Set())
   }, [pickingTargetId, selectedIds, updateActiveProject])
 
-  const handleCopySelected = useCallback(() => {
-    if (selectedIds.size === 0) return
-    const pickedNodes = activeProject.nodes.filter((n) => selectedIds.has(n.id))
-    if (pickedNodes.length === 0) return
-    const pickedEdges = activeProject.edges.filter(
-      (e) => selectedIds.has(e.fromId) && selectedIds.has(e.toId)
-    )
-    clipboardRef.current = { nodes: pickedNodes, edges: pickedEdges }
-    setHasClipboard(true)
-    toast.success(`已复制 ${pickedNodes.length} 个节点`)
-  }, [activeProject.edges, activeProject.nodes, selectedIds])
+  const handleCopySelected = useCallback(
+    (clipboardEvent?: ClipboardEvent) => {
+      if (selectedIds.size === 0) return
+      const pickedNodes = activeProject.nodes.filter((n) => selectedIds.has(n.id))
+      if (pickedNodes.length === 0) return
+      const pickedEdges = activeProject.edges.filter(
+        (e) => selectedIds.has(e.fromId) && selectedIds.has(e.toId)
+      )
+      const markerText =
+        pickedNodes
+          .map((n) => (n.kind === 'text' && n.text.trim() ? n.text.trim() : n.title))
+          .join('\n') || `[画布节点] ${pickedNodes.length} 项`
+
+      let markerSynced = false
+      if (clipboardEvent?.clipboardData) {
+        clipboardEvent.preventDefault()
+        clipboardEvent.clipboardData.setData('text/plain', markerText)
+        markerSynced = true
+      }
+
+      const clipEntry = {
+        nodes: pickedNodes,
+        edges: pickedEdges,
+        markerText,
+        copiedAt: Date.now(),
+        markerSynced,
+      }
+      clipboardRef.current = clipEntry
+      setHasClipboard(true)
+
+      if (!markerSynced && navigator.clipboard?.writeText) {
+        void navigator.clipboard
+          .writeText(markerText)
+          .then(() => {
+            if (clipboardRef.current === clipEntry) {
+              clipEntry.markerSynced = true
+            }
+          })
+          .catch(() => {})
+      }
+      toast.success(`已复制 ${pickedNodes.length} 个节点`)
+    },
+    [activeProject.edges, activeProject.nodes, selectedIds]
+  )
 
   const handlePasteClipboard = useCallback(
     (anchorWorld?: { x: number; y: number }) => {
@@ -674,7 +988,11 @@ export function InfiniteCanvasWorkbench() {
       )
       setSelectedIds(new Set(clonedNodes.map((n) => n.id)))
       // 再次粘贴时自动错开坐标，避免重叠
-      clipboardRef.current = { nodes: clonedNodes, edges: clonedEdges }
+      clipboardRef.current = {
+        ...clip,
+        nodes: clonedNodes,
+        edges: clonedEdges,
+      }
       return true
     },
     [updateActiveProject]
@@ -703,7 +1021,15 @@ export function InfiniteCanvasWorkbench() {
         )
         return
       }
-      if (wouldCreateCycle(activeProject.edges, sourceNodeId, pickingTargetId)) {
+      if (
+        wouldCreateCycle(
+          activeProject.edges,
+          sourceNodeId,
+          pickingTargetId,
+          activeProject.nodes,
+          measuredHeights
+        )
+      ) {
         toast.error('不能形成循环连线')
         return
       }
@@ -716,7 +1042,7 @@ export function InfiniteCanvasWorkbench() {
         true
       )
     },
-    [activeProject.edges, pickingTargetId, updateActiveProject]
+    [activeProject.edges, activeProject.nodes, measuredHeights, pickingTargetId, updateActiveProject]
   )
 
   const screenToWorld = useCallback(
@@ -731,30 +1057,66 @@ export function InfiniteCanvasWorkbench() {
     [activeProject.pan, activeProject.zoom]
   )
 
-  // 鼠标滚轮 / 触控板双指捏合以指针为中心平滑缩放
+  // 鼠标滚轮 / 触控板双指捏合：先直接改写 worldRef DOM transform，滚轮停稳 110ms 后再提交 React 状态，避免缩放过程整树重渲染
+  const pendingWheelTransformRef = useRef<{ zoom: number; pan: { x: number; y: number } } | null>(
+    null
+  )
+  const wheelCommitTimerRef = useRef<number | null>(null)
+  useEffect(() => {
+    return () => {
+      if (wheelCommitTimerRef.current !== null) {
+        window.clearTimeout(wheelCommitTimerRef.current)
+      }
+    }
+  }, [])
+
   const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('textarea, select, [data-canvas-scrollable="true"]')) {
       return
     }
     e.preventDefault()
+    if (contextMenu) setContextMenu(null)
     const rect = viewportRef.current?.getBoundingClientRect()
     if (!rect) return
+    const curZoom = pendingWheelTransformRef.current?.zoom ?? activeProject.zoom
+    const curPan = pendingWheelTransformRef.current?.pan ?? activeProject.pan
     const clampedDelta = Math.max(-120, Math.min(120, e.deltaY))
     const intensity = e.ctrlKey ? 0.006 : 0.0014
     const factor = Math.exp(-clampedDelta * intensity)
-    const nextZoom = Math.min(2, Math.max(0.25, Number((activeProject.zoom * factor).toFixed(3))))
-    if (nextZoom === activeProject.zoom) return
+    const nextZoom = Math.min(2, Math.max(0.25, Number((curZoom * factor).toFixed(3))))
+    if (nextZoom === curZoom) return
     const pointerX = e.clientX - rect.left
     const pointerY = e.clientY - rect.top
-    const worldX = (pointerX - activeProject.pan.x) / activeProject.zoom
-    const worldY = (pointerY - activeProject.pan.y) / activeProject.zoom
-    const nextPanX = pointerX - worldX * nextZoom
-    const nextPanY = pointerY - worldY * nextZoom
-    updateActiveProject((p) => ({
-      ...p,
-      zoom: nextZoom,
-      pan: { x: Math.round(nextPanX), y: Math.round(nextPanY) },
-    }))
+    const worldX = (pointerX - curPan.x) / curZoom
+    const worldY = (pointerY - curPan.y) / curZoom
+    const nextPan = {
+      x: Math.round(pointerX - worldX * nextZoom),
+      y: Math.round(pointerY - worldY * nextZoom),
+    }
+    pendingWheelTransformRef.current = { zoom: nextZoom, pan: nextPan }
+    if (worldRef.current) {
+      worldRef.current.style.transform = `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${nextZoom})`
+    }
+    if (
+      viewportRef.current &&
+      (activeProject.bgPattern === 'dots' || activeProject.bgPattern === 'grid')
+    ) {
+      viewportRef.current.style.backgroundPosition = `${nextPan.x}px ${nextPan.y}px`
+    }
+    if (wheelCommitTimerRef.current !== null) {
+      window.clearTimeout(wheelCommitTimerRef.current)
+    }
+    wheelCommitTimerRef.current = window.setTimeout(() => {
+      wheelCommitTimerRef.current = null
+      const committed = pendingWheelTransformRef.current
+      pendingWheelTransformRef.current = null
+      if (!committed) return
+      updateActiveProject((p) => ({
+        ...p,
+        zoom: committed.zoom,
+        pan: committed.pan,
+      }))
+    }, 110)
   }
 
   const setZoomCentered = useCallback(
@@ -783,37 +1145,40 @@ export function InfiniteCanvasWorkbench() {
     setZoomCentered(1)
   }
 
-  const computeFitViewport = (nodes: CanvasNode[]) => {
-    if (nodes.length === 0) {
-      return { pan: { x: 0, y: 0 }, zoom: 1 }
-    }
-    let minX = Infinity
-    let minY = Infinity
-    let maxX = -Infinity
-    let maxY = -Infinity
-    for (const n of nodes) {
-      const d = getNodeDimensions(n)
-      minX = Math.min(minX, n.x)
-      minY = Math.min(minY, n.y)
-      maxX = Math.max(maxX, n.x + d.width)
-      maxY = Math.max(maxY, n.y + d.height)
-    }
-    const contentW = Math.max(360, maxX - minX + 160)
-    const contentH = Math.max(260, maxY - minY + 180)
-    const fitZoom = Math.min(
-      1.12,
-      Math.max(0.28, Math.min(viewportSize.width / contentW, viewportSize.height / contentH))
-    )
-    const midX = (minX + maxX) / 2
-    const midY = (minY + maxY) / 2
-    return {
-      zoom: Number(fitZoom.toFixed(2)),
-      pan: {
-        x: Math.round(viewportSize.width / 2 - midX * fitZoom),
-        y: Math.round(viewportSize.height / 2 - midY * fitZoom),
-      },
-    }
-  }
+  const computeFitViewport = useCallback(
+    (nodes: CanvasNode[]) => {
+      if (nodes.length === 0) {
+        return { pan: { x: 0, y: 0 }, zoom: 1 }
+      }
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      for (const n of nodes) {
+        const d = getNodeDimensions(n, measuredHeights)
+        minX = Math.min(minX, n.x)
+        minY = Math.min(minY, n.y)
+        maxX = Math.max(maxX, n.x + d.width)
+        maxY = Math.max(maxY, n.y + d.height)
+      }
+      const contentW = Math.max(360, maxX - minX + 160)
+      const contentH = Math.max(260, maxY - minY + 180)
+      const fitZoom = Math.min(
+        1.12,
+        Math.max(0.28, Math.min(viewportSize.width / contentW, viewportSize.height / contentH))
+      )
+      const midX = (minX + maxX) / 2
+      const midY = (minY + maxY) / 2
+      return {
+        zoom: Number(fitZoom.toFixed(2)),
+        pan: {
+          x: Math.round(viewportSize.width / 2 - midX * fitZoom),
+          y: Math.round(viewportSize.height / 2 - midY * fitZoom),
+        },
+      }
+    },
+    [measuredHeights, viewportSize.height, viewportSize.width]
+  )
 
   const handleFitView = () => {
     playBrassDialTick()
@@ -821,8 +1186,134 @@ export function InfiniteCanvasWorkbench() {
     updateActiveProject((p) => ({ ...p, ...fit }))
   }
 
+  const groupMemberMap = useMemo(
+    () => buildGroupMemberMap(activeProject.nodes, measuredHeights),
+    [activeProject.nodes, measuredHeights]
+  )
+
+  const isValidWireDropTarget = useCallback(
+    (fromId: string, candidate: CanvasNode): boolean => {
+      if (candidate.kind !== 'image' || candidate.id === fromId) return false
+      if (activeProject.edges.some((edge) => edge.fromId === fromId && edge.toId === candidate.id)) {
+        return false
+      }
+      return !wouldCreateCycle(
+        activeProject.edges,
+        fromId,
+        candidate.id,
+        activeProject.nodes,
+        measuredHeights,
+        groupMemberMap
+      )
+    },
+    [activeProject.edges, activeProject.nodes, groupMemberMap, measuredHeights]
+  )
+
+  const findWireTargetAtClientPoint = useCallback(
+    (fromId: string, clientX: number, clientY: number): CanvasImageNode | null => {
+      const nodeLookup = new Map(activeProject.nodes.map((n) => [n.id, n]))
+      if (typeof document.elementsFromPoint === 'function') {
+        const els = document.elementsFromPoint(clientX, clientY)
+        for (const el of els) {
+          const holder = (el as HTMLElement).closest?.('[data-canvas-node-id]') as HTMLElement | null
+          const nid = holder?.dataset.canvasNodeId
+          if (!nid) continue
+          const cand = nodeLookup.get(nid)
+          if (cand && cand.kind === 'image' && isValidWireDropTarget(fromId, cand)) {
+            return cand
+          }
+        }
+      }
+      const worldPt = screenToWorld(clientX, clientY)
+      for (let i = activeProject.nodes.length - 1; i >= 0; i--) {
+        const cand = activeProject.nodes[i]
+        if (!cand || cand.kind !== 'image') continue
+        const dims = getNodeDimensions(cand, measuredHeights)
+        if (
+          worldPt.x >= cand.x - 18 &&
+          worldPt.x <= cand.x + dims.width + 8 &&
+          worldPt.y >= cand.y - 8 &&
+          worldPt.y <= cand.y + dims.height + 8 &&
+          isValidWireDropTarget(fromId, cand)
+        ) {
+          return cand
+        }
+      }
+      return null
+    },
+    [activeProject.nodes, isValidWireDropTarget, measuredHeights, screenToWorld]
+  )
+
+  const completeWireConnection = useCallback(
+    (fromId: string, targetNode: CanvasNode) => {
+      if (fromId === targetNode.id) return
+      if (targetNode.kind !== 'image') {
+        toast.info('请将连线接入「生图节点」')
+        return
+      }
+      const alreadyExists = activeProject.edges.some(
+        (edge) => edge.fromId === fromId && edge.toId === targetNode.id
+      )
+      if (alreadyExists) {
+        toast.info('这两个节点已经连线')
+        return
+      }
+      if (
+        wouldCreateCycle(
+          activeProject.edges,
+          fromId,
+          targetNode.id,
+          activeProject.nodes,
+          measuredHeights
+        )
+      ) {
+        toast.error('不能形成循环连线')
+        return
+      }
+      playInkStamp()
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          edges: [...p.edges, { id: makeId('edge'), fromId, toId: targetNode.id }],
+        }),
+        true
+      )
+    },
+    [activeProject.edges, activeProject.nodes, measuredHeights, updateActiveProject]
+  )
+
+  const handleViewportPointerDownCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'touch') return
+    if ((e.target as HTMLElement).closest('[data-canvas-drawer="true"], [data-canvas-scrollable="true"]')) {
+      return
+    }
+    touchPointersRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY })
+    if (touchPointersRef.current.size === 2) {
+      const pts = Array.from(touchPointersRef.current.values())
+      const rect = viewportRef.current?.getBoundingClientRect()
+      if (!rect || pts.length < 2) return
+      const dist = Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY)
+      const midX = (pts[0].clientX + pts[1].clientX) / 2 - rect.left
+      const midY = (pts[0].clientY + pts[1].clientY) / 2 - rect.top
+      const midWorldX = (midX - activeProject.pan.x) / activeProject.zoom
+      const midWorldY = (midY - activeProject.pan.y) / activeProject.zoom
+      dragRef.current = null
+      pendingPanRef.current = null
+      setMarqueeRect(null)
+      pinchStateRef.current = {
+        startDist: Math.max(12, dist),
+        startZoom: activeProject.zoom,
+        midWorldX,
+        midWorldY,
+        latestZoom: activeProject.zoom,
+        latestPan: activeProject.pan,
+      }
+    }
+  }
+
   const handleViewportPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     setContextMenu(null)
+    if (pinchStateRef.current) return
     if ((e.target as HTMLElement).closest('[data-canvas-interactive="true"]')) return
 
     if (pickingTargetId) {
@@ -880,11 +1371,11 @@ export function InfiniteCanvasWorkbench() {
     node: CanvasNode
   ) => {
     setContextMenu(null)
+    if (pinchStateRef.current) return
     if ((e.target as HTMLElement).closest('button, textarea, input, select, a, [data-canvas-port]')) {
       return
     }
     e.stopPropagation()
-    e.currentTarget.setPointerCapture(e.pointerId)
 
     let nextSelected: Set<string>
     if (e.shiftKey) {
@@ -898,12 +1389,12 @@ export function InfiniteCanvasWorkbench() {
     }
     setSelectedIds(nextSelected)
 
-    // 如果拖的是 Group，自动把组内成员节点一起带着移动
+    // 如果拖的是编组，自动把组内成员节点一起带着移动
     const movingIds = new Set<string>(nextSelected)
     for (const id of nextSelected) {
       const found = activeProject.nodes.find((n) => n.id === id)
       if (found && found.kind === 'group') {
-        for (const mid of getGroupMemberIds(found, activeProject.nodes)) {
+        for (const mid of getGroupMemberIds(found, activeProject.nodes, measuredHeights)) {
           movingIds.add(mid)
         }
       }
@@ -935,6 +1426,7 @@ export function InfiniteCanvasWorkbench() {
       startClientY: e.clientY,
       originW: group.width,
       originH: group.height,
+      moved: false,
     }
   }
 
@@ -943,48 +1435,30 @@ export function InfiniteCanvasWorkbench() {
     node: CanvasNode
   ) => {
     playMechanicalSwitch(1.1)
-    const out = getPortCoords(node, 'out')
+    const out = getPortCoords(node, 'out', measuredHeights)
     const pointerWorld = screenToWorld(e.clientX, e.clientY)
-    setWiringDraft({
+    const draft = {
       fromId: node.id,
       x1: out.x,
       y1: out.y,
       x2: pointerWorld.x,
       y2: pointerWorld.y,
-    })
+    }
+    wiringDraftRef.current = draft
+    setWiringDraft(draft)
+    setHoveredWireTargetId(null)
   }
 
   const handleCompleteWireToIn = (
     _e: ReactPointerEvent<HTMLButtonElement>,
     targetNode: CanvasNode
   ) => {
-    if (!wiringDraft) return
-    const { fromId } = wiringDraft
+    const draft = wiringDraftRef.current
+    if (!draft) return
+    wiringDraftRef.current = null
     setWiringDraft(null)
-    if (fromId === targetNode.id) return
-    if (targetNode.kind !== 'image') {
-      toast.info('请将连线接入「出图节点」的左侧输入端口')
-      return
-    }
-    const alreadyExists = activeProject.edges.some(
-      (edge) => edge.fromId === fromId && edge.toId === targetNode.id
-    )
-    if (alreadyExists) {
-      toast.info('这两个节点已经连线')
-      return
-    }
-    if (wouldCreateCycle(activeProject.edges, fromId, targetNode.id)) {
-      toast.error('不能形成循环连线')
-      return
-    }
-    playInkStamp()
-    updateActiveProject(
-      (p) => ({
-        ...p,
-        edges: [...p.edges, { id: makeId('edge'), fromId, toId: targetNode.id }],
-      }),
-      true
-    )
+    setHoveredWireTargetId(null)
+    completeWireConnection(draft.fromId, targetNode)
   }
 
   useEffect(() => {
@@ -997,9 +1471,16 @@ export function InfiniteCanvasWorkbench() {
   }, [])
 
   const flushPointerMove = (clientX: number, clientY: number) => {
-    if (wiringDraft) {
+    if (wiringDraftRef.current) {
+      const draft = wiringDraftRef.current
       const pt = screenToWorld(clientX, clientY)
-      setWiringDraft((prev) => (prev ? { ...prev, x2: pt.x, y2: pt.y } : null))
+      const hitTarget = findWireTargetAtClientPoint(draft.fromId, clientX, clientY)
+      setHoveredWireTargetId((curr) => (curr === (hitTarget?.id ?? null) ? curr : (hitTarget?.id ?? null)))
+      setWiringDraft((prev) => {
+        const next = prev ? { ...prev, x2: pt.x, y2: pt.y } : null
+        wiringDraftRef.current = next
+        return next
+      })
       return
     }
 
@@ -1023,6 +1504,17 @@ export function InfiniteCanvasWorkbench() {
     if (drag.mode === 'resize-group') {
       const dx = (clientX - drag.startClientX) / activeProject.zoom
       const dy = (clientY - drag.startClientY) / activeProject.zoom
+      if (!drag.moved && (Math.abs(clientX - drag.startClientX) > 2 || Math.abs(clientY - drag.startClientY) > 2)) {
+        drag.moved = true
+        undoStackRef.current.push({
+          nodes: activeProject.nodes,
+          edges: activeProject.edges,
+        })
+        if (undoStackRef.current.length > 40) undoStackRef.current.shift()
+        redoStackRef.current = []
+        syncHistoryCounts()
+      }
+      if (!drag.moved) return
       updateActiveProject((p) => ({
         ...p,
         nodes: p.nodes.map((n) =>
@@ -1040,9 +1532,14 @@ export function InfiniteCanvasWorkbench() {
 
     if (drag.mode !== 'nodes') return
 
+    const screenDist = Math.hypot(clientX - drag.startClientX, clientY - drag.startClientY)
+    if (!drag.moved && screenDist <= 4) {
+      return
+    }
+
     const dx = (clientX - drag.startClientX) / activeProject.zoom
     const dy = (clientY - drag.startClientY) / activeProject.zoom
-    if (!drag.moved && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
+    if (!drag.moved) {
       drag.moved = true
       undoStackRef.current.push({
         nodes: activeProject.nodes,
@@ -1068,10 +1565,44 @@ export function InfiniteCanvasWorkbench() {
   }
 
   const handleViewportPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch' && touchPointersRef.current.has(e.pointerId)) {
+      touchPointersRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY })
+      if (pinchStateRef.current && touchPointersRef.current.size >= 2) {
+        const pts = Array.from(touchPointersRef.current.values())
+        const rect = viewportRef.current?.getBoundingClientRect()
+        if (rect && pts.length >= 2) {
+          const dist = Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY)
+          const midX = (pts[0].clientX + pts[1].clientX) / 2 - rect.left
+          const midY = (pts[0].clientY + pts[1].clientY) / 2 - rect.top
+          const ratio = dist / pinchStateRef.current.startDist
+          const nextZoom = Math.min(
+            2,
+            Math.max(0.25, Number((pinchStateRef.current.startZoom * ratio).toFixed(3)))
+          )
+          const nextPan = {
+            x: Math.round(midX - pinchStateRef.current.midWorldX * nextZoom),
+            y: Math.round(midY - pinchStateRef.current.midWorldY * nextZoom),
+          }
+          pinchStateRef.current.latestZoom = nextZoom
+          pinchStateRef.current.latestPan = nextPan
+          if (worldRef.current) {
+            worldRef.current.style.transform = `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${nextZoom})`
+          }
+          if (
+            viewportRef.current &&
+            (activeProject.bgPattern === 'dots' || activeProject.bgPattern === 'grid')
+          ) {
+            viewportRef.current.style.backgroundPosition = `${nextPan.x}px ${nextPan.y}px`
+          }
+        }
+        return
+      }
+    }
+
     const drag = dragRef.current
 
     // 画布平移直接操作 DOM transform，拖拽全程零 React 重渲染，松手时统一落盘
-    if (!wiringDraft && drag?.mode === 'pan') {
+    if (!wiringDraftRef.current && drag?.mode === 'pan') {
       const nextX = Math.round(drag.originPanX + (e.clientX - drag.startClientX))
       const nextY = Math.round(drag.originPanY + (e.clientY - drag.startClientY))
       pendingPanRef.current = { x: nextX, y: nextY }
@@ -1087,7 +1618,7 @@ export function InfiniteCanvasWorkbench() {
       return
     }
 
-    if (!wiringDraft && !drag) return
+    if (!wiringDraftRef.current && !drag) return
 
     pendingPointerPosRef.current = { clientX: e.clientX, clientY: e.clientY }
     if (dragMoveRafRef.current === null) {
@@ -1100,45 +1631,162 @@ export function InfiniteCanvasWorkbench() {
     }
   }
 
-  const handleViewportPointerUp = () => {
-    if (dragMoveRafRef.current !== null) {
-      cancelAnimationFrame(dragMoveRafRef.current)
-      dragMoveRafRef.current = null
-      const pos = pendingPointerPosRef.current
-      pendingPointerPosRef.current = null
-      if (pos) flushPointerMove(pos.clientX, pos.clientY)
-    }
-
-    if (pendingPanRef.current) {
-      const committedPan = pendingPanRef.current
-      pendingPanRef.current = null
-      updateActiveProject((p) => ({
-        ...p,
-        pan: committedPan,
-      }))
-    }
-
-    if (wiringDraft) {
-      setWiringDraft(null)
-    }
-    const drag = dragRef.current
-    if (drag?.mode === 'marquee' && marqueeRect) {
-      const left = (marqueeRect.x - activeProject.pan.x) / activeProject.zoom
-      const top = (marqueeRect.y - activeProject.pan.y) / activeProject.zoom
-      const right = (marqueeRect.x + marqueeRect.w - activeProject.pan.x) / activeProject.zoom
-      const bottom = (marqueeRect.y + marqueeRect.h - activeProject.pan.y) / activeProject.zoom
-      const hits = new Set<string>()
-      for (const n of activeProject.nodes) {
-        const d = getNodeDimensions(n)
-        const overlaps =
-          n.x + d.width >= left && n.x <= right && n.y + d.height >= top && n.y <= bottom
-        if (overlaps) hits.add(n.id)
+  const finishPointerInteraction = (
+    clientX?: number,
+    clientY?: number,
+    pointerId?: number,
+    isCancel?: boolean
+  ) => {
+      if (typeof pointerId === 'number' && touchPointersRef.current.has(pointerId)) {
+        touchPointersRef.current.delete(pointerId)
       }
-      setSelectedIds(hits)
-      setMarqueeRect(null)
+      if (pinchStateRef.current && touchPointersRef.current.size < 2) {
+        const committed = pinchStateRef.current
+        pinchStateRef.current = null
+        updateActiveProject((p) => ({
+          ...p,
+          zoom: committed.latestZoom,
+          pan: committed.latestPan,
+        }))
+      }
+
+      if (dragMoveRafRef.current !== null) {
+        cancelAnimationFrame(dragMoveRafRef.current)
+        dragMoveRafRef.current = null
+        const pos = pendingPointerPosRef.current
+        pendingPointerPosRef.current = null
+        if (pos && !isCancel) flushPointerMove(pos.clientX, pos.clientY)
+      }
+
+      if (pendingPanRef.current) {
+        const committedPan = pendingPanRef.current
+        pendingPanRef.current = null
+        updateActiveProject((p) => ({
+          ...p,
+          pan: committedPan,
+        }))
+      }
+
+      if (wiringDraftRef.current) {
+        const draft = wiringDraftRef.current
+        wiringDraftRef.current = null
+        setWiringDraft(null)
+        setHoveredWireTargetId(null)
+        if (!isCancel && typeof clientX === 'number' && typeof clientY === 'number') {
+          const hit = findWireTargetAtClientPoint(draft.fromId, clientX, clientY)
+          if (hit) {
+            completeWireConnection(draft.fromId, hit)
+          } else {
+            // 拖出连线松手在空白处（位移 ≥ 48px）：自动在落点新建并连好一个生图节点
+            const dropWorld = screenToWorld(clientX, clientY)
+            if (Math.hypot(dropWorld.x - draft.x1, dropWorld.y - draft.y1) >= 48) {
+              const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
+              const pos = findNonOverlappingPosition(
+                Math.round(dropWorld.x),
+                Math.round(dropWorld.y - 120),
+                320,
+                390,
+                activeProject.nodes,
+                24,
+                measuredHeights
+              )
+              const nextImageNode = createImageNode(pos.x, pos.y, {
+                providerId: defaultBrush?.providerId,
+                profileId: defaultBrush?.profile.profileId,
+                resolution:
+                  defaultBrush?.profile.defaultResolution ??
+                  defaultBrush?.profile.resolutions[0]?.resolution,
+              })
+              const newEdge: CanvasEdge = {
+                id: `edge-${draft.fromId}-${nextImageNode.id}-${Math.random().toString(36).slice(2, 6)}`,
+                fromId: draft.fromId,
+                toId: nextImageNode.id,
+              }
+              playInkStamp()
+              updateActiveProject(
+                (p) => ({
+                  ...p,
+                  nodes: [...p.nodes, nextImageNode],
+                  edges: [...p.edges, newEdge],
+                }),
+                true
+              )
+              setSelectedIds(new Set([nextImageNode.id]))
+              toast.success('已新建并连接生图节点')
+            }
+          }
+        }
+      }
+
+      const drag = dragRef.current
+      if (drag?.mode === 'nodes' && drag.moved) {
+        suppressClickUntilRef.current = performance.now() + 160
+      }
+      if (drag?.mode === 'marquee' && marqueeRect) {
+        const left = (marqueeRect.x - activeProject.pan.x) / activeProject.zoom
+        const top = (marqueeRect.y - activeProject.pan.y) / activeProject.zoom
+        const right = (marqueeRect.x + marqueeRect.w - activeProject.pan.x) / activeProject.zoom
+        const bottom = (marqueeRect.y + marqueeRect.h - activeProject.pan.y) / activeProject.zoom
+        const hits = new Set<string>()
+        for (const n of activeProject.nodes) {
+          const d = getNodeDimensions(n, measuredHeights)
+          const overlaps =
+            n.x + d.width >= left && n.x <= right && n.y + d.height >= top && n.y <= bottom
+          if (overlaps) hits.add(n.id)
+        }
+        setSelectedIds(hits)
+        setMarqueeRect(null)
+      }
+      dragRef.current = null
     }
-    dragRef.current = null
+
+  const handleViewportPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    finishPointerInteraction(e.clientX, e.clientY, e.pointerId, e.type === 'pointercancel')
   }
+
+  const handleWindowPointerMove = useEffectEvent((e: PointerEvent) => {
+    if (!wiringDraftRef.current && (!dragRef.current || dragRef.current.mode === 'pan')) return
+    pendingPointerPosRef.current = { clientX: e.clientX, clientY: e.clientY }
+    if (dragMoveRafRef.current === null) {
+      dragMoveRafRef.current = requestAnimationFrame(() => {
+        dragMoveRafRef.current = null
+        const pos = pendingPointerPosRef.current
+        pendingPointerPosRef.current = null
+        if (pos) flushPointerMove(pos.clientX, pos.clientY)
+      })
+    }
+  })
+
+  const handleWindowPointerUp = useEffectEvent((e: PointerEvent) => {
+    if (
+      !wiringDraftRef.current &&
+      !dragRef.current &&
+      !pinchStateRef.current &&
+      !touchPointersRef.current.has(e.pointerId)
+    ) {
+      return
+    }
+    finishPointerInteraction(e.clientX, e.clientY, e.pointerId, e.type === 'pointercancel')
+  })
+
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => handleWindowPointerMove(e)
+    const onUp = (e: PointerEvent) => handleWindowPointerUp(e)
+    const onDragEnd = () => {
+      fileDragDepthRef.current = 0
+      setIsDraggingFileOver(false)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    window.addEventListener('dragend', onDragEnd)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('dragend', onDragEnd)
+    }
+  }, [])
 
   const handleContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('textarea, input, select')) return
@@ -1173,31 +1821,110 @@ export function InfiniteCanvasWorkbench() {
     })
   }
 
-  const spawnNodeAt = (node: CanvasNode, connectFromId?: string) => {
-    playTypewriterKey()
-    updateActiveProject((p) => {
-      const edges = connectFromId
-        ? [...p.edges, { id: makeId('edge'), fromId: connectFromId, toId: node.id }]
-        : p.edges
-      return {
-        ...p,
-        nodes: [...p.nodes, node],
-        edges,
-      }
-    }, true)
-    setSelectedIds(new Set([node.id]))
-  }
+  const spawnNodeAt = useCallback(
+    (node: CanvasNode, connectFromId?: string) => {
+      playTypewriterKey()
+      updateActiveProject((p) => {
+        const edges = connectFromId
+          ? [...p.edges, { id: makeId('edge'), fromId: connectFromId, toId: node.id }]
+          : p.edges
+        return {
+          ...p,
+          nodes: [...p.nodes, node],
+          edges,
+        }
+      }, true)
+      setSelectedIds(new Set([node.id]))
+    },
+    [updateActiveProject]
+  )
+
+  // 通过 URL 参数 ?source=...&label=... 自动带入参考图到当前画布
+  useEffect(() => {
+    if (!hydrated || !bootstrapLoaded || !cloudInitialSettled) return
+    if (!initialSourceUrl || initialSourceAppliedRef.current === initialSourceUrl) return
+    const safeUrl = initialSourceUrl.trim()
+    if (!safeUrl.startsWith('/') && !/^https?:\/\//i.test(safeUrl)) return
+    initialSourceAppliedRef.current = initialSourceUrl
+
+    const currProject = projectsRef.current.find((p) => p.id === activeProjectIdRef.current) ?? projectsRef.current[0]
+    if (!currProject) return
+    const c = {
+      x: Math.round((viewportSize.width / 2 - currProject.pan.x) / currProject.zoom),
+      y: Math.round((viewportSize.height / 2 - currProject.pan.y) / currProject.zoom),
+    }
+    const pos = findNonOverlappingPosition(
+      c.x - 118,
+      c.y - 144,
+      236,
+      288,
+      currProject.nodes,
+      28,
+      measuredHeights
+    )
+    const r2Key = safeUrl.startsWith('/api/files/') ? safeUrl.slice('/api/files/'.length) : undefined
+    const caption = initialSourceLabel?.trim() || '带入参考图'
+    const assetNode = createAssetNodeFromExternal({
+      title: '站内带入',
+      sourceKind: r2Key ? 'history' : 'gallery',
+      thumbUrl: safeUrl,
+      fullUrl: safeUrl,
+      ...(r2Key ? { r2Key } : {}),
+      caption,
+      x: pos.x,
+      y: pos.y,
+    })
+    spawnNodeAt(assetNode)
+    toast.success(`已将参考图加入画布：${caption}`)
+  }, [
+    hydrated,
+    bootstrapLoaded,
+    cloudInitialSettled,
+    initialSourceUrl,
+    initialSourceLabel,
+    measuredHeights,
+    viewportSize.width,
+    viewportSize.height,
+    spawnNodeAt,
+  ])
+
+  // 登录后自动恢复因未登录拦截而暂存的局部改图窗口
+  useEffect(() => {
+    if (!user?.id || !reopenInpaintNodeIdRef.current) return
+    const targetId = reopenInpaintNodeIdRef.current
+    reopenInpaintNodeIdRef.current = null
+    const targetNode = activeProject.nodes.find((n) => n.id === targetId && n.kind === 'image')
+    if (targetNode && targetNode.kind === 'image') {
+      setInpaintNode(targetNode)
+    }
+  }, [user?.id, activeProject.nodes])
 
   const spawnNonOverlappingCenterNode = (kind: 'prompt' | 'optics' | 'atmos' | 'image' | 'group') => {
     const c = getViewportWorldCenter()
     if (kind === 'group') {
-      const pos = findNonOverlappingPosition(c.x - 180, c.y - 150, 360, 300, activeProject.nodes)
+      const pos = findNonOverlappingPosition(
+        c.x - 180,
+        c.y - 150,
+        360,
+        300,
+        activeProject.nodes,
+        28,
+        measuredHeights
+      )
       spawnNodeAt(createGroupNode(pos.x, pos.y))
       return
     }
     if (kind === 'image') {
-      const pos = findNonOverlappingPosition(c.x - 160, c.y - 180, 320, 374, activeProject.nodes)
-      const defaultBrush = availableBrushes[0]
+      const pos = findNonOverlappingPosition(
+        c.x - 160,
+        c.y - 200,
+        320,
+        412,
+        activeProject.nodes,
+        28,
+        measuredHeights
+      )
+      const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
       spawnNodeAt(
         createImageNode(pos.x, pos.y, {
           providerId: defaultBrush?.providerId,
@@ -1209,7 +1936,15 @@ export function InfiniteCanvasWorkbench() {
       )
       return
     }
-    const pos = findNonOverlappingPosition(c.x - 138, c.y - 98, 276, 196, activeProject.nodes)
+    const pos = findNonOverlappingPosition(
+      c.x - 138,
+      c.y - 104,
+      276,
+      208,
+      activeProject.nodes,
+      28,
+      measuredHeights
+    )
     spawnNodeAt(createTextNode(pos.x, pos.y, kind))
   }
 
@@ -1223,10 +1958,12 @@ export function InfiniteCanvasWorkbench() {
         ? { x: Math.round(base.x - 118), y: Math.round(base.y - 110) }
         : findNonOverlappingPosition(
             base.x - 240,
-            base.y - 140,
+            base.y - 144,
             236,
-            276,
-            activeProject.nodes
+            288,
+            activeProject.nodes,
+            28,
+            measuredHeights
           )
       const node = createAssetNodeFromExternal({
         ...payload.asset,
@@ -1242,10 +1979,12 @@ export function InfiniteCanvasWorkbench() {
         ? { x: Math.round(base.x - 138), y: Math.round(base.y - 90) }
         : findNonOverlappingPosition(
             base.x - 220,
-            base.y - 100,
+            base.y - 104,
             276,
-            196,
-            activeProject.nodes
+            208,
+            activeProject.nodes,
+            28,
+            measuredHeights
           )
       const node = createTextNode(pos.x, pos.y, payload.promptRole ?? 'prompt', payload.promptText)
       if (payload.promptTitle) node.title = payload.promptTitle
@@ -1257,12 +1996,12 @@ export function InfiniteCanvasWorkbench() {
   const handleSavePromptToVault = async (node: CanvasTextNode) => {
     if (!user) {
       openAuthModal('login')
-      toast.info('登录后可将画布词条存入我的素材库')
+      toast.info('登录后可将画布内容存入我的素材')
       return
     }
     const cleanText = node.text.trim()
     if (!cleanText) {
-      toast.info('请先填写提示词内容后再存入素材库')
+      toast.info('请先填写画面描述后再存入我的素材')
       return
     }
     try {
@@ -1270,14 +2009,14 @@ export function InfiniteCanvasWorkbench() {
         dimension: 'scene',
         assetFormat: 'prompt_card',
         subType: `canvas-${node.role}`,
-        title: (node.title.trim() || '画布词条').slice(0, 48),
+        title: (node.title.trim() || '画布描述').slice(0, 48),
         promptPayload: cleanText.slice(0, 1200),
       })
       playInkStamp()
       void qc.invalidateQueries({ queryKey: ['canvas-drawer-vault'] })
-      toast.success(`已存入我的素材：${node.title || '画布词条'}`)
+      toast.success(`已存入我的素材：${node.title || '画布描述'}`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '存入素材库失败，请稍后重试')
+      toast.error(err instanceof Error ? err.message : '存入我的素材失败，请稍后重试')
     }
   }
 
@@ -1306,7 +2045,7 @@ export function InfiniteCanvasWorkbench() {
         }),
         true
       )
-      toast.success(`已填入「${target.title}」微调词`)
+      toast.success(`已填入「${target.title}」局部描述`)
     }
   }
 
@@ -1315,34 +2054,60 @@ export function InfiniteCanvasWorkbench() {
     let occupied = activeProject.nodes.slice()
     const createdNodes: CanvasNode[] = []
     const createdEdges: CanvasEdge[] = []
+    const sourceNodeIds: string[] = []
 
-    const promptPos = findNonOverlappingPosition(c.x - 320, c.y - 120, 276, 196, occupied)
-    const promptNode = createTextNode(promptPos.x, promptPos.y, 'prompt', payload.promptText)
-    promptNode.title = payload.promptTitle
-    createdNodes.push(promptNode)
-    occupied = [...occupied, promptNode]
+    const baseAnchorX = c.x - 320
+    let leftCursorY = c.y - 160
 
-    let refNodeId: string | null = null
-    if (payload.refAsset) {
-      const refPos = findNonOverlappingPosition(
-        promptPos.x,
-        promptPos.y + 224,
-        236,
+    if (payload.promptText?.trim()) {
+      const promptPos = findNonOverlappingPosition(
+        baseAnchorX,
+        leftCursorY,
         276,
-        occupied
+        208,
+        occupied,
+        28,
+        measuredHeights
+      )
+      const promptNode = createTextNode(promptPos.x, promptPos.y, 'prompt', payload.promptText.trim())
+      promptNode.title = payload.promptTitle
+      createdNodes.push(promptNode)
+      sourceNodeIds.push(promptNode.id)
+      occupied = [...occupied, promptNode]
+      leftCursorY = promptPos.y + 236
+    }
+
+    for (const refAsset of payload.refAssets ?? []) {
+      const refPos = findNonOverlappingPosition(
+        baseAnchorX,
+        leftCursorY,
+        236,
+        288,
+        occupied,
+        28,
+        measuredHeights
       )
       const refNode = createAssetNodeFromExternal({
-        ...payload.refAsset,
+        ...refAsset,
         x: refPos.x,
         y: refPos.y,
       })
-      refNodeId = refNode.id
       createdNodes.push(refNode)
+      sourceNodeIds.push(refNode.id)
       occupied = [...occupied, refNode]
+      leftCursorY = refPos.y + 316
     }
 
-    const defaultBrush = availableBrushes[0]
-    const imgPos = findNonOverlappingPosition(promptPos.x + 392, promptPos.y, 320, 374, occupied)
+    const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
+    const imgPos = findNonOverlappingPosition(
+      baseAnchorX + 392,
+      c.y - 160,
+      320,
+      412,
+      occupied,
+      28,
+      measuredHeights
+    )
     const imgNode = createImageNode(imgPos.x, imgPos.y, {
       title: `${payload.promptTitle.slice(0, 12)} · 生图`,
       providerId: defaultBrush?.providerId,
@@ -1353,9 +2118,8 @@ export function InfiniteCanvasWorkbench() {
     })
     createdNodes.push(imgNode)
 
-    createdEdges.push({ id: makeId('edge'), fromId: promptNode.id, toId: imgNode.id })
-    if (refNodeId) {
-      createdEdges.push({ id: makeId('edge'), fromId: refNodeId, toId: imgNode.id })
+    for (const sid of sourceNodeIds) {
+      createdEdges.push({ id: makeId('edge'), fromId: sid, toId: imgNode.id })
     }
 
     playInkStamp()
@@ -1372,25 +2136,57 @@ export function InfiniteCanvasWorkbench() {
   }
 
   const handleUploadLocalFiles = async (files: FileList | File[], dropWorld?: { x: number; y: number }) => {
-    const arr = Array.from(files).filter((f) => f.type.startsWith('image/')).slice(0, 6)
-    if (arr.length === 0) return
+    const allFiles = Array.from(files)
+    const imageFiles = allFiles.filter((f) => f.type.startsWith('image/'))
+    const nonImageCount = allFiles.length - imageFiles.length
+    if (imageFiles.length === 0) {
+      if (nonImageCount > 0) {
+        toast.error('仅支持放入图片文件')
+      }
+      return
+    }
+    if (nonImageCount > 0) {
+      toast.info(`已忽略 ${nonImageCount} 个非图片文件`)
+    }
+    if (imageFiles.length > 6) {
+      toast.info('单次最多添加 6 张图片，已选取前 6 张')
+    }
+    const arr = imageFiles.slice(0, 6)
 
+    const shouldAutoConnect = autoConnectNextUploadRef.current
+    autoConnectNextUploadRef.current = false
+    const { dataUrlToBlob, fileToDataUrl } = await import('@/services/aiGenerator')
     const base = dropWorld ?? getViewportWorldCenter()
     let occupied = activeProject.nodes.slice()
+    const createdNodes: CanvasAssetNode[] = []
     for (let i = 0; i < arr.length; i++) {
       const file = arr[i]
       const pos = findNonOverlappingPosition(
-        base.x - 118 + i * 24,
+        base.x - (shouldAutoConnect ? 300 : 118) + i * 24,
         base.y - 130 + i * 24,
         236,
-        276,
-        occupied
+        288,
+        occupied,
+        28,
+        measuredHeights
       )
+      const cleanStem = file.name.replace(/\.[^.]+$/, '') || '本地图片'
+      let compressedBlob: Blob = file
+      let uploadFilename = file.name || 'canvas-ref.png'
+      try {
+        const dataUrl = await fileToDataUrl(file)
+        compressedBlob = dataUrlToBlob(dataUrl)
+        uploadFilename = `${cleanStem}.png`
+      } catch {
+        toast.error(`无法解析图片：${file.name}`)
+        continue
+      }
+
       if (user) {
         try {
           const uploaded = await uploadReferenceFileApi({
-            file,
-            filename: file.name || 'canvas-ref.png',
+            file: compressedBlob,
+            filename: uploadFilename,
             purpose: 'extra',
           })
           const node = createAssetNodeFromExternal({
@@ -1399,36 +2195,81 @@ export function InfiniteCanvasWorkbench() {
             thumbUrl: uploaded.url,
             fullUrl: uploaded.url,
             r2Key: uploaded.r2Key,
-            caption: file.name.replace(/\.[^.]+$/, '') || '上传图片',
+            caption: cleanStem,
             x: pos.x,
             y: pos.y,
           })
           occupied = [...occupied, node]
+          createdNodes.push(node)
           spawnNodeAt(node)
-          toast.success(`已上传到画布：${file.name}`)
+          if (!shouldAutoConnect) toast.success(`已上传到画布：${file.name}`)
         } catch (err) {
           toast.error(err instanceof Error ? err.message : '图片上传失败')
         }
       } else {
-        const localUrl = URL.createObjectURL(file)
+        const localUrl = URL.createObjectURL(compressedBlob)
+        guestBlobUrlsRef.current.add(localUrl)
         const node = createAssetNodeFromExternal({
           title: '本地预览',
           sourceKind: 'upload',
           thumbUrl: localUrl,
           fullUrl: localUrl,
-          caption: file.name.replace(/\.[^.]+$/, '') || '本地图片',
+          caption: cleanStem,
           x: pos.x,
           y: pos.y,
         })
         occupied = [...occupied, node]
+        createdNodes.push(node)
         spawnNodeAt(node)
-        toast.info('已放入画布，登录后上传可参与云端生图参考')
+        if (!shouldAutoConnect) toast.info('已放入画布，登录后重新上传即可参与云端生成')
       }
+    }
+
+    if (shouldAutoConnect && createdNodes.length > 0) {
+      const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
+      const anchor = createdNodes[0]
+      const imgPos = findNonOverlappingPosition(
+        anchor.x + 320,
+        anchor.y - 30,
+        320,
+        390,
+        occupied,
+        28,
+        measuredHeights
+      )
+      const nextImageNode = createImageNode(imgPos.x, imgPos.y, {
+        providerId: defaultBrush?.providerId,
+        profileId: defaultBrush?.profile.profileId,
+        resolution:
+          defaultBrush?.profile.defaultResolution ??
+          defaultBrush?.profile.resolutions[0]?.resolution,
+      })
+      const nextEdges: CanvasEdge[] = createdNodes.map((n) => ({
+        id: `edge-${n.id}-${nextImageNode.id}-${Math.random().toString(36).slice(2, 6)}`,
+        fromId: n.id,
+        toId: nextImageNode.id,
+      }))
+      playInkStamp()
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          nodes: [...p.nodes, nextImageNode],
+          edges: [...p.edges, ...nextEdges],
+        }),
+        true
+      )
+      setSelectedIds(new Set([nextImageNode.id]))
+      toast.success(
+        user
+          ? '已上传并连好生图节点，补充描述或直接点击生成即可'
+          : '已连好预览工作流，登录后重新上传即可云端生成'
+      )
     }
   }
 
   const handleDropFiles = (e: ReactDragEvent<HTMLDivElement>) => {
     e.preventDefault()
+    fileDragDepthRef.current = 0
     setIsDraggingFileOver(false)
     const pt = screenToWorld(e.clientX, e.clientY)
     const assetRaw = e.dataTransfer.getData(CANVAS_ASSET_DRAG_MIME)
@@ -1482,85 +2323,153 @@ export function InfiniteCanvasWorkbench() {
     })
   }
 
-  const handleDuplicateNode = (nodeId: string) => {
-    const src = activeProject.nodes.find((n) => n.id === nodeId)
-    if (!src) return
-    playTypewriterKey()
-    const clone: CanvasNode = {
-      ...src,
-      id: makeId(src.kind === 'image' ? 'img' : src.kind === 'text' ? 'txt' : 'node'),
-      x: src.x + 48,
-      y: src.y + 48,
-      ...(src.kind === 'image'
-        ? {
-            title: `${src.title} · 副本`,
-            status: 'idle' as const,
-            progressPercent: undefined,
-            progressMessage: undefined,
-            errorMessage: undefined,
-            resultUrl: undefined,
-            resultR2Key: undefined,
-            resultJob: undefined,
+  const duplicateNodesByIds = useCallback(
+    (targetIds: Set<string>) => {
+      if (targetIds.size === 0) return
+      const expandedIds = new Set<string>(targetIds)
+      for (const id of targetIds) {
+        const found = activeProject.nodes.find((n) => n.id === id)
+        if (found && found.kind === 'group') {
+          for (const mid of getGroupMemberIds(found, activeProject.nodes, measuredHeights)) {
+            expandedIds.add(mid)
           }
-        : {}),
-    } as CanvasNode
-    // 若复制的是出图节点，同时继承它的全部上游连线，方便立刻改参数做 A/B 分支对比！
-    updateActiveProject((p) => {
-      const inheritedEdges =
-        src.kind === 'image'
-          ? p.edges
-              .filter((edge) => edge.toId === src.id)
-              .map((edge) => ({ id: makeId('edge'), fromId: edge.fromId, toId: clone.id }))
-          : []
-      return {
-        ...p,
-        nodes: [...p.nodes, clone],
-        edges: [...p.edges, ...inheritedEdges],
+        }
       }
-    }, true)
-    setSelectedIds(new Set([clone.id]))
-    toast.success(
-      src.kind === 'image'
-        ? '已复制分支节点并继承上游连线，可直接调整参数做 A/B 对比'
-        : '已复制节点'
-    )
+
+      const pickedNodes = activeProject.nodes.filter((n) => expandedIds.has(n.id))
+      if (pickedNodes.length === 0) return
+      const internalEdges = activeProject.edges.filter(
+        (edge) => expandedIds.has(edge.fromId) && expandedIds.has(edge.toId)
+      )
+
+      const { nodes: rawClonedNodes, edges: clonedEdges } = cloneNodesSubset(
+        pickedNodes,
+        internalEdges,
+        48,
+        48
+      )
+
+      const idMap = new Map<string, string>()
+      for (let i = 0; i < pickedNodes.length; i++) {
+        idMap.set(pickedNodes[i].id, rawClonedNodes[i].id)
+      }
+
+      const clonedNodes = rawClonedNodes.map((cn) => {
+        if (cn.kind !== 'image') return cn
+        const baseTitle = cn.title.endsWith('· 副本') ? cn.title : `${cn.title} · 副本`
+        return {
+          ...cn,
+          title: baseTitle,
+          status: 'idle' as const,
+          jobId: undefined,
+          progressPercent: undefined,
+          progressMessage: undefined,
+          errorMessage: undefined,
+          resultUrl: undefined,
+          resultR2Key: undefined,
+          resultJob: undefined,
+          lastPromptUsed: undefined,
+          lastProfileName: undefined,
+          lastRefCount: undefined,
+        }
+      })
+
+      // 保留来自未选中上游节点的输入连线，方便新分支直接复用上游条件做对照
+      const inheritedExternalEdges: CanvasEdge[] = activeProject.edges
+        .filter((edge) => !expandedIds.has(edge.fromId) && expandedIds.has(edge.toId))
+        .map((edge) => {
+          const mappedTo = idMap.get(edge.toId)
+          if (!mappedTo) return null
+          return {
+            id: makeId('edge'),
+            fromId: edge.fromId,
+            toId: mappedTo,
+          }
+        })
+        .filter((e): e is CanvasEdge => Boolean(e))
+
+      playTypewriterKey()
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          nodes: [...p.nodes, ...clonedNodes],
+          edges: [...p.edges, ...clonedEdges, ...inheritedExternalEdges],
+        }),
+        true
+      )
+      setSelectedIds(new Set(clonedNodes.map((n) => n.id)))
+      toast.success(
+        clonedNodes.length === 1 && clonedNodes[0].kind === 'image'
+          ? '已复制生图分支并继承上游连线，可直接调整参数做对照'
+          : `已复制 ${clonedNodes.length} 个节点`
+      )
+    },
+    [activeProject.edges, activeProject.nodes, measuredHeights, updateActiveProject]
+  )
+
+  const handleDuplicateNode = (nodeId: string) => {
+    duplicateNodesByIds(new Set([nodeId]))
   }
 
   const handleCycleTextPreset = (node: CanvasTextNode) => {
     playBrassDialTick()
     if (node.role === 'optics') {
       const idx = ((node.presetIndex ?? 0) + 1) % OPTICS_PRESETS.length
-      handleUpdateNode(node.id, {
-        presetIndex: idx,
-        title: `光影 · ${OPTICS_PRESETS[idx].name}`,
-        text: OPTICS_PRESETS[idx].text,
-      })
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          nodes: p.nodes.map((n) =>
+            n.id === node.id
+              ? {
+                  ...n,
+                  presetIndex: idx,
+                  title: `光影 · ${OPTICS_PRESETS[idx].name}`,
+                  text: OPTICS_PRESETS[idx].text,
+                }
+              : n
+          ),
+        }),
+        true
+      )
     } else if (node.role === 'atmos') {
       const idx = ((node.presetIndex ?? 0) + 1) % ATMOS_PRESETS.length
-      handleUpdateNode(node.id, {
-        presetIndex: idx,
-        title: `氛围 · ${ATMOS_PRESETS[idx].name}`,
-        text: ATMOS_PRESETS[idx].text,
-      })
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          nodes: p.nodes.map((n) =>
+            n.id === node.id
+              ? {
+                  ...n,
+                  presetIndex: idx,
+                  title: `氛围 · ${ATMOS_PRESETS[idx].name}`,
+                  text: ATMOS_PRESETS[idx].text,
+                }
+              : n
+          ),
+        }),
+        true
+      )
     }
   }
 
   const handleSpawnImageFromNode = (sourceNode: CanvasNode) => {
-    const dims = getNodeDimensions(sourceNode)
+    const dims = getNodeDimensions(sourceNode, measuredHeights)
     const existingOutCount = activeProject.edges.filter((e) => e.fromId === sourceNode.id).length
-    const defaultBrush = availableBrushes[0]
+    const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
     const pos = findNonOverlappingPosition(
       sourceNode.x + dims.width + 116,
       sourceNode.y,
       320,
-      374,
-      activeProject.nodes
+      412,
+      activeProject.nodes,
+      28,
+      measuredHeights
     )
     const nextNode = createImageNode(pos.x, pos.y, {
       title:
         sourceNode.kind === 'image'
           ? `衍生分支 #${existingOutCount + 1}`
-          : `出图分支 #${existingOutCount + 1}`,
+          : `生图分支 #${existingOutCount + 1}`,
       providerId: defaultBrush?.providerId,
       profileId: defaultBrush?.profile.profileId,
       resolution:
@@ -1571,8 +2480,8 @@ export function InfiniteCanvasWorkbench() {
   }
 
   const handleSpawnBranchesFromNode = (sourceNode: CanvasImageNode) => {
-    const dims = getNodeDimensions(sourceNode)
-    const defaultBrush = availableBrushes[0]
+    const dims = getNodeDimensions(sourceNode, measuredHeights)
+    const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
     const defaultRes =
       defaultBrush?.profile.defaultResolution ??
       defaultBrush?.profile.resolutions[0]?.resolution
@@ -1604,8 +2513,10 @@ export function InfiniteCanvasWorkbench() {
         sourceNode.x + dims.width + 136,
         sourceNode.y + branch.dy,
         320,
-        374,
-        occupied
+        412,
+        occupied,
+        28,
+        measuredHeights
       )
       const child = createImageNode(pos.x, pos.y, {
         title: branch.title,
@@ -1647,16 +2558,29 @@ export function InfiniteCanvasWorkbench() {
     [activeProject.nodes, selectedIds]
   )
 
+  const selectedGroupableCount = useMemo(
+    () => activeProject.nodes.filter((n) => selectedIds.has(n.id) && n.kind !== 'group').length,
+    [activeProject.nodes, selectedIds]
+  )
+
   const handleFuseSelectedImages = () => {
     if (selectedVisualNodes.length !== 2) return
     const [nodeA, nodeB] = selectedVisualNodes
     if (!nodeA || !nodeB) return
-    const dimsA = getNodeDimensions(nodeA)
-    const dimsB = getNodeDimensions(nodeB)
+    const dimsA = getNodeDimensions(nodeA, measuredHeights)
+    const dimsB = getNodeDimensions(nodeB, measuredHeights)
     const rightX = Math.max(nodeA.x + dimsA.width, nodeB.x + dimsB.width) + 136
     const midY = Math.round((nodeA.y + nodeB.y) / 2)
-    const defaultBrush = availableBrushes[0]
-    const pos = findNonOverlappingPosition(rightX, midY, 320, 374, activeProject.nodes)
+    const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
+    const pos = findNonOverlappingPosition(
+      rightX,
+      midY,
+      320,
+      412,
+      activeProject.nodes,
+      28,
+      measuredHeights
+    )
     const fusedNode = createImageNode(pos.x, pos.y, {
       title: '双图融合',
       localPrompt: '自然融合两张参考图的主体特征、构图与光影质感，保持人物辨识度与整体色调和谐统一',
@@ -1680,30 +2604,292 @@ export function InfiniteCanvasWorkbench() {
       true
     )
     setSelectedIds(new Set([fusedNode.id]))
-    toast.success('已创建双图融合节点，点击出图即可合成')
+    toast.success('已创建双图融合节点，点击生成即可合成')
   }
 
   const handleUngroupNode = (groupId: string) => {
     playMechanicalSwitch(0.95)
-    updateActiveProject(
-      (p) => ({
+    let transferredCount = 0
+    updateActiveProject((p) => {
+      const group = p.nodes.find((n) => n.id === groupId && n.kind === 'group')
+      const memberIds =
+        group && group.kind === 'group' ? getGroupMemberIds(group, p.nodes, measuredHeights) : []
+      const outgoing = p.edges.filter((edge) => edge.fromId === groupId)
+      const remainingNodes = p.nodes.filter((n) => n.id !== groupId)
+      const remainingEdges = p.edges.filter(
+        (edge) => edge.fromId !== groupId && edge.toId !== groupId
+      )
+
+      const existingKeys = new Set(remainingEdges.map((e) => `${e.fromId}=>${e.toId}`))
+      const transferredEdges: CanvasEdge[] = []
+      for (const edge of outgoing) {
+        for (const mid of memberIds) {
+          if (mid === edge.toId) continue
+          const key = `${mid}=>${edge.toId}`
+          if (existingKeys.has(key)) continue
+          if (
+            wouldCreateCycle(
+              [...remainingEdges, ...transferredEdges],
+              mid,
+              edge.toId,
+              remainingNodes,
+              measuredHeights
+            )
+          ) {
+            continue
+          }
+          existingKeys.add(key)
+          transferredEdges.push({
+            id: makeId('edge'),
+            fromId: mid,
+            toId: edge.toId,
+          })
+        }
+      }
+      transferredCount = transferredEdges.length
+      return {
         ...p,
-        nodes: p.nodes.filter((n) => n.id !== groupId),
-        edges: p.edges.filter((edge) => edge.fromId !== groupId && edge.toId !== groupId),
-      }),
-      true
+        nodes: remainingNodes,
+        edges: [...remainingEdges, ...transferredEdges],
+      }
+    }, true)
+    toast.info(
+      transferredCount > 0
+        ? '已解散编组，原编组连线已继承至组内节点'
+        : '已解散编组'
     )
-    toast.info('已解散编组（组内节点已保留）')
   }
 
-  const handleCancelImageNode = (nodeId: string) => {
+  const pollJobUntilSettled = useCallback(
+    async (
+      projectId: string,
+      nodeId: string,
+      jobId: string,
+      nodeTitle: string,
+      controller: AbortController,
+      options?: {
+        immediateFirstCheck?: boolean
+        combinedPrompt?: string
+        profileName?: string
+        refCount?: number
+      }
+    ) => {
+      const updateNode = (patch: Partial<CanvasImageNode>) =>
+        updateProjectNodeById(projectId, nodeId, patch)
+
+      try {
+        for (let round = 0; round < 90; round++) {
+          if (controller.signal.aborted) return
+          if (round > 0 || !options?.immediateFirstCheck) {
+            await new Promise((r) => window.setTimeout(r, 2500))
+            if (controller.signal.aborted) return
+          }
+          let polled: { job: GenerationHistoryItem }
+          try {
+            polled = await fetchGenerationByIdApi(jobId)
+          } catch (err) {
+            if (controller.signal.aborted) return
+            if (err instanceof ApiError && err.status === 404) {
+              updateNode({
+                status: 'idle',
+                jobId: undefined,
+                progressPercent: undefined,
+                progressMessage: undefined,
+              })
+              return
+            }
+            continue
+          }
+          if (controller.signal.aborted) return
+
+          if (polled.job.status === 'succeeded' && polled.job.imageUrl) {
+            const resultR2Key = polled.job.imageUrl.startsWith('/api/files/')
+              ? polled.job.imageUrl.slice('/api/files/'.length)
+              : undefined
+            updateNode({
+              status: 'succeeded',
+              progressPercent: 100,
+              progressMessage: undefined,
+              errorMessage: undefined,
+              jobId: polled.job.id,
+              resultUrl: polled.job.imageUrl,
+              resultR2Key,
+              resultJob: compactResultJobForStorage(polled.job),
+              ...(options?.combinedPrompt !== undefined
+                ? { lastPromptUsed: options.combinedPrompt }
+                : {}),
+              ...(options?.profileName || polled.job.profileName
+                ? { lastProfileName: options?.profileName || polled.job.profileName || undefined }
+                : {}),
+              ...(typeof options?.refCount === 'number'
+                ? { lastRefCount: options.refCount }
+                : {}),
+            })
+            toast.success(`「${nodeTitle}」生成完成`)
+            void Promise.all([refreshBootstrap(), refreshHistory()])
+            return
+          }
+
+          if (polled.job.status === 'cancelled') {
+            updateNode({
+              status: 'idle',
+              jobId: undefined,
+              progressPercent: undefined,
+              progressMessage: undefined,
+              errorMessage: undefined,
+            })
+            toast.info(`「${nodeTitle}」已取消，积分已退还`)
+            void Promise.all([refreshBootstrap(), refreshHistory()])
+            return
+          }
+
+          if (polled.job.status === 'failed') {
+            updateNode({
+              status: 'failed',
+              progressPercent: undefined,
+              progressMessage: undefined,
+              errorMessage: polled.job.errorMessage || '生成失败，积分已自动退还',
+            })
+            void refreshBootstrap()
+            return
+          }
+
+          updateNode({
+            status: polled.job.status === 'queued' ? 'queued' : 'generating',
+            progressPercent: polled.job.status === 'processing' ? 68 : 30,
+            progressMessage:
+              polled.job.status === 'processing' ? '正在绘制成图…' : '排队等待生成…',
+          })
+        }
+
+        updateNode({
+          status: 'failed',
+          progressPercent: undefined,
+          progressMessage: undefined,
+          errorMessage: '排队等待超时，请在作品记录中查看进度或重新尝试',
+        })
+        toast.error(`「${nodeTitle}」排队等待超时`)
+        void refreshBootstrap()
+      } finally {
+        if (abortControllersRef.current.get(nodeId) === controller) {
+          abortControllersRef.current.delete(nodeId)
+        }
+      }
+    },
+    [refreshBootstrap, refreshHistory, updateProjectNodeById]
+  )
+
+  // 加载/刷新/登录后自动恢复仍在排队或生成中的节点轮询（无 jobId 的中断任务自动重置为空闲）
+  useEffect(() => {
+    if (!hydrated || !bootstrapLoaded || !cloudInitialSettled) return
+
+    if (!user?.id) {
+      for (const proj of projects) {
+        for (const n of proj.nodes) {
+          if (n.kind === 'image' && (n.status === 'queued' || n.status === 'generating')) {
+            updateProjectNodeById(proj.id, n.id, {
+              status: n.resultUrl ? 'succeeded' : 'idle',
+              progressPercent: undefined,
+              progressMessage: undefined,
+            })
+          }
+        }
+      }
+      return
+    }
+
+    for (const proj of projects) {
+      for (const n of proj.nodes) {
+        if (n.kind !== 'image') continue
+        if (n.status !== 'queued' && n.status !== 'generating') continue
+        if (abortControllersRef.current.has(n.id)) continue
+        if (!n.jobId) {
+          updateProjectNodeById(proj.id, n.id, {
+            status: n.resultUrl ? 'succeeded' : 'idle',
+            progressPercent: undefined,
+            progressMessage: undefined,
+          })
+          continue
+        }
+        const controller = new AbortController()
+        abortControllersRef.current.set(n.id, controller)
+        void pollJobUntilSettled(proj.id, n.id, n.jobId, n.title, controller, {
+          immediateFirstCheck: true,
+        })
+      }
+    }
+  }, [
+    hydrated,
+    bootstrapLoaded,
+    cloudInitialSettled,
+    user?.id,
+    projects,
+    pollJobUntilSettled,
+    updateProjectNodeById,
+  ])
+
+  const handleCancelImageNode = async (nodeId: string) => {
+    const target = activeProject.nodes.find(
+      (n): n is CanvasImageNode => n.id === nodeId && n.kind === 'image'
+    )
+    if (!target) return
+    if (target.status === 'generating') return
+
+    const targetProjectId = activeProject.id
+
+    if (target.status === 'queued' && target.jobId) {
+      if (cancellingNodeIds.has(nodeId)) return
+      setCancellingNodeIds((prev) => {
+        const next = new Set(prev)
+        next.add(nodeId)
+        return next
+      })
+
+      const ctrl = abortControllersRef.current.get(nodeId)
+      if (ctrl) {
+        ctrl.abort()
+        abortControllersRef.current.delete(nodeId)
+      }
+
+      try {
+        const res = await cancelQueuedGenerationApi(target.jobId)
+        updateProjectNodeById(targetProjectId, nodeId, {
+          status: 'idle',
+          jobId: undefined,
+          progressPercent: undefined,
+          progressMessage: undefined,
+        })
+        await Promise.all([refreshBootstrap(), refreshHistory()])
+        toast.success(
+          res.refunded > 0
+            ? `已取消排队，已全额退还 ${res.refunded} 积分`
+            : '已取消排队任务'
+        )
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '取消排队失败，请刷新状态')
+        const resumeCtrl = new AbortController()
+        abortControllersRef.current.set(nodeId, resumeCtrl)
+        void pollJobUntilSettled(targetProjectId, nodeId, target.jobId, target.title, resumeCtrl, {
+          immediateFirstCheck: true,
+        })
+      } finally {
+        setCancellingNodeIds((prev) => {
+          const next = new Set(prev)
+          next.delete(nodeId)
+          return next
+        })
+      }
+      return
+    }
+
     const ctrl = abortControllersRef.current.get(nodeId)
     if (ctrl) {
       ctrl.abort()
       abortControllersRef.current.delete(nodeId)
     }
-    handleUpdateNode(nodeId, {
+    updateProjectNodeById(targetProjectId, nodeId, {
       status: 'idle',
+      jobId: undefined,
       progressPercent: undefined,
       progressMessage: undefined,
     })
@@ -1712,28 +2898,42 @@ export function InfiniteCanvasWorkbench() {
   // ==================== 画布节点原地云端 SSE 生图 ====================
   const handleRunImageNode = async (
     node: CanvasImageNode,
-    graphOverride?: { nodes: CanvasNode[]; edges: CanvasEdge[] }
+    graphOverride?: {
+      nodes: CanvasNode[]
+      edges: CanvasEdge[]
+      localEdit?: InpaintSubmission['localEdit']
+    }
   ) => {
     if (!user) {
       openAuthModal('login')
-      toast.info('请先登录账号，即可直接在画布节点内调用云端引擎生图')
+      toast.info('登录后即可在画布节点内直接生成图片')
       return
     }
 
     const resolved = resolveUpstreamInputs(
       node,
       graphOverride?.nodes ?? activeProject.nodes,
-      graphOverride?.edges ?? activeProject.edges
+      graphOverride?.edges ?? activeProject.edges,
+      measuredHeights
     )
-    if (!resolved.combinedPrompt && resolved.refCount === 0) {
-      toast.info('请先给该节点连入提示词/参考图，或在节点内填写画面描述')
+    const cleanPrompt = resolved.combinedPrompt.trim()
+    const mentionedCast = extractMentionedActors(cleanPrompt, userCharacters)
+    const castRefsPayload = toCastReferenceInputs(mentionedCast)
+    const refCount = resolved.refCount
+    const effectiveRefCount = refCount + castRefsPayload.length
+    if (cleanPrompt.length < 2 && effectiveRefCount === 0) {
+      toast.info(
+        cleanPrompt.length === 0
+          ? '请先给该节点连入参考图，或填写至少 2 个字的画面描述'
+          : '画面描述至少需要 2 个字，或连入至少 1 张参考图'
+      )
       return
     }
 
     const brush =
       availableBrushes.find(
         (b) => b.providerId === node.providerId && b.profile.profileId === node.profileId
-      ) ?? availableBrushes[0]
+      ) ?? pickDefaultCanvasBrush(availableBrushes)
 
     if (!brush) {
       toast.error('当前暂无可用画笔，请稍后再试')
@@ -1746,34 +2946,43 @@ export function InfiniteCanvasWorkbench() {
       brush.profile.resolutions[0]?.resolution
 
     const requiredCredits = getEffectiveProfileCreditCost(brush.profile, activeResolution)
-    if (requiredCredits > 0 && user.creditBalance < requiredCredits) {
+    if (user.role !== 'admin' && requiredCredits > 0 && user.creditBalance < requiredCredits) {
       toast.error(`当前积分不足（需要 ${requiredCredits} 积分，余额 ${user.creditBalance} 积分）`)
       openAccountModal('redeem')
       return
     }
 
     // 检查是否存在未上传至 R2 的本地 blob URL
-    const hasBlobOnly = resolved.recipe.extraImages?.some((img) => img.url.startsWith('blob:') && !img.r2Key)
+    const hasBlobOnly = resolved.recipe.extraImages?.some(
+      (img) => img.url.startsWith('blob:') && !img.r2Key
+    )
     if (hasBlobOnly) {
-      toast.error('画布中有登录前拖入的本地预览图，请重新上传后再参与云端生图')
+      toast.error('画布中有登录前放入的本地预览图，请登录后重新上传再参与生成')
       return
     }
 
-    const isPromptMode = Boolean(resolved.combinedPrompt)
+    const usePromptMode = cleanPrompt.length >= 2
     const brushSupportsT2I = brush.profile.supportsTextToImage !== false
     const brushSupportsI2I = brush.profile.supportsImageToImage !== false
-    if (resolved.refCount === 0 && !brushSupportsT2I) {
-      toast.error('所选画笔仅支持图生图，请先连入参考图或更换支持文生图的画笔')
+    if (effectiveRefCount === 0 && !brushSupportsT2I) {
+      toast.error('所选画笔仅支持参考转绘，请先连入参考图或更换画笔')
       return
     }
     let autoTextFallback = false
-    if (resolved.refCount > 0 && !brushSupportsI2I) {
-      if (!isPromptMode && platform.textFallbackEnabled !== false && brush.profile.supportsTextFallback !== false) {
+    if (effectiveRefCount > 0 && !brushSupportsI2I) {
+      if (
+        !usePromptMode &&
+        platform.textFallbackEnabled !== false &&
+        brush.profile.supportsTextFallback !== false
+      ) {
         autoTextFallback = true
       } else {
-        toast.error('所选画笔仅支持纯文生图，请断开图片连线或更换支持图生图的画笔')
+        toast.error('所选画笔仅支持纯文生图，请取消 @ 演员引用、断开图片连线或更换画笔')
         return
       }
+    }
+    for (const m of mentionedCast) {
+      recordRecentActorUse(m.character.id)
     }
 
     const targetProjectId = activeProject.id
@@ -1786,19 +2995,21 @@ export function InfiniteCanvasWorkbench() {
 
     updateRunNode({
       status: 'generating',
+      jobId: undefined,
       progressPercent: 12,
-      progressMessage: autoTextFallback ? '正在将参考图转为文字描述…' : '正在连接生图引擎…',
+      progressMessage: autoTextFallback ? '正在解析参考图内容…' : '正在连接生图引擎…',
       errorMessage: undefined,
       providerId: brush.providerId,
       profileId: brush.profile.profileId,
       resolution: activeResolution,
     })
 
+    let handedOffToPoller = false
     try {
       let stitchedR2Key: string | undefined
       if (
         !autoTextFallback &&
-        resolved.refCount >= 2 &&
+        refCount >= 2 &&
         (platform.sendStitchedSheet || brush.profile.needsStitchedSheet)
       ) {
         const { dataUrlToBlob, stitchRecipeCanvas } = await import('@/services/aiGenerator')
@@ -1813,20 +3024,24 @@ export function InfiniteCanvasWorkbench() {
         stitchedR2Key = stitchedRes.r2Key
       }
 
+      const activeLocalEdit = graphOverride?.localEdit
       const result = await startGenerationStreamApi(
         {
           idempotencyKey: crypto.randomUUID(),
-          generationMode: isPromptMode ? 'prompt' : 'recipe',
-          ...(isPromptMode ? { userPrompt: resolved.combinedPrompt } : {}),
+          sourceKind: 'canvas',
+          generationMode: activeLocalEdit || usePromptMode ? 'prompt' : 'recipe',
+          ...(activeLocalEdit ? { localEdit: activeLocalEdit } : {}),
+          ...(usePromptMode && !activeLocalEdit ? { userPrompt: cleanPrompt } : {}),
           provider: brush.providerId,
           modelProfileId: brush.profile.profileId,
           resolution: activeResolution,
-          stylePreset: node.stylePreset || 'none',
-          aspectRatio: node.aspectRatio || '3:4',
-          sceneNote: isPromptMode ? '' : resolved.combinedPrompt,
+          stylePreset: activeLocalEdit ? 'none' : node.stylePreset || 'none',
+          aspectRatio: activeLocalEdit ? 'auto' : node.aspectRatio || '3:4',
+          sceneNote: activeLocalEdit || usePromptMode ? '' : cleanPrompt,
           recipe: resolved.recipe,
-          ...(stitchedR2Key ? { stitchedR2Key } : {}),
-          ...(autoTextFallback ? { textFallbackOnly: true } : {}),
+          ...(castRefsPayload.length > 0 && !activeLocalEdit ? { castRefs: castRefsPayload } : {}),
+          ...(stitchedR2Key && !activeLocalEdit ? { stitchedR2Key } : {}),
+          ...(autoTextFallback && !activeLocalEdit ? { textFallbackOnly: true } : {}),
         },
         {
           signal: controller.signal,
@@ -1849,20 +3064,21 @@ export function InfiniteCanvasWorkbench() {
           status: 'succeeded',
           progressPercent: 100,
           progressMessage: undefined,
+          errorMessage: undefined,
           jobId: result.job.id,
           resultUrl: result.job.imageUrl,
           resultR2Key,
-          resultJob: result.job,
-          lastPromptUsed: resolved.combinedPrompt,
+          resultJob: compactResultJobForStorage(result.job),
+          lastPromptUsed: cleanPrompt,
           lastProfileName: brush.profile.displayName || brush.profile.profileId,
-          lastRefCount: resolved.refCount,
+          lastRefCount: refCount,
         })
         toast.success(`「${node.title}」已在画布生成完成`)
         void Promise.all([refreshBootstrap(), refreshHistory()])
         return
       }
 
-      // 排队中任务：轮询直至完成或失败
+      // 排队中任务：交由共享轮询器直至完成或失败
       const queuedJobId = result.job.id
       updateRunNode({
         status: 'queued',
@@ -1870,57 +3086,13 @@ export function InfiniteCanvasWorkbench() {
         progressPercent: 25,
         progressMessage: `排队中（前方 ${Math.max(0, result.queueInfo.aheadCount)} 个任务）…`,
       })
-
-      for (let round = 0; round < 90; round++) {
-        if (controller.signal.aborted) return
-        await new Promise((r) => window.setTimeout(r, 2500))
-        if (controller.signal.aborted) return
-        const polled = await fetchGenerationByIdApi(queuedJobId)
-        if (polled.job.status === 'succeeded' && polled.job.imageUrl) {
-          const resultR2Key = polled.job.imageUrl.startsWith('/api/files/')
-            ? polled.job.imageUrl.slice('/api/files/'.length)
-            : undefined
-          updateRunNode({
-            status: 'succeeded',
-            progressPercent: 100,
-            progressMessage: undefined,
-            resultUrl: polled.job.imageUrl,
-            resultR2Key,
-            resultJob: polled.job,
-            lastPromptUsed: resolved.combinedPrompt,
-            lastProfileName: brush.profile.displayName || brush.profile.profileId,
-            lastRefCount: resolved.refCount,
-          })
-          toast.success(`「${node.title}」排队生成完成`)
-          void Promise.all([refreshBootstrap(), refreshHistory()])
-          return
-        }
-        if (polled.job.status === 'failed' || polled.job.status === 'cancelled') {
-          updateRunNode({
-            status: 'failed',
-            progressPercent: undefined,
-            progressMessage: undefined,
-            errorMessage: polled.job.errorMessage || '生成失败，积分已自动退还',
-          })
-          void refreshBootstrap()
-          return
-        }
-        updateRunNode({
-          status: polled.job.status === 'queued' ? 'queued' : 'generating',
-          progressPercent: polled.job.status === 'processing' ? 68 : 30,
-          progressMessage:
-            polled.job.status === 'processing' ? '正在绘制成图…' : '正在排队等待处理…',
-        })
-      }
-
-      updateRunNode({
-        status: 'failed',
-        progressPercent: undefined,
-        progressMessage: undefined,
-        errorMessage: '排队等待超时，请在作品记录中查看进度或重新尝试',
+      handedOffToPoller = true
+      await pollJobUntilSettled(targetProjectId, node.id, queuedJobId, node.title, controller, {
+        immediateFirstCheck: false,
+        combinedPrompt: cleanPrompt,
+        profileName: brush.profile.displayName || brush.profile.profileId,
+        refCount,
       })
-      toast.error(`「${node.title}」排队等待超时`)
-      void refreshBootstrap()
     } catch (err) {
       if (controller.signal.aborted) return
       const msg = err instanceof Error ? err.message : '生图失败，请重试'
@@ -1933,7 +3105,9 @@ export function InfiniteCanvasWorkbench() {
       toast.error(msg)
       void refreshBootstrap()
     } finally {
-      abortControllersRef.current.delete(node.id)
+      if (!handedOffToPoller && abortControllersRef.current.get(node.id) === controller) {
+        abortControllersRef.current.delete(node.id)
+      }
     }
   }
 
@@ -1941,34 +3115,38 @@ export function InfiniteCanvasWorkbench() {
     const {
       sourceNode,
       instruction,
+      localEdit,
       maskAssetUrl,
       maskR2Key,
       autoRun,
       pinCount,
       hasMaskStrokes,
     } = payload
-    const dims = getNodeDimensions(sourceNode)
-    const defaultBrush = availableBrushes[0]
+    const dims = getNodeDimensions(sourceNode, measuredHeights)
+    const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
 
     const newNodes: CanvasNode[] = []
     const newEdges: CanvasEdge[] = []
     let anchorX = sourceNode.x + dims.width + 112
 
+    // 仅在“加入节点再微调”（非立即重绘）时把引导图节点放到画布；立即重绘时走干净专用 localEdit 通道，不在画布多塞冗余标注节点
     let maskNodeId: string | null = null
-    if (maskAssetUrl) {
+    if (!autoRun && maskAssetUrl) {
       const maskPos = findNonOverlappingPosition(
         anchorX,
         sourceNode.y + 44,
         236,
-        276,
-        activeProject.nodes
+        288,
+        activeProject.nodes,
+        28,
+        measuredHeights
       )
       const maskCaption =
         pinCount > 0 && hasMaskStrokes
-          ? `图钉标注 (${pinCount}) 与涂抹区域`
+          ? `图钉标注 ${pinCount} 处与涂抹区域`
           : pinCount > 0
-            ? `图钉精准标注 (${pinCount} 处)`
-            : '红色涂抹区域为局部修改范围'
+            ? `图钉标注 ${pinCount} 处`
+            : '局部修改位置引导'
       const maskNode = createAssetNodeFromExternal({
         sourceKind: 'upload',
         title: '局部标注',
@@ -1989,8 +3167,10 @@ export function InfiniteCanvasWorkbench() {
       anchorX,
       sourceNode.y,
       320,
-      374,
-      [...activeProject.nodes, ...newNodes]
+      412,
+      [...activeProject.nodes, ...newNodes],
+      28,
+      measuredHeights
     )
     const inpaintRenderNode = createImageNode(renderPos.x, renderPos.y, {
       title: `${sourceNode.title.slice(0, 14)} · 局部重绘`,
@@ -2030,15 +3210,23 @@ export function InfiniteCanvasWorkbench() {
       true
     )
     setSelectedIds(new Set([inpaintRenderNode.id]))
-    toast.success(autoRun ? '已创建局部蒙版重绘分支并开始生成' : '已创建局部蒙版重绘分支')
+    toast.success(autoRun ? '已发起局部重绘' : '已创建局部重绘分支')
 
     if (autoRun) {
-      void handleRunImageNode(inpaintRenderNode, { nodes: nextNodes, edges: nextEdges })
+      void handleRunImageNode(inpaintRenderNode, {
+        nodes: nextNodes,
+        edges: nextEdges,
+        localEdit,
+      })
     }
   }
 
   // ==================== 多项目管理操作 ====================
-  const switchToProject = (projectId: string) => {
+  const switchToProject = (projectId: string, opts?: { skipFlush?: boolean }) => {
+    const prevId = activeProjectIdRef.current
+    if (!opts?.skipFlush && user?.id && prevId && prevId !== projectId && dirtyProjectIdsRef.current.has(prevId)) {
+      void flushProjectToCloud(prevId)
+    }
     setActiveProjectId(projectId)
     setSelectedIds(new Set())
     setPickingTargetId(null)
@@ -2046,12 +3234,53 @@ export function InfiniteCanvasWorkbench() {
     clearHistory()
   }
 
-  const handleCreateProject = () => {
+  const handleLoadStarterIntoCurrentCanvas = () => {
     playInkStamp()
-    const next = createStarterProject(`创作画布 ${projects.length + 1}`)
+    const starter = createStarterProject(activeProject.name)
+    const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
+    const nodes = starter.nodes.map((n) =>
+      n.kind === 'image' && defaultBrush
+        ? {
+            ...n,
+            providerId: defaultBrush.providerId,
+            profileId: defaultBrush.profile.profileId,
+            resolution:
+              defaultBrush.profile.defaultResolution ??
+              defaultBrush.profile.resolutions[0]?.resolution ??
+              n.resolution,
+          }
+        : n
+    )
+    const firstImage = nodes.find((n) => n.kind === 'image')
+    updateActiveProject(
+      (p) => ({
+        ...p,
+        nodes,
+        edges: starter.edges,
+        pan: {
+          x: Math.max(48, Math.round((viewportSize.width - 820) / 2)),
+          y: Math.max(36, Math.round((viewportSize.height - 520) / 2)),
+        },
+        zoom: 0.94,
+      }),
+      true
+    )
+    setSelectedIds(firstImage ? new Set([firstImage.id]) : new Set())
+    toast.success('已载入引导示范流程，点击「生成」即可体验')
+  }
+
+  const openDrawerOnTab = (tab: CanvasDrawerTab) => {
+    setDrawerRequestedTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }))
+    setDrawerOpen(true)
+  }
+
+  const handleCreateProject = (blank = false) => {
+    playInkStamp()
+    const nextName = getNextCanvasName(projects)
+    const next = blank ? createBlankProject(nextName) : createStarterProject(nextName)
     setProjects((prev) => [next, ...prev])
     switchToProject(next.id)
-    toast.success(`已新建画布：${next.name}`)
+    toast.success(blank ? `已新建空白画布：${next.name}` : `已新建画布：${next.name}`)
   }
 
   const handleRenameProject = () => {
@@ -2082,19 +3311,32 @@ export function InfiniteCanvasWorkbench() {
 
   const handleDeleteProject = () => {
     const targetId = activeProject.id
+    const targetProject = projects.find((p) => p.id === targetId)
+    if (targetProject) {
+      for (const n of targetProject.nodes) {
+        const ctrl = abortControllersRef.current.get(n.id)
+        if (ctrl) {
+          ctrl.abort()
+          abortControllersRef.current.delete(n.id)
+        }
+      }
+    }
+    dirtyProjectIdsRef.current.delete(targetId)
+    lastCloudFingerprintByIdRef.current.delete(targetId)
+
     if (user?.id) {
       void deleteCloudCanvasProjectApi(targetId).catch(() => {})
     }
     if (projects.length <= 1) {
       const fresh = createStarterProject('创作画布 1')
       setProjects([fresh])
-      switchToProject(fresh.id)
+      switchToProject(fresh.id, { skipFlush: true })
       toast.info('已重置当前画布为初始模板')
       return
     }
     const rest = projects.filter((p) => p.id !== targetId)
     setProjects(rest)
-    switchToProject(rest[0].id)
+    switchToProject(rest[0].id, { skipFlush: true })
     toast.success('已删除画布项目')
   }
 
@@ -2119,7 +3361,7 @@ export function InfiniteCanvasWorkbench() {
       }
     }
 
-    const defaultBrush = availableBrushes[0]
+    const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
     const rawProject = buildWorkflowTemplateProject(templateId, {
       pose,
       costumes,
@@ -2164,20 +3406,10 @@ export function InfiniteCanvasWorkbench() {
   const handleImportJson = async (file: File) => {
     try {
       const text = await file.text()
-      const parsed = JSON.parse(text) as Partial<CanvasProject>
-      if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
-        throw new Error('无效的画布 JSON 文件')
-      }
-      const imported = sanitizeProjectForStorage({
-        id: makeId('proj'),
-        name: (parsed.name || file.name.replace(/\.json$/i, '')).slice(0, 32),
-        updatedAt: Date.now(),
-        bgPattern: parsed.bgPattern === 'grid' || parsed.bgPattern === 'blank' ? parsed.bgPattern : 'dots',
-        pan: parsed.pan ?? { x: 24, y: 24 },
-        zoom: typeof parsed.zoom === 'number' ? Math.min(2, Math.max(0.25, parsed.zoom)) : 0.92,
-        nodes: parsed.nodes,
-        edges: parsed.edges,
-      })
+      const imported = parseAndValidateCanvasProjectJson(
+        text,
+        file.name.replace(/\.json$/i, '') || getNextCanvasName(projects)
+      )
       setProjects((prev) => [imported, ...prev])
       switchToProject(imported.id)
       toast.success(`已导入画布：${imported.name}`)
@@ -2188,20 +3420,42 @@ export function InfiniteCanvasWorkbench() {
 
   const handleAutoArrange = () => {
     playBrassDialTick()
-    const arranged = autoLayoutCanvas(activeProject.nodes, activeProject.edges)
+    const arranged = autoLayoutCanvas(
+      activeProject.nodes,
+      activeProject.edges,
+      measuredHeights
+    )
     const fit = computeFitViewport(arranged)
     updateActiveProject((p) => ({ ...p, nodes: arranged, ...fit }), true)
     toast.success('已自动整理画布排版')
   }
 
-  // ==================== 全局快捷键 & 剪贴板粘贴（模态安全 + 零闭包陈旧） ====================
-  const handleGlobalKeyDown = useEffectEvent((e: KeyboardEvent) => {
-    const hasModalOpen = Boolean(
-      zoomUrl || publishJob || inpaintNode || renameDialogOpen || deleteConfirmOpen
-    )
-    if (hasModalOpen) return
+  // ==================== 全局快捷键 & 剪贴板复制粘贴（模态安全 + 零闭包陈旧） ====================
+  const isCanvasShortcutBlocked = (target: HTMLElement | null) => {
+    if (zoomUrl || publishJob || inpaintNode || renameDialogOpen || deleteConfirmOpen) {
+      return true
+    }
+    if (
+      document.querySelector(
+        '[role="dialog"], [role="alertdialog"], [data-slot="sheet-content"], [data-slot="dialog-content"]'
+      )
+    ) {
+      return true
+    }
+    if (
+      target?.closest('[data-canvas-drawer="true"]') ||
+      (document.activeElement instanceof HTMLElement &&
+        document.activeElement.closest('[data-canvas-drawer="true"]'))
+    ) {
+      return true
+    }
+    return false
+  }
 
+  const handleGlobalKeyDown = useEffectEvent((e: KeyboardEvent) => {
     const target = e.target as HTMLElement | null
+    if (isCanvasShortcutBlocked(target)) return
+
     const typing =
       target &&
       (target.tagName === 'INPUT' ||
@@ -2215,9 +3469,11 @@ export function InfiniteCanvasWorkbench() {
         setPickingTargetId(null)
         return
       }
-      if (wiringDraft) {
+      if (wiringDraftRef.current) {
         e.preventDefault()
+        wiringDraftRef.current = null
         setWiringDraft(null)
+        setHoveredWireTargetId(null)
         return
       }
       if (contextMenu) {
@@ -2254,7 +3510,7 @@ export function InfiniteCanvasWorkbench() {
         setToolMode('pan')
         return
       }
-      if (e.key === '0' || (e.shiftKey && e.key === '!')) {
+      if (e.key === '0' && !e.shiftKey) {
         e.preventDefault()
         handleFitView()
         return
@@ -2289,29 +3545,7 @@ export function InfiniteCanvasWorkbench() {
     }
     if (mod && lower === 'd' && selectedIds.size > 0) {
       e.preventDefault()
-      if (selectedIds.size === 1) {
-        const onlyId = Array.from(selectedIds)[0]
-        if (onlyId) handleDuplicateNode(onlyId)
-      } else {
-        const pickedNodes = activeProject.nodes.filter((n) => selectedIds.has(n.id))
-        const pickedEdges = activeProject.edges.filter(
-          (edge) => selectedIds.has(edge.fromId) && selectedIds.has(edge.toId)
-        )
-        const { nodes: clonedNodes, edges: clonedEdges } = cloneNodesSubset(
-          pickedNodes,
-          pickedEdges
-        )
-        playTypewriterKey()
-        updateActiveProject(
-          (p) => ({
-            ...p,
-            nodes: [...p.nodes, ...clonedNodes],
-            edges: [...p.edges, ...clonedEdges],
-          }),
-          true
-        )
-        setSelectedIds(new Set(clonedNodes.map((n) => n.id)))
-      }
+      duplicateNodesByIds(selectedIds)
       return
     }
     if (mod && lower === 'g') {
@@ -2340,13 +3574,23 @@ export function InfiniteCanvasWorkbench() {
     }
   })
 
-  const handleGlobalPaste = useEffectEvent((e: ClipboardEvent) => {
-    const hasModalOpen = Boolean(
-      zoomUrl || publishJob || inpaintNode || renameDialogOpen || deleteConfirmOpen
-    )
-    if (hasModalOpen) return
-
+  const handleGlobalCopy = useEffectEvent((e: ClipboardEvent) => {
     const target = e.target as HTMLElement | null
+    if (isCanvasShortcutBlocked(target)) return
+    const typing =
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    if (typing || selectedIds.size === 0) return
+    handleCopySelected(e)
+  })
+
+  const handleGlobalPaste = useEffectEvent((e: ClipboardEvent) => {
+    const target = e.target as HTMLElement | null
+    if (isCanvasShortcutBlocked(target)) return
+
     const typing =
       target &&
       (target.tagName === 'INPUT' ||
@@ -2367,19 +3611,38 @@ export function InfiniteCanvasWorkbench() {
       return
     }
 
-    if (clipboardRef.current && clipboardRef.current.nodes.length > 0) {
-      e.preventDefault()
-      handlePasteClipboard()
-      return
+    const plain = e.clipboardData?.getData('text/plain')?.trim() || ''
+    const clip = clipboardRef.current
+    if (clip && clip.nodes.length > 0) {
+      const hasFresherExternalText =
+        Boolean(plain) &&
+        plain !== clip.markerText &&
+        (clip.markerSynced || Date.now() - clip.copiedAt > 2000)
+
+      if (!hasFresherExternalText) {
+        e.preventDefault()
+        handlePasteClipboard()
+        return
+      }
+      // 检测到外部复制了全新文字，优先按文本粘贴并清理旧节点剪贴板标记
+      clipboardRef.current = null
+      setHasClipboard(false)
     }
 
-    const plain = e.clipboardData?.getData('text/plain')?.trim()
     if (plain) {
       e.preventDefault()
       const c = getViewportWorldCenter()
-      const pos = findNonOverlappingPosition(c.x - 138, c.y - 98, 276, 196, activeProject.nodes)
+      const pos = findNonOverlappingPosition(
+        c.x - 138,
+        c.y - 104,
+        276,
+        208,
+        activeProject.nodes,
+        28,
+        measuredHeights
+      )
       spawnNodeAt(createTextNode(pos.x, pos.y, 'prompt', plain))
-      toast.success('已将剪贴板文字粘贴为提示词节点')
+      toast.success('已将剪贴板文字粘贴为画面描述节点')
     }
   })
 
@@ -2387,15 +3650,18 @@ export function InfiniteCanvasWorkbench() {
     const onKeyDown = (e: KeyboardEvent) => handleGlobalKeyDown(e)
     const onKeyUp = (e: KeyboardEvent) => handleGlobalKeyUp(e)
     const onBlur = () => setSpacePanActive(false)
+    const onCopy = (e: ClipboardEvent) => handleGlobalCopy(e)
     const onPaste = (e: ClipboardEvent) => handleGlobalPaste(e)
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onBlur)
+    window.addEventListener('copy', onCopy)
     window.addEventListener('paste', onPaste)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
+      window.removeEventListener('copy', onCopy)
       window.removeEventListener('paste', onPaste)
     }
   }, [])
@@ -2404,6 +3670,31 @@ export function InfiniteCanvasWorkbench() {
     () => new Map(activeProject.nodes.map((n) => [n.id, n])),
     [activeProject.nodes]
   )
+
+  const edgeGeometries = useMemo(() => {
+    const list: Array<{
+      edge: CanvasEdge
+      from: CanvasNode
+      d: string
+      mid: { x: number; y: number }
+      muted: boolean
+    }> = []
+    for (const edge of activeProject.edges) {
+      const from = nodeMap.get(edge.fromId)
+      const to = nodeMap.get(edge.toId)
+      if (!from || !to) continue
+      const p1 = getPortCoords(from, 'out', measuredHeights)
+      const p2 = getPortCoords(to, 'in', measuredHeights)
+      list.push({
+        edge,
+        from,
+        d: buildBezierPath(p1.x, p1.y, p2.x, p2.y),
+        mid: getBezierMidpoint(p1.x, p1.y, p2.x, p2.y),
+        muted: Boolean(from.muted),
+      })
+    }
+    return list
+  }, [activeProject.edges, nodeMap, measuredHeights])
 
   const pickingTargetNode = pickingTargetId ? nodeMap.get(pickingTargetId) : undefined
   const pickedUpstreamSet = useMemo(() => {
@@ -2447,7 +3738,7 @@ export function InfiniteCanvasWorkbench() {
         : undefined
 
   return (
-    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#F3F0EA] dark:bg-[#16161A]">
+    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#F3F0EA] dark:bg-[#121110]">
       {/* 隐藏文件上传与 JSON 导入输入框 */}
       <input
         ref={fileUploadInputRef}
@@ -2476,9 +3767,9 @@ export function InfiniteCanvasWorkbench() {
         }}
       />
 
-      {/* ==================== 精简顶栏（单行永不折行：项目 + 模板 + 同步 | 撤销 + 上下文 + 排版 + 素材库） ==================== */}
+      {/* ==================== 精简顶栏 ==================== */}
       <header className="atelier-glass max-sm:ed-fade-mask-x no-scrollbar relative z-30 flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-x-auto overscroll-x-contain border-x-0 border-t-0 border-b border-border/80 px-3 py-2 text-foreground sm:overflow-visible sm:px-4">
-        <h1 className="sr-only">CASTDECK 无限画布</h1>
+        <h1 className="sr-only">无限画布</h1>
         <span
           aria-hidden="true"
           className="ks-foil-hairline pointer-events-none absolute inset-x-0 bottom-0 h-[1px]"
@@ -2490,6 +3781,7 @@ export function InfiniteCanvasWorkbench() {
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                aria-label="切换或管理画布项目"
                 className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[#E5A918]/45 bg-[#E5A918]/14 px-3 text-xs font-bold text-[#855B00] transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#E5A918]/24 active:scale-[0.97] dark:text-[#F5C443]"
               >
                 <LayoutGridIcon className="size-3.5" />
@@ -2523,11 +3815,22 @@ export function InfiniteCanvasWorkbench() {
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={handleCreateProject} className="cursor-pointer rounded-xl text-xs">
-                <FolderPlusIcon className="mr-2 size-3.5 text-[#D9381E]" />
-                <span>新建画布</span>
+              <DropdownMenuItem
+                onClick={() => handleCreateProject(true)}
+                className="cursor-pointer rounded-xl text-xs"
+              >
+                <FolderPlusIcon className="mr-2 size-3.5 text-muted-foreground" />
+                <span>新建空白画布</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => handleCreateProject(false)}
+                className="cursor-pointer rounded-xl text-xs"
+              >
+                <SparklesIcon className="mr-2 size-3.5 text-[#E5A918]" />
+                <span>新建引导画布</span>
               </DropdownMenuItem>
               <DropdownMenuItem onClick={handleRenameProject} className="cursor-pointer rounded-xl text-xs">
+                <PencilIcon className="mr-2 size-3.5 text-muted-foreground" />
                 <span>重命名当前画布</span>
               </DropdownMenuItem>
               <DropdownMenuItem onClick={handleDuplicateProject} className="cursor-pointer rounded-xl text-xs">
@@ -2560,6 +3863,7 @@ export function InfiniteCanvasWorkbench() {
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                aria-label="打开工作流模板库"
                 className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-semibold text-foreground transition-[scale,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/55 hover:text-[#855B00] active:scale-[0.97] dark:hover:text-[#F5C443]"
               >
                 <LayoutTemplateIcon className="size-3.5 text-[#E5A918]" />
@@ -2594,6 +3898,7 @@ export function InfiniteCanvasWorkbench() {
           <button
             type="button"
             onClick={() => void handleManualCloudSync()}
+            aria-label={user ? '同步当前画布到云端' : '仅本地保存，登录后可云端同步'}
             title={
               user
                 ? '点击立即同步到云端'
@@ -2631,14 +3936,14 @@ export function InfiniteCanvasWorkbench() {
 
         {/* 右区：多选上下文操作 + 撤销重做 + 整理排版 + 素材库 */}
         <div className="flex shrink-0 items-center justify-end gap-1.5">
-          {selectedIds.size >= 2 && (
+          {selectedGroupableCount >= 2 && (
             <button
               type="button"
               onClick={handleGroupSelected}
               className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/50 bg-[#E5A918]/18 px-2.5 text-xs font-bold whitespace-nowrap text-[#855B00] hover:bg-[#E5A918]/28 dark:text-[#F5C443]"
             >
               <GroupIcon className="size-3.5" />
-              <span>编组 ({selectedIds.size})</span>
+              <span>编组 ({selectedGroupableCount})</span>
             </button>
           )}
 
@@ -2650,7 +3955,7 @@ export function InfiniteCanvasWorkbench() {
               className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#19857B]/50 bg-[#19857B]/16 px-2.5 text-xs font-bold whitespace-nowrap text-[#116E65] hover:bg-[#19857B]/25 dark:text-[#5EEAD4]"
             >
               <NetworkIcon className="size-3.5" />
-              <span>两图融合</span>
+              <span>双图融合</span>
             </button>
           )}
 
@@ -2679,17 +3984,8 @@ export function InfiniteCanvasWorkbench() {
 
           <button
             type="button"
-            title="居中适配全部节点"
-            aria-label="居中适配全部节点"
-            onClick={handleFitView}
-            className="flex size-8 cursor-pointer items-center justify-center rounded-full border border-border/85 bg-card/80 text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground lg:hidden"
-          >
-            <Maximize2Icon className="size-3.5" />
-          </button>
-
-          <button
-            type="button"
             title="自动整理节点排版"
+            aria-label="整理排版"
             onClick={handleAutoArrange}
             className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-card/80 px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:border-[#E5A918]/50 hover:text-foreground"
           >
@@ -2699,6 +3995,7 @@ export function InfiniteCanvasWorkbench() {
 
           <button
             type="button"
+            aria-label={drawerOpen ? '关闭素材库' : '打开素材库'}
             onClick={() => {
               playMechanicalSwitch(drawerOpen ? 0.94 : 1.06)
               setDrawerOpen((o) => !o)
@@ -2721,17 +4018,32 @@ export function InfiniteCanvasWorkbench() {
         ref={viewportRef}
         data-impeccable-ignore="radial-spotlight-glow"
         onWheel={handleWheel}
+        onPointerDownCapture={handleViewportPointerDownCapture}
         onPointerDown={handleViewportPointerDown}
         onPointerMove={handleViewportPointerMove}
         onPointerUp={handleViewportPointerUp}
         onPointerCancel={handleViewportPointerUp}
         onContextMenu={handleContextMenu}
-        onDragOver={(e) => {
+        onDragEnter={(e) => {
           e.preventDefault()
           const isInternalAsset = e.dataTransfer.types.includes(CANVAS_ASSET_DRAG_MIME)
-          if (!isInternalAsset && !isDraggingFileOver) setIsDraggingFileOver(true)
+          const hasFiles = e.dataTransfer.types.includes('Files')
+          if (!isInternalAsset && hasFiles) {
+            fileDragDepthRef.current += 1
+            setIsDraggingFileOver(true)
+          }
         }}
-        onDragLeave={() => setIsDraggingFileOver(false)}
+        onDragOver={(e) => {
+          e.preventDefault()
+        }}
+        onDragLeave={() => {
+          if (fileDragDepthRef.current > 0) {
+            fileDragDepthRef.current -= 1
+            if (fileDragDepthRef.current === 0) {
+              setIsDraggingFileOver(false)
+            }
+          }
+        }}
         onDrop={handleDropFiles}
         className={cn(
           'relative min-h-0 w-full flex-1 touch-none overscroll-none overflow-hidden select-none',
@@ -2739,7 +4051,52 @@ export function InfiniteCanvasWorkbench() {
         )}
         style={bgStyle}
       >
-        {/* 参考点选模式顶部悬浮提示胶囊（借鉴 canvas.best） */}
+        {/* 窄屏 / 平板端左上角紧凑缩放控制胶囊（<1024px 始终可见且不遮挡底部创作坞） */}
+        <div
+          data-canvas-interactive="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="atelier-glass absolute top-3 left-3 z-20 inline-flex items-center gap-0.5 rounded-full border border-border/90 bg-card/92 p-1 shadow-md backdrop-blur-md lg:hidden"
+        >
+          <button
+            type="button"
+            aria-label="缩小"
+            title="缩小"
+            onClick={() => adjustZoomCenter(-0.1)}
+            className="flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground/85 hover:bg-secondary"
+          >
+            <MinusIcon className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label={`当前缩放 ${Math.round(activeProject.zoom * 100)}%，点击重置为 100%`}
+            title="重置为 100%"
+            onClick={handleResetZoom}
+            className="min-w-[42px] cursor-pointer px-1 text-center font-mono text-xs font-bold tabular-nums text-[#855B00] dark:text-[#F5C443]"
+          >
+            {Math.round(activeProject.zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            aria-label="放大"
+            title="放大"
+            onClick={() => adjustZoomCenter(0.1)}
+            className="flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground/85 hover:bg-secondary"
+          >
+            <PlusIcon className="size-3.5" />
+          </button>
+          <span className="mx-0.5 h-3.5 w-px bg-border/80" />
+          <button
+            type="button"
+            aria-label="居中适配全部节点"
+            title="居中适配"
+            onClick={handleFitView}
+            className="flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            <Maximize2Icon className="size-3.5" />
+          </button>
+        </div>
+
+        {/* 参考点选模式顶部悬浮提示胶囊（层级低于抽屉 z-35，且在窄屏下位于缩放胶囊下方避免重叠） */}
         <AnimatePresence>
           {pickingTargetNode && (
             <motion.div
@@ -2750,20 +4107,148 @@ export function InfiniteCanvasWorkbench() {
               animate={{ opacity: 1, y: 0 }}
               exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -8 }}
               transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
-              className="atelier-glass absolute top-3 left-1/2 z-35 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#D9381E]/45 bg-card/95 py-1.5 pr-1.5 pl-3.5 text-xs shadow-xl"
+              className={cn(
+                'atelier-glass absolute top-14 left-1/2 z-25 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[#D9381E]/45 bg-card/95 py-1.5 pr-1.5 pl-3.5 text-xs shadow-xl sm:top-3',
+                drawerOpen && 'md:left-[calc((100%-352px)/2)]'
+              )}
             >
               <Link2Icon className="size-3.5 shrink-0 text-[#D9381E]" />
-              <span className="max-w-[260px] truncate font-medium text-foreground sm:max-w-none">
-                点选任意节点接入「{pickingTargetNode.title}」 · 再次点击可断开
+              <span className="max-w-[200px] truncate font-medium text-foreground sm:max-w-none">
+                点击节点接入「{pickingTargetNode.title}」
               </span>
               <button
                 type="button"
                 onClick={() => setPickingTargetId(null)}
-                className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full bg-[#D9381E] px-2.5 text-xs font-bold text-white hover:opacity-90"
+                className="inline-flex h-6.5 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[#D9381E] px-2.5 text-xs font-bold text-white hover:opacity-90"
               >
                 <CheckIcon className="size-3" />
                 <span>完成</span>
               </button>
+            </motion.div>
+          )}
+          {wiringDraft && !pickingTargetNode && (
+            <motion.div
+              key="wiring-draft-banner"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -8 }}
+              transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
+              className={cn(
+                'atelier-glass pointer-events-none absolute top-14 left-1/2 z-25 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[#E5A918]/55 bg-card/95 px-3.5 py-1.5 text-xs shadow-xl sm:top-3',
+                drawerOpen && 'md:left-[calc((100%-352px)/2)]'
+              )}
+            >
+              <Link2Icon className="size-3.5 shrink-0 text-[#B88300] dark:text-[#F5C443]" />
+              <span className="truncate font-medium text-foreground">
+                拖到目标节点松手连线，或拖到空白处松手直接新建生图节点 · Esc 取消
+              </span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* 空画布快速开始卡（0 节点时浮现，不遮挡右键/拖拽/底栏，加入任意节点即自动消失） */}
+        <AnimatePresence>
+          {activeProject.nodes.length === 0 && !isDraggingFileOver && (
+            <motion.div
+              key="canvas-empty-guide"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.98 }}
+              transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
+              className={cn(
+                'pointer-events-none absolute inset-0 z-15 flex items-center justify-center p-4 pb-20 transition-[right] duration-200',
+                drawerOpen && 'md:right-[352px]'
+              )}
+            >
+              <div
+                data-canvas-interactive="true"
+                onPointerDown={(e) => e.stopPropagation()}
+                className="atelier-glass pointer-events-auto w-full max-w-[520px] rounded-3xl border border-border/90 bg-card/94 p-5 shadow-[0_20px_52px_rgba(20,18,14,0.12)] backdrop-blur-md dark:shadow-[0_20px_52px_rgba(0,0,0,0.48)]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-bold text-foreground">从这里开始画布创作</div>
+                  <div className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-secondary/60 px-2.5 py-1 text-xs text-muted-foreground">
+                    <span className="font-semibold text-foreground">1 放图或写词</span>
+                    <span aria-hidden="true">→</span>
+                    <span className="font-semibold text-foreground">2 连线拼装</span>
+                    <span aria-hidden="true">→</span>
+                    <span className="font-semibold text-foreground">3 点击生图</span>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => spawnNonOverlappingCenterNode('image')}
+                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-[#E5A918]/45 bg-[#E5A918]/10 p-3 text-left transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918] hover:bg-[#E5A918]/18 active:scale-[0.98]"
+                  >
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-[#E5A918]/20 text-[#855B00] dark:text-[#F5C443]">
+                      <SparklesIcon className="size-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold text-foreground">自由文生图</span>
+                      <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                        放入一个生图节点，直接输入描述出图
+                      </span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      autoConnectNextUploadRef.current = true
+                      fileUploadInputRef.current?.click()
+                    }}
+                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/60 hover:bg-secondary/80 active:scale-[0.98]"
+                  >
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-background/80 text-foreground">
+                      <ImagePlusIcon className="size-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold text-foreground">上传参考图转绘</span>
+                      <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                        选图后自动连好生图节点，马上就能生成
+                      </span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openDrawerOnTab('gallery')}
+                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#19857B]/55 hover:bg-secondary/80 active:scale-[0.98]"
+                  >
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-[#19857B]/12 text-[#116E65] dark:text-[#5EEAD4]">
+                      <ImagesIcon className="size-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold text-foreground">从画廊搭流程</span>
+                      <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                        挑选社区案例，一键生成完整连线
+                      </span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleLoadStarterIntoCurrentCanvas}
+                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/60 hover:bg-secondary/80 active:scale-[0.98]"
+                  >
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-background/80 text-[#B88300] dark:text-[#F5C443]">
+                      <LayoutTemplateIcon className="size-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold text-foreground">载入引导示例</span>
+                      <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                        放入一套现成连线示范，点生成即看效果
+                      </span>
+                    </span>
+                  </button>
+                </div>
+
+                <div className="mt-3.5 border-t border-border/70 pt-3 text-center text-xs text-muted-foreground">
+                  支持直接拖入本地图片 · {formatShortcut('V')} 粘贴截图或文字 · 拖节点右侧圆点可连线 · 右键空白处快速新建
+                </div>
+              </div>
             </motion.div>
           )}
         </AnimatePresence>
@@ -2789,7 +4274,7 @@ export function InfiniteCanvasWorkbench() {
                 <UploadIcon className="mx-auto mb-2 size-7 text-[#B88300] dark:text-[#F5C443]" />
                 <div className="text-sm font-bold">松开鼠标，将本地图片放入画布</div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  支持多图同时拖入，连线即可参与参考生图
+                  支持多图同时拖入，连线即可参与参考生成
                 </div>
               </motion.div>
             </motion.div>
@@ -2835,14 +4320,7 @@ export function InfiniteCanvasWorkbench() {
               </linearGradient>
             </defs>
 
-            {activeProject.edges.map((edge) => {
-              const from = nodeMap.get(edge.fromId)
-              const to = nodeMap.get(edge.toId)
-              if (!from || !to) return null
-              const p1 = getPortCoords(from, 'out')
-              const p2 = getPortCoords(to, 'in')
-              const d = buildBezierPath(p1.x, p1.y, p2.x, p2.y)
-              const muted = Boolean(from.muted)
+            {edgeGeometries.map(({ edge, from, d, muted }) => {
               const hovered = hoveredEdgeId === edge.id
 
               return (
@@ -2868,6 +4346,19 @@ export function InfiniteCanvasWorkbench() {
                     strokeDasharray={muted ? '6 6' : undefined}
                     strokeLinecap="round"
                   />
+                  {/* 宽热区透明命中路径：悬停任意连线弧段即可唤出断开按钮 */}
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={18}
+                    strokeLinecap="round"
+                    style={{ pointerEvents: 'stroke' }}
+                    onMouseEnter={() => setHoveredEdgeId(edge.id)}
+                    onMouseLeave={() =>
+                      setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))
+                    }
+                  />
                 </g>
               )
             })}
@@ -2890,21 +4381,16 @@ export function InfiniteCanvasWorkbench() {
             )}
           </svg>
 
-          {/* 每条连线中点的可点击断开按钮（双主题自适应，悬停浮现不干扰纸面） */}
-          {activeProject.edges.map((edge) => {
-            const from = nodeMap.get(edge.fromId)
-            const to = nodeMap.get(edge.toId)
-            if (!from || !to) return null
-            const p1 = getPortCoords(from, 'out')
-            const p2 = getPortCoords(to, 'in')
-            const mid = getBezierMidpoint(p1.x, p1.y, p2.x, p2.y)
+          {/* 每条连线中点的可点击断开按钮（扩大点击热区 + 曲率悬停高亮浮现） */}
+          {edgeGeometries.map(({ edge, mid }) => {
+            const isEdgeHovered = hoveredEdgeId === edge.id
             return (
               <button
                 key={`cut-${edge.id}`}
                 type="button"
                 data-canvas-interactive="true"
                 onMouseEnter={() => setHoveredEdgeId(edge.id)}
-                onMouseLeave={() => setHoveredEdgeId(null)}
+                onMouseLeave={() => setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))}
                 onClick={(e) => {
                   e.stopPropagation()
                   playMechanicalSwitch(0.85)
@@ -2916,9 +4402,14 @@ export function InfiniteCanvasWorkbench() {
                 title="断开连线"
                 aria-label="断开连线"
                 style={{
-                  transform: `translate3d(${mid.x - 11}px, ${mid.y - 11}px, 0)`,
+                  transform: `translate3d(${mid.x - 12}px, ${mid.y - 12}px, 0)`,
                 }}
-                className="absolute top-0 left-0 z-15 flex size-5.5 cursor-pointer items-center justify-center rounded-full border border-border/90 bg-card/95 text-muted-foreground opacity-25 shadow-sm transition-[scale,opacity,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:scale-115 hover:border-[#D9381E] hover:bg-[#D9381E] hover:text-white hover:opacity-100 active:scale-95"
+                className={cn(
+                  "absolute top-0 left-0 z-15 flex size-6 cursor-pointer items-center justify-center rounded-full border shadow-sm transition-[scale,opacity,background-color,border-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-2.5 before:content-[''] active:scale-95",
+                  isEdgeHovered
+                    ? 'scale-110 border-[#D9381E] bg-[#D9381E] text-white opacity-100'
+                    : 'border-border/90 bg-card/95 text-muted-foreground opacity-30 hover:scale-110 hover:border-[#D9381E] hover:bg-[#D9381E] hover:text-white hover:opacity-100'
+                )}
               >
                 <XIcon className="size-3" />
               </button>
@@ -2930,7 +4421,17 @@ export function InfiniteCanvasWorkbench() {
             const canPickAsUpstream =
               Boolean(pickingTargetId) &&
               node.id !== pickingTargetId &&
-              !wouldCreateCycle(activeProject.edges, node.id, pickingTargetId!)
+              !wouldCreateCycle(
+                activeProject.edges,
+                node.id,
+                pickingTargetId!,
+                activeProject.nodes,
+                measuredHeights,
+                groupMemberMap
+              )
+            const isValidTarget = Boolean(
+              wiringDraft && isValidWireDropTarget(wiringDraft.fromId, node)
+            )
             return (
               <CanvasNodeCard
                 key={node.id}
@@ -2938,17 +4439,24 @@ export function InfiniteCanvasWorkbench() {
                 allNodes={activeProject.nodes}
                 allEdges={activeProject.edges}
                 selected={selectedIds.has(node.id)}
+                selectedCount={selectedIds.size}
                 isConnecting={Boolean(wiringDraft)}
-                isValidDropTarget={
-                  Boolean(wiringDraft) &&
-                  node.kind === 'image' &&
-                  wiringDraft?.fromId !== node.id
-                }
+                isValidDropTarget={isValidTarget}
+                isWireTargetHovered={hoveredWireTargetId === node.id}
                 pickingTargetId={pickingTargetId}
                 isPickedUpstream={pickedUpstreamSet.has(node.id)}
                 canPickAsUpstream={canPickAsUpstream}
                 brushes={availableBrushes}
                 stylePresets={stylePresets}
+                userCharacters={userCharacters}
+                isAuthenticated={Boolean(user)}
+                isAdmin={user?.role === 'admin'}
+                userCredits={user?.creditBalance ?? 0}
+                providersLoaded={providersLoaded}
+                isCancelling={cancellingNodeIds.has(node.id)}
+                measuredHeights={measuredHeights}
+                onRegisterNodeEl={registerNodeEl}
+                shouldSuppressClick={() => performance.now() < suppressClickUntilRef.current}
                 onPointerDownNode={handleNodePointerDown}
                 onContextMenuNode={handleNodeContextMenu}
                 onStartWireFromOut={handleStartWireFromOut}
@@ -2964,7 +4472,7 @@ export function InfiniteCanvasWorkbench() {
                 onSpawnImageFromNode={handleSpawnImageFromNode}
                 onSpawnBranchesFromNode={handleSpawnBranchesFromNode}
                 onRunImageNode={(n) => void handleRunImageNode(n)}
-                onCancelImageNode={handleCancelImageNode}
+                onCancelImageNode={(id) => void handleCancelImageNode(id)}
                 onUngroupNode={handleUngroupNode}
                 onZoomImage={(url, title) => setZoomUrl({ url, title })}
                 onPublishJob={(job) => setPublishJob(job)}
@@ -2992,19 +4500,17 @@ export function InfiniteCanvasWorkbench() {
                   <div className="truncate px-2.5 py-1 text-xs font-medium text-muted-foreground">
                     {contextTargetNode.title}
                   </div>
-                  {contextTargetNode.kind !== 'group' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleDuplicateNode(contextTargetNode.id)
-                        setContextMenu(null)
-                      }}
-                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
-                    >
-                      <span>复制节点</span>
-                      <CopyIcon className="size-3.5 text-muted-foreground" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDuplicateNode(contextTargetNode.id)
+                      setContextMenu(null)
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                  >
+                    <span>{contextTargetNode.kind === 'group' ? '复制编组' : '复制节点'}</span>
+                    <CopyIcon className="size-3.5 text-muted-foreground" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -3052,7 +4558,7 @@ export function InfiniteCanvasWorkbench() {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
                     >
-                      <span>{contextTargetNode.muted ? '恢复接入' : '临时静音'}</span>
+                      <span>{contextTargetNode.muted ? '恢复参与' : '暂停参与'}</span>
                       {contextTargetNode.muted ? (
                         <Volume2Icon className="size-3.5 text-muted-foreground" />
                       ) : (
@@ -3069,7 +4575,7 @@ export function InfiniteCanvasWorkbench() {
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
                     >
-                      <span>解散编组</span>
+                      <span>拆组</span>
                       <UngroupIcon className="size-3.5 text-muted-foreground" />
                     </button>
                   )}
@@ -3093,7 +4599,7 @@ export function InfiniteCanvasWorkbench() {
                   </div>
                   {[
                     {
-                      label: '提示词',
+                      label: '画面描述',
                       action: () =>
                         spawnNodeAt(createTextNode(contextMenu.worldX, contextMenu.worldY, 'prompt')),
                     },
@@ -3110,7 +4616,7 @@ export function InfiniteCanvasWorkbench() {
                     {
                       label: '生图节点',
                       action: () => {
-                        const defaultBrush = availableBrushes[0]
+                        const defaultBrush = pickDefaultCanvasBrush(availableBrushes)
                         spawnNodeAt(
                           createImageNode(contextMenu.worldX, contextMenu.worldY, {
                             providerId: defaultBrush?.providerId,
@@ -3123,7 +4629,7 @@ export function InfiniteCanvasWorkbench() {
                       },
                     },
                     {
-                      label: '素材编组',
+                      label: '编组',
                       action: () =>
                         spawnNodeAt(createGroupNode(contextMenu.worldX, contextMenu.worldY)),
                     },
@@ -3183,284 +4689,312 @@ export function InfiniteCanvasWorkbench() {
           )}
         </AnimatePresence>
 
-        {/* 左下角：可展开小地图 + 视图缩放与快捷键胶囊（lg+ 展示，避免与底部居中创作坞在中窄屏碰撞） */}
+        {/* 底部统一悬浮工具区：Flex 自适应避免在 768px / 1024px / 1200px 与小地图或素材库抽屉碰撞 */}
         <div
-          data-canvas-interactive="true"
-          onPointerDown={(e) => e.stopPropagation()}
-          className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-25 hidden flex-col items-start gap-2 lg:flex"
+          className={cn(
+            'pointer-events-none absolute right-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-25 flex items-end justify-center gap-3 transition-[right] duration-200 lg:justify-between',
+            drawerOpen && 'md:right-[352px]'
+          )}
         >
-          <AnimatePresence>
-            {minimapOpen && (
-              <motion.div
-                key="canvas-minimap-panel"
-                initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.97 }}
-                transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
-              >
-                <CanvasMiniMap
-                  nodes={activeProject.nodes}
-                  edges={activeProject.edges}
-                  pan={activeProject.pan}
-                  zoom={activeProject.zoom}
-                  viewportSize={viewportSize}
-                  selectedIds={selectedIds}
-                  onJumpToWorldCenter={(wx, wy) => {
-                    updateActiveProject((p) => ({
-                      ...p,
-                      pan: {
-                        x: Math.round(viewportSize.width / 2 - wx * p.zoom),
-                        y: Math.round(viewportSize.height / 2 - wy * p.zoom),
-                      },
-                    }))
-                  }}
-                />
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          <div className="atelier-glass inline-flex items-center gap-0.5 rounded-full border border-border/90 bg-card/92 p-1 shadow-[0_12px_30px_rgba(20,18,14,0.14)] backdrop-blur-md dark:shadow-[0_12px_30px_rgba(0,0,0,0.48)]">
-            <button
-              type="button"
-              onClick={() => {
-                playMechanicalSwitch(minimapOpen ? 0.94 : 1.06)
-                setMinimapOpen((v) => !v)
-              }}
-              aria-label="切换小地图"
-              title={minimapOpen ? '收起小地图' : '展开小地图'}
-              className={cn(
-                'flex size-7.5 cursor-pointer items-center justify-center rounded-full transition-colors',
-                minimapOpen
-                  ? 'bg-[#E5A918]/20 text-[#855B00] dark:text-[#F5C443]'
-                  : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
-              )}
-            >
-              <MapIcon className="size-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={handleFitView}
-              aria-label="居中适配全部节点"
-              title="居中适配 (0)"
-              className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-            >
-              <Maximize2Icon className="size-3.5" />
-            </button>
-
-            <span className="mx-0.5 h-4 w-px bg-border/80" />
-
-            <button
-              type="button"
-              aria-label="缩小"
-              title="缩小"
-              onClick={() => adjustZoomCenter(-0.1)}
-              className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-foreground/85 transition-colors hover:bg-secondary"
-            >
-              <MinusIcon className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleResetZoom}
-              className="min-w-[44px] cursor-pointer px-1 text-center font-mono text-xs font-bold tabular-nums text-[#855B00] hover:underline dark:text-[#F5C443]"
-              title="重置为 100% (1)"
-            >
-              {Math.round(activeProject.zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              aria-label="放大"
-              title="放大"
-              onClick={() => adjustZoomCenter(0.1)}
-              className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-foreground/85 transition-colors hover:bg-secondary"
-            >
-              <PlusIcon className="size-3.5" />
-            </button>
-
-            <span className="mx-0.5 h-4 w-px bg-border/80" />
-
-            <Popover>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  aria-label="快捷键与操作说明"
-                  title="快捷键与操作说明"
-                  className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          {/* 左下角：可展开小地图 + 视图缩放与快捷键胶囊（lg+ 展示） */}
+          <div
+            data-canvas-interactive="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="pointer-events-auto hidden shrink-0 flex-col items-start gap-2 lg:flex"
+          >
+            <AnimatePresence>
+              {minimapOpen && (
+                <motion.div
+                  key="canvas-minimap-panel"
+                  initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.97 }}
+                  transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
                 >
-                  <HelpCircleIcon className="size-3.5" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent
-                side="top"
-                align="start"
-                sideOffset={10}
-                className="w-76 rounded-2xl border border-border bg-card/95 p-3.5 shadow-xl backdrop-blur-md"
-              >
-                <div className="mb-2.5 text-xs font-semibold text-foreground">快捷键与操作</div>
-                <dl className="space-y-1.5 text-xs">
-                  {[
-                    { key: 'V / H', label: '切换选择框选 / 抓手平移' },
-                    { key: '按住 Space / 中键', label: '临时平移画布' },
-                    { key: '点「连参考」或拖端口', label: '连接上游节点' },
-                    { key: `${formatShortcut('C')} / ${formatShortcut('V')}`, label: '复制粘贴节点、截图或文字' },
-                    { key: `${formatShortcut('D')} / ${formatShortcut('A')}`, label: '快速复制 / 全选节点' },
-                    { key: `${formatShortcut('G')} / ${formatShortcut('G', { shift: true })}`, label: '编组 / 拆组' },
-                    { key: '0 / 1 / Esc', label: '居中适配 / 100% / 取消选择' },
-                  ].map((item) => (
-                    <div key={item.key} className="flex items-center justify-between gap-3">
-                      <dt className="shrink-0 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-xs text-foreground">
-                        {item.key}
-                      </dt>
-                      <dd className="text-right text-muted-foreground">{item.label}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </PopoverContent>
-            </Popover>
-          </div>
-        </div>
-
-        {/* 底部居中悬浮创作坞（借鉴 canvas.best：模式切换 | 节点创建 | 底纹与删除） */}
-        <div
-          data-canvas-interactive="true"
-          onPointerDown={(e) => e.stopPropagation()}
-          className="atelier-glass no-scrollbar absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-25 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full border border-border/90 bg-card/94 p-1 shadow-[0_14px_36px_rgba(20,18,14,0.16)] backdrop-blur-md dark:shadow-[0_16px_40px_rgba(0,0,0,0.55)]"
-        >
-          {/* 模式切换：选择 / 平移 */}
-          <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-secondary/65 p-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                playMechanicalSwitch(1.04)
-                setToolMode('select')
-              }}
-              aria-label="选择模式 (V)"
-              title="选择与框选 (V)"
-              className={cn(
-                'flex size-7.5 cursor-pointer items-center justify-center rounded-full transition-colors',
-                toolMode === 'select' && !spacePanActive
-                  ? 'bg-foreground text-background shadow-xs dark:bg-[#E5A918] dark:text-[#151412]'
-                  : 'text-muted-foreground hover:text-foreground'
+                  <CanvasMiniMap
+                    nodes={activeProject.nodes}
+                    edges={activeProject.edges}
+                    pan={activeProject.pan}
+                    zoom={activeProject.zoom}
+                    viewportSize={viewportSize}
+                    selectedIds={selectedIds}
+                    measuredHeights={measuredHeights}
+                    onJumpToWorldCenter={(wx, wy) => {
+                      updateActiveProject((p) => ({
+                        ...p,
+                        pan: {
+                          x: Math.round(viewportSize.width / 2 - wx * p.zoom),
+                          y: Math.round(viewportSize.height / 2 - wy * p.zoom),
+                        },
+                      }))
+                    }}
+                  />
+                </motion.div>
               )}
-            >
-              <MousePointer2Icon className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                playMechanicalSwitch(0.96)
-                setToolMode('pan')
-              }}
-              aria-label="平移模式 (H)"
-              title="抓手平移 (H / 按住 Space)"
-              className={cn(
-                'flex size-7.5 cursor-pointer items-center justify-center rounded-full transition-colors',
-                toolMode === 'pan' || spacePanActive
-                  ? 'bg-foreground text-background shadow-xs dark:bg-[#E5A918] dark:text-[#151412]'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              <HandIcon className="size-3.5" />
-            </button>
-          </div>
+            </AnimatePresence>
 
-          <span className="mx-0.5 h-4 w-px shrink-0 bg-border/80" />
-
-          {/* 节点快捷创建 */}
-          <button
-            type="button"
-            onClick={() => spawnNonOverlappingCenterNode('prompt')}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary"
-          >
-            <PlusIcon className="size-3.5 text-[#D9381E]" />
-            <span>提示词</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => spawnNonOverlappingCenterNode('optics')}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary"
-          >
-            <ApertureIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
-            <span>光影</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => spawnNonOverlappingCenterNode('atmos')}
-            className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary md:inline-flex"
-          >
-            <SunIcon className="size-3.5 text-[#19857B]" />
-            <span>氛围</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => spawnNonOverlappingCenterNode('image')}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/55 bg-[#E5A918]/16 px-3 text-xs font-bold whitespace-nowrap text-[#855B00] transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918] hover:bg-[#E5A918]/26 active:scale-[0.97] dark:text-[#F5C443]"
-          >
-            <SparklesIcon className="size-3.5" />
-            <span>生图节点</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => spawnNonOverlappingCenterNode('group')}
-            title="新建编组框"
-            className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary xl:inline-flex"
-          >
-            <GroupIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
-            <span>编组</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => fileUploadInputRef.current?.click()}
-            title="上传本地参考图"
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-          >
-            <ImagePlusIcon className="size-3.5" />
-            <span className="hidden sm:inline">本地图</span>
-          </button>
-
-          <span className="mx-0.5 hidden h-4 w-px shrink-0 bg-border/80 sm:block" />
-
-          {/* 画布底纹切换 */}
-          <button
-            type="button"
-            title="切换画布底纹"
-            onClick={() => {
-              playBrassDialTick()
-              const currIdx = BG_CYCLE.findIndex((b) => b.id === activeProject.bgPattern)
-              const next = BG_CYCLE[(currIdx + 1) % BG_CYCLE.length]
-              updateActiveProject((p) => ({ ...p, bgPattern: next.id }))
-            }}
-            className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:inline-flex"
-          >
-            <GridIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
-            <span>{BG_CYCLE.find((b) => b.id === activeProject.bgPattern)?.label}</span>
-          </button>
-
-          {/* 选中节点时上下文删除按钮 */}
-          {selectedIds.size > 0 && (
-            <>
-              <span className="mx-0.5 h-4 w-px shrink-0 bg-border/80" />
+            <div className="atelier-glass inline-flex items-center gap-0.5 rounded-full border border-border/90 bg-card/92 p-1 shadow-[0_12px_30px_rgba(20,18,14,0.14)] backdrop-blur-md dark:shadow-[0_12px_30px_rgba(0,0,0,0.48)]">
               <button
                 type="button"
-                onClick={handleDeleteSelected}
-                aria-label="删除选中节点"
-                title={`删除选中 (${selectedIds.size})`}
-                className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-destructive transition-colors hover:bg-destructive/12"
+                onClick={() => {
+                  playMechanicalSwitch(minimapOpen ? 0.94 : 1.06)
+                  setMinimapOpen((v) => !v)
+                }}
+                aria-label="切换小地图"
+                title={minimapOpen ? '收起小地图' : '展开小地图'}
+                className={cn(
+                  'flex size-7.5 cursor-pointer items-center justify-center rounded-full transition-colors',
+                  minimapOpen
+                    ? 'bg-[#E5A918]/20 text-[#855B00] dark:text-[#F5C443]'
+                    : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
+                )}
               >
-                <Trash2Icon className="size-3.5" />
+                <MapIcon className="size-3.5" />
               </button>
-            </>
-          )}
+
+              <button
+                type="button"
+                onClick={handleFitView}
+                aria-label="居中适配全部节点"
+                title="居中适配 (0)"
+                className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              >
+                <Maximize2Icon className="size-3.5" />
+              </button>
+
+              <button
+                type="button"
+                aria-label="切换画布底纹"
+                title={`画布底纹：${BG_CYCLE.find((b) => b.id === activeProject.bgPattern)?.label ?? '点阵'}（点击切换）`}
+                onClick={() => {
+                  playBrassDialTick()
+                  const currIdx = BG_CYCLE.findIndex((b) => b.id === activeProject.bgPattern)
+                  const next = BG_CYCLE[(currIdx + 1) % BG_CYCLE.length]
+                  updateActiveProject((p) => ({ ...p, bgPattern: next.id }))
+                }}
+                className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              >
+                <GridIcon className="size-3.5" />
+              </button>
+
+              <span className="mx-0.5 h-4 w-px bg-border/80" />
+
+              <button
+                type="button"
+                aria-label="缩小"
+                title="缩小"
+                onClick={() => adjustZoomCenter(-0.1)}
+                className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-foreground/85 transition-colors hover:bg-secondary"
+              >
+                <MinusIcon className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleResetZoom}
+                aria-label={`当前缩放 ${Math.round(activeProject.zoom * 100)}%，点击重置为 100%`}
+                className="min-w-[44px] cursor-pointer px-1 text-center font-mono text-xs font-bold tabular-nums text-[#855B00] hover:underline dark:text-[#F5C443]"
+                title="重置为 100% (1)"
+              >
+                {Math.round(activeProject.zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                aria-label="放大"
+                title="放大"
+                onClick={() => adjustZoomCenter(0.1)}
+                className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-foreground/85 transition-colors hover:bg-secondary"
+              >
+                <PlusIcon className="size-3.5" />
+              </button>
+
+              <span className="mx-0.5 h-4 w-px bg-border/80" />
+
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="快捷键与操作说明"
+                    title="快捷键与操作说明"
+                    className="flex size-7.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  >
+                    <HelpCircleIcon className="size-3.5" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent
+                  side="top"
+                  align="start"
+                  sideOffset={10}
+                  className="w-80 rounded-2xl border border-border bg-card/95 p-3.5 shadow-xl backdrop-blur-md"
+                >
+                  <div className="mb-2 text-xs font-semibold text-foreground">3 步上手</div>
+                  <ol className="mb-3 space-y-1 rounded-xl border border-border/70 bg-secondary/45 px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
+                    <li>1. 放参考图、拖入素材，或新建「画面描述」</li>
+                    <li>2. 拖节点右侧圆点到「生图节点」（或点「连参考」）</li>
+                    <li>3. 在生图节点选画笔并点击生成；拖线松手空白处可直接建节点</li>
+                  </ol>
+                  <div className="mb-2 text-xs font-semibold text-foreground">快捷键与操作</div>
+                  <dl className="space-y-1.5 text-xs">
+                    {[
+                      { key: 'V / H', label: '切换选择框选 / 抓手平移' },
+                      { key: 'Shift + 拖动', label: '框选多个节点' },
+                      { key: '按住 Space / 中键', label: '临时平移画布' },
+                      { key: '连参考 / 拖端口', label: '连接上游节点' },
+                      { key: `${formatShortcut('Z')} / ${formatShortcut('Z', { shift: true })}`, label: '撤销 / 重做操作' },
+                      { key: `${formatShortcut('C')} / ${formatShortcut('V')}`, label: '复制粘贴节点、截图或文字' },
+                      { key: `${formatShortcut('D')} / ${formatShortcut('A')}`, label: '快速复制 / 全选节点' },
+                      { key: `${formatShortcut('G')} / ${formatShortcut('G', { shift: true })}`, label: '编组 / 拆组' },
+                      { key: 'Delete / Backspace', label: '删除选中节点' },
+                      { key: '0 / 1 / Esc', label: '居中适配 / 100% / 取消选择' },
+                    ].map((item) => (
+                      <div key={item.key} className="flex items-center justify-between gap-3">
+                        <dt className="shrink-0 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-xs text-foreground">
+                          {item.key}
+                        </dt>
+                        <dd className="text-right text-muted-foreground">{item.label}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </PopoverContent>
+              </Popover>
+            </div>
+          </div>
+
+          {/* 底部居中悬浮创作坞 */}
+          <div
+            data-canvas-interactive="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="atelier-glass no-scrollbar pointer-events-auto flex max-w-full min-w-0 items-center gap-1 overflow-x-auto rounded-full border border-border/90 bg-card/94 p-1 shadow-[0_14px_36px_rgba(20,18,14,0.16)] backdrop-blur-md dark:shadow-[0_16px_40px_rgba(0,0,0,0.55)]"
+          >
+            {/* 模式切换：选择 / 平移 */}
+            <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-secondary/65 p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  playMechanicalSwitch(1.04)
+                  setToolMode('select')
+                }}
+                aria-label="选择模式 (V)"
+                title="选择与框选 (V)"
+                className={cn(
+                  'flex size-7.5 cursor-pointer items-center justify-center rounded-full transition-colors',
+                  toolMode === 'select' && !spacePanActive
+                    ? 'bg-foreground text-background shadow-xs dark:bg-[#E5A918] dark:text-[#151412]'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <MousePointer2Icon className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  playMechanicalSwitch(0.96)
+                  setToolMode('pan')
+                }}
+                aria-label="平移模式 (H)"
+                title="抓手平移 (H / 按住 Space)"
+                className={cn(
+                  'flex size-7.5 cursor-pointer items-center justify-center rounded-full transition-colors',
+                  toolMode === 'pan' || spacePanActive
+                    ? 'bg-foreground text-background shadow-xs dark:bg-[#E5A918] dark:text-[#151412]'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <HandIcon className="size-3.5" />
+              </button>
+            </div>
+
+            <span className="mx-0.5 h-4 w-px shrink-0 bg-border/80" />
+
+            {/* 节点快捷创建（按创作主次排序：生图 → 参考图 → 描述/拆词 → 编组） */}
+            <button
+              type="button"
+              onClick={() => spawnNonOverlappingCenterNode('image')}
+              title="新建生图节点：直接写词或连参考图出图"
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/55 bg-[#E5A918]/16 px-3 text-xs font-bold whitespace-nowrap text-[#855B00] transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918] hover:bg-[#E5A918]/26 active:scale-[0.97] dark:text-[#F5C443]"
+            >
+              <SparklesIcon className="size-3.5" />
+              <span>生图节点</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="上传本地参考图"
+              onClick={() => {
+                autoConnectNextUploadRef.current = false
+                fileUploadInputRef.current?.click()
+              }}
+              title="上传本地参考图，连线后即可参与转绘"
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary"
+            >
+              <ImagePlusIcon className="size-3.5 text-[#19857B]" />
+              <span className="hidden sm:inline">本地图</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => spawnNonOverlappingCenterNode('prompt')}
+              title="新建画面描述卡，连线到生图节点可复用提示词"
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary"
+            >
+              <PlusIcon className="size-3.5 text-[#D9381E]" />
+              <span>画面描述</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => spawnNonOverlappingCenterNode('optics')}
+              title="新建光影词卡，连线到生图节点叠加布光与镜头"
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <ApertureIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
+              <span>光影</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => spawnNonOverlappingCenterNode('atmos')}
+              title="新建氛围词卡，连线到生图节点叠加色调与质感"
+              className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground md:inline-flex"
+            >
+              <SunIcon className="size-3.5 text-[#19857B]" />
+              <span>氛围</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => spawnNonOverlappingCenterNode('group')}
+              title="新建编组框，打包整理多个相关节点"
+              className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground xl:inline-flex"
+            >
+              <GroupIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
+              <span>编组</span>
+            </button>
+
+            {/* 选中节点时上下文删除按钮 */}
+            {selectedIds.size > 0 && (
+              <>
+                <span className="mx-0.5 h-4 w-px shrink-0 bg-border/80" />
+                <button
+                  type="button"
+                  onClick={handleDeleteSelected}
+                  aria-label="删除选中节点"
+                  title={`删除选中 (${selectedIds.size})`}
+                  className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-destructive transition-colors hover:bg-destructive/12"
+                >
+                  <Trash2Icon className="size-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* 宽屏右侧对称占位，保证桌面创作坞视觉居中且不压左侧胶囊 */}
+          <div aria-hidden="true" className="hidden shrink-0 xl:block xl:w-[140px]" />
         </div>
 
         {/* 右侧素材库抽屉 */}
         <CanvasAssetDrawer
           open={drawerOpen}
+          requestedTab={drawerRequestedTab}
           onClose={() => setDrawerOpen(false)}
           history={history}
           activeFillTargetLabel={activeFillTargetLabel}
@@ -3499,7 +5033,7 @@ export function InfiniteCanvasWorkbench() {
                     x.providerId === inpaintNode.providerId &&
                     x.profile.profileId === inpaintNode.profileId
                 )
-              : undefined) ?? availableBrushes[0]
+              : undefined) ?? pickDefaultCanvasBrush(availableBrushes)
           if (!b) return 0
           const res =
             b.profile.resolutions.find((r) => r.resolution === inpaintNode?.resolution)
@@ -3508,10 +5042,38 @@ export function InfiniteCanvasWorkbench() {
             b.profile.resolutions[0]?.resolution
           return getEffectiveProfileCreditCost(b.profile, res)
         })()}
+        onBeforeUpload={(autoRun) => {
+          if (!inpaintNode) return false
+          const b =
+            availableBrushes.find(
+              (x) =>
+                x.providerId === inpaintNode.providerId &&
+                x.profile.profileId === inpaintNode.profileId
+            ) ?? pickDefaultCanvasBrush(availableBrushes)
+          if (!b) {
+            toast.error('当前暂无可用画笔，请稍后再试')
+            return false
+          }
+          if (autoRun && user) {
+            const res =
+              b.profile.resolutions.find((r) => r.resolution === inpaintNode.resolution)
+                ?.resolution ??
+              b.profile.defaultResolution ??
+              b.profile.resolutions[0]?.resolution
+            const cost = getEffectiveProfileCreditCost(b.profile, res)
+            if (user.role !== 'admin' && cost > 0 && user.creditBalance < cost) {
+              toast.error(`当前积分不足（需要 ${cost} 积分，余额 ${user.creditBalance} 积分）`)
+              openAccountModal('redeem')
+              return false
+            }
+          }
+          return true
+        }}
         onRequireAuth={() => {
+          reopenInpaintNodeIdRef.current = inpaintNode?.id ?? null
           setInpaintNode(null)
           openAuthModal('login')
-          toast.info('请先登录账号，再上传局部标注并执行重绘')
+          toast.info('请先登录后再上传局部标注并执行重绘')
         }}
         onOpenChange={(open) => {
           if (!open) setInpaintNode(null)

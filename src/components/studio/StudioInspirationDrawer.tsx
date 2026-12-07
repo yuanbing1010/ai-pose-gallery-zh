@@ -18,7 +18,7 @@ import { fetchPublicGalleryItemsApi } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
-import { useStudioActions } from '@/store/studioStore'
+import { useStudioActions, useStudioStore } from '@/store/studioStore'
 import type {
   GalleryCreationKind,
   GalleryItemDTO,
@@ -29,13 +29,13 @@ const KIND_OPTIONS: Array<{ id: 'all' | GalleryCreationKind; label: string }> = 
   { id: 't2i', label: '文生图' },
   { id: 'i2i_redraw', label: '参考转绘' },
   { id: 'visual_ref', label: '纯图参考' },
-  { id: 'recipe', label: '角色配方' },
+  { id: 'recipe', label: '参考组合' },
 ]
 
 function kindLabel(kind: GalleryCreationKind): string {
-  if (kind === 'i2i_redraw') return '转绘'
+  if (kind === 'i2i_redraw') return '参考转绘'
   if (kind === 'visual_ref') return '纯图参考'
-  if (kind === 'recipe') return '配方'
+  if (kind === 'recipe') return '参考组合'
   return '文生图'
 }
 
@@ -129,8 +129,53 @@ export function StudioInspirationDrawer({
     item: GalleryItemDTO,
     options?: { includeReferenceImages?: boolean; useArtworkAsReference?: boolean }
   ) => {
+    const live = useStudioStore.getState()
+    const hadExisting = Boolean(
+      live.userPrompt.trim() ||
+        live.sceneNote.trim() ||
+        live.recipe.portrait ||
+        live.recipe.costume ||
+        live.recipe.pose ||
+        (live.recipe.extraImages?.length ?? 0) > 0
+    )
+    const snapshot = {
+      studioMode: live.studioMode,
+      userPrompt: live.userPrompt,
+      sceneNote: live.sceneNote,
+      aspectRatio: live.aspectRatio,
+      stylePreset: live.stylePreset,
+      activeCustomStyleCard: live.activeCustomStyleCard,
+      activeCameraCard: live.activeCameraCard,
+      remixGallerySource: live.remixGallerySource,
+      recipe: {
+        portrait: live.recipe.portrait ?? null,
+        costume: live.recipe.costume ?? null,
+        pose: live.recipe.pose ?? null,
+        extraImages: [...(live.recipe.extraImages || [])],
+      },
+    }
     playBrassDialTick()
     applyGalleryRemix(item, options)
+    if (hadExisting) {
+      toast.success('已填入画廊灵感，原有创作内容已覆盖', {
+        duration: 5000,
+        action: {
+          label: '撤销',
+          onClick: () => {
+            const store = useStudioStore.getState()
+            store.setStudioMode(snapshot.studioMode)
+            store.setUserPrompt(snapshot.userPrompt)
+            store.setSceneNote(snapshot.sceneNote)
+            store.setAspectRatio(snapshot.aspectRatio)
+            store.setStylePreset(snapshot.stylePreset)
+            store.setActiveCustomStyleCard(snapshot.activeCustomStyleCard)
+            store.setActiveCameraCard(snapshot.activeCameraCard)
+            store.setRemixGallerySource(snapshot.remixGallerySource)
+            store.setRecipe(snapshot.recipe)
+          },
+        },
+      })
+    }
     onOpenChange(false)
   }
 
@@ -140,19 +185,19 @@ export function StudioInspirationDrawer({
 
   const resolveItemPrompt = (item: GalleryItemDTO): string => {
     if (!item.promptPublic) return ''
-    return (item.promptZh || item.promptText || '').trim()
+    return (item.promptText || item.promptZh || '').trim()
   }
 
   const handleCopyPrompt = async (item: GalleryItemDTO) => {
     const text = resolveItemPrompt(item)
     if (!text) {
-      toast.info('该作品未附带公开提示词')
+      toast.info('该作品未附带公开画面描述')
       return
     }
     try {
       await navigator.clipboard.writeText(text)
       setCopiedId(item.id)
-      toast.success('已复制提示词')
+      toast.success('已复制画面描述')
       window.setTimeout(() => {
         setCopiedId((curr) => (curr === item.id ? null : curr))
       }, 1600)
@@ -177,7 +222,7 @@ export function StudioInspirationDrawer({
           <div className="flex items-center justify-between gap-2">
             <SheetTitle className="flex items-center gap-2 text-base font-extrabold tracking-tight">
               <SparklesIcon className="size-4 text-[#E5A918]" />
-              <span>灵感词库</span>
+              <span>画廊</span>
               {total > 0 && (
                 <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
                   {total}
@@ -246,11 +291,13 @@ export function StudioInspirationDrawer({
                   </span>
                 )}
               </div>
-              <h3 className="text-sm font-extrabold text-foreground">{previewItem.title}</h3>
+              <h3 className="text-sm font-extrabold text-foreground">
+                {cleanInspirationDisplayText(previewItem.title) || previewItem.title}
+              </h3>
               {resolveItemPrompt(previewItem) && (
                 <div className="rounded-xl border border-border/80 bg-secondary/45 p-3">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-muted-foreground">提示词</span>
+                    <span className="text-xs font-semibold text-muted-foreground">画面描述</span>
                     <button
                       type="button"
                       onClick={() => void handleCopyPrompt(previewItem)}
@@ -265,7 +312,8 @@ export function StudioInspirationDrawer({
                     </button>
                   </div>
                   <p className="max-h-48 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-foreground/90">
-                    {resolveItemPrompt(previewItem)}
+                    {cleanInspirationDisplayText(resolveItemPrompt(previewItem)) ||
+                      resolveItemPrompt(previewItem)}
                   </p>
                 </div>
               )}
@@ -289,9 +337,7 @@ export function StudioInspirationDrawer({
                 <span>
                   {isVisualRefItem(previewItem)
                     ? '以此图转绘'
-                    : previewItem.creationKind === 'i2i_redraw'
-                      ? '换我的图做同款'
-                      : '填入创作台'}
+                    : '做同款'}
                 </span>
               </Button>
               {previewItem.referenceImages && previewItem.referenceImages.length > 0 && (
@@ -303,7 +349,7 @@ export function StudioInspirationDrawer({
                   className="h-9 rounded-full px-4 text-xs font-semibold"
                 >
                   <ImagesIcon className="size-3.5" />
-                  <span>带参考图填入</span>
+                  <span>原图复现</span>
                 </Button>
               )}
             </div>
@@ -317,8 +363,8 @@ export function StudioInspirationDrawer({
                 <Input
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="搜索标题、关键词或提示词…"
-                  className="h-10 rounded-xl bg-card pr-8 pl-8 text-base sm:h-9 sm:text-xs"
+                  placeholder="搜索标题、关键词或画面描述…"
+                  className="h-10 rounded-xl bg-card pr-8 pl-8 text-base sm:h-9 sm:text-sm"
                 />
                 {searchInput && (
                   <button
@@ -356,7 +402,7 @@ export function StudioInspirationDrawer({
               {loading ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
                   <LoaderCircleIcon className="size-5 animate-spin text-[#E5A918]" />
-                  <span>正在加载灵感词库…</span>
+                  <span>正在加载画廊…</span>
                 </div>
               ) : items.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
@@ -412,7 +458,7 @@ export function StudioInspirationDrawer({
                             }
                             className="h-7 w-full rounded-full px-2.5 text-xs font-semibold"
                           >
-                            {isVisualRefItem(item) ? '以此图转绘' : '一键填入'}
+                            {isVisualRefItem(item) ? '以此图转绘' : '做同款'}
                           </Button>
                         </div>
                       </article>

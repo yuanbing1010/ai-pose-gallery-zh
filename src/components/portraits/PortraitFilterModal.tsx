@@ -107,6 +107,7 @@ export function PortraitFilterModal({
     trait: Boolean(trait),
     style: styleName !== 'all',
   }
+  const hasActiveFilters = Boolean(section || hair || trait || styleName !== 'all')
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) setFilterSearch(''); onOpenChange(next) }}>
@@ -467,11 +468,12 @@ export function PortraitFilterModal({
         <div className="flex items-center justify-end gap-2.5 border-t border-border bg-muted/40 px-4 py-3">
           <button
             type="button"
+            disabled={!hasActiveFilters}
             onClick={() => {
               setFilterSearch('')
               onReset()
             }}
-            className="h-9 cursor-pointer rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97]"
+            className="h-9 cursor-pointer rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground transition-[transform,scale,translate,background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
           >
             重置
           </button>

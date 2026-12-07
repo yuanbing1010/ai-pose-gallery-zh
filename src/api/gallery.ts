@@ -49,7 +49,11 @@ export function buildPoseGroups(items: PoseItem[]): { items: PoseItem[]; groups:
     }
   }
 
-  groups.sort((a, b) => lines.indexOf(a.system) - lines.indexOf(b.system) || String(a.number).localeCompare(String(b.number)))
+  groups.sort(
+    (a, b) =>
+      lines.indexOf(a.system) - lines.indexOf(b.system) ||
+      String(a.number).localeCompare(String(b.number), undefined, { numeric: true })
+  )
   for (const group of groups) {
     group.order = ANGLES.map((a) => group.angles[a]).filter(Boolean)
     for (const item of group.items) {
@@ -170,9 +174,5 @@ export const costumesQuery = queryOptions({
 export const portraitsQuery = queryOptions({
   queryKey: ['gallery', 'portraits', GALLERY_DATA_VERSION],
   staleTime: Infinity,
-  queryFn: async () => {
-    const res = await fetch(`/data/portrait-zh.json?v=${GALLERY_DATA_VERSION}`)
-    if (!res.ok) throw new Error(`加载人像数据失败: HTTP ${res.status}`)
-    return (await res.json()) as PortraitItem[]
-  },
+  queryFn: async () => fetchStaticJson<PortraitItem[]>('/data/portrait-zh.json'),
 })

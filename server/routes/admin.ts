@@ -6,6 +6,7 @@ import {
   mergeToolPromptTemplates,
 } from '../../shared/characterKit'
 import {
+  DEFAULT_PLATFORM_CONFIG,
   DEFAULT_PROVIDER_PARAMS,
   PROVIDER_META,
   PROVIDER_ORDER,
@@ -520,7 +521,7 @@ adminRoutes.get('/overview', async (c) => {
     ).first<{ total: number; active_total: number | null }>(),
     c.env.DB.prepare(
       `SELECT
-         COALESCE(SUM(CASE WHEN type IN ('register_bonus', 'redeem_code', 'admin_adjust', 'daily_checkin') AND delta > 0 THEN delta ELSE 0 END), 0) AS issued,
+         COALESCE(SUM(CASE WHEN type IN ('register_bonus', 'redeem_code', 'admin_adjust', 'daily_checkin', 'gallery_reward') AND delta > 0 THEN delta ELSE 0 END), 0) AS issued,
          COALESCE(SUM(CASE WHEN type = 'generate_deduct' THEN -delta ELSE 0 END), 0) -
          COALESCE(SUM(CASE WHEN type = 'generate_refund' THEN delta ELSE 0 END), 0) AS net_consumed
        FROM credit_ledger`
@@ -2874,6 +2875,78 @@ adminRoutes.put('/settings', async (c) => {
     return c.json({ error: { message: '每日签到奖励积分必须为 0~10000 的整数' } }, 400)
   }
 
+  const galleryPublishRewardCredits =
+    body.galleryPublishRewardCredits !== undefined
+      ? parseIntSafe(body.galleryPublishRewardCredits, 0, 10_000)
+      : (current.galleryPublishRewardCredits ?? DEFAULT_PLATFORM_CONFIG.galleryPublishRewardCredits ?? 2)
+  if (galleryPublishRewardCredits === null) {
+    return c.json({ error: { message: '画廊投稿过审奖励积分必须为 0~10000 的整数' } }, 400)
+  }
+
+  const galleryPublishDailyLimit =
+    body.galleryPublishDailyLimit !== undefined
+      ? parseIntSafe(body.galleryPublishDailyLimit, 0, 100)
+      : (current.galleryPublishDailyLimit ?? DEFAULT_PLATFORM_CONFIG.galleryPublishDailyLimit ?? 3)
+  if (galleryPublishDailyLimit === null) {
+    return c.json({ error: { message: '每日投稿过审奖励上限必须为 0~100 的整数' } }, 400)
+  }
+
+  const galleryRemixMilestoneStep =
+    body.galleryRemixMilestoneStep !== undefined
+      ? parseIntSafe(body.galleryRemixMilestoneStep, 1, 100)
+      : (current.galleryRemixMilestoneStep ?? DEFAULT_PLATFORM_CONFIG.galleryRemixMilestoneStep ?? 3)
+  if (galleryRemixMilestoneStep === null) {
+    return c.json({ error: { message: '同款激励触发阈值必须为 1~100 的整数' } }, 400)
+  }
+
+  const galleryRemixRewardCredits =
+    body.galleryRemixRewardCredits !== undefined
+      ? parseIntSafe(body.galleryRemixRewardCredits, 0, 10_000)
+      : (current.galleryRemixRewardCredits ?? DEFAULT_PLATFORM_CONFIG.galleryRemixRewardCredits ?? 1)
+  if (galleryRemixRewardCredits === null) {
+    return c.json({ error: { message: '同款里程碑奖励积分必须为 0~10000 的整数' } }, 400)
+  }
+
+  const galleryRemixDailyLimit =
+    body.galleryRemixDailyLimit !== undefined
+      ? parseIntSafe(body.galleryRemixDailyLimit, 0, 100)
+      : (current.galleryRemixDailyLimit ?? DEFAULT_PLATFORM_CONFIG.galleryRemixDailyLimit ?? 5)
+  if (galleryRemixDailyLimit === null) {
+    return c.json({ error: { message: '每日同款激励奖励上限必须为 0~100 的整数' } }, 400)
+  }
+
+  const feedbackRewardCredits =
+    body.feedbackRewardCredits !== undefined
+      ? parseIntSafe(body.feedbackRewardCredits, 0, 10_000)
+      : (current.feedbackRewardCredits ?? DEFAULT_PLATFORM_CONFIG.feedbackRewardCredits ?? 2)
+  if (feedbackRewardCredits === null) {
+    return c.json({ error: { message: '提交意见反馈奖励积分必须为 0~10000 的整数' } }, 400)
+  }
+
+  const feedbackDailyLimit =
+    body.feedbackDailyLimit !== undefined
+      ? parseIntSafe(body.feedbackDailyLimit, 0, 100)
+      : (current.feedbackDailyLimit ?? DEFAULT_PLATFORM_CONFIG.feedbackDailyLimit ?? 1)
+  if (feedbackDailyLimit === null) {
+    return c.json({ error: { message: '每日意见反馈奖励上限必须为 0~100 的整数' } }, 400)
+  }
+
+  const wechatBindRewardCredits =
+    body.wechatBindRewardCredits !== undefined
+      ? parseIntSafe(body.wechatBindRewardCredits, 0, 10_000)
+      : (current.wechatBindRewardCredits ?? DEFAULT_PLATFORM_CONFIG.wechatBindRewardCredits ?? 10)
+  if (wechatBindRewardCredits === null) {
+    return c.json({ error: { message: '首次绑定微信奖励积分必须为 0~10000 的整数' } }, 400)
+  }
+
+  const firstCastRewardCredits =
+    body.firstCastRewardCredits !== undefined
+      ? parseIntSafe(body.firstCastRewardCredits, 0, 10_000)
+      : (current.firstCastRewardCredits ?? DEFAULT_PLATFORM_CONFIG.firstCastRewardCredits ?? 5)
+  if (firstCastRewardCredits === null) {
+    return c.json({ error: { message: '首次创建演员卡奖励积分必须为 0~10000 的整数' } }, 400)
+  }
+
   const maintenanceMode =
     typeof body.maintenanceMode === 'boolean'
       ? body.maintenanceMode
@@ -2977,6 +3050,15 @@ adminRoutes.put('/settings', async (c) => {
   const next: PlatformConfig = {
     registerBonusCredits: bonus,
     dailyCheckinCredits,
+    galleryPublishRewardCredits,
+    galleryPublishDailyLimit,
+    galleryRemixMilestoneStep,
+    galleryRemixRewardCredits,
+    galleryRemixDailyLimit,
+    feedbackRewardCredits,
+    feedbackDailyLimit,
+    wechatBindRewardCredits,
+    firstCastRewardCredits,
     maintenanceMode,
     maintenanceMessage,
     allowRegistration:
@@ -3524,7 +3606,7 @@ adminRoutes.get('/ledger', async (c) => {
   if (
     type &&
     type !== 'all' &&
-    ['register_bonus', 'redeem_code', 'admin_adjust', 'generate_deduct', 'generate_refund', 'daily_checkin'].includes(type)
+    ['register_bonus', 'redeem_code', 'admin_adjust', 'generate_deduct', 'generate_refund', 'daily_checkin', 'gallery_reward'].includes(type)
   ) {
     clauses.push('l.type = ?')
     bindings.push(type)

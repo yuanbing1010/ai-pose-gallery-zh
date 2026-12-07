@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import {
   ActivityIcon,
@@ -13,7 +13,6 @@ import {
   RefreshCwIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { fetchPublicStatusApi } from '@/lib/apiClient'
 import { cn } from '@/lib/utils'
 import type {
   PublicServiceStatusDTO,
@@ -50,14 +49,12 @@ function StatusTrendChart({
   mode: 'volume' | 'latency'
 }) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
-  const width = 820
-  const height = 220
-  const padL = 48
-  const padR = 16
-  const padT = 18
-  const padB = 32
-  const plotW = width - padL - padR
-  const plotH = height - padT - padB
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null)
+  const plotW = 760
+  const plotH = 180
+  const padT = 12
+  const padB = 10
+  const innerH = plotH - padT - padB
 
   const maxY = useMemo(() => {
     if (mode === 'volume') {
@@ -68,7 +65,8 @@ function StatusTrendChart({
     return Math.ceil(peak * 1.15)
   }, [trend, mode])
 
-  const hovered = hoverIndex !== null ? trend[hoverIndex] ?? null : null
+  const activeIndex = hoverIndex ?? selectedIndex
+  const activePoint = activeIndex !== null ? trend[activeIndex] ?? null : null
   const stepX = trend.length > 0 ? plotW / trend.length : plotW
   const labelStride = trend.length <= 8 ? 1 : trend.length <= 16 ? 2 : 4
 
@@ -77,12 +75,20 @@ function StatusTrendChart({
     const pts: string[] = []
     trend.forEach((p, idx) => {
       if (p.avgDurationSec === null) return
-      const x = padL + idx * stepX + stepX / 2
-      const y = padT + plotH - (p.avgDurationSec / maxY) * plotH
+      const x = idx * stepX + stepX / 2
+      const y = padT + innerH - (p.avgDurationSec / maxY) * innerH
       pts.push(`${pts.length === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`)
     })
     return pts.join(' ')
-  }, [trend, mode, stepX, maxY, plotH])
+  }, [trend, mode, stepX, maxY, innerH])
+
+  if (trend.length === 0) {
+    return (
+      <div className="flex h-[200px] items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
+        当前时间范围暂无生成趋势数据
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-3">
@@ -106,169 +112,221 @@ function StatusTrendChart({
             </span>
           )}
         </div>
-        <div className="min-h-4 font-mono tabular-nums text-foreground">
-          {hovered ? (
+        <div className="min-h-4 tabular-nums text-foreground">
+          {activePoint ? (
             mode === 'volume' ? (
               <span>
-                {hovered.label} · 成功 {hovered.succeeded} / 失败 {hovered.failed}
+                {activePoint.label} · 成功 {activePoint.succeeded} / 失败 {activePoint.failed}
               </span>
             ) : (
               <span>
-                {hovered.label} ·{' '}
-                {hovered.avgDurationSec !== null ? `${hovered.avgDurationSec} 秒` : '无样本'}
+                {activePoint.label} ·{' '}
+                {activePoint.avgDurationSec !== null
+                  ? `${activePoint.avgDurationSec} 秒`
+                  : '无样本'}
               </span>
             )
           ) : (
-            <span className="text-muted-foreground">悬停图表查看各时段明细</span>
+            <span className="text-muted-foreground">悬停或点击图表查看各时段明细</span>
           )}
         </div>
       </div>
 
-      <div className="w-full overflow-x-auto">
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          className="h-[220px] w-full min-w-[540px] select-none"
-          role="img"
-          aria-label={mode === 'volume' ? '生成调用结果趋势图' : '平均出图耗时趋势图'}
-        >
+      {/* 使用 HTML 渲染坐标轴标签，保证窄屏与桌面端计算字号始终 >= 12px */}
+      <div className="flex items-start gap-2">
+        <div className="relative h-[180px] w-11 shrink-0 select-none">
           {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-            const y = padT + plotH * (1 - ratio)
+            const topPct = ((padT + innerH * (1 - ratio)) / plotH) * 100
             const val = Math.round(maxY * ratio)
             return (
-              <g key={ratio}>
-                <line
-                  x1={padL}
-                  y1={y}
-                  x2={width - padR}
-                  y2={y}
-                  className="stroke-border/70"
-                  strokeDasharray={ratio === 0 ? undefined : '3 3'}
-                />
-                <text
-                  x={padL - 8}
-                  y={y + 4}
-                  textAnchor="end"
-                  className="fill-muted-foreground font-mono text-xs"
-                >
-                  {mode === 'latency' ? `${val}s` : val}
-                </text>
-              </g>
+              <span
+                key={ratio}
+                style={{ top: `${topPct.toFixed(2)}%` }}
+                className="absolute right-1 -translate-y-1/2 font-mono text-xs leading-none text-muted-foreground tabular-nums"
+              >
+                {mode === 'latency' ? `${val}s` : val}
+              </span>
             )
           })}
+        </div>
 
-          {mode === 'volume' &&
-            trend.map((p, idx) => {
-              const barW = Math.max(4, Math.min(26, stepX * 0.58))
-              const x = padL + idx * stepX + (stepX - barW) / 2
-              const okH = (p.succeeded / maxY) * plotH
-              const failH = (p.failed / maxY) * plotH
-              const okY = padT + plotH - okH
-              const failY = okY - failH
-              const isHot = hoverIndex === idx
-              return (
-                <g
-                  key={`${p.label}-${idx}`}
-                  onMouseEnter={() => setHoverIndex(idx)}
-                  onMouseLeave={() => setHoverIndex(null)}
-                  className="cursor-pointer"
-                >
-                  <rect
-                    x={padL + idx * stepX}
-                    y={padT}
-                    width={stepX}
-                    height={plotH}
-                    fill={isHot ? 'currentColor' : 'transparent'}
-                    className="text-foreground/[0.04]"
-                  />
-                  {okH > 0 && (
-                    <rect
-                      x={x}
-                      y={okY}
-                      width={barW}
-                      height={okH}
-                      rx={2}
-                      className="fill-[#116E65] dark:fill-[#4FD1C5]"
-                    />
-                  )}
-                  {failH > 0 && (
-                    <rect
-                      x={x}
-                      y={failY}
-                      width={barW}
-                      height={failH}
-                      rx={2}
-                      className="fill-[#D9381E]/85"
-                    />
-                  )}
-                </g>
-              )
-            })}
-
-          {mode === 'latency' && (
-            <>
-              {latencyPath && (
-                <path
-                  d={latencyPath}
-                  fill="none"
-                  stroke="#E5A918"
-                  strokeWidth={2.5}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              )}
-              {trend.map((p, idx) => {
-                const cx = padL + idx * stepX + stepX / 2
-                const cy =
-                  p.avgDurationSec !== null
-                    ? padT + plotH - (p.avgDurationSec / maxY) * plotH
-                    : null
-                const isHot = hoverIndex === idx
+        <div className="min-w-0 flex-1 overflow-x-auto">
+          <div className="min-w-[520px]">
+            <svg
+              viewBox={`0 0 ${plotW} ${plotH}`}
+              className="block h-[180px] w-full select-none"
+              role="img"
+              aria-label={mode === 'volume' ? '生成调用结果趋势图' : '平均出图耗时趋势图'}
+            >
+              {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+                const y = padT + innerH * (1 - ratio)
                 return (
-                  <g
-                    key={`${p.label}-${idx}`}
-                    onMouseEnter={() => setHoverIndex(idx)}
-                    onMouseLeave={() => setHoverIndex(null)}
-                    className="cursor-pointer"
-                  >
-                    <rect
-                      x={padL + idx * stepX}
-                      y={padT}
-                      width={stepX}
-                      height={plotH}
-                      fill={isHot ? 'currentColor' : 'transparent'}
-                      className="text-foreground/[0.04]"
-                    />
-                    {cy !== null && (
-                      <circle
-                        cx={cx}
-                        cy={cy}
-                        r={isHot ? 5 : 3.2}
-                        className="fill-[#E5A918] stroke-card"
-                        strokeWidth={1.5}
-                      />
-                    )}
-                  </g>
+                  <line
+                    key={ratio}
+                    x1={0}
+                    y1={y}
+                    x2={plotW}
+                    y2={y}
+                    className="stroke-border/70"
+                    strokeDasharray={ratio === 0 ? undefined : '3 3'}
+                  />
                 )
               })}
-            </>
-          )}
 
-          {trend.map((p, idx) => {
-            if (idx % labelStride !== 0 && idx !== trend.length - 1) return null
-            const cx = padL + idx * stepX + stepX / 2
-            return (
-              <text
-                key={`lbl-${idx}`}
-                x={cx}
-                y={height - 8}
-                textAnchor="middle"
-                className="fill-muted-foreground font-mono text-xs"
-              >
-                {p.label}
-              </text>
-            )
-          })}
-        </svg>
+              {mode === 'volume' &&
+                trend.map((p, idx) => {
+                  const barW = Math.max(4, Math.min(26, stepX * 0.58))
+                  const x = idx * stepX + (stepX - barW) / 2
+                  const okH = (p.succeeded / maxY) * innerH
+                  const failH = (p.failed / maxY) * innerH
+                  const okY = padT + innerH - okH
+                  const failY = okY - failH
+                  const isHot = activeIndex === idx
+                  return (
+                    <g
+                      key={`${p.label}-${idx}`}
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`${p.label}，成功 ${p.succeeded}，失败 ${p.failed}`}
+                      onMouseEnter={() => setHoverIndex(idx)}
+                      onMouseLeave={() => setHoverIndex(null)}
+                      onFocus={() => setSelectedIndex(idx)}
+                      onBlur={() => setSelectedIndex((cur) => (cur === idx ? null : cur))}
+                      onClick={() => setSelectedIndex((cur) => (cur === idx ? null : idx))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setSelectedIndex((cur) => (cur === idx ? null : idx))
+                        }
+                      }}
+                      className="cursor-pointer focus:outline-none"
+                    >
+                      <rect
+                        x={idx * stepX}
+                        y={padT}
+                        width={stepX}
+                        height={innerH}
+                        fill={isHot ? 'currentColor' : 'transparent'}
+                        className="text-foreground/[0.06]"
+                      />
+                      {okH > 0 && (
+                        <rect
+                          x={x}
+                          y={okY}
+                          width={barW}
+                          height={okH}
+                          rx={2}
+                          className="fill-[#116E65] dark:fill-[#4FD1C5]"
+                        />
+                      )}
+                      {failH > 0 && (
+                        <rect
+                          x={x}
+                          y={failY}
+                          width={barW}
+                          height={failH}
+                          rx={2}
+                          className="fill-[#D9381E]/85"
+                        />
+                      )}
+                    </g>
+                  )
+                })}
+
+              {mode === 'latency' && (
+                <>
+                  {latencyPath && (
+                    <path
+                      d={latencyPath}
+                      fill="none"
+                      stroke="#E5A918"
+                      strokeWidth={2.5}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {trend.map((p, idx) => {
+                    const cx = idx * stepX + stepX / 2
+                    const cy =
+                      p.avgDurationSec !== null
+                        ? padT + innerH - (p.avgDurationSec / maxY) * innerH
+                        : null
+                    const isHot = activeIndex === idx
+                    return (
+                      <g
+                        key={`${p.label}-${idx}`}
+                        tabIndex={0}
+                        role="button"
+                        aria-label={`${p.label}，平均耗时 ${p.avgDurationSec !== null ? `${p.avgDurationSec} 秒` : '无样本'}`}
+                        onMouseEnter={() => setHoverIndex(idx)}
+                        onMouseLeave={() => setHoverIndex(null)}
+                        onFocus={() => setSelectedIndex(idx)}
+                        onBlur={() => setSelectedIndex((cur) => (cur === idx ? null : cur))}
+                        onClick={() => setSelectedIndex((cur) => (cur === idx ? null : idx))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            setSelectedIndex((cur) => (cur === idx ? null : idx))
+                          }
+                        }}
+                        className="cursor-pointer focus:outline-none"
+                      >
+                        <rect
+                          x={idx * stepX}
+                          y={padT}
+                          width={stepX}
+                          height={innerH}
+                          fill={isHot ? 'currentColor' : 'transparent'}
+                          className="text-foreground/[0.06]"
+                        />
+                        {cy !== null && (
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={isHot ? 5 : 3.2}
+                            className="fill-[#E5A918] stroke-card"
+                            strokeWidth={1.5}
+                          />
+                        )}
+                      </g>
+                    )
+                  })}
+                </>
+              )}
+            </svg>
+
+            <div className="relative mt-1.5 h-5 w-full select-none">
+              {trend.map((p, idx) => {
+                const isFirst = idx === 0
+                const isLast = idx === trend.length - 1
+                const showLabel =
+                  labelStride === 1
+                    ? true
+                    : isLast || (idx % labelStride === 0 && trend.length - 1 - idx > 2)
+                if (!showLabel) return null
+                const leftPct = ((idx + 0.5) / trend.length) * 100
+                return (
+                  <span
+                    key={`lbl-${idx}`}
+                    style={
+                      isFirst
+                        ? { left: '0%' }
+                        : isLast
+                          ? { right: '0%' }
+                          : { left: `${leftPct.toFixed(3)}%` }
+                    }
+                    className={cn(
+                      'absolute top-0 font-mono text-xs leading-none whitespace-nowrap text-muted-foreground tabular-nums',
+                      !isFirst && !isLast && '-translate-x-1/2'
+                    )}
+                  >
+                    {p.label}
+                  </span>
+                )
+              })}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   )
@@ -276,42 +334,92 @@ function StatusTrendChart({
 
 function PublicStatusPage() {
   const [range, setRange] = useState<PublicStatusRange>('24h')
+  const [loadedRange, setLoadedRange] = useState<PublicStatusRange>('24h')
   const [chartMode, setChartMode] = useState<'volume' | 'latency'>('volume')
   const [data, setData] = useState<PublicServiceStatusDTO | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const abortRef = useRef<AbortController | null>(null)
+  const requestSeqRef = useRef(0)
 
-  const load = useCallback(async (targetRange: PublicStatusRange) => {
+  const loadStatus = useCallback(async (targetRange: PublicStatusRange) => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const seq = ++requestSeqRef.current
     setLoading(true)
     setError('')
     try {
-      const res = await fetchPublicStatusApi(targetRange)
-      setData(res)
+      const response = await fetch(`/api/status?range=${encodeURIComponent(targetRange)}`, {
+        credentials: 'include',
+        signal: controller.signal,
+      })
+      const text = await response.text()
+      let parsed: unknown = {}
+      try {
+        parsed = text ? JSON.parse(text) : {}
+      } catch {
+        parsed = {}
+      }
+      if (!response.ok) {
+        const errMsg =
+          (parsed as { error?: { message?: string } })?.error?.message ||
+          (response.status === 502 || response.status === 504
+            ? '服务连接超时，请稍后重试'
+            : `请求失败 (HTTP ${response.status})`)
+        throw new Error(errMsg)
+      }
+      if (controller.signal.aborted || seq !== requestSeqRef.current) return
+      setData(parsed as PublicServiceStatusDTO)
+      setLoadedRange(targetRange)
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        seq !== requestSeqRef.current
+      ) {
+        return
+      }
       setError(err instanceof Error ? err.message : '服务状态加载失败')
     } finally {
-      setLoading(false)
+      if (seq === requestSeqRef.current) {
+        setLoading(false)
+      }
     }
   }, [])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void load(range)
+      void loadStatus(range)
     }, 0)
-    return () => window.clearTimeout(timer)
-  }, [range, load])
+    return () => {
+      window.clearTimeout(timer)
+      abortRef.current?.abort()
+    }
+  }, [range, loadStatus])
 
   const kpis = data?.kpis
-  const rangeLabel = RANGE_OPTIONS.find((r) => r.id === range)?.label || '24 小时'
+  const loadedRangeLabel = RANGE_OPTIONS.find((r) => r.id === loadedRange)?.label || '24 小时'
 
   return (
     <div className="flex w-full flex-col gap-6 pb-8">
       {/* 页头 */}
-      <section className="atelier-glass ks-foil-hairline rounded-[24px] border border-border/85 p-5 sm:p-6">
+      <section className="atelier-glass relative overflow-hidden rounded-[24px] border border-border/85 p-5 sm:p-6">
+        <span aria-hidden="true" className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1px]" />
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div className="space-y-2">
             <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-2xl border border-border/80 bg-card/80 px-3 py-1.5 text-xs font-medium sm:rounded-full sm:py-1">
-              {data?.maintenance.active ? (
+              {!data && loading ? (
+                <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                  <span className="size-2 shrink-0 rounded-full bg-muted-foreground/60 animate-pulse motion-reduce:animate-none" />
+                  <span className="text-muted-foreground">正在检测服务状态</span>
+                </span>
+              ) : !data && error ? (
+                <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                  <span className="size-2 shrink-0 rounded-full bg-destructive" />
+                  <span className="text-destructive">服务状态获取失败</span>
+                </span>
+              ) : data?.maintenance.active ? (
                 <span className="inline-flex items-center gap-2 whitespace-nowrap">
                   <span className="size-2 shrink-0 rounded-full bg-[#E5A918]" />
                   <span className="text-[#7A5200] dark:text-[#F5C443]">服务维护中</span>
@@ -365,7 +473,7 @@ function PublicStatusPage() {
               variant="outline"
               size="sm"
               disabled={loading}
-              onClick={() => void load(range)}
+              onClick={() => void loadStatus(range)}
               className="h-8.5 rounded-full px-3 text-xs"
             >
               <RefreshCwIcon className={cn('size-3.5', loading && 'animate-spin')} />
@@ -407,7 +515,7 @@ function PublicStatusPage() {
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
           {
-            label: `${rangeLabel}成功率`,
+            label: `${loadedRangeLabel}成功率`,
             value:
               kpis?.successRate !== null && kpis?.successRate !== undefined
                 ? `${kpis.successRate.toFixed(1)}%`
@@ -419,7 +527,7 @@ function PublicStatusPage() {
             accent: 'text-[#116E65] dark:text-[#4FD1C5]',
           },
           {
-            label: `${rangeLabel}平均耗时`,
+            label: `${loadedRangeLabel}平均耗时`,
             value:
               kpis?.avgDurationSec !== null && kpis?.avgDurationSec !== undefined
                 ? `${kpis.avgDurationSec.toFixed(1)}s`
@@ -511,7 +619,7 @@ function PublicStatusPage() {
             <span>正在聚合服务趋势数据…</span>
           </div>
         ) : data ? (
-          <StatusTrendChart trend={data.trend} mode={chartMode} />
+          <StatusTrendChart key={`${loadedRange}-${chartMode}`} trend={data.trend} mode={chartMode} />
         ) : null}
       </section>
 
@@ -548,7 +656,7 @@ function PublicStatusPage() {
           </div>
         ) : (
           <div className="rounded-xl border border-dashed border-border py-8 text-center text-xs text-muted-foreground">
-            各项服务运行稳定，暂无特别公告。
+            各项服务运行稳定，暂无特别公告
           </div>
         )}
       </section>

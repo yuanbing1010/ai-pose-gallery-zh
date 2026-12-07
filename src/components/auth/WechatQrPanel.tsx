@@ -117,24 +117,15 @@ export function WechatQrPanel({
                 <RefreshCwIcon className="size-3.5" />
                 <span>重新加载</span>
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={onBack}
-                className="h-8 rounded-xl text-xs"
-              >
-                {backLabel}
-              </Button>
             </div>
           </div>
         ) : session ? (
-          <div className="relative overflow-hidden rounded-2xl border border-border bg-white p-2 shadow-xs">
+          <div className="relative w-full max-w-[280px] overflow-hidden rounded-2xl border border-border bg-white p-2 shadow-xs">
             <iframe
               key={session.iframeUrl}
               title="微信扫码授权"
               src={session.iframeUrl}
-              className="h-[385px] w-[min(300px,calc(100vw-4rem))] max-w-full overflow-hidden border-0 bg-white"
+              className="h-[385px] w-full max-w-[280px] overflow-hidden border-0 bg-white"
             />
             {expired && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-white/92 p-4 text-center backdrop-blur-xs">
@@ -156,15 +147,19 @@ export function WechatQrPanel({
 
       {session && !error && (
         <div className="flex flex-wrap items-center justify-center gap-3 pt-0.5 text-xs">
-          <button
-            type="button"
-            onClick={handleRefresh}
-            className="inline-flex items-center gap-1 text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <RefreshCwIcon className="size-3" />
-            <span>刷新二维码</span>
-          </button>
-          <span className="text-border">·</span>
+          {!expired && (
+            <>
+              <button
+                type="button"
+                onClick={handleRefresh}
+                className="inline-flex items-center gap-1 text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <RefreshCwIcon className="size-3" />
+                <span>刷新二维码</span>
+              </button>
+              <span className="text-border">·</span>
+            </>
+          )}
           <a
             href={session.authorizeUrl}
             className="inline-flex items-center gap-1 font-medium text-[#059449] hover:underline dark:text-[#34D399]"

@@ -222,6 +222,7 @@ export const TRACE_SLOT_LABELS: Record<GenerationTraceReference['slot'], string>
 export const LEDGER_TYPE_LABELS: Record<CreditLedgerType, string> = {
   register_bonus: '注册赠送',
   daily_checkin: '每日签到',
+  gallery_reward: '社区激励',
   redeem_code: '卡密兑换',
   admin_adjust: '后台调账',
   generate_deduct: '生图扣费',

@@ -417,7 +417,8 @@ export function mapGalleryItemRow(
     externalUrl,
     title: row.title || '',
     promptText: canExposePrompt ? row.prompt_text || '' : '',
-    promptZh: canExposePrompt ? row.prompt_zh || '' : '',
+    // 已有原始提示词时不对外返回 prompt_zh（早期同步源曾将中文宣传语/摘要写入该列）
+    promptZh: canExposePrompt && !row.prompt_text?.trim() ? row.prompt_zh || '' : '',
     promptPublic,
     promptSource: hideInferredPrompt
       ? 'none'

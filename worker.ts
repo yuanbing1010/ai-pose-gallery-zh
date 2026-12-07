@@ -14,6 +14,7 @@ import { adminRoutes } from './server/routes/admin'
 import { assetRoutes } from './server/routes/assets'
 import { authRoutes } from './server/routes/auth'
 import { canvasRoutes } from './server/routes/canvas'
+import { characterRoutes } from './server/routes/characters'
 import { communityRoutes } from './server/routes/community'
 import { galleryRoutes, promptGalleryRoutes } from './server/routes/gallery'
 import { generationRoutes } from './server/routes/generations'
@@ -214,6 +215,7 @@ app.route('/api', authRoutes)
 app.route('/api', communityRoutes)
 app.route('/api/account', accountRoutes)
 app.route('/api/assets', assetRoutes)
+app.route('/api/characters', characterRoutes)
 app.route('/api/canvas', canvasRoutes)
 app.route('/api/gallery', promptGalleryRoutes)
 app.route('/api', uploadRoutes)

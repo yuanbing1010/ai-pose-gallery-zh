@@ -10,6 +10,35 @@ export interface StickerCaptionCoord {
 }
 
 export const DEFAULT_CAPTION_COORD: StickerCaptionCoord = { x: 0.5, y: 0.88 }
+export const STICKER_CAPTION_MIN_COORD = 0.08
+export const STICKER_CAPTION_MAX_COORD = 0.92
+
+export interface StickerCaptionBounds {
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
+}
+
+export interface StickerCaptionLayout {
+  fontSizeRatio: number
+  strokeRatio: number
+  bounds: StickerCaptionBounds
+}
+
+export function clampStickerCaptionCoord(
+  coord: StickerCaptionCoord,
+  bounds?: StickerCaptionBounds
+): StickerCaptionCoord {
+  const minX = bounds ? Math.max(STICKER_CAPTION_MIN_COORD, bounds.minX) : STICKER_CAPTION_MIN_COORD
+  const maxX = bounds ? Math.min(STICKER_CAPTION_MAX_COORD, bounds.maxX) : STICKER_CAPTION_MAX_COORD
+  const minY = bounds ? Math.max(STICKER_CAPTION_MIN_COORD, bounds.minY) : STICKER_CAPTION_MIN_COORD
+  const maxY = bounds ? Math.min(STICKER_CAPTION_MAX_COORD, bounds.maxY) : STICKER_CAPTION_MAX_COORD
+  return {
+    x: Math.round(Math.max(minX, Math.min(maxX, coord.x)) * 1000) / 1000,
+    y: Math.round(Math.max(minY, Math.min(maxY, coord.y)) * 1000) / 1000,
+  }
+}
 
 export function computeStickerCaptionMetrics(text: string, scalePct = 100): {
   fontSizeRatio: number
@@ -420,6 +449,105 @@ async function loadImageSafe(url: string): Promise<HTMLImageElement> {
   })
 }
 
+let measureCtxSingleton: CanvasRenderingContext2D | null | undefined
+
+function getCaptionMeasureCtx(): CanvasRenderingContext2D | null {
+  if (measureCtxSingleton !== undefined) return measureCtxSingleton
+  if (typeof document === 'undefined') {
+    measureCtxSingleton = null
+    return null
+  }
+  const c = document.createElement('canvas')
+  measureCtxSingleton = c.getContext('2d')
+  return measureCtxSingleton
+}
+
+/**
+ * 统一计算贴纸配字的自适应字号、描边比例与安全拖拽边界（预览与 PNG 导出严格一致，绝不压扁字宽）。
+ */
+export function resolveStickerCaptionLayout(params: {
+  text: string
+  style: StickerCaptionStyle
+  fontId: StickerCaptionFont
+  scalePct?: number
+  referenceWidth?: number
+  measureCtx?: CanvasRenderingContext2D | null
+}): StickerCaptionLayout {
+  const clean = params.text.trim()
+  const refW = params.referenceWidth ?? 512
+  const { fontSizeRatio: baseRatio, strokeRatio: baseStrokeRatio } = computeStickerCaptionMetrics(
+    clean,
+    params.scalePct ?? 100
+  )
+  const fontSpec =
+    STICKER_CAPTION_FONTS.find((f) => f.id === params.fontId) ?? STICKER_CAPTION_FONTS[0]!
+
+  let fontSize = refW * baseRatio
+  let strokeRatio = baseStrokeRatio
+  const minFontSize = refW * 0.045
+  const ctx = params.measureCtx ?? getCaptionMeasureCtx()
+  let textW = clean.length * fontSize * 0.95
+
+  if (ctx && clean.length > 0 && params.style !== 'none') {
+    ctx.save()
+    for (let iter = 0; iter < 6; iter++) {
+      ctx.font = `${fontSpec.weight} ${fontSize}px ${fontSpec.family}`
+      textW = ctx.measureText(clean).width
+      strokeRatio = Math.max(0.014, (fontSize / refW) * 0.24)
+      const strokeW =
+        params.style === 'badge' ? Math.max(3, refW * 0.01) : Math.max(6, refW * strokeRatio)
+      const padX = params.style === 'badge' ? fontSize * 0.55 : 0
+      const maxTotalW = refW * 0.9
+      const occupiedW = textW + padX * 2 + strokeW * (params.style === 'badge' ? 2 : 1)
+      if (occupiedW <= maxTotalW || fontSize <= minFontSize) {
+        break
+      }
+      const shrink = Math.max(0.55, (maxTotalW - padX * 2 - strokeW * 2) / Math.max(1, textW))
+      fontSize = Math.max(minFontSize, fontSize * Math.min(0.95, shrink))
+    }
+    ctx.font = `${fontSpec.weight} ${fontSize}px ${fontSpec.family}`
+    textW = ctx.measureText(clean).width
+    ctx.restore()
+  }
+
+  const fontSizeRatio = fontSize / refW
+  strokeRatio = Math.max(0.014, fontSizeRatio * 0.24)
+
+  if (params.style === 'badge') {
+    const padX = fontSize * 0.55
+    const padY = fontSize * 0.26
+    const strokeW = Math.max(3, refW * 0.01)
+    const boxW = Math.min(refW * 0.92, textW + padX * 2)
+    const boxH = fontSize + padY * 2
+    const halfW = Math.min(0.42, (boxW / 2 + strokeW + 4) / refW)
+    const halfH = Math.min(0.42, (boxH / 2 + strokeW + 4) / refW)
+    return {
+      fontSizeRatio,
+      strokeRatio,
+      bounds: {
+        minX: Math.max(STICKER_CAPTION_MIN_COORD, halfW),
+        maxX: Math.min(STICKER_CAPTION_MAX_COORD, 1 - halfW),
+        minY: Math.max(STICKER_CAPTION_MIN_COORD, halfH),
+        maxY: Math.min(STICKER_CAPTION_MAX_COORD, 1 - halfH),
+      },
+    }
+  }
+
+  const strokeW = Math.max(6, refW * strokeRatio)
+  const halfW = Math.min(0.42, (textW / 2 + strokeW * 0.5 + 4) / refW)
+  const halfH = Math.min(0.42, (fontSize * 0.55 + strokeW * 0.5 + 4) / refW)
+  return {
+    fontSizeRatio,
+    strokeRatio,
+    bounds: {
+      minX: Math.max(STICKER_CAPTION_MIN_COORD, halfW),
+      maxX: Math.min(STICKER_CAPTION_MAX_COORD, 1 - halfW),
+      minY: Math.max(STICKER_CAPTION_MIN_COORD, halfH),
+      maxY: Math.min(STICKER_CAPTION_MAX_COORD, 1 - halfH),
+    },
+  }
+}
+
 function drawStickerCaption(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -436,16 +564,23 @@ function drawStickerCaption(
 
   const palette = resolveCaptionPalette(color)
   const fontSpec = STICKER_CAPTION_FONTS.find((f) => f.id === fontId) ?? STICKER_CAPTION_FONTS[0]!
-  const { fontSizeRatio, strokeRatio } = computeStickerCaptionMetrics(clean, scalePct)
-  const fontSize = Math.round(width * fontSizeRatio)
+  const layout = resolveStickerCaptionLayout({
+    text: clean,
+    style,
+    fontId,
+    scalePct,
+    referenceWidth: width,
+    measureCtx: ctx,
+  })
+  const fontSize = Math.round(width * layout.fontSizeRatio)
+  const clamped = clampStickerCaptionCoord(coord, layout.bounds)
+  const cx = clamped.x * width
+  const cy = clamped.y * height
 
   ctx.save()
   ctx.font = `${fontSpec.weight} ${fontSize}px ${fontSpec.family}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-
-  const rawX = Math.max(0.08, Math.min(0.92, coord.x)) * width
-  const rawY = Math.max(0.08, Math.min(0.92, coord.y)) * height
 
   if (style === 'badge') {
     const metrics = ctx.measureText(clean)
@@ -454,10 +589,6 @@ function drawStickerCaption(
     const boxW = Math.min(width - 20, metrics.width + padX * 2)
     const boxH = fontSize + padY * 2
     const strokeW = Math.max(3, Math.round(width * 0.01))
-    const safeX = Math.min(width / 2, boxW / 2 + strokeW + 4)
-    const safeY = Math.min(height / 2, boxH / 2 + strokeW + 4)
-    const cx = Math.min(width - safeX, Math.max(safeX, rawX))
-    const cy = Math.min(height - safeY, Math.max(safeY, rawY))
     ctx.fillStyle = palette.badgeBg
     ctx.strokeStyle = palette.badgeBorder
     ctx.lineWidth = strokeW
@@ -467,15 +598,10 @@ function drawStickerCaption(
     ctx.stroke()
 
     ctx.fillStyle = palette.badgeText
-    ctx.fillText(clean, cx, cy + 1, Math.max(40, boxW - padX))
+    ctx.fillText(clean, cx, cy + 1)
   } else {
     // 粗描边贴纸字（浅色字自动配墨黑描边，深/彩色字自动配纯白描边，在微信浅/深背景均清晰可读）
-    const strokeW = Math.max(6, Math.round(width * strokeRatio))
-    const metrics = ctx.measureText(clean)
-    const halfW = Math.min((width - 24) / 2, metrics.width / 2 + strokeW * 0.5 + 4)
-    const safeY = fontSize * 0.55 + strokeW * 0.5 + 4
-    const cx = Math.min(width - halfW, Math.max(halfW, rawX))
-    const cy = Math.min(height - safeY, Math.max(safeY, rawY))
+    const strokeW = Math.max(6, Math.round(width * layout.strokeRatio))
 
     ctx.lineJoin = 'round'
     ctx.lineCap = 'round'
@@ -485,11 +611,11 @@ function drawStickerCaption(
 
     ctx.strokeStyle = palette.outline
     ctx.lineWidth = strokeW
-    ctx.strokeText(clean, cx, cy, width - 24)
+    ctx.strokeText(clean, cx, cy)
 
     ctx.shadowColor = 'transparent'
     ctx.fillStyle = palette.hex
-    ctx.fillText(clean, cx, cy, width - 24)
+    ctx.fillText(clean, cx, cy)
   }
   ctx.restore()
 }
@@ -722,8 +848,8 @@ export async function renderCharacterSpecCardPng(params: {
   const maxTextW = Math.max(140, swatches.length > 0 ? swatchStartX - pad - 20 : w - pad * 2)
 
   ctx.fillStyle = '#F5C443'
-  ctx.font = '700 14px "JetBrains Mono", ui-monospace, monospace'
-  ctx.fillText('CASTDECK // CHARACTER SPEC SHEET', pad, h + 34, maxTextW)
+  ctx.font = '700 14px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
+  ctx.fillText('CASTDECK · 角色设定档案卡', pad, h + 34, maxTextW)
 
   ctx.fillStyle = '#FAFAFA'
   ctx.font = '700 24px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
@@ -731,7 +857,7 @@ export async function renderCharacterSpecCardPng(params: {
 
   if (params.subtitle) {
     ctx.fillStyle = '#A6A199'
-    ctx.font = '500 13px "JetBrains Mono", ui-monospace, monospace'
+    ctx.font = '500 13px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
     ctx.fillText(params.subtitle, pad, h + 98, maxTextW)
   }
 
@@ -746,7 +872,7 @@ export async function renderCharacterSpecCardPng(params: {
     ctx.stroke()
 
     ctx.fillStyle = '#D4D4D8'
-    ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace'
+    ctx.font = '600 12px "JetBrains Mono", ui-monospace, monospace'
     ctx.fillText(hex, sx + 4, h + 88, swatchW - 8)
     sx += swatchW + swatchGap
   })

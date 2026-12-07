@@ -1,5 +1,10 @@
 import { Hono, type Context } from 'hono'
 import {
+  handleGalleryCommentNotification,
+  handleGalleryLikeNotification,
+} from '../communityRewards'
+import {
+  prepareCastWorkForGallery,
   resolveGalleryModelBadge,
   type CostumeItem,
   type GalleryAssetTarget,
@@ -401,10 +406,10 @@ promptGalleryRoutes.post('/items/:id/like', requireAuth, async (c) => {
   const itemId = c.req.param('id')
 
   const target = await c.env.DB.prepare(
-    `SELECT id, status FROM gallery_items WHERE id = ?`
+    `SELECT id, status, title, author_user_id FROM gallery_items WHERE id = ?`
   )
     .bind(itemId)
-    .first<{ id: string; status: string }>()
+    .first<{ id: string; status: string; title: string; author_user_id: string | null }>()
   if (!target || target.status !== 'published') {
     return c.json({ error: { message: '画廊作品不存在或未公开' } }, 404)
   }
@@ -426,6 +431,14 @@ promptGalleryRoutes.post('/items/:id/like', requireAuth, async (c) => {
         `UPDATE gallery_items SET like_count = (SELECT COUNT(*) FROM gallery_likes WHERE item_id = ?), updated_at = ? WHERE id = ?`
       ).bind(itemId, now, itemId),
     ])
+    await handleGalleryLikeNotification(c.env.DB, {
+      itemId,
+      title: target.title,
+      authorUserId: target.author_user_id,
+      actorUserId: user.id,
+      actorName: (user.displayName || user.username || '创作者').trim(),
+      now,
+    })
   } else {
     await c.env.DB.batch([
       c.env.DB.prepare(`DELETE FROM gallery_likes WHERE item_id = ? AND user_id = ?`).bind(
@@ -613,10 +626,10 @@ promptGalleryRoutes.post('/items/:id/comments', requireAuth, async (c) => {
   const itemId = c.req.param('id')
 
   const target = await c.env.DB.prepare(
-    `SELECT id, status FROM gallery_items WHERE id = ?`
+    `SELECT id, status, title, author_user_id FROM gallery_items WHERE id = ?`
   )
     .bind(itemId)
-    .first<{ id: string; status: string }>()
+    .first<{ id: string; status: string; title: string; author_user_id: string | null }>()
   if (!target || target.status !== 'published') {
     return c.json({ error: { message: '画廊作品不存在或暂未公开' } }, 404)
   }
@@ -655,17 +668,19 @@ promptGalleryRoutes.post('/items/:id/comments', requireAuth, async (c) => {
 
   let replyToId: string | null = null
   let replyToAuthorName: string | null = null
+  let replyToUserId: string | null = null
   if (typeof body.replyToId === 'string' && body.replyToId.trim()) {
     const parent = await c.env.DB.prepare(
-      `SELECT gc.id, u.display_name, u.username
+      `SELECT gc.id, gc.user_id, u.display_name, u.username
        FROM gallery_comments gc
        LEFT JOIN users u ON u.id = gc.user_id
        WHERE gc.id = ? AND gc.item_id = ? AND gc.status = 'visible'`
     )
       .bind(body.replyToId.trim(), itemId)
-      .first<{ id: string; display_name: string | null; username: string | null }>()
+      .first<{ id: string; user_id: string; display_name: string | null; username: string | null }>()
     if (parent) {
       replyToId = parent.id
+      replyToUserId = parent.user_id
       replyToAuthorName = (parent.display_name || parent.username || '创作者').trim()
     }
   }
@@ -682,6 +697,18 @@ promptGalleryRoutes.post('/items/:id/comments', requireAuth, async (c) => {
       `UPDATE gallery_items SET comment_count = (SELECT COUNT(*) FROM gallery_comments WHERE item_id = ? AND status = 'visible'), updated_at = ? WHERE id = ?`
     ).bind(itemId, now, itemId),
   ])
+
+  await handleGalleryCommentNotification(c.env.DB, {
+    itemId,
+    title: target.title,
+    authorUserId: target.author_user_id,
+    replyToUserId,
+    actorUserId: user.id,
+    actorName: (user.displayName || user.username || '创作者').trim(),
+    commentId,
+    content,
+    now,
+  })
 
   await recordRateLimitHit(c.env.DB, rlDescriptors, rlCheck, now).catch(() => {})
 
@@ -978,24 +1005,39 @@ promptGalleryRoutes.post('/publish', requireAuth, async (c) => {
     snapshot = null
   }
 
-  const isPromptMode = snapshot?.generationMode === 'prompt'
+  const isKitWork = snapshot?.sourceKind === 'kit'
+  const isPromptMode = snapshot?.generationMode === 'prompt' && !isKitWork
+  const castPrep = isPromptMode
+    ? prepareCastWorkForGallery(snapshot?.userPrompt, snapshot?.castRefs)
+    : null
   const sourceType: GalleryItemSourceType = isPromptMode ? 'user_t2i' : 'user_recipe'
   const rawTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 80) : ''
   const title =
     rawTitle ||
-    (isPromptMode && snapshot?.userPrompt
-      ? `${snapshot.userPrompt.replace(/\s+/g, ' ').slice(0, 32)}${snapshot.userPrompt.length > 32 ? '…' : ''}`
-      : job.recipe_summary || 'AI 灵感作品')
+    (isPromptMode && castPrep?.suggestedTitle
+      ? castPrep.suggestedTitle
+      : isPromptMode && snapshot?.userPrompt
+        ? `${snapshot.userPrompt.replace(/\s+/g, ' ').slice(0, 32)}${snapshot.userPrompt.length > 32 ? '…' : ''}`
+        : job.recipe_summary || 'AI 灵感作品')
 
   const category = normalizeGalleryCategory(
     typeof body.category === 'string' ? body.category : ''
   )
-  const promptPublic = isPromptMode ? body.promptPublic !== false : false
+  const canSharePrompt = Boolean(
+    isPromptMode &&
+      (castPrep?.hasCastRefs ? castPrep.hasReusableScenePrompt : (snapshot?.userPrompt || '').trim())
+  )
+  const promptPublic = canSharePrompt ? body.promptPublic !== false : false
 
-  // 严格边界：仅 user_t2i 存入用户自己输入的提示词；user_recipe 绝不存入内部编译指令
-  const promptText = isPromptMode ? (snapshot?.userPrompt || '').trim().slice(0, 8000) : ''
+  // 严格边界：仅 user_t2i 存入可复用提示词；带私有 @演员 的作品只存脱敏后的场景词，短词直接置空按纯图参考入库
+  const promptText = canSharePrompt
+    ? (castPrep?.hasCastRefs ? castPrep.reusablePrompt : (snapshot?.userPrompt || '').trim()).slice(
+        0,
+        8000
+      )
+    : ''
   const promptZh =
-    isPromptMode && typeof body.promptZh === 'string'
+    canSharePrompt && !castPrep?.hasCastRefs && typeof body.promptZh === 'string'
       ? body.promptZh.trim().slice(0, 8000)
       : ''
   const recipePublicJson =

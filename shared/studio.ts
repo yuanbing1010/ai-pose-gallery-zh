@@ -12,6 +12,7 @@ export type CreditLedgerType =
   | 'generate_deduct'
   | 'generate_refund'
   | 'daily_checkin'
+  | 'gallery_reward'
 export type GenerationStatus = 'queued' | 'processing' | 'succeeded' | 'failed' | 'cancelled'
 
 export interface PoseItem {
@@ -2397,8 +2398,10 @@ export function buildRecipePrompt(
   const effectiveStylePrompt = isNoStylePreset
     ? ''
     : (promptOverrides?.stylePrompt || resolvedStyle.prompt).replace(/\r\n?/g, '\n').trim()
-  const applyFaceStyleShift = Boolean(promptOverrides?.allowFaceStyleShift && effectiveStylePrompt)
-  const applyPoseStyleShift = Boolean(promptOverrides?.allowPoseStyleShift && effectiveStylePrompt)
+  const rawCustomStyle = (promptOverrides?.customStyleDirective || '').replace(/\r\n?/g, '\n').trim()
+  const hasAnyStyleDirective = Boolean(effectiveStylePrompt || rawCustomStyle)
+  const applyFaceStyleShift = Boolean(promptOverrides?.allowFaceStyleShift && hasAnyStyleDirective)
+  const applyPoseStyleShift = Boolean(promptOverrides?.allowPoseStyleShift && hasAnyStyleDirective)
 
   if (poseIdx !== null) {
     // 姿势适配模式下不附带文字标题（如“双V”“双手放锁骨”），避免文字标题与画风让臂规则冲突
@@ -2483,9 +2486,9 @@ export function buildRecipePrompt(
     bullets.push(`• 补充参考：结合以下附加参考画面细节与氛围描写自然融入画面：${mergedExtras}`)
   }
 
-  const rawCustomStyle = (promptOverrides?.customStyleDirective || '').replace(/\r\n?/g, '\n').trim()
-  if (effectiveStylePrompt) {
-    const styleParts = [ensureSentenceEnd(effectiveStylePrompt)]
+  if (effectiveStylePrompt || rawCustomStyle) {
+    const baseStyleText = effectiveStylePrompt || rawCustomStyle
+    const styleParts = [ensureSentenceEnd(baseStyleText)]
     const adaptiveSuffix = tpl.adaptiveStyleSuffix.replace(/\r\n?/g, '\n').trim()
     if (applyFaceStyleShift && adaptiveSuffix) {
       styleParts.push(ensureSentenceEnd(adaptiveSuffix))
@@ -2495,8 +2498,6 @@ export function buildRecipePrompt(
       styleParts.push(ensureSentenceEnd(adaptivePoseSuffix))
     }
     bullets.push(`• 风格：${styleParts.join('')}`)
-  } else if (rawCustomStyle) {
-    bullets.push(`• 风格：${ensureSentenceEnd(rawCustomStyle)}`)
   }
 
   const rawCameraDirective = (promptOverrides?.cameraDirective || '').replace(/\r\n?/g, '\n').trim()
@@ -2877,6 +2878,15 @@ export interface GenerationQueueInfo {
 export interface PlatformConfig {
   registerBonusCredits: number
   dailyCheckinCredits?: number
+  galleryPublishRewardCredits?: number
+  galleryPublishDailyLimit?: number
+  galleryRemixMilestoneStep?: number
+  galleryRemixRewardCredits?: number
+  galleryRemixDailyLimit?: number
+  feedbackRewardCredits?: number
+  feedbackDailyLimit?: number
+  wechatBindRewardCredits?: number
+  firstCastRewardCredits?: number
   maintenanceMode?: boolean
   maintenanceMessage?: string
   allowRegistration: boolean
@@ -2902,6 +2912,15 @@ export interface PlatformConfig {
 export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
   registerBonusCredits: 50,
   dailyCheckinCredits: 10,
+  galleryPublishRewardCredits: 2,
+  galleryPublishDailyLimit: 3,
+  galleryRemixMilestoneStep: 3,
+  galleryRemixRewardCredits: 1,
+  galleryRemixDailyLimit: 5,
+  feedbackRewardCredits: 2,
+  feedbackDailyLimit: 1,
+  wechatBindRewardCredits: 10,
+  firstCastRewardCredits: 5,
   maintenanceMode: false,
   maintenanceMessage: '',
   allowRegistration: true,
@@ -3557,12 +3576,39 @@ export interface RedeemCodeItem {
   createdAt: number
 }
 
+export interface LocalEditPinPayload {
+  index: number
+  /** 相对图像宽高的归一化坐标 (0..1) */
+  nx: number
+  ny: number
+  note: string
+}
+
+export interface LocalEditPayload {
+  sourceUrl: string
+  sourceR2Key?: string
+  guideUrl?: string
+  guideR2Key?: string
+  alphaMaskR2Key?: string
+  instruction: string
+  pins?: LocalEditPinPayload[]
+  hasMaskStrokes?: boolean
+}
+
+export interface LocalEditSnapshotMeta {
+  summary: string
+  pinCount?: number
+  hasMaskStrokes?: boolean
+}
+
 export interface GenerationSnapshot {
   generationMode?: StudioGenerationMode
   sourceKind?: 'studio' | 'canvas' | 'extract' | 'kit'
   userPrompt?: string
+  localEdit?: LocalEditSnapshotMeta
   remixGalleryItemId?: string
   recipe: RecipeState
+  castRefs?: ResolvedCastReference[]
   prompt: string
   stylePreset: string
   allowFaceStyleShift?: boolean
@@ -4405,7 +4451,18 @@ export interface UserFeedbackDTO {
   updatedAt: number
 }
 
-export type NotificationKind = 'system_update' | 'service_notice' | 'feedback_reply'
+export type UserNotificationKind =
+  | 'gallery_approved'
+  | 'gallery_rejected'
+  | 'gallery_like'
+  | 'gallery_comment'
+  | 'gallery_remix'
+
+export type NotificationKind =
+  | 'system_update'
+  | 'service_notice'
+  | 'feedback_reply'
+  | UserNotificationKind
 
 export interface NotificationItemDTO {
   id: string
@@ -4417,6 +4474,310 @@ export interface NotificationItemDTO {
   createdAt: number
   feedbackId?: string
   feedbackTitle?: string
+  linkPath?: string | null
+}
+
+export type CharacterItemKind = 'portrait' | 'sheet' | 'costume' | 'sticker' | 'work' | 'other'
+
+export const CHARACTER_ITEM_KIND_OPTIONS: ReadonlyArray<{
+  id: CharacterItemKind
+  label: string
+}> = [
+  { id: 'portrait', label: '定妆照' },
+  { id: 'sheet', label: '设定图' },
+  { id: 'costume', label: '服装' },
+  { id: 'sticker', label: '表情包' },
+  { id: 'work', label: '作品' },
+]
+
+export interface UserCharacterItemDTO {
+  id: string
+  characterId: string
+  kind: CharacterItemKind
+  title: string
+  imageUrl: string
+  r2Key?: string | null
+  sourceJobId?: string | null
+  sourceAssetId?: string | null
+  createdAt: number
+}
+
+export interface UserCharacterDTO {
+  id: string
+  name: string
+  tagline: string
+  identityPrompt: string
+  coverUrl: string
+  coverR2Key?: string | null
+  anchorItemId?: string | null
+  anchorUrl: string
+  anchorR2Key?: string | null
+  anchorKind: CharacterItemKind
+  hasSheetAnchor: boolean
+  tags: string[]
+  itemCount: number
+  previewItems: UserCharacterItemDTO[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface CastReferenceInput {
+  characterId: string
+  itemId?: string | null
+}
+
+export interface ResolvedCastReference {
+  characterId: string
+  itemId?: string | null
+  name: string
+  imageUrl: string
+  r2Key?: string | null
+  anchorKind: CharacterItemKind
+  lookTitle?: string | null
+  identityPrompt?: string
+}
+
+/** 规范化演员名：剔除 @ / 与多余空白，确保 @演员名 与 @演员名/造型 语法无歧义 */
+export function sanitizeCharacterName(raw: string): string {
+  return raw
+    .replace(/[@/\\]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 32)
+}
+
+/**
+ * 将包含 @演员名 / @演员名/造型 的用户提示词编译为强身份锚定的生图指令：
+ * 1. 按名称长度降序将正文中 @演员名 精准映射到对应 Reference Image N；
+ * 2. 当锚点为设定图（sheet）时追加反三视图串版护栏，防止模型照抄白底三视图排版；
+ * 3. 附带可选外观锁词（identityPrompt），保证跨画风转绘不丢特征。
+ */
+export function compileCastGroundedPrompt(
+  basePrompt: string,
+  castRefs: ReadonlyArray<ResolvedCastReference & { imageIndex: number }>
+): string {
+  if (!castRefs.length) return basePrompt
+
+  let rewritten = basePrompt
+  const sortedForReplace = [...castRefs].sort((a, b) => b.name.length - a.name.length)
+  for (const ref of sortedForReplace) {
+    const escapedName = escapeRegExp(ref.name)
+    if (ref.lookTitle) {
+      const escapedLook = escapeRegExp(ref.lookTitle)
+      const lookRe = new RegExp(`@${escapedName}/${escapedLook}`, 'g')
+      rewritten = rewritten.replace(lookRe, `"${ref.name}" (Reference Image ${ref.imageIndex})`)
+    }
+    const bareRe = new RegExp(`@${escapedName}(?=/[^\\s@，。！？、；：,.!?;:]+)?`, 'g')
+    rewritten = rewritten.replace(bareRe, `"${ref.name}" (Reference Image ${ref.imageIndex})`)
+  }
+
+  const lines = castRefs.map((ref) => {
+    const traitSuffix = ref.identityPrompt?.trim()
+      ? ` Key signature traits to preserve: ${ref.identityPrompt.trim()}.`
+      : ''
+    if (ref.anchorKind === 'sheet') {
+      return `- Reference Image ${ref.imageIndex} is the multi-view character turnaround reference sheet for character "${ref.name}". Extract ONLY this character's face, hairstyle, body proportions, and outfit identity to render ONE continuous character naturally integrated in the scene — NEVER reproduce the turnaround sheet grid, white studio background, split panels, callout boxes, text labels, or duplicate copies of "${ref.name}".${traitSuffix}`
+    }
+    const lookNote = ref.lookTitle ? ` (selected outfit/look: ${ref.lookTitle})` : ''
+    return `- Reference Image ${ref.imageIndex} is the appearance reference for character "${ref.name}"${lookNote}. Strictly preserve this character's facial features, hairstyle, and styling identity while seamlessly integrating them into the requested scene.${traitSuffix}`
+  })
+
+  const castHeader = `[Cast Identity Grounding]\n${lines.join('\n')}`
+  const cleanBody = rewritten.trim()
+  return cleanBody ? `${castHeader}\n\n[Scene & Direction]\n${cleanBody}` : castHeader
+}
+
+const LOCAL_EDIT_CIRCLED = ['①', '②', '③', '④', '⑤', '⑥'] as const
+
+function describeNormalizedPosition(nx: number, ny: number): string {
+  const horiz = nx < 0.36 ? 'left' : nx > 0.64 ? 'right' : 'center'
+  const vert = ny < 0.36 ? 'upper' : ny > 0.64 ? 'lower' : 'middle'
+  const region = vert === 'middle' && horiz === 'center' ? 'center' : `${vert}-${horiz}`
+  return `${region} (${Math.round(nx * 100)}%, ${Math.round(ny * 100)}%)`
+}
+
+/** 面向用户展示的干净局部改图摘要（绝不附加“涂抹区域修改：…，其余区域保持一致”等机器前缀） */
+export function formatLocalEditSummary(localEdit: LocalEditPayload): string {
+  const pinParts = (localEdit.pins || [])
+    .map((p, idx) => {
+      const note = p.note.trim()
+      if (!note) return ''
+      const badge = LOCAL_EDIT_CIRCLED[idx] || `#${idx + 1}`
+      return `${badge}${note}`
+    })
+    .filter(Boolean)
+  const cleanInstr = localEdit.instruction.trim()
+  const parts: string[] = []
+  if (pinParts.length > 0) parts.push(pinParts.join('；'))
+  if (cleanInstr) parts.push(cleanInstr)
+  return parts.join('；') || '局部修改'
+}
+
+/**
+ * 服务端专用局部精修 Prompt 编译器：
+ * - visualGuidePrompt：供多模态双图通道使用（图 1 干净原图 + 图 2 纯位置引导图），强约束以图 1 为唯一画面基底、严禁残留任何红印/图钉/数字/标记。
+ * - nativeMaskPrompt：供 OpenAI `/v1/images/edits` 原生透明通道 PNG Mask 使用，简洁精准描述透明区域修改与边缘无痕融合。
+ */
+export function compileLocalEditPrompts(localEdit: LocalEditPayload): {
+  summary: string
+  visualGuidePrompt: string
+  nativeMaskPrompt: string
+} {
+  const summary = formatLocalEditSummary(localEdit)
+  const validPins = (localEdit.pins || []).filter((p) => p.note.trim().length > 0)
+  const cleanInstr = localEdit.instruction.trim()
+  const hasStrokes = Boolean(localEdit.hasMaskStrokes)
+  const hasGuide = Boolean(localEdit.guideUrl || localEdit.guideR2Key)
+
+  const editLines: string[] = []
+  if (validPins.length > 0) {
+    for (const pin of validPins) {
+      const posDesc = describeNormalizedPosition(pin.nx, pin.ny)
+      editLines.push(`- Pin #${pin.index} at ${posDesc}: ${pin.note.trim()}`)
+    }
+  }
+  if (cleanInstr) {
+    editLines.push(
+      hasStrokes
+        ? `- Red-highlighted brush region: ${cleanInstr}`
+        : `- Additional local adjustment: ${cleanInstr}`
+    )
+  }
+
+  const editBlock = editLines.length > 0 ? editLines.join('\n') : `- ${summary}`
+
+  const visualGuidePrompt = hasGuide
+    ? [
+        'PRECISION LOCAL INPAINTING — STRICT IMAGE ROLE SEPARATION:',
+        '• Reference Image 1 is the CLEAN ORIGINAL BASE IMAGE. Generate the final output strictly on top of Reference Image 1, preserving its exact composition, camera angle, subject identity, pose, lighting, color grading, film grain, texture, and EVERY pixel outside the marked edit zone unchanged.',
+        '• Reference Image 2 is ONLY a temporary spatial mask / coordinate guide showing where to edit (semi-transparent red highlight and/or numbered red circles).',
+        '• STRICTLY FORBIDDEN: NEVER use Reference Image 2 as the visual base. NEVER copy, keep, or bleed any red mask overlay, pink/red tint, numbered circles, pin dots, labels, or annotation marks into the final image.',
+        '',
+        'REQUESTED LOCAL EDITS:',
+        editBlock,
+        '',
+        'SEAMLESS BLENDING:',
+        '• Match Reference Image 1’s exact lighting direction, shadows, depth of field, perspective, art style, and surface detail so the edited area blends invisibly with zero visible seam.',
+      ].join('\n')
+    : [
+        'PRECISION LOCAL IMAGE EDIT:',
+        '• Edit Reference Image 1 strictly according to the requested local modification while keeping the rest of the image, subject identity, composition, lighting, and style completely consistent.',
+        '',
+        'REQUESTED LOCAL EDITS:',
+        editBlock,
+      ].join('\n')
+
+  const nativeMaskPrompt = [
+    'Edit ONLY the transparent masked area of the provided image to apply the following change while keeping all unmasked areas completely identical:',
+    cleanInstr || summary,
+    'Seamlessly match the original lighting, shadows, perspective, color grading, depth of field, texture, and art style with zero visible boundary or artifacts.',
+  ].join('\n')
+
+  return { summary, visualGuidePrompt, nativeMaskPrompt }
+}
+
+export interface CastGalleryPreparation {
+  hasCastRefs: boolean
+  /** 脱敏私有 @演员名 后剩余场景/构图/风格描述是否足够独立复用 */
+  hasReusableScenePrompt: boolean
+  /** 脱敏后的可复用画面描述（仅在 hasReusableScenePrompt 为 true 时用于公开） */
+  reusablePrompt: string
+  /** 去掉私有 @演员名 后的推荐默认标题 */
+  suggestedTitle: string
+}
+
+const CAST_GALLERY_MIN_SCENE_SCORE = 16
+
+function escapeRegExpLiteral(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function prepareCastWorkForGallery(
+  rawPrompt: string | null | undefined,
+  castRefs?: ReadonlyArray<{ name?: string | null }> | null
+): CastGalleryPreparation {
+  const trimmed = (rawPrompt || '').trim()
+  const uniqueNames = Array.from(
+    new Set(
+      (castRefs || [])
+        .map((ref) => (ref?.name || '').trim())
+        .filter(Boolean)
+    )
+  )
+  if (uniqueNames.length === 0) {
+    return {
+      hasCastRefs: false,
+      hasReusableScenePrompt: Boolean(trimmed),
+      reusablePrompt: trimmed,
+      suggestedTitle: trimmed.replace(/\s+/g, ' ').slice(0, 32),
+    }
+  }
+
+  // 最长名字优先匹配，避免 @林雾 截断 @林雾_古风
+  const sortedNames = [...uniqueNames].sort((a, b) => b.length - a.length)
+  const replaceActorTokens = (
+    input: string,
+    getReplacement: (name: string) => string
+  ): string => {
+    let out = input
+    for (const name of sortedNames) {
+      const escaped = escapeRegExpLiteral(name)
+      const re = new RegExp(
+        `(^|[^A-Za-z0-9._-])@${escaped}(?:/[^\\s@，。！？、；：,.!?;:()（）\\[\\]【】]+|(?![A-Za-z0-9_-]))`,
+        'g'
+      )
+      const replacement = getReplacement(name)
+      out = out.replace(re, `$1${replacement}`)
+    }
+    return out
+  }
+
+  const stripped = replaceActorTokens(trimmed, () => ' ')
+  const cleanStripped = stripped
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s，。！？、；：,.!?;:·\-—]+/, '')
+    .trim()
+
+  // 中文按 1 字计、英文/数字词按 2 分计，>=16 约等于 16 个汉字或 8 个英文词
+  const remainderForScore = cleanStripped.replace(/^(?:和|与|跟|及|and|&)\s*/i, '')
+  const cjkCount = (remainderForScore.match(/[\u4e00-\u9fff]/g) || []).length
+  const latinWords = (remainderForScore.match(/[A-Za-z0-9]+/g) || []).length
+  const hasReusableScenePrompt = cjkCount + latinWords * 2 >= CAST_GALLERY_MIN_SCENE_SCORE
+
+  const isEnglishPrompt = cjkCount === 0 && latinWords > 0
+  const labels = ['A', 'B', 'C', 'D']
+  const nameToGeneric = new Map<string, string>()
+  uniqueNames.forEach((name, idx) => {
+    if (uniqueNames.length === 1) {
+      nameToGeneric.set(name, isEnglishPrompt ? 'the subject' : '主角')
+    } else {
+      const letter = labels[idx] || String(idx + 1)
+      nameToGeneric.set(name, isEnglishPrompt ? `Subject ${letter}` : `角色${letter}`)
+    }
+  })
+
+  const reusable = replaceActorTokens(
+    trimmed,
+    (name) => nameToGeneric.get(name) || (isEnglishPrompt ? 'the subject' : '主角')
+  )
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/(主角|角色[A-D0-9]+)\s+(?=[\u4e00-\u9fff])/g, '$1')
+    .replace(/([\u4e00-\u9fff])\s+(主角|角色[A-D0-9]+)/g, '$1$2')
+    .trim()
+
+  const suggestedTitle =
+    uniqueNames.length === 1 && cleanStripped
+      ? cleanStripped.replace(/^的\s*/, '').slice(0, 32)
+      : reusable
+        ? reusable.replace(/\s+/g, ' ').slice(0, 32)
+        : ''
+
+  return {
+    hasCastRefs: true,
+    hasReusableScenePrompt,
+    reusablePrompt: hasReusableScenePrompt ? reusable : '',
+    suggestedTitle,
+  }
 }
 
 export type PublicStatusRange = '24h' | '7d' | '30d'

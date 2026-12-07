@@ -8,7 +8,9 @@ import type {
   PublicStatusRange,
   PublicStatusTrendPoint,
   UserFeedbackDTO,
+  UserNotificationKind,
 } from '../../shared/studio'
+import { grantFeedbackSubmitReward } from '../communityRewards'
 import { getPlatformConfig } from '../db'
 import { requireAuth } from '../middleware'
 import {
@@ -45,6 +47,17 @@ interface FeedbackRow {
   reply_read_at: number | null
   created_at: number
   updated_at: number
+}
+
+interface UserNotificationRow {
+  id: string
+  user_id: string
+  kind: UserNotificationKind
+  title: string
+  content: string
+  link_path: string | null
+  read_at: number | null
+  created_at: number
 }
 
 function mapFeedbackRow(row: FeedbackRow): UserFeedbackDTO {
@@ -89,9 +102,10 @@ communityRoutes.get('/notifications', async (c) => {
   const announcements = announcementsRes.results || []
   const readSet = new Set<string>()
   let repliedFeedback: FeedbackRow[] = []
+  let userNotices: UserNotificationRow[] = []
 
   if (user) {
-    const [readsRes, feedbackRes] = await Promise.all([
+    const [readsRes, feedbackRes, userNoticesRes] = await Promise.all([
       c.env.DB.prepare(`SELECT announcement_id FROM announcement_reads WHERE user_id = ?`)
         .bind(user.id)
         .all<{ announcement_id: string }>(),
@@ -104,11 +118,22 @@ communityRoutes.get('/notifications', async (c) => {
       )
         .bind(user.id)
         .all<FeedbackRow>(),
+      c.env.DB.prepare(
+        `SELECT id, user_id, kind, title, content, link_path, read_at, created_at
+         FROM user_notifications
+         WHERE user_id = ?
+         ORDER BY created_at DESC
+         LIMIT 50`
+      )
+        .bind(user.id)
+        .all<UserNotificationRow>()
+        .catch(() => ({ results: [] as UserNotificationRow[] })),
     ])
     for (const r of readsRes.results || []) {
       readSet.add(r.announcement_id)
     }
     repliedFeedback = feedbackRes.results || []
+    userNotices = userNoticesRes.results || []
   }
 
   const items: NotificationItemDTO[] = [
@@ -131,6 +156,16 @@ communityRoutes.get('/notifications', async (c) => {
       createdAt: f.replied_at ?? f.updated_at,
       feedbackId: f.id,
       feedbackTitle: f.title,
+    })),
+    ...userNotices.map((n) => ({
+      id: `user:${n.id}`,
+      kind: n.kind,
+      title: n.title,
+      content: n.content,
+      pinned: false,
+      read: Boolean(n.read_at),
+      createdAt: n.created_at,
+      linkPath: n.link_path,
     })),
   ].sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
@@ -158,7 +193,14 @@ communityRoutes.post('/notifications/read', requireAuth, async (c) => {
   }
 
   const now = Date.now()
-  if (id.startsWith('feedback:')) {
+  if (id.startsWith('user:')) {
+    const noticeId = id.slice('user:'.length)
+    await c.env.DB.prepare(
+      `UPDATE user_notifications SET read_at = COALESCE(read_at, ?) WHERE id = ? AND user_id = ?`
+    )
+      .bind(now, noticeId, user.id)
+      .run()
+  } else if (id.startsWith('feedback:')) {
     const feedbackId = id.slice('feedback:'.length)
     await c.env.DB.prepare(
       `UPDATE user_feedback SET reply_read_at = COALESCE(reply_read_at, ?) WHERE id = ? AND user_id = ?`
@@ -187,6 +229,11 @@ communityRoutes.post('/notifications/read-all', requireAuth, async (c) => {
   ).all<{ id: string }>()
 
   const statements = [
+    c.env.DB.prepare(
+      `UPDATE user_notifications
+       SET read_at = ?
+       WHERE user_id = ? AND read_at IS NULL`
+    ).bind(now, user.id),
     c.env.DB.prepare(
       `UPDATE user_feedback
        SET reply_read_at = ?
@@ -280,6 +327,12 @@ communityRoutes.post('/feedback', requireAuth, async (c) => {
     .run()
 
   await recordRateLimitHit(c.env.DB, rlDescriptors, rlState, now)
+  const rewardedCredits = await grantFeedbackSubmitReward(c.env.DB, {
+    userId: user.id,
+    feedbackId: id,
+    title,
+    now,
+  })
 
   const item: UserFeedbackDTO = {
     id,
@@ -296,7 +349,7 @@ communityRoutes.post('/feedback', requireAuth, async (c) => {
   }
 
   c.header('Cache-Control', 'no-store')
-  return c.json({ ok: true, item }, 201)
+  return c.json({ ok: true, item, rewardedCredits }, 201)
 })
 
 communityRoutes.get('/status', async (c) => {

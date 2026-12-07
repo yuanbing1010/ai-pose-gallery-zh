@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowUpRightIcon,
@@ -6,14 +7,17 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ContactRoundIcon,
   CopyIcon,
   HeartIcon,
+  ImageOffIcon,
   ImagesIcon,
   LayersIcon,
   Link2Icon,
   LoaderCircleIcon,
   MessageCircleIcon,
   ReplyIcon,
+  RotateCwIcon,
   SendIcon,
   SparklesIcon,
   Trash2Icon,
@@ -102,12 +106,13 @@ export function GalleryDetailDialog({
   const [prevItemId, setPrevItemId] = useState<string | null>(null)
   const [detailViewMode, setDetailViewMode] = useState<DetailViewMode>('result')
   const [activeRefIndex, setActiveRefIndex] = useState(0)
-  const [promptLang, setPromptLang] = useState<'orig' | 'zh'>('orig')
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [copiedShareId, setCopiedShareId] = useState<string | null>(null)
   const [stampTick, setStampTick] = useState(0)
   const [stampLabel, setStampLabel] = useState('已复制')
   const [brokenAvatarUrls, setBrokenAvatarUrls] = useState<Record<string, boolean>>({})
+  const [brokenImageUrls, setBrokenImageUrls] = useState<Record<string, boolean>>({})
+  const [retryImageTicks, setRetryImageTicks] = useState<Record<string, number>>({})
 
   // 评论区状态
   const [commentInput, setCommentInput] = useState('')
@@ -123,7 +128,6 @@ export function GalleryDetailDialog({
         ? 'curtain'
         : 'result'
     )
-    setPromptLang(item.promptText ? 'orig' : 'zh')
     setCommentInput('')
     setReplyTarget(null)
   } else if (!item && prevItemId !== null) {
@@ -178,17 +182,14 @@ export function GalleryDetailDialog({
   const comments = commentsQuery.data?.items ?? []
 
   const handleCopyPrompt = async (target: GalleryItemDTO) => {
-    const text =
-      promptLang === 'zh' && target.promptZh
-        ? target.promptZh
-        : target.promptText || target.promptZh
+    const text = target.promptText || target.promptZh
     if (!text) return
     try {
       await navigator.clipboard.writeText(text)
       setCopiedId(target.id)
       setStampLabel('已复制')
       setStampTick((t) => t + 1)
-      toast.success('已复制提示词')
+      toast.success('已复制画面描述')
       window.setTimeout(() => {
         setCopiedId((curr) => (curr === target.id ? null : curr))
       }, 1800)
@@ -272,6 +273,17 @@ export function GalleryDetailDialog({
         }}
         className="max-h-[92dvh] w-[96vw] max-w-[1060px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl focus:outline-none data-closed:pointer-events-none sm:max-w-[1060px] md:overflow-hidden"
       >
+        <div className="pointer-events-none sticky top-0 z-30 flex h-0 justify-end md:hidden">
+          <DialogClose asChild>
+            <button
+              type="button"
+              aria-label="关闭"
+              className="pointer-events-auto mt-3.5 mr-3.5 flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-foreground shadow-xs backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] active:scale-92 dark:border-white/15 dark:bg-black/60 dark:text-white"
+            >
+              <XIcon className="size-4" />
+            </button>
+          </DialogClose>
+        </div>
         {!item && loadingDeepLink && (
           <div className="flex min-h-[360px] flex-col items-center justify-center gap-2.5 p-8 text-xs text-muted-foreground">
             <DialogTitle className="sr-only">加载画廊作品详情</DialogTitle>
@@ -303,16 +315,6 @@ export function GalleryDetailDialog({
                       {positionLabel}
                     </span>
                   )}
-
-                  <DialogClose asChild>
-                    <button
-                      type="button"
-                      aria-label="关闭"
-                      className="absolute top-3.5 right-3.5 z-20 flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-background/90 text-foreground shadow-xs backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] active:scale-92 md:hidden dark:border-white/15 dark:bg-black/60 dark:text-white"
-                    >
-                      <XIcon className="size-4" />
-                    </button>
-                  </DialogClose>
 
                   {prevItem && (
                     <button
@@ -370,7 +372,7 @@ export function GalleryDetailDialog({
                   <VermilionHankoStamp
                     stampTick={stampTick}
                     label={stampLabel}
-                    sublabel="GALLERY"
+                    sublabel="画廊"
                     playSound={stampLabel === '已复制' || stampLabel === '链接已复制'}
                     className="right-6 bottom-16"
                   />
@@ -387,52 +389,124 @@ export function GalleryDetailDialog({
                         hintText="左右拖动滑块或按方向键对比参考原图与成品"
                         valueTextPrefix="参考原图占比"
                         countLabel="参考对比"
+                        hideHeader
+                        className="border-0 bg-transparent p-0 shadow-none dark:shadow-none"
                         viewportClassName="h-[300px] sm:h-[440px] bg-card dark:bg-[#141311]"
                       />
                     </div>
                   ) : hasDetailRefs && selectedRef && detailViewMode === 'side_by_side' ? (
                     <div className="relative z-10 grid w-full max-w-[600px] grid-cols-2 gap-3">
                       <div className="space-y-1.5 text-center">
-                        <img
-                          src={selectedRef.url}
-                          alt={selectedRef.label || '参考原图'}
-                          onClick={() => onZoom(selectedRef.url)}
-                          className="max-h-[60dvh] w-full cursor-zoom-in rounded-xl border border-border/80 bg-background/80 object-contain shadow-sm dark:border-white/15 dark:bg-black/40"
-                        />
-                        <div className="font-mono text-xs text-muted-foreground dark:text-white/75">
+                        {brokenImageUrls[selectedRef.url] ? (
+                          <div className="flex h-[240px] w-full flex-col items-center justify-center gap-2 rounded-xl border border-border/80 bg-muted/60 text-xs text-muted-foreground">
+                            <ImageOffIcon className="size-5 opacity-60" />
+                            <span>参考原图加载失败</span>
+                          </div>
+                        ) : (
+                          <img
+                            src={selectedRef.url}
+                            alt={selectedRef.label || '参考原图'}
+                            onClick={() => onZoom(selectedRef.url)}
+                            onError={() =>
+                              setBrokenImageUrls((prev) =>
+                                prev[selectedRef.url] ? prev : { ...prev, [selectedRef.url]: true }
+                              )
+                            }
+                            className="max-h-[60dvh] w-full cursor-zoom-in rounded-xl border border-border/80 bg-background/80 object-contain shadow-sm dark:border-white/15 dark:bg-black/40"
+                          />
+                        )}
+                        <div className="text-xs text-muted-foreground dark:text-white/75">
                           {selectedRef.label || '参考原图'}
                         </div>
                       </div>
                       <div className="space-y-1.5 text-center">
-                        <img
-                          src={item.imageUrl}
-                          alt={cleanGalleryTitle(item.title)}
-                          onClick={() => onZoom(item.imageUrl)}
-                          className="max-h-[60dvh] w-full cursor-zoom-in rounded-xl border border-[#C79326]/50 bg-background/80 object-contain shadow-sm dark:border-[#E5A918]/40 dark:bg-black/40"
-                        />
-                        <div className="font-mono text-xs font-medium text-[#855B00] dark:text-[#F5C443]">转绘成品</div>
+                        {brokenImageUrls[item.imageUrl] ? (
+                          <div className="flex h-[240px] w-full flex-col items-center justify-center gap-2 rounded-xl border border-[#C79326]/50 bg-muted/60 text-xs text-muted-foreground">
+                            <ImageOffIcon className="size-5 opacity-60" />
+                            <span>成品图加载失败</span>
+                          </div>
+                        ) : (
+                          <img
+                            src={item.imageUrl}
+                            alt={cleanGalleryTitle(item.title)}
+                            onClick={() => onZoom(item.imageUrl)}
+                            onError={() =>
+                              setBrokenImageUrls((prev) =>
+                                prev[item.imageUrl] ? prev : { ...prev, [item.imageUrl]: true }
+                              )
+                            }
+                            className="max-h-[60dvh] w-full cursor-zoom-in rounded-xl border border-[#C79326]/50 bg-background/80 object-contain shadow-sm dark:border-[#E5A918]/40 dark:bg-black/40"
+                          />
+                        )}
+                        <div className="text-xs font-medium text-[#855B00] dark:text-[#F5C443]">转绘成品</div>
                       </div>
                     </div>
                   ) : !item.imageUrl ? (
                     <div className="relative z-10 flex max-h-[70dvh] w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-2xl border border-[#C79326]/35 bg-[#FAF7F0] p-6 text-left text-[#1F1C18] shadow-[0_18px_46px_-18px_rgba(18,16,12,0.2)] dark:border-[#E5A918]/30 dark:bg-[#23201C] dark:text-[#F4EFE4] dark:shadow-[0_20px_50px_rgba(0,0,0,0.5)]">
-                      <span className="inline-flex w-fit items-center rounded-full border border-[#E5A918]/40 bg-[#E5A918]/15 px-2.5 py-0.5 text-xs font-medium text-[#9A6B08] dark:text-[#F0C24D]">
-                        纯提示词 · 可直接做同款
-                      </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex w-fit items-center rounded-full border border-[#E5A918]/40 bg-[#E5A918]/15 px-2.5 py-0.5 text-xs font-medium text-[#9A6B08] dark:text-[#F0C24D]">
+                          画面描述 · 可直接做同款
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyPrompt(item)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
+                          >
+                            {copiedId === item.id ? (
+                              <>
+                                <CheckIcon className="size-3.5 text-emerald-500" />
+                                <span className="text-emerald-500">已复制</span>
+                              </>
+                            ) : (
+                              <>
+                                <CopyIcon className="size-3.5" />
+                                <span>复制</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
                       <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-                        {item.promptText || item.promptZh}
+                        {item.promptText || item.promptZh || ''}
                       </p>
+                    </div>
+                  ) : brokenImageUrls[item.imageUrl] ? (
+                    <div className="relative z-10 flex min-h-[260px] w-full max-w-sm flex-col items-center justify-center gap-2.5 rounded-2xl border border-border bg-card/80 p-6 text-center text-muted-foreground">
+                      <ImageOffIcon className="size-6 opacity-60" />
+                      <span className="text-xs">图片加载失败</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBrokenImageUrls((prev) => ({ ...prev, [item.imageUrl]: false }))
+                          setRetryImageTicks((prev) => ({
+                            ...prev,
+                            [item.imageUrl]: (prev[item.imageUrl] || 0) + 1,
+                          }))
+                        }}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                      >
+                        <RotateCwIcon className="size-3.5" />
+                        <span>重试</span>
+                      </button>
                     </div>
                   ) : (
                     <img
+                      key={`${item.imageUrl}-${retryImageTicks[item.imageUrl] || 0}`}
                       src={item.imageUrl}
                       alt={cleanGalleryTitle(item.title)}
                       decoding="async"
                       onClick={() => onZoom(item.imageUrl)}
+                      onError={() =>
+                        setBrokenImageUrls((prev) =>
+                          prev[item.imageUrl] ? prev : { ...prev, [item.imageUrl]: true }
+                        )
+                      }
                       className="relative z-10 max-h-[42dvh] w-auto max-w-full cursor-zoom-in rounded-xl border border-border/80 object-contain shadow-[0_18px_46px_-18px_rgba(18,16,12,0.22)] md:max-h-[72dvh] dark:border-white/10 dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)]"
                     />
                   )}
 
-                  {item.imageUrl && (
+                  {item.imageUrl && !brokenImageUrls[item.imageUrl] && (
                     <button
                       type="button"
                       onClick={() => onZoom(item.imageUrl)}
@@ -452,7 +526,7 @@ export function GalleryDetailDialog({
                           {isDetailRedraw
                             ? '参考转绘'
                             : item.creationKind === 'recipe'
-                              ? '角色配方'
+                              ? '参考组合'
                               : item.creationKind === 'visual_ref' ||
                                   !(item.promptText || item.promptZh)
                                 ? '纯图参考'
@@ -642,11 +716,28 @@ export function GalleryDetailDialog({
                                     : 'border-border hover:border-foreground/40'
                                 )}
                               >
-                                <img
-                                  src={ref.thumbUrl || ref.url}
-                                  alt={ref.label || `参考图 ${idx + 1}`}
-                                  className="size-full object-cover"
-                                />
+                                {(() => {
+                                  const refThumb = ref.thumbUrl || ref.url
+                                  if (brokenImageUrls[refThumb]) {
+                                    return (
+                                      <span className="flex size-full items-center justify-center text-muted-foreground">
+                                        <ImageOffIcon className="size-4 opacity-60" />
+                                      </span>
+                                    )
+                                  }
+                                  return (
+                                    <img
+                                      src={refThumb}
+                                      alt={ref.label || `参考图 ${idx + 1}`}
+                                      onError={() =>
+                                        setBrokenImageUrls((prev) =>
+                                          prev[refThumb] ? prev : { ...prev, [refThumb]: true }
+                                        )
+                                      }
+                                      className="size-full object-cover"
+                                    />
+                                  )
+                                })()}
                                 <span className="absolute inset-x-0 bottom-0 truncate bg-black/65 px-1 py-0.5 text-center text-[12px] leading-tight text-white">
                                   {ref.label || `参考 ${idx + 1}`}
                                 </span>
@@ -657,48 +748,15 @@ export function GalleryDetailDialog({
                       </div>
                     )}
 
-                    {item.sourceType !== 'user_recipe' &&
+                    {Boolean(item.imageUrl) &&
+                      item.sourceType !== 'user_recipe' &&
                       (item.promptText || item.promptZh ? (
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-xs font-semibold text-muted-foreground">
-                                {isDetailRedraw ? '转绘提示词' : '提示词'}
+                                {isDetailRedraw ? '转绘画面描述' : '画面描述'}
                               </span>
-                              {item.promptText && item.promptZh && (
-                                <div className="inline-flex items-center gap-1 rounded-full bg-secondary p-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      playMechanicalSwitch(0.96)
-                                      setPromptLang('orig')
-                                    }}
-                                    className={cn(
-                                      'cursor-pointer rounded-full px-2 py-0.5 text-xs',
-                                      promptLang === 'orig'
-                                        ? 'bg-card font-semibold text-foreground'
-                                        : 'text-muted-foreground'
-                                    )}
-                                  >
-                                    原文
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      playMechanicalSwitch(1.06)
-                                      setPromptLang('zh')
-                                    }}
-                                    className={cn(
-                                      'cursor-pointer rounded-full px-2 py-0.5 text-xs',
-                                      promptLang === 'zh'
-                                        ? 'bg-card font-semibold text-foreground'
-                                        : 'text-muted-foreground'
-                                    )}
-                                  >
-                                    中文
-                                  </button>
-                                </div>
-                              )}
                             </div>
                             <button
                               type="button"
@@ -720,14 +778,12 @@ export function GalleryDetailDialog({
                           </div>
 
                           <div className="max-h-32 overflow-y-auto rounded-2xl bg-secondary/70 p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground/90 md:max-h-56">
-                            {promptLang === 'zh' && item.promptZh
-                              ? item.promptZh
-                              : item.promptText || item.promptZh || ''}
+                            {item.promptText || item.promptZh || ''}
                           </div>
                         </div>
                       ) : (
                         <div className="rounded-2xl bg-secondary/50 p-3.5 text-xs text-muted-foreground">
-                          暂无原始提示词，可将此图作为参考图继续创作。
+                          暂无原始画面描述，可将此图作为参考图继续创作。
                         </div>
                       ))}
 
@@ -735,7 +791,7 @@ export function GalleryDetailDialog({
                       <div className="space-y-2.5">
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
                           <LayersIcon className="size-3.5" />
-                          <span>公开配方</span>
+                          <span>参考组合</span>
                         </div>
                         <div className="grid grid-cols-3 gap-2">
                           {(
@@ -750,15 +806,27 @@ export function GalleryDetailDialog({
                                 key={label}
                                 className="overflow-hidden rounded-xl bg-secondary/50 ring-1 ring-border"
                               >
-                                {ref.thumb && (
-                                  <img
-                                    src={referenceImageUrl(ref.thumb)}
-                                    alt={ref.name}
-                                    loading="lazy"
-                                    decoding="async"
-                                    className="aspect-square w-full object-cover"
-                                  />
-                                )}
+                                {ref.thumb && (() => {
+                                  const refSrc = referenceImageUrl(ref.thumb)
+                                  return brokenImageUrls[refSrc] ? (
+                                    <div className="flex aspect-square w-full items-center justify-center bg-muted/60 text-muted-foreground">
+                                      <ImageOffIcon className="size-4 opacity-60" />
+                                    </div>
+                                  ) : (
+                                    <img
+                                      src={refSrc}
+                                      alt={ref.name}
+                                      loading="lazy"
+                                      decoding="async"
+                                      onError={() =>
+                                        setBrokenImageUrls((prev) =>
+                                          prev[refSrc] ? prev : { ...prev, [refSrc]: true }
+                                        )
+                                      }
+                                      className="aspect-square w-full object-cover"
+                                    />
+                                  )
+                                })()}
                                 <div className="p-1.5">
                                   <div className="truncate text-xs font-medium text-foreground">
                                     {ref.name}
@@ -804,6 +872,8 @@ export function GalleryDetailDialog({
                         <>
                           <button
                             type="button"
+                            aria-label={item.likedByMe ? `取消点赞（当前 ${item.likeCount}）` : `点赞（当前 ${item.likeCount}）`}
+                            aria-pressed={Boolean(item.likedByMe)}
                             onClick={() => {
                               if (user && canToggleLike && !item.likedByMe) {
                                 setStampLabel('已点赞')
@@ -827,6 +897,8 @@ export function GalleryDetailDialog({
 
                           <button
                             type="button"
+                            aria-label={item.bookmarkedByMe ? `取消收藏（当前 ${item.bookmarkCount}）` : `收藏（当前 ${item.bookmarkCount}）`}
+                            aria-pressed={Boolean(item.bookmarkedByMe)}
                             onClick={() => {
                               if (user && canToggleBookmark && !item.bookmarkedByMe) {
                                 setStampLabel('已收藏')
@@ -837,7 +909,7 @@ export function GalleryDetailDialog({
                             className={cn(
                               'relative inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.95]',
                               item.bookmarkedByMe
-                                ? 'border-amber-400/50 bg-amber-400/15 text-amber-500'
+                                ? 'border-amber-500/45 bg-amber-500/12 text-[#B88300] dark:border-amber-400/50 dark:bg-amber-400/15 dark:text-amber-400'
                                 : 'border-border bg-secondary/40 text-foreground hover:bg-secondary'
                             )}
                           >
@@ -887,19 +959,24 @@ export function GalleryDetailDialog({
                       const showRedrawFromResult = Boolean(
                         hasPrimaryRemix && item.sourceType !== 'user_recipe' && item.imageUrl
                       )
-                      if (!showReplayWithRef && !showRedrawFromResult) return null
+                      const showCastFromResult = Boolean(item.imageUrl)
+                      const actionCount =
+                        (showReplayWithRef ? 1 : 0) +
+                        (showRedrawFromResult ? 1 : 0) +
+                        (showCastFromResult ? 1 : 0)
+                      if (actionCount === 0) return null
                       return (
                         <div
                           className={cn(
                             'grid gap-2',
-                            showReplayWithRef && showRedrawFromResult ? 'grid-cols-2' : 'grid-cols-1'
+                            actionCount >= 2 ? 'grid-cols-2' : 'grid-cols-1'
                           )}
                         >
                           {showReplayWithRef && (
                             <Button
                               type="button"
                               variant="outline"
-                              title="连同原参考图与提示词一起带入创作台复现"
+                              title="连同原参考图与画面描述一起带入创作台复现"
                               onClick={() => onRemix(item, { includeReferenceImages: true })}
                               className="h-9 w-full rounded-full border-border bg-secondary/45 text-xs font-semibold text-foreground hover:bg-secondary dark:border-border dark:bg-secondary/45 dark:hover:bg-secondary"
                             >
@@ -917,6 +994,29 @@ export function GalleryDetailDialog({
                             >
                               <ImagesIcon className="size-3.5 text-primary" />
                               <span>以此图转绘</span>
+                            </Button>
+                          )}
+                          {showCastFromResult && (
+                            <Button
+                              asChild
+                              variant="outline"
+                              className={cn(
+                                'h-9 w-full rounded-full border-border bg-secondary/45 text-xs font-semibold text-foreground hover:border-[#E5A918]/70 hover:bg-secondary dark:border-border dark:bg-secondary/45 dark:hover:bg-secondary',
+                                actionCount === 3 && 'col-span-2'
+                              )}
+                            >
+                              <Link
+                                to="/cast"
+                                search={{
+                                  forge: 'image',
+                                  proto: item.imageUrl,
+                                  protoTitle: cleanGalleryTitle(item.title, '') || undefined,
+                                }}
+                                onClick={onClose}
+                              >
+                                <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                                <span>以此图建演员卡</span>
+                              </Link>
                             </Button>
                           )}
                         </div>
@@ -955,13 +1055,21 @@ export function GalleryDetailDialog({
                           <div className="space-y-3">
                             {comments.map((cmt) => (
                               <div key={cmt.id} className="group flex items-start gap-2.5">
-                                {cmt.authorAvatar ? (
+                                {cmt.authorAvatar && !brokenAvatarUrls[cmt.authorAvatar] ? (
                                   <img
                                     src={cmt.authorAvatar}
                                     alt={cmt.authorName}
                                     loading="lazy"
                                     decoding="async"
                                     referrerPolicy="no-referrer"
+                                    onError={() => {
+                                      const failedUrl = cmt.authorAvatar
+                                      if (failedUrl) {
+                                        setBrokenAvatarUrls((prev) =>
+                                          prev[failedUrl] ? prev : { ...prev, [failedUrl]: true }
+                                        )
+                                      }
+                                    }}
                                     className="mt-0.5 size-7 shrink-0 rounded-full object-cover"
                                   />
                                 ) : (
@@ -984,7 +1092,7 @@ export function GalleryDetailDialog({
                                         {formatRelativeTime(cmt.createdAt)}
                                       </span>
                                     </div>
-                                    <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
+                                    <div className="flex items-center gap-1 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
                                       <button
                                         type="button"
                                         onClick={() => setReplyTarget(cmt)}

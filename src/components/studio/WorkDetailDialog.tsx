@@ -8,11 +8,13 @@ import {
   ChevronRightIcon,
   CircleAlertIcon,
   ClockIcon,
+  ContactRoundIcon,
   CopyIcon,
   DownloadIcon,
   EyeIcon,
   ImagePlusIcon,
   LoaderCircleIcon,
+  MapPinIcon,
   MoreHorizontalIcon,
   RotateCcwIcon,
   ScissorsIcon,
@@ -25,6 +27,7 @@ import {
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
+import { SaveToCharacterDialog } from '@/components/common/SaveToCharacterDialog'
 import { ArtistLogo } from '@/components/studio/StudioEmblems'
 import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import {
@@ -72,7 +75,9 @@ export interface WorkDetailDialogProps {
   onApplyRecipe: (item: GenerationHistoryItem) => void
   onRegenerate?: (item: GenerationHistoryItem) => void
   regenerateCreditCost?: number
+  regenerateWarning?: string | null
   onUseAsExtraRef?: (item: GenerationHistoryItem) => void
+  onInpaint?: (item: GenerationHistoryItem) => void
   onShareToGallery?: (item: GenerationHistoryItem) => void
   onFocusMonitor?: (jobId: string) => void
   onCancelQueued?: (jobId: string) => void
@@ -86,7 +91,7 @@ const STATUS_META = {
     pill: 'bg-[#116E65]/12 text-[#116E65] dark:text-[#4FD1C5]',
   },
   processing: {
-    label: '绘制中',
+    label: '生成中',
     dot: 'animate-pulse bg-[#E5A918] motion-reduce:animate-none',
     pill: 'bg-[#E5A918]/15 text-[#7A5200] dark:text-[#F5C443]',
   },
@@ -121,7 +126,9 @@ export function WorkDetailDialog({
   onApplyRecipe,
   onRegenerate,
   regenerateCreditCost,
+  regenerateWarning,
   onUseAsExtraRef,
+  onInpaint,
   onShareToGallery,
   onFocusMonitor,
   onCancelQueued,
@@ -129,10 +136,21 @@ export function WorkDetailDialog({
 }: WorkDetailDialogProps) {
   const [copiedRecipeForId, setCopiedRecipeForId] = useState<string | null>(null)
   const [confirmRegenOpen, setConfirmRegenOpen] = useState(false)
+  const [saveCharOpen, setSaveCharOpen] = useState(false)
 
   useEffect(() => {
-    if (!open) return
+    if (!open || saveCharOpen || confirmRegenOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
+      const el = document.activeElement
+      if (
+        el &&
+        (el.tagName === 'INPUT' ||
+          el.tagName === 'TEXTAREA' ||
+          el.tagName === 'SELECT' ||
+          (el as HTMLElement).isContentEditable)
+      ) {
+        return
+      }
       if (e.key === 'ArrowLeft' && canPrev && onPrev) {
         e.preventDefault()
         onPrev()
@@ -143,7 +161,7 @@ export function WorkDetailDialog({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, canPrev, canNext, onPrev, onNext])
+  }, [open, saveCharOpen, confirmRegenOpen, canPrev, canNext, onPrev, onNext])
 
   if (!item) return null
 
@@ -152,10 +170,13 @@ export function WorkDetailDialog({
     item.stylePreset === 'none'
       ? null
       : styleCatalog.find((s) => s.id === item.stylePreset) ?? null
+  const hasCustomStyle = Boolean(item.snapshot?.customStyleDirective?.trim())
   const styleLabel =
-    item.stylePreset === 'none'
-      ? NONE_STYLE_PRESET.label
-      : styleItem?.label || item.stylePreset
+    item.stylePreset !== 'none'
+      ? styleItem?.label || item.stylePreset
+      : hasCustomStyle
+        ? '自定义画风'
+        : NONE_STYLE_PRESET.label
   const dims = getEstimatedOutputDimensions(item.provider, item.aspectRatio, item.resolution)
   const cameraLabel = (() => {
     const dir = item.snapshot?.cameraDirective?.trim()
@@ -165,6 +186,8 @@ export function WorkDetailDialog({
   })()
   const durationLabel = formatJobDuration(item.startedAt ?? item.createdAt, item.finishedAt)
   const refs = comparisonReferences(item)
+  const isKitJob = item.snapshot?.sourceKind === 'kit'
+  const isRunningJob = item.status === 'processing' || item.status === 'queued'
   const isPromptMode = item.snapshot?.generationMode === 'prompt'
   const userPrompt = isPromptMode ? item.snapshot?.userPrompt?.trim() || '' : ''
   const sceneNote = item.snapshot?.sceneNote?.trim() || ''
@@ -173,6 +196,13 @@ export function WorkDetailDialog({
     : sceneNote
       ? `${item.recipeSummary}\n补充细节：${sceneNote}`
       : item.recipeSummary
+  const hasMeaningfulCopy = Boolean(
+    (isPromptMode && userPrompt) ||
+      sceneNote ||
+      (item.recipeSummary &&
+        item.recipeSummary.trim() !== '' &&
+        item.recipeSummary.trim() !== '自定义合成')
+  )
 
   const effectiveRegenCost = regenerateCreditCost ?? item.creditsCost
   const copiedRecipe = copiedRecipeForId === item.id
@@ -197,7 +227,7 @@ export function WorkDetailDialog({
         className="max-h-[92dvh] w-[96vw] max-w-[980px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-[980px] md:overflow-hidden"
       >
         <div className="relative grid md:h-[min(86dvh,760px)] md:grid-cols-[1.28fr_360px]">
-          {/* 左侧：暗房画框展示区 */}
+          {/* 左侧：作品展示区 */}
           <div className="relative flex min-h-[300px] flex-col items-center justify-center overflow-hidden bg-secondary/55 p-4 pt-14 sm:min-h-[420px] sm:p-6 sm:pt-16 dark:bg-black/60">
             {/* 左上角尺寸/比例徽章 */}
             <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 sm:top-4 sm:left-4">
@@ -324,7 +354,7 @@ export function WorkDetailDialog({
                     }}
                     className="rounded-full text-xs"
                   >
-                    回到画布查看
+                    在创作台查看
                   </Button>
                 )}
               </div>
@@ -349,7 +379,7 @@ export function WorkDetailDialog({
                       }}
                       className="rounded-full text-xs"
                     >
-                      画布查看
+                      在创作台查看
                     </Button>
                   )}
                   {onCancelQueued && (
@@ -417,25 +447,27 @@ export function WorkDetailDialog({
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-muted-foreground">
-                    {isPromptMode ? '创作文本' : '输入配方与细节'}
+                    {isPromptMode ? '画面描述' : '画面描述与细节'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyRecipe()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/40 px-2 py-1 text-xs font-medium text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.96]"
-                  >
-                    {copiedRecipe ? (
-                      <>
-                        <CheckIcon className="size-3 text-[#116E65]" />
-                        <span>已复制</span>
-                      </>
-                    ) : (
-                      <>
-                        <CopyIcon className="size-3" />
-                        <span>复制</span>
-                      </>
-                    )}
-                  </button>
+                  {hasMeaningfulCopy && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyRecipe()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/40 px-2 py-1 text-xs font-medium text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.96]"
+                    >
+                      {copiedRecipe ? (
+                        <>
+                          <CheckIcon className="size-3 text-[#116E65]" />
+                          <span>已复制</span>
+                        </>
+                      ) : (
+                        <>
+                          <CopyIcon className="size-3" />
+                          <span>复制</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
 
                 <div className="rounded-xl border border-border/80 bg-secondary/55 p-3 text-xs leading-relaxed dark:bg-muted/35">
@@ -462,15 +494,6 @@ export function WorkDetailDialog({
                     <span className="text-xs font-semibold text-muted-foreground">
                       使用参考图 ({refs.length})
                     </span>
-                    {item.status === 'succeeded' && (
-                      <button
-                        type="button"
-                        onClick={() => onCompare(item)}
-                        className="text-xs font-semibold text-[#B82914] hover:underline dark:text-[#FF7A59]"
-                      >
-                        缩放对比 →
-                      </button>
-                    )}
                   </div>
                   <div className="grid grid-cols-4 gap-2">
                     {refs.map((ref) => (
@@ -490,7 +513,7 @@ export function WorkDetailDialog({
                           className="h-full w-full object-cover object-top transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-105 motion-reduce:transform-none dark:brightness-[0.9] dark:contrast-[0.97]"
                         />
                         <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 via-black/45 to-transparent px-1.5 pt-3 pb-1 text-center text-xs font-medium text-white">
-                          {ref.label.split('：')[0]}
+                          {ref.label.split(/[：·]/)[0]?.trim() || ref.label}
                         </span>
                       </button>
                     ))}
@@ -536,10 +559,16 @@ export function WorkDetailDialog({
 
                   <div className="rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
                     <div className="text-xs text-muted-foreground">积分消耗</div>
-                    <div className="mt-0.5 truncate font-mono text-xs font-bold text-foreground">
-                      {item.creditsRefunded > 0
-                        ? `已退 ${item.creditsRefunded} 积分`
-                        : `${item.creditsCost} 积分`}
+                    <div className="mt-0.5 truncate text-xs font-bold text-foreground">
+                      {item.creditsRefunded > 0 ? (
+                        <>
+                          已退 <span className="font-mono tabular-nums">{item.creditsRefunded}</span> 积分
+                        </>
+                      ) : (
+                        <>
+                          <span className="font-mono tabular-nums">{item.creditsCost}</span> 积分
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -551,14 +580,14 @@ export function WorkDetailDialog({
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span className="font-mono tabular-nums">{formatFullDateTime(item.createdAt)}</span>
                 {durationLabel && (
-                  <span className="font-mono font-semibold tabular-nums text-foreground">
-                    耗时 {durationLabel}
+                  <span className="font-semibold text-foreground">
+                    耗时 <span className="font-mono tabular-nums">{durationLabel}</span>
                   </span>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {item.snapshot?.recipe && (
+              {item.snapshot?.recipe && !isKitJob && (
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     type="button"
                     variant="outline"
@@ -572,27 +601,40 @@ export function WorkDetailDialog({
                     <RotateCcwIcon className="size-3.5" />
                     <span>{isPromptMode ? '套用参数' : '套用参考'}</span>
                   </Button>
-                )}
-                {item.snapshot?.recipe && onRegenerate && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => setConfirmRegenOpen(true)}
-                    className="ks-keycap h-8 flex-1 rounded-xl border-0 skin-accent-btn text-xs font-bold"
-                  >
-                    <SparklesIcon className="size-3.5" />
-                    <span>
-                      {effectiveRegenCost > 0
-                        ? `${isPromptMode ? '再来一张' : '同配重绘'} · ${effectiveRegenCost} 积分`
-                        : isPromptMode
-                          ? '再来一张'
-                          : '同配重绘'}
-                    </span>
-                  </Button>
-                )}
-              </div>
+                  {!isRunningJob && onRegenerate && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => setConfirmRegenOpen(true)}
+                      className="ks-keycap h-8 flex-1 rounded-xl border-0 skin-accent-btn text-xs font-bold"
+                    >
+                      <SparklesIcon className="size-3.5" />
+                      <span>
+                        {effectiveRegenCost > 0
+                          ? `重新生成 · ${effectiveRegenCost} 积分`
+                          : '重新生成'}
+                      </span>
+                    </Button>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {item.status === 'succeeded' && item.imageUrl && onInpaint && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      onOpenChange(false)
+                      onInpaint(item)
+                    }}
+                    className="h-8 flex-1 rounded-xl border-[#D9381E]/35 text-xs font-semibold text-[#D9381E] hover:bg-[#D9381E]/10 dark:text-[#FF7A63]"
+                  >
+                    <MapPinIcon className="size-3.5" />
+                    <span>局部改图</span>
+                  </Button>
+                )}
                 {item.status === 'succeeded' && item.imageUrl && onShareToGallery && (
                   <Button
                     type="button"
@@ -602,7 +644,7 @@ export function WorkDetailDialog({
                     className="h-8 flex-1 rounded-xl border-[#E5A918]/45 bg-[#E5A918]/8 text-xs font-semibold text-foreground hover:bg-[#E5A918]/15"
                   >
                     <Share2Icon className="size-3.5 text-[#B47B00] dark:text-[#F5C443]" />
-                    <span>分享画廊</span>
+                    <span>投稿画廊</span>
                   </Button>
                 )}
                 {item.status === 'succeeded' && item.imageUrl && onUseAsExtraRef && (
@@ -628,13 +670,20 @@ export function WorkDetailDialog({
                         variant="outline"
                         size="sm"
                         aria-label="更多衍生创作"
-                        title="衍生创作（角色设定 / 多人合影 / 表情包 / 灵感拆图）"
+                        title="衍生创作（角色设定 / 多人合影 / 表情包 / 逆向拆图）"
                         className="h-8 cursor-pointer rounded-xl px-2.5 text-xs"
                       >
                         <MoreHorizontalIcon className="size-3.5" />
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" sideOffset={8} className="w-40 rounded-2xl p-1.5">
+                      <DropdownMenuItem
+                        onSelect={() => setSaveCharOpen(true)}
+                        className="cursor-pointer rounded-xl text-xs font-medium"
+                      >
+                        <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                        <span>存入演员卡</span>
+                      </DropdownMenuItem>
                       <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
                         <Link
                           to="/character-sheet"
@@ -648,7 +697,7 @@ export function WorkDetailDialog({
                       </DropdownMenuItem>
                       <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
                         <Link
-                          to="/two-shot"
+                          to="/group-shot"
                           search={{ source: item.imageUrl }}
                           onClick={() => onOpenChange(false)}
                           className="flex items-center gap-2"
@@ -676,7 +725,7 @@ export function WorkDetailDialog({
                           className="flex items-center gap-2"
                         >
                           <ScissorsIcon className="size-3.5 text-muted-foreground" />
-                          <span>灵感拆图</span>
+                          <span>逆向拆图</span>
                         </Link>
                       </DropdownMenuItem>
                     </DropdownMenuContent>
@@ -704,14 +753,17 @@ export function WorkDetailDialog({
       <AlertDialog open={confirmRegenOpen} onOpenChange={setConfirmRegenOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {isPromptMode ? '确认沿用原参数重新生成？' : '确认沿用原参考与参数重绘？'}
-            </AlertDialogTitle>
+            <AlertDialogTitle>确认沿用原参数重新生成？</AlertDialogTitle>
             <AlertDialogDescription className="text-xs leading-relaxed">
               本次将沿用该作品的创作参数直接发起生图
               {effectiveRegenCost > 0 ? `，预计消耗 ${effectiveRegenCost} 积分` : ''}
               （若生成失败，系统将自动全额退还积分）。如需先修改参数，可点击「
               {isPromptMode ? '套用参数' : '套用参考'}」。
+              {regenerateWarning && (
+                <span className="mt-2 block rounded-lg border border-[#E5A918]/45 bg-[#E5A918]/12 px-2.5 py-1.5 font-medium text-foreground">
+                  {regenerateWarning}
+                </span>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -724,11 +776,20 @@ export function WorkDetailDialog({
                 onRegenerate?.(item)
               }}
             >
-              确认重绘{effectiveRegenCost > 0 ? `（${effectiveRegenCost} 积分）` : ''}
+              确认重新生成{effectiveRegenCost > 0 ? ` · ${effectiveRegenCost} 积分` : ''}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <SaveToCharacterDialog
+        open={saveCharOpen}
+        onOpenChange={setSaveCharOpen}
+        imageUrl={item.imageUrl}
+        defaultTitle={item.recipeSummary || ''}
+        defaultKind="work"
+        sourceJobId={item.id}
+      />
     </Dialog>
   )
 }

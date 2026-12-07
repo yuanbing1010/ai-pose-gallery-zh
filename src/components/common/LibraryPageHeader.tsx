@@ -90,7 +90,7 @@ export function LibraryPageHeader({
 
       <div className="flex flex-col gap-3.5 border-b border-border/80 pb-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="ed-display-serif text-3xl text-foreground sm:text-[36px]">
+          <h1 className="ed-display-serif text-3xl text-foreground sm:text-[40px]">
             <EditorialTextEffect text={title} stagger={0.04} />
           </h1>
           {!hideFilterControls && totalCount !== undefined && (
@@ -119,7 +119,7 @@ export function LibraryPageHeader({
             />
             <input
               ref={searchInputRef}
-              type="search"
+              type="text"
               aria-label={searchPlaceholder}
               enterKeyHint="search"
               value={searchValue}
@@ -140,7 +140,7 @@ export function LibraryPageHeader({
             ) : (
               <kbd
                 aria-hidden="true"
-                className="hidden h-5.5 min-w-5.5 shrink-0 items-center justify-center rounded-md border border-border bg-muted/70 px-1.5 font-mono text-xs leading-none text-muted-foreground sm:inline-flex"
+                className="hidden h-5.5 min-w-5.5 shrink-0 items-center justify-center rounded-md border border-border bg-muted/70 px-1.5 font-mono text-xs leading-none text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:inline-flex"
               >
                 /
               </kbd>

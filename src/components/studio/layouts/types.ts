@@ -18,6 +18,8 @@ import type {
   StudioResolution,
 } from '@/types/gallery'
 import type { StyleVisualMeta } from '@/lib/stylePresets'
+import type { ActiveCastMention } from '@/lib/castMentions'
+import type { UserCharacterDTO } from '@/types/gallery'
 
 export interface StudioDeliveryState {
   phase: 'cheering' | 'throwing'
@@ -55,6 +57,11 @@ export interface StudioLayoutProps {
   coreCount: number
   hasAnyRef: boolean
   extraImages: NonNullable<RecipeState['extraImages']>
+  userCharacters: UserCharacterDTO[]
+  mentionedCast: ActiveCastMention[]
+  setCastLookOverride: (characterId: string, itemId: string | null) => void
+  clearCastLookOverrides: () => void
+  removeCastMention: (actorName: string, characterId: string) => void
   poseAngles: PoseItem[]
   poseFrontOnly: boolean
   costumeViews: Array<{ id: string; label: string; 原图?: string; 缩略图?: string }>
@@ -134,6 +141,7 @@ export interface StudioLayoutProps {
 
   // 生成执行与监控状态
   history: GenerationHistoryItem[]
+  historyTotal: number
   recentHistory: GenerationHistoryItem[]
   previewUrl: string
   previewResult: GenerationHistoryItem | undefined
@@ -153,8 +161,8 @@ export interface StudioLayoutProps {
   isDrawingStage: boolean
   liveStage: GenerationLiveStage
   liveStageOrder: number
-  barWidth: number
-  elapsedSeconds: number
+  effectiveStartedAt: number | null
+  effectiveProgressPercent: number | null
   generationError: string
   deliveryState: StudioDeliveryState | null
   failedStageArtist: { providerId: ImageProviderId; brushHex: string; brushGlow: string } | null
@@ -181,7 +189,11 @@ export interface StudioLayoutProps {
   setShareGalleryJob: (item: GenerationHistoryItem | null) => void
   handleUseImageAsExtraRef: (item: GenerationHistoryItem) => void
   openGalleryModal: () => void
+  inpaintMode: boolean
   openLocalInpaintModal: () => void
+  closeLocalInpaint: () => void
+  checkLocalEditReady: () => boolean
+  handleLocalEditSubmit: (payload: import('../../../../shared/studio').LocalEditPayload) => void
   openAuthModal: (mode: 'login' | 'register') => void
   studioMuted: boolean
   toggleStudioMute: () => void

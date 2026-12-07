@@ -34,11 +34,6 @@ const ImageViewer = lazy(() =>
 const CloudWorksDialog = lazy(() =>
   import('@/components/studio/CloudWorksDialog').then((m) => ({ default: m.CloudWorksDialog }))
 )
-const LocalInpaintDialog = lazy(() =>
-  import('@/components/canvas/CanvasInpaintDialog').then((m) => ({
-    default: m.LocalInpaintDialog,
-  }))
-)
 const StyleBrowserPanel = lazy(() =>
   import('@/components/studio/StyleBrowserPanel').then((m) => ({ default: m.StyleBrowserPanel }))
 )
@@ -61,9 +56,16 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { uploadReferenceFileApi } from '@/lib/apiClient'
+import { fetchCharactersApi, uploadReferenceFileApi } from '@/lib/apiClient'
+import {
+  extractMentionedActors,
+  recordRecentActorUse,
+  removeActorMention,
+  toCastReferenceInputs,
+} from '@/lib/castMentions'
 import {
   getEstimatedOutputDimensions,
+  getProviderModelFamilyName,
   getStudioArtist,
   STUDIO_ASPECT_RATIOS,
   type StudioAspectRatio,
@@ -100,17 +102,40 @@ import {
 import {
   resolveActiveProfileResolution,
   resolveActiveProviderProfile,
-  useStudio,
+  useStudioActions,
+  useStudioShallow,
 } from '@/store/studioStore'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
 export const Route = createFileRoute('/studio')({
   staticData: { title: '创作台' },
-  validateSearch: (search: Record<string, unknown>): { mode?: 'prompt' | 'recipe' | 'edit' } => ({
+  validateSearch: (
+    search: Record<string, unknown>
+  ): {
+    mode?: 'prompt' | 'recipe' | 'edit'
+    source?: string
+    label?: string
+    works?: '1'
+    cast?: string
+    look?: string
+  } => ({
     mode:
       search.mode === 'prompt' || search.mode === 'recipe' || search.mode === 'edit'
         ? search.mode
         : undefined,
+    source:
+      typeof search.source === 'string' && search.source.trim()
+        ? search.source.trim()
+        : undefined,
+    label:
+      typeof search.label === 'string' && search.label.trim()
+        ? search.label.trim()
+        : undefined,
+    works: search.works === '1' || search.works === 1 || search.works === true ? '1' : undefined,
+    cast:
+      typeof search.cast === 'string' && search.cast.trim() ? search.cast.trim() : undefined,
+    look:
+      typeof search.look === 'string' && search.look.trim() ? search.look.trim() : undefined,
   }),
   component: StudioPage,
 })
@@ -125,49 +150,89 @@ function StudioPage() {
     hydrated,
     recipe,
     selectedProvider,
-    setSelectedProvider,
     selectedProfileByProvider,
-    setSelectedProfileForProvider,
     selectedResolutionByProfile,
-    setSelectedResolutionForProfile,
     stylePreset,
-    setStylePreset,
-    setActiveCustomStyleCard,
-    setActiveCameraCard,
     promptStyleEnabled,
-    setPromptStyleEnabled,
     allowFaceStyleShift,
-    setAllowFaceStyleShift,
     allowPoseStyleShift,
-    setAllowPoseStyleShift,
     aspectRatio,
-    setAspectRatio,
     promptAspectRatioEnabled,
-    setPromptAspectRatioEnabled,
     promptResolutionEnabled,
-    setPromptResolutionEnabled,
     history,
+    historyTotal,
     previewUrl,
-    setPreviewUrl,
-    dismissPreview: dismissStorePreview,
     isSubmitting,
     submittingProvider,
     submittingProfileId,
     submittingProgress,
     foregroundJobId,
     cancellingJobIds,
+    generationError,
+    failedGenerationMeta,
+    textToImageMode,
+    userPrompt,
+    remixGallerySource,
+    poseFrontOnly,
+    sceneNote,
+  } = useStudioShallow((s) => ({
+    user: s.user,
+    bootstrapLoaded: s.bootstrapLoaded,
+    providersLoaded: s.providersLoaded,
+    platform: s.platform,
+    providers: s.providers,
+    hydrated: s.idbHydrated,
+    recipe: s.recipe,
+    selectedProvider: s.selectedProvider,
+    selectedProfileByProvider: s.selectedProfileByProvider,
+    selectedResolutionByProfile: s.selectedResolutionByProfile,
+    stylePreset: s.stylePreset,
+    promptStyleEnabled: s.promptStyleEnabled,
+    allowFaceStyleShift: s.allowFaceStyleShift,
+    allowPoseStyleShift: s.allowPoseStyleShift,
+    aspectRatio: s.aspectRatio,
+    promptAspectRatioEnabled: s.promptAspectRatioEnabled,
+    promptResolutionEnabled: s.promptResolutionEnabled,
+    history: s.history,
+    historyTotal: s.historyTotal,
+    previewUrl: s.previewUrl,
+    isSubmitting: s.isSubmitting,
+    submittingProvider: s.submittingProvider,
+    submittingProfileId: s.submittingProfileId,
+    submittingProgress: s.submittingProgress,
+    foregroundJobId: s.foregroundJobId,
+    cancellingJobIds: s.cancellingJobIds,
+    generationError: s.generationError,
+    failedGenerationMeta: s.failedGenerationMeta,
+    textToImageMode: s.textToImageMode,
+    userPrompt: s.userPrompt,
+    remixGallerySource: s.remixGallerySource,
+    poseFrontOnly: s.poseFrontOnly,
+    sceneNote: s.sceneNote,
+  }))
+  const {
+    setSelectedProvider,
+    setSelectedProfileForProvider,
+    setSelectedResolutionForProfile,
+    setStylePreset,
+    setActiveCustomStyleCard,
+    setActiveCameraCard,
+    setPromptStyleEnabled,
+    setAllowFaceStyleShift,
+    setAllowPoseStyleShift,
+    setAspectRatio,
+    setPromptAspectRatioEnabled,
+    setPromptResolutionEnabled,
+    loadMoreHistory,
+    setPreviewUrl,
+    dismissPreview: dismissStorePreview,
     sendForegroundToBackground,
     focusJobInMonitor,
     cancelQueuedJob,
-    generationError,
     setGenerationError,
-    failedGenerationMeta,
-    textToImageMode,
     setTextToImageMode,
     setStudioMode,
-    userPrompt,
     setUserPrompt,
-    remixGallerySource,
     setRemixGallerySource,
     refreshHistory,
     startGeneration,
@@ -179,9 +244,7 @@ function StudioPage() {
     setPose,
     applyRecipe,
     clearRecipe,
-    poseFrontOnly,
     setPoseFrontOnly,
-    sceneNote,
     setSceneNote,
     toggleRecipePoseDepth,
     addExtraImage,
@@ -192,17 +255,98 @@ function StudioPage() {
     randomizeSlot,
     removeHistoryItem,
     removeHistoryItems,
-  } = useStudio()
+  } = useStudioActions()
 
-  const { mode: routeMode } = Route.useSearch()
+  const {
+    mode: routeMode,
+    source: routeSource,
+    label: routeLabel,
+    works: routeWorks,
+    cast: routeCastId,
+    look: routeLookId,
+  } = Route.useSearch()
+  const appliedRouteSourceRef = useRef<string | null>(null)
+  const appliedRouteCastRef = useRef<string | null>(null)
+  const openedRouteWorksRef = useRef(false)
   const isMobile = useIsMobile()
   const [shutterTick, setShutterTick] = useState(0)
+  const [castLookOverrides, setCastLookOverrides] = useState<Record<string, string | null>>({})
+
+  const charactersQuery = useQuery({
+    queryKey: ['user-characters', Boolean(user)],
+    enabled: Boolean(user),
+    staleTime: 30_000,
+    queryFn: () => fetchCharactersApi(),
+  })
+  const userCharacters = useMemo(
+    () => charactersQuery.data?.characters ?? [],
+    [charactersQuery.data?.characters]
+  )
+
+  // 支持从演员卡页面直达 /studio?cast=<id>&look=<itemId>：切换到自由创作、自动写入 @演员名 并聚焦
+  useEffect(() => {
+    if (!hydrated || !routeCastId || userCharacters.length === 0) return
+    const routeKey = `${routeCastId}::${routeLookId || ''}`
+    if (appliedRouteCastRef.current === routeKey) return
+    const targetChar = userCharacters.find((c) => c.id === routeCastId)
+    if (!targetChar) return
+    appliedRouteCastRef.current = routeKey
+    setStudioMode('prompt')
+    dismissStorePreview()
+    setUserPrompt((prev) => {
+      if (extractMentionedActors(prev, [targetChar]).length > 0) return prev
+      const token = `@${targetChar.name}`
+      const trimmed = prev.trim()
+      return trimmed ? `${token} ${trimmed}` : `${token} `
+    })
+    recordRecentActorUse(targetChar.id)
+    const timer = window.setTimeout(() => {
+      setCastLookOverrides((prev) => ({
+        ...prev,
+        [targetChar.id]: routeLookId || null,
+      }))
+      const el = document.getElementById('studio-t2i-prompt') as HTMLTextAreaElement | null
+      if (el) {
+        el.focus()
+        const len = el.value.length
+        el.setSelectionRange(len, len)
+      }
+    }, 60)
+    return () => window.clearTimeout(timer)
+  }, [
+    hydrated,
+    routeCastId,
+    routeLookId,
+    userCharacters,
+    setStudioMode,
+    dismissStorePreview,
+    setUserPrompt,
+  ])
 
   useEffect(() => {
     if (routeMode === 'prompt' || routeMode === 'recipe') {
       setStudioMode(routeMode)
+    } else if (routeMode === 'edit') {
+      setStudioMode('prompt')
     }
   }, [routeMode, setStudioMode])
+
+  useEffect(() => {
+    if (!hydrated || !routeSource) return
+    if (appliedRouteSourceRef.current === routeSource) return
+    appliedRouteSourceRef.current = routeSource
+    dismissStorePreview()
+    const alreadyExists = (recipe.extraImages || []).some((img) => img.url === routeSource)
+    if (alreadyExists) return
+    const r2Key = routeSource.startsWith('/api/files/')
+      ? routeSource.slice('/api/files/'.length)
+      : undefined
+    addExtraImage({
+      name: routeLabel?.slice(0, 24) || '参考图',
+      url: routeSource,
+      ...(r2Key ? { r2Key } : {}),
+    })
+  }, [hydrated, routeSource, routeLabel, recipe.extraImages, addExtraImage, dismissStorePreview])
   const handleExtraDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
     if (over && active.id !== over.id) {
@@ -249,6 +393,12 @@ function StudioPage() {
   const [styleModalInitialCat, setStyleModalInitialCat] = useState('all')
   const [styleModalSeed, setStyleModalSeed] = useState(0)
   const [galleryModalOpen, setGalleryModalOpen] = useState(false)
+  useEffect(() => {
+    if (routeWorks === '1' && !openedRouteWorksRef.current) {
+      openedRouteWorksRef.current = true
+      setGalleryModalOpen(true)
+    }
+  }, [routeWorks])
   const [allDiceSpin, setAllDiceSpin] = useState(0)
   const [slotActionSpin, setSlotActionSpin] = useState<Record<string, number>>({})
   const [studioMuted, setStudioMutedState] = useState(() => getStudioMuted())
@@ -283,16 +433,40 @@ function StudioPage() {
     }
   }
 
+  const mentionedCast = useMemo(
+    () => extractMentionedActors(userPrompt, userCharacters, castLookOverrides),
+    [userPrompt, userCharacters, castLookOverrides]
+  )
+  const setCastLookOverride = useCallback((characterId: string, itemId: string | null) => {
+    setCastLookOverrides((prev) => ({ ...prev, [characterId]: itemId }))
+  }, [])
+  const clearCastLookOverrides = useCallback(() => {
+    setCastLookOverrides({})
+  }, [])
+  const removeCastMention = useCallback(
+    (actorName: string, characterId: string) => {
+      setUserPrompt((prev) => removeActorMention(prev, actorName))
+      setCastLookOverrides((prev) => {
+        if (!(characterId in prev)) return prev
+        const next = { ...prev }
+        delete next[characterId]
+        return next
+      })
+    },
+    [setUserPrompt]
+  )
+
   const extraImages = recipe.extraImages || []
   const coreCount = [recipe.portrait, recipe.costume, recipe.pose].filter(Boolean).length
   const hasCoreSlots = coreCount > 0
   const hasExtraRefs = extraImages.length > 0
-  const hasAnyRef = hasCoreSlots || hasExtraRefs
+  const hasCastRefs = mentionedCast.length > 0
+  const hasAnyRef = hasCoreSlots || hasExtraRefs || hasCastRefs
   const cleanPrompt = userPrompt.trim()
   // 统一工作台按内容自动推导底层生成协议：
-  // 选了姿势/服装/人像槽，或只放图未写字 → 'recipe'；纯文字或文字+本地附图 → 'prompt'
+  // 选了姿势/服装/人像槽，或只放图未写字 → 'recipe'；纯文字、@演员出场或文字+本地附图 → 'prompt'
   const effectiveStudioMode: 'prompt' | 'recipe' =
-    hasCoreSlots || (hasExtraRefs && cleanPrompt.length < 2) ? 'recipe' : 'prompt'
+    hasCoreSlots || (hasExtraRefs && !hasCastRefs && cleanPrompt.length < 2) ? 'recipe' : 'prompt'
 
   const activeProviderInfo =
     providers.find((p) => p.providerId === selectedProvider) ?? {
@@ -335,7 +509,7 @@ function StudioPage() {
     activeProviderInfo.models.length === 0
       ? activeProviderInfo.configured
       : Boolean(activeProfile?.supportsTextFallback)
-  const isPromptWithRefs = effectiveStudioMode === 'prompt' && hasExtraRefs
+  const isPromptWithRefs = effectiveStudioMode === 'prompt' && (hasExtraRefs || hasCastRefs)
   const effectiveCompatMode = hasAnyRef ? 'recipe' : 'prompt'
   const activeProfileCompat = getProfileModeCompatibility(activeProfile, effectiveCompatMode, {
     textFallbackEnabled: isPromptWithRefs ? false : textFallbackFeatureEnabled,
@@ -351,6 +525,7 @@ function StudioPage() {
   )
 
   useEffect(() => {
+    if (!hydrated || !providersLoaded || !activeProfile) return
     if (activeProfileCompat.compatible || visibleModels.length <= 1) return
     const firstCompatible = visibleModels.find(
       (m) =>
@@ -359,15 +534,28 @@ function StudioPage() {
           textFallbackEnabled: isPromptWithRefs ? false : textFallbackFeatureEnabled,
         }).compatible
     )
-    if (firstCompatible && firstCompatible.profileId !== activeProfile?.profileId) {
+    if (firstCompatible && firstCompatible.profileId !== activeProfile.profileId) {
+      const nextRes = resolveActiveProfileResolution(
+        firstCompatible,
+        selectedResolutionByProfile[firstCompatible.profileId]
+      )
+      const nextCost = getEffectiveProfileCreditCost(firstCompatible, nextRes)
+      const costSuffix = nextCost !== activeCost ? `（${nextCost} 积分）` : ''
       setSelectedProfileForProvider(selectedProvider, firstCompatible.profileId)
+      toast.info(
+        `当前创作方式暂不适配「${activeProfile.displayName}」，已自动切换为「${firstCompatible.displayName}」${costSuffix}`
+      )
     }
   }, [
-    activeProfile?.profileId,
+    activeCost,
+    activeProfile,
     activeProfileCompat.compatible,
     effectiveCompatMode,
+    hydrated,
     isPromptWithRefs,
+    providersLoaded,
     selectedProvider,
+    selectedResolutionByProfile,
     setSelectedProfileForProvider,
     textFallbackFeatureEnabled,
     visibleModels,
@@ -385,8 +573,6 @@ function StudioPage() {
   // 懒加载弹窗首次打开后保持挂载并缓存上一帧载荷，确保 Radix 130ms 退场动效不被 0ms 卸载打断
   const [galleryModalMounted, setGalleryModalMounted] = useState(false)
   if (galleryModalOpen && !galleryModalMounted) setGalleryModalMounted(true)
-  const [localInpaintMounted, setLocalInpaintMounted] = useState(false)
-  if (localInpaintOpen && !localInpaintMounted) setLocalInpaintMounted(true)
   const [lastDetailWorkItem, setLastDetailWorkItem] = useState<GenerationHistoryItem | null>(null)
   if (detailWorkItem && detailWorkItem !== lastDetailWorkItem) setLastDetailWorkItem(detailWorkItem)
   const [lastShareGalleryJob, setLastShareGalleryJob] = useState<GenerationHistoryItem | null>(null)
@@ -396,26 +582,36 @@ function StudioPage() {
   const [lastZoomImageUrl, setLastZoomImageUrl] = useState<string | null>(null)
   if (zoomImageUrl && zoomImageUrl !== lastZoomImageUrl) setLastZoomImageUrl(zoomImageUrl)
   const [isDragging, setIsDragging] = useState(false)
-  const [nowTick, setNowTick] = useState(() => Date.now())
-  const [progressHighWater, setProgressHighWater] = useState(0)
 
   const queueCfg = useMemo(
     () => mergeGenerationQueueConfig(platform.queueConfig),
     [platform.queueConfig]
   )
-  const processingJobs = history.filter((item) => item.status === 'processing')
-  const queuedJobs = history.filter((item) => item.status === 'queued')
+  const { processingJobs, queuedJobs } = useMemo(() => {
+    const processing: GenerationHistoryItem[] = []
+    const queued: GenerationHistoryItem[] = []
+    for (const item of history) {
+      if (item.status === 'processing') processing.push(item)
+      else if (item.status === 'queued') queued.push(item)
+    }
+    return { processingJobs: processing, queuedJobs: queued }
+  }, [history])
   const activeJobsCount = processingJobs.length + queuedJobs.length
   const userQueueFull =
     processingJobs.length >= queueCfg.maxUserConcurrency &&
     queuedJobs.length >= queueCfg.maxUserQueuedJobs
 
-  const foregroundJob = foregroundJobId
-    ? history.find(
-        (item) =>
-          item.id === foregroundJobId && (item.status === 'processing' || item.status === 'queued')
-      ) ?? null
-    : null
+  const foregroundJob = useMemo(
+    () =>
+      foregroundJobId
+        ? history.find(
+            (item) =>
+              item.id === foregroundJobId &&
+              (item.status === 'processing' || item.status === 'queued')
+          ) ?? null
+        : null,
+    [foregroundJobId, history]
+  )
 
   const showSubmittingState = isSubmitting && !foregroundJob
   const showForegroundQueued = foregroundJob?.status === 'queued'
@@ -449,9 +645,6 @@ function StudioPage() {
       effectiveProgress?.startedAt ??
       foregroundJob?.createdAt ??
       null
-  const elapsedSeconds = effectiveStartedAt
-    ? Math.max(0, Math.floor((nowTick - effectiveStartedAt) / 1000))
-    : 0
   const liveStage: GenerationLiveStage = effectiveProgress?.stage ?? 'generating'
   const liveStageOrder =
     liveStage === 'uploading' ||
@@ -465,19 +658,7 @@ function StudioPage() {
         : 2
   const isDrawingStage =
     liveStage === 'generating' || liveStage === 'text_generating' || liveStage === 'retrying'
-  const smoothWaitPercent = Math.min(
-    78,
-    Math.round(32 + (1 - Math.exp(-elapsedSeconds / 24)) * 46)
-  )
-  const rawProgressPercent = isDrawingStage
-    ? Math.max(effectiveProgress?.percent ?? 32, smoothWaitPercent)
-    : effectiveProgress?.percent ?? (liveStageOrder === 0 ? 18 : 88)
-  if (!showGeneratingState && progressHighWater !== 0) {
-    setProgressHighWater(0)
-  } else if (showGeneratingState && rawProgressPercent > progressHighWater) {
-    setProgressHighWater(rawProgressPercent)
-  }
-  const barWidth = showGeneratingState ? Math.max(progressHighWater, rawProgressPercent) : 0
+  const effectiveProgressPercent = effectiveProgress?.percent ?? null
 
   useEffect(() => {
     if (user && !isSubmitting) {
@@ -485,12 +666,6 @@ function StudioPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  useEffect(() => {
-    if (!showGeneratingState) return
-    const timer = window.setInterval(() => setNowTick(Date.now()), 500)
-    return () => window.clearInterval(timer)
-  }, [showGeneratingState])
 
   // 1. 开始绘画时，小精灵以各自性格动效从左栏底座移动到画图舞台中心
   useEffect(() => {
@@ -590,8 +765,12 @@ function StudioPage() {
       !prefersReducedMotionNow()
     ) {
       setPendingDeliveryUrl(previewUrl)
-    } else if (showGeneratingState && pendingDeliveryUrl !== null) {
+    } else if ((showGeneratingState || !previewUrl) && pendingDeliveryUrl !== null) {
       setPendingDeliveryUrl(null)
+    }
+    if (!previewUrl) {
+      if (deliveryState !== null) setDeliveryState(null)
+      if (homeworkThrowTask !== null) setHomeworkThrowTask(null)
     }
     setPrevGeneratingForDelivery(showGeneratingState)
     setPrevPreviewForDelivery(previewUrl)
@@ -985,6 +1164,7 @@ function StudioPage() {
     const imgFiles = files.filter((f) => f.type.startsWith('image/'))
     if (!imgFiles.length) return
     setUploadingSlot('extra')
+    let addedCount = 0
     try {
       for (const file of imgFiles) {
         const dataUrl = await fileToDataUrl(file)
@@ -995,26 +1175,43 @@ function StudioPage() {
             filename: `${baseName}.png`,
             purpose: 'extra',
           })
-          addExtraImage({ name: baseName, url: uploaded.url, r2Key: uploaded.r2Key })
+          addExtraImage({ name: baseName, url: uploaded.url, r2Key: uploaded.r2Key, silent: true })
         } else {
-          addExtraImage({ name: baseName, url: dataUrl })
+          addExtraImage({ name: baseName, url: dataUrl, silent: true })
         }
+        addedCount += 1
+      }
+      if (addedCount > 0) {
+        toast.success(
+          addedCount === 1
+            ? user
+              ? '参考图已上传并加入创作台'
+              : '已添加 1 张参考图（登录后将自动同步云端）'
+            : user
+              ? `已上传并加入 ${addedCount} 张参考图`
+              : `已添加 ${addedCount} 张参考图（登录后将自动同步云端）`
+        )
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '图片上传失败')
+      if (addedCount > 0) {
+        toast.info(`已加入 ${addedCount} 张参考图，部分图片上传失败`)
+      } else {
+        toast.error(err instanceof Error ? err.message : '图片上传失败')
+      }
     } finally {
       setUploadingSlot(null)
     }
   }
 
   const handleWindowPaste = useEffectEvent((e: ClipboardEvent) => {
-    const target = e.target as HTMLElement | null
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
     const items = Array.from(e.clipboardData?.items || [])
-    const files = items
+    let files = items
       .filter((it) => it.type.startsWith('image/'))
       .map((it) => it.getAsFile())
       .filter(Boolean) as File[]
+    if (files.length === 0) {
+      files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'))
+    }
     if (files.length > 0) {
       e.preventDefault()
       void processFiles(files)
@@ -1110,7 +1307,135 @@ function StudioPage() {
     await processFiles(files)
   }
 
+  const resolveHistoryBrushInfo = useCallback(
+    (item: GenerationHistoryItem) => {
+      const snap = item.snapshot
+      const snapMode: 'prompt' | 'recipe' =
+        snap?.generationMode === 'prompt' ? 'prompt' : 'recipe'
+      const snapHasAnyRef = Boolean(
+        snap?.recipe?.portrait ||
+          snap?.recipe?.costume ||
+          snap?.recipe?.pose ||
+          (snap?.recipe?.extraImages?.length ?? 0) > 0
+      )
+      const snapCompatMode = snapHasAnyRef ? 'recipe' : snapMode
+      const allowFallbackForCompat = snapMode === 'recipe' ? textFallbackFeatureEnabled : false
+
+      const fallbackName =
+        activeProfile?.displayName || getProviderModelFamilyName(selectedProvider)
+
+      if (snap?.provider) {
+        const targetProv = providers.find((p) => p.providerId === snap.provider)
+        const provReady = Boolean(targetProv && targetProv.enabled && targetProv.configured)
+        if (targetProv && provReady) {
+          if (snap.profileId) {
+            const targetProf = targetProv.models.find(
+              (m) =>
+                m.profileId === snap.profileId &&
+                m.enabled &&
+                m.configured &&
+                getProfileModeCompatibility(m, snapCompatMode, {
+                  textFallbackEnabled: allowFallbackForCompat,
+                }).compatible
+            )
+            if (targetProf) {
+              const targetRes =
+                snap.resolution && targetProf.resolutions.some((r) => r.resolution === snap.resolution)
+                  ? snap.resolution
+                  : resolveActiveProfileResolution(
+                      targetProf,
+                      selectedResolutionByProfile[targetProf.profileId]
+                    )
+              return {
+                originalMatched: true,
+                unavailableReason: null,
+                providerId: targetProv.providerId,
+                profile: targetProf,
+                resolution: targetRes,
+                creditCost: getEffectiveProfileCreditCost(targetProf, targetRes),
+                brushDisplayName:
+                  targetProf.displayName || getProviderModelFamilyName(targetProv.providerId),
+              }
+            }
+          } else if (targetProv.models.length === 0) {
+            return {
+              originalMatched: true,
+              unavailableReason: null,
+              providerId: targetProv.providerId,
+              profile: null,
+              resolution: null,
+              creditCost: targetProv.creditCost,
+              brushDisplayName: getProviderModelFamilyName(targetProv.providerId),
+            }
+          } else {
+            const resolvedProf = resolveActiveProviderProfile(
+              targetProv,
+              selectedProfileByProvider[snap.provider]
+            )
+            if (
+              resolvedProf &&
+              resolvedProf.enabled &&
+              resolvedProf.configured &&
+              getProfileModeCompatibility(resolvedProf, snapCompatMode, {
+                textFallbackEnabled: allowFallbackForCompat,
+              }).compatible
+            ) {
+              const targetRes = resolveActiveProfileResolution(
+                resolvedProf,
+                selectedResolutionByProfile[resolvedProf.profileId]
+              )
+              return {
+                originalMatched: true,
+                unavailableReason: null,
+                providerId: targetProv.providerId,
+                profile: resolvedProf,
+                resolution: targetRes,
+                creditCost: getEffectiveProfileCreditCost(resolvedProf, targetRes),
+                brushDisplayName: resolvedProf.displayName,
+              }
+            }
+          }
+        }
+
+        const origName = item.profileName || getProviderModelFamilyName(snap.provider)
+        return {
+          originalMatched: false,
+          unavailableReason: `原画笔「${origName}」已停用或未配置`,
+          providerId: selectedProvider,
+          profile: activeProfile,
+          resolution: activeResolution,
+          creditCost: activeCost,
+          brushDisplayName: fallbackName,
+        }
+      }
+
+      return {
+        originalMatched: true,
+        unavailableReason: null,
+        providerId: selectedProvider,
+        profile: activeProfile,
+        resolution: activeResolution,
+        creditCost: activeCost,
+        brushDisplayName: fallbackName,
+      }
+    },
+    [
+      activeCost,
+      activeProfile,
+      activeResolution,
+      providers,
+      selectedProfileByProvider,
+      selectedProvider,
+      selectedResolutionByProfile,
+      textFallbackFeatureEnabled,
+    ]
+  )
+
   const handleApplyHistoryRecipe = (item: GenerationHistoryItem, opts?: { silent?: boolean }) => {
+    if (item.snapshot?.sourceKind === 'kit') {
+      toast.info('角色设定 / 合影 / 表情包套件作品暂不支持套用或重绘，可设为参考图继续创作')
+      return false
+    }
     if (!item.snapshot?.recipe) {
       toast.info('该作品未保存配方快照')
       return false
@@ -1118,6 +1443,7 @@ function StudioPage() {
     const snap = item.snapshot
     const validStyleIds = new Set(getEffectiveStyleCatalog(platform).map((s) => s.id))
     const validRatioIds = new Set<StudioAspectRatio>(['3:4', '1:1', '4:3', '9:16', '16:9'])
+    setRemixGallerySource(null)
     if (snap.generationMode === 'prompt') {
       applyRecipe({
         portrait: null,
@@ -1127,7 +1453,6 @@ function StudioPage() {
       })
       setUserPrompt(snap.userPrompt ?? '')
       setSceneNote('')
-      setRemixGallerySource(null)
     } else {
       applyRecipe(snap.recipe)
       const restoredNote = snap.sceneNote ?? ''
@@ -1139,11 +1464,11 @@ function StudioPage() {
     if (snap.aspectRatio && snap.aspectRatio !== 'auto' && validRatioIds.has(snap.aspectRatio)) {
       setAspectRatio(snap.aspectRatio)
     }
-    if (snap.stylePreset && (snap.stylePreset === 'none' || validStyleIds.has(snap.stylePreset))) {
-      setStylePreset(snap.stylePreset)
-    } else if (snap.generationMode === 'prompt') {
-      setStylePreset('none')
-    }
+    const nextStyle =
+      snap.stylePreset && (snap.stylePreset === 'none' || validStyleIds.has(snap.stylePreset))
+        ? snap.stylePreset
+        : 'none'
+    setStylePreset(nextStyle)
     setActiveCustomStyleCard(
       snap.customStyleDirective
         ? {
@@ -1182,31 +1507,27 @@ function StudioPage() {
     if (typeof snap.textFallbackOnly === 'boolean') {
       setTextToImageMode(snap.textFallbackOnly)
     }
-    if (snap.provider) {
-      const targetProv = providers.find((p) => p.providerId === snap.provider)
-      if (targetProv && targetProv.enabled) {
-        setSelectedProvider(snap.provider)
-        if (snap.profileId) {
-          const targetProf = targetProv.models.find(
-            (m) => m.profileId === snap.profileId && m.enabled
-          )
-          if (targetProf) {
-            setSelectedProfileForProvider(snap.provider, targetProf.profileId)
-            if (
-              snap.resolution &&
-              targetProf.resolutions.some((r) => r.resolution === snap.resolution)
-            ) {
-              setSelectedResolutionForProfile(targetProf.profileId, snap.resolution)
-            }
-          }
+    const brushInfo = resolveHistoryBrushInfo(item)
+    if (brushInfo.originalMatched && snap.provider) {
+      setSelectedProvider(brushInfo.providerId)
+      if (brushInfo.profile) {
+        setSelectedProfileForProvider(brushInfo.providerId, brushInfo.profile.profileId)
+        if (brushInfo.resolution) {
+          setSelectedResolutionForProfile(brushInfo.profile.profileId, brushInfo.resolution)
         }
       }
     }
     setGalleryModalOpen(false)
     if (!opts?.silent) {
-      toast.success(
-        snap.generationMode === 'prompt' ? '已套用该作品的创作参数' : '已套用该作品的参考组合'
-      )
+      if (!brushInfo.originalMatched && brushInfo.unavailableReason) {
+        toast.warning(
+          `${brushInfo.unavailableReason}，已沿用当前画笔「${brushInfo.brushDisplayName}」`
+        )
+      } else {
+        toast.success(
+          snap.generationMode === 'prompt' ? '已套用该作品的创作参数' : '已套用该作品的参考组合'
+        )
+      }
     }
     return true
   }
@@ -1217,42 +1538,62 @@ function StudioPage() {
       ? item.imageUrl.slice('/api/files/'.length)
       : undefined
     addExtraImage({
-      name: item.recipeSummary ? `成图：${item.recipeSummary}` : '生成成图参考',
+      name: '我的作品',
       url: item.imageUrl,
       r2Key,
     })
   }
 
   const estimateRegenerateCost = useCallback(
-    (item: GenerationHistoryItem): number => {
-      const snap = item.snapshot
-      if (snap?.provider) {
-        const targetProv = providers.find((p) => p.providerId === snap.provider && p.enabled)
-        if (targetProv) {
-          const targetProf = snap.profileId
-            ? targetProv.models.find((m) => m.profileId === snap.profileId && m.enabled)
-            : resolveActiveProviderProfile(targetProv, selectedProfileByProvider[snap.provider])
-          if (targetProf) {
-            const targetRes =
-              snap.resolution && targetProf.resolutions.some((r) => r.resolution === snap.resolution)
-                ? snap.resolution
-                : resolveActiveProfileResolution(
-                    targetProf,
-                    selectedResolutionByProfile[targetProf.profileId]
-                  )
-            return getEffectiveProfileCreditCost(targetProf, targetRes)
-          }
-          return targetProv.creditCost
-        }
-      }
-      return activeCost
+    (item: GenerationHistoryItem): number => resolveHistoryBrushInfo(item).creditCost,
+    [resolveHistoryBrushInfo]
+  )
+
+  const getRegenerateWarning = useCallback(
+    (item: GenerationHistoryItem): string | null => {
+      const info = resolveHistoryBrushInfo(item)
+      if (info.originalMatched || !info.unavailableReason) return null
+      return `${info.unavailableReason}，将改用「${info.brushDisplayName}」（消耗 ${info.creditCost} 积分）`
     },
-    [activeCost, providers, selectedProfileByProvider, selectedResolutionByProfile]
+    [resolveHistoryBrushInfo]
   )
 
   const handleRegenerateFromHistory = (item: GenerationHistoryItem) => {
+    if (item.snapshot?.sourceKind === 'kit') {
+      toast.info('角色设定 / 合影 / 表情包套件作品暂不支持套用或重绘，可设为参考图继续创作')
+      return
+    }
+    if (!user) {
+      openAuthModal('login')
+      return
+    }
+    if (userQueueFull) {
+      handleGenerate()
+      return
+    }
+    const info = resolveHistoryBrushInfo(item)
+    const targetProv = providers.find((p) => p.providerId === info.providerId)
+    const targetReady = Boolean(
+      targetProv?.enabled &&
+        targetProv.configured &&
+        (targetProv.models.length === 0 || (info.profile && info.profile.enabled && info.profile.configured))
+    )
+    if (!targetReady) {
+      toast.error('当前没有可用的生图画笔，请先切换可用画笔')
+      return
+    }
+    if (user.creditBalance < info.creditCost) {
+      toast.error(`积分不足（需要 ${info.creditCost} 积分，当前 ${user.creditBalance} 积分）`)
+      openAccountModal('redeem')
+      return
+    }
     const applied = handleApplyHistoryRecipe(item, { silent: true })
     if (!applied) return
+    if (!info.originalMatched && info.unavailableReason) {
+      toast.info(
+        `${info.unavailableReason}，已改用「${info.brushDisplayName}」重新生成（${info.creditCost} 积分）`
+      )
+    }
     setDeliveryState(null)
     setHomeworkThrowTask(null)
     if (showFailedStage) {
@@ -1260,7 +1601,11 @@ function StudioPage() {
       entranceStartedRef.current = false
     }
     setShutterTick((n) => n + 1)
-    void startGeneration(item.snapshot?.sceneNote ?? '', {
+    const promptText =
+      item.snapshot?.generationMode === 'prompt'
+        ? item.snapshot?.userPrompt ?? ''
+        : item.snapshot?.sceneNote ?? ''
+    void startGeneration(promptText, {
       textToImage: Boolean(item.snapshot?.textFallbackOnly),
     })
   }
@@ -1270,13 +1615,23 @@ function StudioPage() {
       openAuthModal('login')
       return
     }
+    if (userQueueFull) {
+      toast.error(
+        `并发队列已满（${processingJobs.length} 个生成中 · ${queuedJobs.length} 个排队中），请等待或取消部分排队任务`,
+        {
+          duration: 5000,
+          action: {
+            label: '我的作品',
+            onClick: () => setGalleryModalOpen(true),
+          },
+        }
+      )
+      setGalleryModalOpen(true)
+      return
+    }
     if (user.creditBalance < activeCost) {
       toast.error(`积分不足（需要 ${activeCost} 积分，当前 ${user.creditBalance} 积分）`)
       openAccountModal('redeem')
-      return
-    }
-    if (userQueueFull) {
-      void startGeneration(cleanPrompt, opts)
       return
     }
     if (!activeProfileModeCompatible) {
@@ -1289,6 +1644,14 @@ function StudioPage() {
       toast.error('请输入画面描述，或在下方选择 / 上传至少 1 张参考图')
       return
     }
+    const castRefsPayload = toCastReferenceInputs(mentionedCast)
+    for (const m of mentionedCast) {
+      recordRecentActorUse(m.character.id)
+    }
+    const genOpts = {
+      ...opts,
+      ...(castRefsPayload.length > 0 ? { castRefs: castRefsPayload } : {}),
+    }
     setDeliveryState(null)
     setHomeworkThrowTask(null)
     if (showFailedStage && failedStageArtist?.providerId === selectedProvider) {
@@ -1298,7 +1661,7 @@ function StudioPage() {
       entranceStartedRef.current = true
       setStageResumeTick((n) => n + 1)
       playSpriteSelect(selectedProvider)
-      void startGeneration(cleanPrompt, opts)
+      void startGeneration(cleanPrompt, genOpts)
       return
     }
     if (showFailedStage) {
@@ -1306,7 +1669,7 @@ function StudioPage() {
       entranceStartedRef.current = false
     }
     setShutterTick((n) => n + 1)
-    void startGeneration(cleanPrompt, opts)
+    void startGeneration(cleanPrompt, genOpts)
   }
 
   const styleCatalog = useMemo(() => getEffectiveStyleCatalog(platform), [platform])
@@ -1316,8 +1679,10 @@ function StudioPage() {
   const activeStyleItem = styleCatalog.find((s) => s.id === activeStyleKey) ?? null
   const styleVisual = getStyleVisualMeta(activeStyleKey, activeStyleItem)
   const viewfinderStyleLabel = activeStyleItem?.label || NONE_STYLE_PRESET.label
-  const succeededHistory = history.filter((h) => h.status === 'succeeded' && h.imageUrl)
-  const recentHistory = succeededHistory.slice(0, 10)
+  const recentHistory = useMemo(
+    () => history.filter((h) => h.status === 'succeeded' && h.imageUrl).slice(0, 10),
+    [history]
+  )
 
   const openStylePicker = useCallback((categoryId = 'all') => {
     setStyleModalInitialCat(categoryId)
@@ -1338,8 +1703,8 @@ function StudioPage() {
     sendForegroundToBackground()
     toast.info(
       showForegroundQueued
-        ? '已转入后台排队，可继续发起新创作，轮到后自动绘制并在完成后通知'
-        : '已转入后台绘制，可继续发起新创作，完成后自动通知入库'
+        ? '已转入后台排队，可继续发起新创作，轮到后自动生成并在完成后通知'
+        : '已转入后台生成，可继续发起新创作，完成后自动通知保存'
     )
   }
 
@@ -1387,36 +1752,39 @@ function StudioPage() {
 
   const activeBadgeLabel =
     processingJobs.length > 0 && queuedJobs.length > 0
-      ? `绘制 ${processingJobs.length} · 排队 ${queuedJobs.length}`
+      ? `生成 ${processingJobs.length} · 排队 ${queuedJobs.length}`
       : processingJobs.length > 0
-        ? `绘制中 ${processingJobs.length}`
+        ? `生成中 ${processingJobs.length}`
         : queuedJobs.length > 0
           ? `排队中 ${queuedJobs.length}`
           : ''
 
-  const recipeFanCards: StudioLayoutProps['recipeFanCards'] = [
-    {
-      key: 'pose',
-      label: '姿势',
-      subtitle: recipe.pose?.姿势名称,
-      imageUrl: recipe.pose ? referenceImageUrl(poseThumbPath(recipe.pose)) : undefined,
-      isContain: true,
-      isDepth: Boolean(recipe.pose?.useDepth),
-    },
-    {
-      key: 'costume',
-      label: '服装',
-      subtitle: recipe.costume?.服装名称,
-      imageUrl: recipe.costume ? referenceImageUrl(recipe.costume.缩略图) : undefined,
-      isContain: recipe.costume ? isContainCostumeSource(recipe.costume.source) : false,
-    },
-    {
-      key: 'portrait',
-      label: '人像',
-      subtitle: recipe.portrait?.发型名称,
-      imageUrl: recipe.portrait ? referenceImageUrl(recipe.portrait.缩略图) : undefined,
-    },
-  ]
+  const recipeFanCards = useMemo<StudioLayoutProps['recipeFanCards']>(
+    () => [
+      {
+        key: 'pose',
+        label: '姿势',
+        subtitle: recipe.pose?.姿势名称,
+        imageUrl: recipe.pose ? referenceImageUrl(poseThumbPath(recipe.pose)) : undefined,
+        isContain: true,
+        isDepth: Boolean(recipe.pose?.useDepth),
+      },
+      {
+        key: 'costume',
+        label: '服装',
+        subtitle: recipe.costume?.服装名称,
+        imageUrl: recipe.costume ? referenceImageUrl(recipe.costume.缩略图) : undefined,
+        isContain: recipe.costume ? isContainCostumeSource(recipe.costume.source) : false,
+      },
+      {
+        key: 'portrait',
+        label: '人像',
+        subtitle: recipe.portrait?.发型名称,
+        imageUrl: recipe.portrait ? referenceImageUrl(recipe.portrait.缩略图) : undefined,
+      },
+    ],
+    [recipe.pose, recipe.costume, recipe.portrait]
+  )
 
   const layoutProps: StudioLayoutProps = {
     user,
@@ -1441,6 +1809,11 @@ function StudioPage() {
     coreCount,
     hasAnyRef,
     extraImages,
+    userCharacters,
+    mentionedCast,
+    setCastLookOverride,
+    clearCastLookOverrides,
+    removeCastMention,
     poseAngles,
     poseFrontOnly,
     costumeViews,
@@ -1514,6 +1887,7 @@ function StudioPage() {
     effectiveTextToImageMode,
     setTextToImageMode,
     history,
+    historyTotal,
     recentHistory,
     previewUrl,
     previewResult,
@@ -1533,8 +1907,8 @@ function StudioPage() {
     isDrawingStage,
     liveStage,
     liveStageOrder,
-    barWidth,
-    elapsedSeconds,
+    effectiveStartedAt,
+    effectiveProgressPercent,
     generationError,
     deliveryState,
     failedStageArtist,
@@ -1573,7 +1947,45 @@ function StudioPage() {
     setShareGalleryJob,
     handleUseImageAsExtraRef,
     openGalleryModal: () => setGalleryModalOpen(true),
-    openLocalInpaintModal: () => setLocalInpaintOpen(true),
+    inpaintMode: Boolean(
+      localInpaintOpen && previewUrl && !showGeneratingState && !showDeliveryScene && !showFailedStage
+    ),
+    openLocalInpaintModal: () => {
+      if (!user) {
+        toast.info('请先登录后使用局部改图')
+        openAuthModal('login')
+        return
+      }
+      if (!previewUrl) return
+      setLocalInpaintOpen(true)
+    },
+    closeLocalInpaint: () => setLocalInpaintOpen(false),
+    checkLocalEditReady: () => {
+      if (user && activeCost > 0 && user.creditBalance < activeCost) {
+        toast.error(
+          `当前积分不足（需要 ${activeCost} 积分，余额 ${user.creditBalance} 积分）`
+        )
+        openAccountModal('redeem')
+        return false
+      }
+      return true
+    },
+    handleLocalEditSubmit: (payload) => {
+      if (!user) {
+        openAuthModal('login')
+        return
+      }
+      if (activeCost > 0 && user.creditBalance < activeCost) {
+        toast.error(
+          `当前积分不足（需要 ${activeCost} 积分，余额 ${user.creditBalance} 积分）`
+        )
+        openAccountModal('redeem')
+        return
+      }
+      setLocalInpaintOpen(false)
+      setShutterTick((n) => n + 1)
+      void startGeneration('', { localEdit: payload })
+    },
     openAuthModal,
     studioMuted,
     toggleStudioMute,
@@ -1583,14 +1995,17 @@ function StudioPage() {
     <div
       className="flex min-h-0 flex-1 flex-col"
       onDragEnter={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return
         e.preventDefault()
         dragDepthRef.current += 1
         setIsDragging(true)
       }}
       onDragOver={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return
         e.preventDefault()
       }}
-      onDragLeave={() => {
+      onDragLeave={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return
         dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
         if (dragDepthRef.current === 0) setIsDragging(false)
       }}
@@ -1618,15 +2033,18 @@ function StudioPage() {
             open={galleryModalOpen}
             onOpenChange={setGalleryModalOpen}
             history={history}
+            historyTotal={historyTotal}
             foregroundJobId={foregroundJobId}
             cancellingJobIds={cancellingJobIds}
             onRefresh={refreshHistory}
+            onLoadMore={loadMoreHistory}
             onOpenDetail={(item) => setDetailWorkItem(item)}
             onFocusMonitor={focusJobInMonitor}
             onCancelQueued={cancelQueuedJob}
             onApplyRecipe={(item) => handleApplyHistoryRecipe(item)}
             onRegenerate={(item) => handleRegenerateFromHistory(item)}
             estimateRegenerateCost={estimateRegenerateCost}
+            getRegenerateWarning={getRegenerateWarning}
             onRequestDelete={(item) => setPendingDeleteHistoryItem(item)}
             onBatchDelete={removeHistoryItems}
           />
@@ -1663,7 +2081,22 @@ function StudioPage() {
               onApplyRecipe={(item) => handleApplyHistoryRecipe(item)}
               onRegenerate={(item) => handleRegenerateFromHistory(item)}
               regenerateCreditCost={estimateRegenerateCost(activeDetail)}
+              regenerateWarning={getRegenerateWarning(activeDetail)}
               onUseAsExtraRef={(item) => handleUseImageAsExtraRef(item)}
+              onInpaint={(item) => {
+                if (!user) {
+                  toast.info('请先登录后使用局部改图')
+                  openAuthModal('login')
+                  return
+                }
+                if (!item.imageUrl) return
+                setDetailWorkItem(null)
+                setGalleryModalOpen(false)
+                setSkipResultIntro(true)
+                setGenerationError('')
+                setPreviewUrl(item.imageUrl)
+                setLocalInpaintOpen(true)
+              }}
               onShareToGallery={(item) => setShareGalleryJob(item)}
               onFocusMonitor={focusJobInMonitor}
               onCancelQueued={(id) => void cancelQueuedJob(id)}
@@ -1680,77 +2113,6 @@ function StudioPage() {
             open={shareGalleryJob !== null}
             onOpenChange={(open) => {
               if (!open) setShareGalleryJob(null)
-            }}
-          />
-        </Suspense>
-      )}
-
-      {localInpaintMounted && (
-        <Suspense fallback={null}>
-          <LocalInpaintDialog
-            imageUrl={previewUrl || null}
-            title="成品局部改图"
-            open={localInpaintOpen}
-            isAuthenticated={Boolean(user)}
-            creditCost={activeCost}
-            secondaryLabel="填入创作台微调"
-            primaryLabel="立即局部重绘"
-            onRequireAuth={() => {
-              setLocalInpaintOpen(false)
-              openAuthModal('login')
-            }}
-            onOpenChange={setLocalInpaintOpen}
-            onSubmit={(res) => {
-              if (!previewUrl) return
-              const origR2Key = previewUrl.startsWith('/api/files/')
-                ? previewUrl.slice('/api/files/'.length)
-                : undefined
-              const nextExtras = [
-                {
-                  id: `inpaint_orig_${Date.now()}`,
-                  name: '待修改原图',
-                  url: previewUrl,
-                  ...(origR2Key ? { r2Key: origR2Key } : {}),
-                },
-                ...(res.maskAssetUrl
-                  ? [
-                      {
-                        id: `inpaint_mask_${Date.now() + 1}`,
-                        name: res.pinCount > 0 ? '编号图钉标注图' : '红色涂抹标注图',
-                        url: res.maskAssetUrl,
-                        ...(res.maskR2Key ? { r2Key: res.maskR2Key } : {}),
-                      },
-                    ]
-                  : []),
-              ]
-              if (res.autoRun) {
-                if (!user) {
-                  openAuthModal('login')
-                  return
-                }
-                if (user.creditBalance < activeCost) {
-                  toast.error(`积分不足（需要 ${activeCost} 积分，当前 ${user.creditBalance} 积分）`)
-                  openAccountModal('redeem')
-                  return
-                }
-              }
-
-              applyRecipe({
-                portrait: null,
-                costume: null,
-                pose: null,
-                extraImages: nextExtras,
-              })
-              setStudioMode('prompt')
-              setRemixGallerySource(null)
-              setUserPrompt(res.instruction)
-
-              if (!res.autoRun) {
-                toast.success('已将原图、标注图与局部修改指令填入创作台')
-                return
-              }
-              setShutterTick((n) => n + 1)
-              void startGeneration(res.instruction)
             }}
           />
         </Suspense>
@@ -1776,7 +2138,7 @@ function StudioPage() {
           <DialogHeader>
             <DialogTitle className="text-base">确认删除作品？</DialogTitle>
             <DialogDescription className="text-xs leading-relaxed">
-              将从云端作品集永久移除「{pendingDeleteHistoryItem?.recipeSummary || '未命名作品'}」，删除后不可恢复。
+              将从我的作品永久移除「{pendingDeleteHistoryItem?.recipeSummary || '未命名作品'}」，删除后不可恢复。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">

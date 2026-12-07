@@ -1,22 +1,17 @@
-import { useCallback, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   AccessibilityIcon,
   ApertureIcon,
-  ArrowUpRightIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   DicesIcon,
-  FolderHeartIcon,
   ImagePlusIcon,
   ImagesIcon,
   LoaderCircleIcon,
-  PaletteIcon,
-  ScissorsIcon,
   ShirtIcon,
-  UploadIcon,
   UserRoundIcon,
   XIcon,
 } from 'lucide-react'
@@ -39,11 +34,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  createUserAssetApi,
-  fetchUserAssetsApi,
-  uploadReferenceFileApi,
-} from '@/lib/apiClient'
 import { isContainCostumeSource, selectCostumeView } from '@/lib/costumeSources'
 import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
@@ -62,15 +52,6 @@ import {
   type UserAssetDimension,
   type UserAssetDTO,
 } from '../../../shared/studio'
-
-const VAULT_TABS: ReadonlyArray<{ id: 'all' | Exclude<UserAssetDimension, 'camera' | 'prop'>; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'pose', label: '姿势' },
-  { id: 'costume', label: '服装' },
-  { id: 'portrait', label: '人像' },
-  { id: 'scene', label: '场景' },
-  { id: 'style', label: '画风' },
-]
 
 const DIM_LABELS: Record<UserAssetDimension, string> = {
   pose: '姿势',
@@ -157,12 +138,6 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
     setActiveCameraCard,
   } = useStudio()
 
-  const [vaultOpen, setVaultOpen] = useState(false)
-  const [vaultTab, setVaultTab] = useState<'all' | UserAssetDimension>('all')
-  const [vaultLoading, setVaultLoading] = useState(false)
-  const [vaultUploading, setVaultUploading] = useState(false)
-  const [vaultAssets, setVaultAssets] = useState<UserAssetDTO[]>([])
-  const vaultUploadInputRef = useRef<HTMLInputElement | null>(null)
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
   const [sourcePickerTab, setSourcePickerTab] = useState<SourcePickerTab>('gallery')
 
@@ -170,71 +145,6 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
     () => s.history.filter((h) => h.status === 'succeeded' && Boolean(h.imageUrl)),
     [s.history]
   )
-
-  const loadVaultAssets = useCallback(async () => {
-    if (!user) return
-    setVaultLoading(true)
-    try {
-      const res = await fetchUserAssetsApi()
-      setVaultAssets(res.assets.filter((a) => a.dimension !== 'camera' && a.dimension !== 'prop'))
-    } catch {
-      toast.error('加载我的素材失败')
-    } finally {
-      setVaultLoading(false)
-    }
-  }, [user])
-
-  const openVaultAtTab = (targetTab: 'all' | UserAssetDimension) => {
-    if (!user) {
-      openAuthModal('login')
-      return
-    }
-    playBrassDialTick()
-    setVaultTab(targetTab)
-    setVaultOpen(true)
-    void loadVaultAssets()
-  }
-
-  const handleVaultDirectUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file || !user) return
-    if (!file.type.startsWith('image/')) {
-      toast.error('请上传图片文件')
-      return
-    }
-    const uploadDim: Exclude<UserAssetDimension, 'style' | 'camera' | 'prop'> =
-      vaultTab === 'pose' ||
-      vaultTab === 'costume' ||
-      vaultTab === 'portrait' ||
-      vaultTab === 'scene'
-        ? vaultTab
-        : 'scene'
-    setVaultUploading(true)
-    try {
-      const uploaded = await uploadReferenceFileApi({
-        file,
-        filename: file.name,
-        purpose: uploadDim === 'pose' || uploadDim === 'costume' || uploadDim === 'portrait' ? uploadDim : 'extra',
-      })
-      const baseTitle = file.name.replace(/\.[^.]+$/, '').slice(0, 36) || `我的${DIM_LABELS[uploadDim]}`
-      const created = await createUserAssetApi({
-        dimension: uploadDim,
-        assetFormat: 'image',
-        subType: 'user_upload',
-        title: baseTitle,
-        r2Key: uploaded.r2Key,
-        imageUrl: uploaded.url,
-        tags: ['本地上传'],
-      })
-      setVaultAssets((prev) => [created.asset, ...prev])
-      handlePickAsset(created.asset)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '上传失败')
-    } finally {
-      setVaultUploading(false)
-    }
-  }
 
   const handlePickAsset = (asset: UserAssetDTO) => {
     if (asset.dimension === 'style') {
@@ -277,19 +187,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
     }
     playInkStamp()
     toast.success(`已选入${DIM_LABELS[asset.dimension]}：「${asset.title}」`)
-    setVaultOpen(false)
   }
-
-  const filteredVault = useMemo(
-    () => (vaultTab === 'all' ? vaultAssets : vaultAssets.filter((a) => a.dimension === vaultTab)),
-    [vaultAssets, vaultTab]
-  )
-
-  const canDirectUploadInTab =
-    vaultTab === 'pose' ||
-    vaultTab === 'costume' ||
-    vaultTab === 'portrait' ||
-    vaultTab === 'scene'
 
   const poseItem = s.recipe.pose
   const costumeItem = s.recipe.costume
@@ -400,7 +298,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
 
             <span aria-hidden="true" className="hidden h-5 w-px bg-border/90 sm:block" />
 
-            {/* 组 2：画廊/作品选图、我的素材与本地上传 */}
+            {/* 组 2：站内选图（画廊 / 演员卡 / 我的素材 / 云端作品集）与本地上传 */}
             <div className="flex flex-wrap items-center gap-1.5">
               <DockButton
                 onClick={() => {
@@ -412,11 +310,6 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                 <span>选参考图</span>
               </DockButton>
 
-              <DockButton onClick={() => openVaultAtTab('all')}>
-                <FolderHeartIcon className="size-4 text-[#D9381E]" />
-                <span>我的素材</span>
-              </DockButton>
-
               <DockButton
                 disabled={s.uploadingSlot !== null}
                 onClick={s.triggerExtraFileUpload}
@@ -426,14 +319,31 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                 ) : (
                   <ImagePlusIcon className="size-4 text-muted-foreground" />
                 )}
-                <span>传图</span>
+                <span>本地上传</span>
               </DockButton>
             </div>
           </div>
 
-          {activeCount === 0 && (
+          {activeCount === 0 ? (
             <span className="hidden text-xs font-medium text-muted-foreground lg:inline">
-              支持直接拖入或 {formatShortcut('V')} 粘贴参考图
+              支持直接拖入或 {formatShortcut('V')} 粘贴参考图 · 建议不超过 6 张
+            </span>
+          ) : (
+            <span
+              className={cn(
+                'text-xs font-medium',
+                activeCount > 6 ? 'text-[#B88300] dark:text-[#F5C443]' : 'text-muted-foreground'
+              )}
+            >
+              {activeCount > 6 ? (
+                <>
+                  已选 <span className="font-mono tabular-nums">{activeCount}</span> 张（建议不超过 6 张，超出可能影响还原度）
+                </>
+              ) : (
+                <>
+                  参考图 <span className="font-mono tabular-nums">{activeCount}/6</span>
+                </>
+              )}
             </span>
           )}
         </div>
@@ -660,7 +570,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                       className="size-full object-cover object-top"
                     />
                     {hasMultipleExtras && (
-                      <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-black/75 px-1 font-mono text-xs font-bold leading-tight text-[#F5C443]">
+                      <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-black/75 px-1 text-xs font-bold leading-tight text-[#F5C443]">
                         图{idx + 1}
                       </span>
                     )}
@@ -673,7 +583,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                       {role.cleanTitle}
                     </div>
                   </div>
-                  <div className="flex shrink-0 flex-col items-end gap-1">
+                  <div className="flex shrink-0 flex-col items-end gap-1.5">
                     <button
                       type="button"
                       aria-label={`移出${role.cleanTitle}`}
@@ -683,7 +593,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                       <XIcon className="size-3.5" />
                     </button>
                     {hasMultipleExtras && (
-                      <div className="flex items-center gap-0.5">
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           disabled={idx === 0}
@@ -693,9 +603,9 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                             playBrassDialTick()
                             reorderExtraImages(img.id, s.extraImages[idx - 1].id)
                           }}
-                          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+                          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
                         >
-                          <ChevronLeftIcon className="size-3.5" />
+                          <ChevronLeftIcon className="size-4" />
                         </button>
                         <button
                           type="button"
@@ -706,9 +616,9 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                             playBrassDialTick()
                             reorderExtraImages(img.id, s.extraImages[idx + 1].id)
                           }}
-                          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+                          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
                         >
-                          <ChevronRightIcon className="size-3.5" />
+                          <ChevronRightIcon className="size-4" />
                         </button>
                       </div>
                     )}
@@ -720,194 +630,12 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
         )}
       </div>
 
-      {/* 我的收藏弹窗（清晰大按钮 + 直传本地图） */}
-      <input
-        ref={vaultUploadInputRef}
-        type="file"
-        accept="image/*"
-        onChange={(e) => void handleVaultDirectUpload(e)}
-        className="hidden"
-      />
-      <Dialog open={vaultOpen} onOpenChange={setVaultOpen}>
-        <DialogContent
-          aria-describedby={undefined}
-          className="flex max-h-[84vh] flex-col gap-4 overflow-hidden rounded-[24px] p-5 sm:max-w-3xl sm:p-6"
-        >
-          <DialogHeader className="flex flex-row items-center justify-between gap-2 space-y-0 border-b border-border/75 pb-3.5">
-            <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
-              <FolderHeartIcon className="size-5 text-[#D9381E]" />
-              <span>我的素材</span>
-            </DialogTitle>
-            <div className="mr-6 flex items-center gap-2">
-              {canDirectUploadInTab && (
-                <button
-                  type="button"
-                  disabled={vaultUploading}
-                  onClick={() => vaultUploadInputRef.current?.click()}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary disabled:opacity-50"
-                >
-                  {vaultUploading ? (
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
-                  ) : (
-                    <UploadIcon className="size-3.5" />
-                  )}
-                  <span>上传本地{DIM_LABELS[vaultTab]}图</span>
-                </button>
-              )}
-              <Link
-                to="/extract"
-                onClick={() => setVaultOpen(false)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-secondary/60 px-3.5 text-xs font-semibold text-foreground hover:bg-secondary"
-              >
-                <ScissorsIcon className="size-3.5 text-[#D9381E]" />
-                <span>去灵感拆图</span>
-                <ArrowUpRightIcon className="size-3.5" />
-              </Link>
-            </div>
-          </DialogHeader>
-
-          <div className="flex flex-wrap gap-2">
-            {VAULT_TABS.map((t) => {
-              const active = vaultTab === t.id
-              const count =
-                t.id === 'all' ? vaultAssets.length : vaultAssets.filter((a) => a.dimension === t.id).length
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    playBrassDialTick()
-                    setVaultTab(t.id)
-                  }}
-                  className={cn(
-                    'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors',
-                    active
-                      ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                      : 'border-border/80 bg-card text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  <span>{t.label}</span>
-                  {count > 0 && <span className="font-mono text-xs opacity-75">{count}</span>}
-                </button>
-              )
-            })}
-          </div>
-
-          <div className="min-h-[260px] flex-1 overflow-y-auto pr-1">
-            {vaultLoading ? (
-              <div className="flex h-48 items-center justify-center text-xs text-muted-foreground">
-                <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
-                <span>加载我的素材中…</span>
-              </div>
-            ) : filteredVault.length === 0 ? (
-              <div className="flex h-52 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-border/80 text-center">
-                <p className="text-sm text-muted-foreground">
-                  这个分类还没有收藏过参考素材
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-2.5">
-                  {canDirectUploadInTab && (
-                    <button
-                      type="button"
-                      disabled={vaultUploading}
-                      onClick={() => vaultUploadInputRef.current?.click()}
-                      className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground hover:bg-secondary"
-                    >
-                      <UploadIcon className="size-4" />
-                      <span>上传本地{DIM_LABELS[vaultTab]}图</span>
-                    </button>
-                  )}
-                  <Link
-                    to="/extract"
-                    onClick={() => setVaultOpen(false)}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-foreground px-4 text-xs font-bold text-background"
-                  >
-                    <ScissorsIcon className="size-4" />
-                    <span>去灵感拆图提取</span>
-                  </Link>
-                </div>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                {filteredVault.map((asset) => {
-                  const isPromptCard = asset.assetFormat === 'prompt_card'
-                  return (
-                    <button
-                      key={asset.id}
-                      type="button"
-                      onClick={() => handlePickAsset(asset)}
-                      className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-border/85 bg-card text-left transition-colors hover:border-[#E5A918]"
-                    >
-                      {isPromptCard ? (
-                        <div className="flex aspect-[4/3] w-full flex-col justify-between gap-2 bg-secondary/45 p-2.5">
-                          {asset.imageUrl ? (
-                            <div className="relative flex-1 overflow-hidden rounded-xl bg-[#141311]">
-                              <img
-                                src={asset.imageUrl}
-                                alt={asset.title}
-                                loading="lazy"
-                                className="size-full object-cover"
-                              />
-                              <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/72 px-2 py-0.5 text-xs text-white">
-                                <PaletteIcon className="size-3 text-[#E5A918]" />
-                                <span>画风</span>
-                              </span>
-                            </div>
-                          ) : (
-                            <div className="relative flex flex-1 overflow-hidden rounded-xl border border-border/60">
-                              {(asset.palette.length > 0
-                                ? asset.palette
-                                : ['#E5A918', '#D9381E', '#19857B', '#EAE7DF', '#1B1916']
-                              ).map((hex, idx) => (
-                                <span key={`${hex}_${idx}`} style={{ backgroundColor: hex }} className="flex-1" />
-                              ))}
-                              <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/72 px-2 py-0.5 text-xs text-white">
-                                <PaletteIcon className="size-3 text-[#E5A918]" />
-                                <span>画风色卡</span>
-                              </span>
-                            </div>
-                          )}
-                          {asset.palette.length > 0 && asset.imageUrl && (
-                            <div className="flex h-2.5 shrink-0 overflow-hidden rounded-full border border-border/60">
-                              {asset.palette.map((hex, idx) => (
-                                <span key={`${hex}_${idx}`} style={{ backgroundColor: hex }} className="flex-1" />
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#141311]">
-                          {asset.imageUrl && (
-                            <img
-                              src={asset.imageUrl}
-                              alt={asset.title}
-                              loading="lazy"
-                              className="size-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.03]"
-                            />
-                          )}
-                          <span className="absolute top-2 left-2 rounded-full bg-black/72 px-2.5 py-0.5 text-xs text-white">
-                            {DIM_LABELS[asset.dimension]}
-                          </span>
-                        </div>
-                      )}
-                      <div className="w-full truncate px-3 py-2 text-xs font-bold text-foreground">
-                        {asset.title}
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
-
       <ReferenceSourcePickerDialog
         open={sourcePickerOpen}
         activeTab={sourcePickerTab}
         isLoggedIn={Boolean(user)}
         recentWorks={recentSucceededWorks}
         title="选择参考图"
-        onSelectLocalFile={(file) => void s.uploadExtraFiles([file])}
         onSelectVaultAsset={handlePickAsset}
         onTabChange={setSourcePickerTab}
         onOpenChange={setSourcePickerOpen}
@@ -915,13 +643,33 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
           const r2Key = picked.imageUrl.startsWith('/api/files/')
             ? picked.imageUrl.slice('/api/files/'.length)
             : undefined
+          if (picked.sourceBadge === '演员卡' && !s.recipe.portrait) {
+            const refs = uploadedReferences(
+              picked.title || '演员卡',
+              picked.imageUrl,
+              1024,
+              1365,
+              0,
+              r2Key
+            )
+            setPortrait(refs.portrait)
+            playInkStamp()
+            toast.success(`已将演员「${picked.title || '角色'}」装入人像槽`)
+            return
+          }
+          const refName =
+            picked.sourceKind === 'works' ? '我的作品' : picked.title || '参考图'
           addExtraImage({
-            name: picked.title || '参考图',
+            name: refName,
             url: picked.imageUrl,
             r2Key,
           })
           playInkStamp()
-          toast.success(`已加入参考图：「${picked.title || '参考图'}」`)
+          toast.success(
+            picked.sourceKind === 'works'
+              ? '已将作品加入参考图'
+              : `已加入参考图：「${refName}」`
+          )
         }}
         onRequestLogin={() => openAuthModal('login')}
       />

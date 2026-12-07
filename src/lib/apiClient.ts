@@ -11,6 +11,7 @@ import type {
   AdminUserItem,
   AdminWechatConfigDTO,
   BootstrapPayload,
+  CharacterItemKind,
   CreditLedgerItem,
   GalleryCommentDTO,
   GalleryCreationKind,
@@ -25,6 +26,7 @@ import type {
   GenerationLiveStage,
   GenerationQueueInfo,
   ImageProviderId,
+  LocalEditPayload,
   ParsedExternalPostPreview,
   ParsedXTweetPreview,
   PlatformConfig,
@@ -44,6 +46,8 @@ import type {
   SupplierQueriedModel,
   UserAssetDimension,
   UserAssetDTO,
+  UserCharacterDTO,
+  UserCharacterItemDTO,
   UserAssetFormat,
   PrototypeAnalysisResult,
   UserRole,
@@ -101,7 +105,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const fallbackMsg =
       res.status === 502 || res.status === 504
-        ? '无法连接后端 Worker 服务（本地请确认已启动 pnpm dev 或 pnpm dev:worker）'
+        ? '服务连接超时，请稍后重试'
         : `请求失败 (HTTP ${res.status})`
     throw new ApiError(
       data?.error?.message || fallbackMsg,
@@ -211,13 +215,19 @@ export function uploadReferenceFileApi(params: {
   })
 }
 
-export function fetchGenerationsApi(limit = 60, offset = 0): Promise<{
+export function fetchGenerationsApi(
+  limit = 60,
+  offset = 0,
+  options?: { sourceKind?: 'extract' | 'all' }
+): Promise<{
   items: GenerationHistoryItem[]
   total: number
   creditBalance: number
   stats?: GenerationStatsSummary
 }> {
-  return requestJson(`/api/generations?limit=${limit}&offset=${offset}`)
+  const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+  if (options?.sourceKind) qs.set('sourceKind', options.sourceKind)
+  return requestJson(`/api/generations?${qs.toString()}`)
 }
 
 export function fetchGenerationByIdApi(id: string): Promise<{ job: GenerationHistoryItem }> {
@@ -267,6 +277,7 @@ export async function startGenerationStreamApi(
     extractPresetId?: ExtractPresetId
     kitLabel?: string
     kitPayload?: KitGenerationPayload
+    localEdit?: LocalEditPayload
     userPrompt?: string
     remixGalleryItemId?: string
     provider: ImageProviderId
@@ -281,6 +292,7 @@ export async function startGenerationStreamApi(
     customStyleDirective?: string
     directorDirectives?: string
     recipe: RecipeState
+    castRefs?: Array<{ characterId: string; itemId?: string | null }>
     stitchedR2Key?: string
     textFallbackOnly?: boolean
   },
@@ -379,22 +391,28 @@ export async function startGenerationStreamApi(
     }
   }
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    let idx: number
-    while ((idx = buffer.search(/\r?\n\r?\n/)) !== -1) {
-      const sepMatch = buffer.slice(idx).match(/^\r?\n\r?\n/)
-      const sepLen = sepMatch ? sepMatch[0].length : 2
-      const block = buffer.slice(0, idx)
-      buffer = buffer.slice(idx + sepLen)
-      processBlock(block)
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let idx: number
+      while ((idx = buffer.search(/\r?\n\r?\n/)) !== -1) {
+        const sepMatch = buffer.slice(idx).match(/^\r?\n\r?\n/)
+        const sepLen = sepMatch ? sepMatch[0].length : 2
+        const block = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + sepLen)
+        processBlock(block)
+      }
     }
-  }
 
-  if (buffer.trim()) {
-    processBlock(buffer)
+    if (buffer.trim()) {
+      processBlock(buffer)
+    }
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {}
   }
 
   if (streamError) {
@@ -1653,7 +1671,7 @@ export function submitFeedbackApi(payload: {
   category: FeedbackCategory
   title: string
   content: string
-}): Promise<{ ok: boolean; item: UserFeedbackDTO }> {
+}): Promise<{ ok: boolean; item: UserFeedbackDTO; rewardedCredits?: number }> {
   return requestJson('/api/feedback', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -1730,4 +1748,99 @@ export function updateAdminFeedbackStatusApi(
     method: 'PATCH',
     body: JSON.stringify({ status }),
   })
+}
+
+/* ========================= 我的演员卡（Cast Deck） ========================= */
+
+export function fetchCharactersApi(): Promise<{ characters: UserCharacterDTO[] }> {
+  return requestJson('/api/characters')
+}
+
+export function fetchCharacterDetailApi(
+  id: string
+): Promise<{ character: UserCharacterDTO; items: UserCharacterItemDTO[] }> {
+  return requestJson(`/api/characters/${encodeURIComponent(id)}`)
+}
+
+export function createCharacterApi(payload: {
+  name: string
+  tagline?: string
+  identityPrompt?: string
+  coverUrl: string
+  coverR2Key?: string | null
+  tags?: string[]
+  initialItemKind?: CharacterItemKind
+  initialItemTitle?: string
+  sourceJobId?: string | null
+}): Promise<{ character: UserCharacterDTO; rewardedCredits?: number }> {
+  return requestJson('/api/characters', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateCharacterApi(
+  id: string,
+  payload: Partial<{
+    name: string
+    tagline: string
+    identityPrompt: string
+    coverUrl: string
+    coverR2Key: string | null
+    anchorItemId: string | null
+    tags: string[]
+  }>
+): Promise<{ character: UserCharacterDTO }> {
+  return requestJson(`/api/characters/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteCharacterApi(id: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/characters/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function addCharacterItemApi(
+  characterId: string,
+  payload: {
+    kind: CharacterItemKind
+    title?: string
+    imageUrl: string
+    r2Key?: string | null
+    sourceJobId?: string | null
+    sourceAssetId?: string | null
+    setAsAnchor?: boolean
+  }
+): Promise<{ item: UserCharacterItemDTO; alreadyExists: boolean; promotedToAnchor?: boolean }> {
+  return requestJson(`/api/characters/${encodeURIComponent(characterId)}/items`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateCharacterItemApi(
+  characterId: string,
+  itemId: string,
+  payload: Partial<{ kind: CharacterItemKind; title: string }>
+): Promise<{ item: UserCharacterItemDTO; promotedToAnchor?: boolean }> {
+  return requestJson(
+    `/api/characters/${encodeURIComponent(characterId)}/items/${encodeURIComponent(itemId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  )
+}
+
+export function removeCharacterItemApi(
+  characterId: string,
+  itemId: string
+): Promise<{ ok: boolean; coverUrl?: string }> {
+  return requestJson(
+    `/api/characters/${encodeURIComponent(characterId)}/items/${encodeURIComponent(itemId)}`,
+    { method: 'DELETE' }
+  )
 }

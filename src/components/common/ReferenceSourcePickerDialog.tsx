@@ -7,10 +7,13 @@ import {
   type ChangeEvent,
   type DragEvent,
 } from 'react'
+import { Link } from '@tanstack/react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import {
+  ArrowLeftIcon,
   BookmarkIcon,
   CheckIcon,
+  ContactRoundIcon,
   FolderHeartIcon,
   ImagesIcon,
   LoaderCircleIcon,
@@ -18,6 +21,7 @@ import {
   PersonStandingIcon,
   RotateCcwIcon,
   SearchIcon,
+  ShuffleIcon,
   UploadIcon,
   UserRoundIcon,
   XIcon,
@@ -31,7 +35,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { fetchPublicGalleryItemsApi, fetchUserAssetsApi } from '@/lib/apiClient'
+import {
+  fetchCharacterDetailApi,
+  fetchCharactersApi,
+  fetchPublicGalleryItemsApi,
+  fetchUserAssetsApi,
+} from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
 import { poseImagePath, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { playBrassDialTick } from '@/lib/tactileFoley'
@@ -42,7 +51,7 @@ import type {
   UserAssetDimension,
 } from '../../../shared/studio'
 
-export type SourcePickerTab = 'gallery' | 'works' | 'vault' | 'portraits' | 'poses'
+export type SourcePickerTab = 'gallery' | 'cast' | 'works' | 'vault' | 'portraits' | 'poses'
 
 const GALLERY_PAGE_SIZE = 24
 const LOCAL_PAGE_SIZE = 48
@@ -52,7 +61,6 @@ const VAULT_DIM_ORDER: readonly UserAssetDimension[] = [
   'costume',
   'pose',
   'scene',
-  'prop',
 ]
 
 const VAULT_DIM_LABEL: Partial<Record<UserAssetDimension, string>> = {
@@ -60,7 +68,6 @@ const VAULT_DIM_LABEL: Partial<Record<UserAssetDimension, string>> = {
   pose: '姿势',
   costume: '服装',
   scene: '场景',
-  prop: '单品',
 }
 
 export interface ReferenceSourcePickerDialogProps {
@@ -100,6 +107,7 @@ interface PickerCardItem {
   badge?: string
   /** 画廊/作品集采用纯图网格（悬停浮显标题）；素材/姿势/人像保留一行名称 */
   visualOnly?: boolean
+  imageFit?: 'cover' | 'contain'
   isCurrent: boolean
   onSelect: () => void
 }
@@ -114,7 +122,7 @@ export function ReferenceSourcePickerDialog({
   isLoggedIn,
   recentWorks,
   title = '选择参考图',
-  worksLoginHint = '登录后可从作品集选取参考图',
+  worksLoginHint = '登录后可从我的作品选取参考图',
   showPortraitsTab = false,
   showPosesTab = false,
   preferVaultDimension = 'portrait',
@@ -131,8 +139,12 @@ export function ReferenceSourcePickerDialog({
   const tab = activeTab
   const [searchText, setSearchText] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
-  const [sort, setSort] = useState<'popular' | 'latest'>('popular')
+  const [sort, setSort] = useState<'featured' | 'popular' | 'latest'>('featured')
+  const [shuffleSeed, setShuffleSeed] = useState(
+    () => Math.floor(Math.random() * 2_000_000_000) + 1
+  )
   const [vaultDimFilter, setVaultDimFilter] = useState<'all' | UserAssetDimension>('all')
+  const [expandedCharId, setExpandedCharId] = useState<string | null>(null)
   const [localLimit, setLocalLimit] = useState(LOCAL_PAGE_SIZE)
   const [isDraggingFile, setIsDraggingFile] = useState(false)
   const [previewItem, setPreviewItem] = useState<{ url: string; title: string } | null>(null)
@@ -153,6 +165,7 @@ export function ReferenceSourcePickerDialog({
     playBrassDialTick()
     setSearchText('')
     setDebouncedQuery('')
+    setExpandedCharId(null)
     setLocalLimit(LOCAL_PAGE_SIZE)
     onTabChange(nextTab)
   }
@@ -164,6 +177,7 @@ export function ReferenceSourcePickerDialog({
         setSearchText('')
         setDebouncedQuery('')
         setVaultDimFilter('all')
+        setExpandedCharId(null)
         setLocalLimit(LOCAL_PAGE_SIZE)
         setPreviewItem(null)
       }
@@ -177,11 +191,11 @@ export function ReferenceSourcePickerDialog({
     return () => window.clearTimeout(timer)
   }, [searchText])
 
-  // 切 Tab / 排序 / 搜索 / 维度筛选时自动回顶，避免停留在上一个列表的滚动位置
+  // 切 Tab / 排序 / 换一批 / 搜索 / 维度筛选时自动回顶，避免停留在上一个列表的滚动位置
   useEffect(() => {
     if (!open) return
     scrollContainerRef.current?.scrollTo({ top: 0 })
-  }, [open, tab, sort, debouncedQuery, vaultDimFilter])
+  }, [open, tab, sort, shuffleSeed, debouncedQuery, vaultDimFilter])
 
   // 弹窗打开且支持本地上传时，拦截 Ctrl+V / Cmd+V 剪贴板图片直接导入
   useEffect(() => {
@@ -246,7 +260,12 @@ export function ReferenceSourcePickerDialog({
   }
 
   const galleryQuery = useInfiniteQuery({
-    queryKey: ['ref-source-gallery', sort, debouncedQuery],
+    queryKey: [
+      'ref-source-gallery',
+      sort,
+      debouncedQuery,
+      sort === 'featured' ? shuffleSeed : 0,
+    ],
     enabled: open && tab === 'gallery',
     initialPageParam: 0,
     staleTime: 60_000,
@@ -254,6 +273,7 @@ export function ReferenceSourcePickerDialog({
       fetchPublicGalleryItemsApi({
         sort,
         q: debouncedQuery || undefined,
+        seed: sort === 'featured' ? shuffleSeed : undefined,
         limit: GALLERY_PAGE_SIZE,
         offset: pageParam,
       }),
@@ -267,12 +287,26 @@ export function ReferenceSourcePickerDialog({
     },
   })
 
-  // 已登录打开弹窗即预取素材计数，避免首次切 Tab 时数字突然跳出
+  // 已登录打开弹窗即预取素材计数与演员卡，避免首次切 Tab 时数字突然跳出
   const vaultAssetsQuery = useQuery({
     queryKey: ['ref-source-vault-assets', isLoggedIn],
     enabled: open && isLoggedIn,
     staleTime: 30_000,
     queryFn: () => fetchUserAssetsApi(),
+  })
+
+  const charactersQuery = useQuery({
+    queryKey: ['user-characters', isLoggedIn],
+    enabled: open && isLoggedIn,
+    staleTime: 20_000,
+    queryFn: () => fetchCharactersApi(),
+  })
+
+  const expandedCharDetailQuery = useQuery({
+    queryKey: ['user-character-detail', expandedCharId],
+    enabled: open && isLoggedIn && tab === 'cast' && Boolean(expandedCharId),
+    staleTime: 15_000,
+    queryFn: () => fetchCharacterDetailApi(expandedCharId!),
   })
 
   const portraitLibraryQuery = useQuery({
@@ -300,42 +334,55 @@ export function ReferenceSourcePickerDialog({
     return merged
   }, [galleryQuery.data?.pages])
 
-  const filteredPoses = useMemo(() => {
+  const sortedPoses = useMemo(() => {
     const items = poseLibraryQuery.data?.items ?? []
-    const q = searchText.trim().toLowerCase()
-    const matched = q
-      ? items.filter((p) =>
-          `${p.姿势名称 || ''} ${p.分类 || ''} ${p.体系 || ''} ${p.角度 || ''} ${p.检索 || ''}`
-            .toLowerCase()
-            .includes(q)
-        )
-      : items
-    return matched.slice().sort((a, b) => {
+    if (items.length === 0) return items
+    return items.slice().sort((a, b) => {
       const isMultiA = /双人|多人|合影/.test(`${a.体系} ${a.分类} ${a.姿势名称}`) ? 0 : 1
       const isMultiB = /双人|多人|合影/.test(`${b.体系} ${b.分类} ${b.姿势名称}`) ? 0 : 1
       return isMultiA - isMultiB
     })
-  }, [poseLibraryQuery.data?.items, searchText])
+  }, [poseLibraryQuery.data?.items])
 
-  const filteredPortraits = useMemo(() => {
+  const filteredPoses = useMemo(() => {
+    if (!open || tab !== 'poses') return []
+    const q = debouncedQuery.trim().toLowerCase()
+    if (!q) return sortedPoses
+    return sortedPoses.filter((p) =>
+      `${p.姿势名称 || ''} ${p.分类 || ''} ${p.体系 || ''} ${p.角度 || ''} ${p.检索 || ''}`
+        .toLowerCase()
+        .includes(q)
+    )
+  }, [open, tab, sortedPoses, debouncedQuery])
+
+  const sortedPortraits = useMemo(() => {
     const items = portraitLibraryQuery.data ?? []
-    const q = searchText.trim().toLowerCase()
-    const matched = q
-      ? items.filter((p) =>
-          `${p.发型名称 || ''} ${p.标题 || ''} ${p.分区 || ''} ${p.发长 || ''} ${p.检索 || ''}`
-            .toLowerCase()
-            .includes(q)
-        )
-      : items
-    return matched
+    if (items.length === 0) return items
+    return items
       .slice()
       .sort((a, b) => Number(Boolean(b.精选 || b.热门)) - Number(Boolean(a.精选 || a.热门)))
-  }, [portraitLibraryQuery.data, searchText])
+  }, [portraitLibraryQuery.data])
+
+  const filteredPortraits = useMemo(() => {
+    if (!open || tab !== 'portraits') return []
+    const q = debouncedQuery.trim().toLowerCase()
+    if (!q) return sortedPortraits
+    return sortedPortraits.filter((p) =>
+      `${p.发型名称 || ''} ${p.标题 || ''} ${p.分区 || ''} ${p.发长 || ''} ${p.检索 || ''}`
+        .toLowerCase()
+        .includes(q)
+    )
+  }, [open, tab, sortedPortraits, debouncedQuery])
 
   const allVaultImageAssets = useMemo(
     () =>
       (vaultAssetsQuery.data?.assets ?? [])
-        .filter((a) => a.assetFormat === 'image' && Boolean(a.imageUrl))
+        .filter(
+          (a) =>
+            a.assetFormat === 'image' &&
+            Boolean(a.imageUrl) &&
+            VAULT_DIM_ORDER.includes(a.dimension)
+        )
         .slice()
         .sort((a, b) => {
           const rank = (dim: UserAssetDimension) => (dim === preferVaultDimension ? 0 : 1)
@@ -363,7 +410,8 @@ export function ReferenceSourcePickerDialog({
       : 'all'
 
   const filteredVaultAssets = useMemo(() => {
-    const q = searchText.trim().toLowerCase()
+    if (!open || tab !== 'vault') return []
+    const q = debouncedQuery.trim().toLowerCase()
     return allVaultImageAssets.filter((c) => {
       if (effectiveVaultDimFilter !== 'all' && c.dimension !== effectiveVaultDimFilter) {
         return false
@@ -375,15 +423,16 @@ export function ReferenceSourcePickerDialog({
         (VAULT_DIM_LABEL[c.dimension] || '').includes(q)
       )
     })
-  }, [allVaultImageAssets, effectiveVaultDimFilter, searchText])
+  }, [open, tab, allVaultImageAssets, effectiveVaultDimFilter, debouncedQuery])
 
   const filteredWorks = useMemo(() => {
-    const q = searchText.trim().toLowerCase()
+    if (!open || tab !== 'works') return []
+    const q = debouncedQuery.trim().toLowerCase()
     if (!q) return recentWorks
     return recentWorks.filter((w) =>
       `${w.recipeSummary || ''}`.toLowerCase().includes(q)
     )
-  }, [recentWorks, searchText])
+  }, [open, tab, recentWorks, debouncedQuery])
 
   const hasMoreCurrentTab =
     tab === 'gallery'
@@ -395,16 +444,19 @@ export function ReferenceSourcePickerDialog({
           : false
 
   const isFetchingMore = tab === 'gallery' && galleryQuery.isFetchingNextPage
+  const galleryHasNextPage = galleryQuery.hasNextPage
+  const galleryIsFetchingNextPage = galleryQuery.isFetchingNextPage
+  const galleryFetchNextPage = galleryQuery.fetchNextPage
 
   const handleLoadMore = useCallback(() => {
     if (tab === 'gallery') {
-      if (galleryQuery.hasNextPage && !galleryQuery.isFetchingNextPage) {
-        void galleryQuery.fetchNextPage()
+      if (galleryHasNextPage && !galleryIsFetchingNextPage) {
+        void galleryFetchNextPage()
       }
     } else if (tab === 'poses' || tab === 'portraits') {
       setLocalLimit((n) => n + LOCAL_PAGE_SIZE)
     }
-  }, [tab, galleryQuery])
+  }, [tab, galleryHasNextPage, galleryIsFetchingNextPage, galleryFetchNextPage])
 
   // 弹窗滚到底部时自动续加载下一页
   useEffect(() => {
@@ -424,7 +476,32 @@ export function ReferenceSourcePickerDialog({
     return () => observer.disconnect()
   }, [open, hasMoreCurrentTab, handleLoadMore, galleryItems.length, localLimit])
 
-  const showToolbar = isLoggedIn || (tab !== 'vault' && tab !== 'works')
+  const allCharacters = useMemo(
+    () => charactersQuery.data?.characters ?? [],
+    [charactersQuery.data?.characters]
+  )
+
+  const filteredCharacters = useMemo(() => {
+    if (!open || tab !== 'cast') return []
+    const q = debouncedQuery.trim().toLowerCase()
+    if (!q) return allCharacters
+    return allCharacters.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.tagline.toLowerCase().includes(q) ||
+        c.tags.some((t) => t.toLowerCase().includes(q))
+    )
+  }, [open, tab, allCharacters, debouncedQuery])
+
+  const expandedCharacter = expandedCharId
+    ? expandedCharDetailQuery.data?.character ??
+      allCharacters.find((c) => c.id === expandedCharId) ??
+      null
+    : null
+  const expandedCharItems =
+    expandedCharDetailQuery.data?.items ?? expandedCharacter?.previewItems ?? []
+
+  const showToolbar = isLoggedIn || (tab !== 'vault' && tab !== 'works' && tab !== 'cast')
   const showVaultDimChips = tab === 'vault' && isLoggedIn && availableVaultDims.length >= 2
 
   const renderCard = (card: PickerCardItem) => (
@@ -443,12 +520,21 @@ export function ReferenceSourcePickerDialog({
         onClick={card.onSelect}
         className="flex w-full flex-1 cursor-pointer flex-col text-left focus:outline-none"
       >
-        <div className="relative aspect-[3/4] w-full overflow-hidden bg-muted">
+        <div
+          className={cn(
+            'relative aspect-[3/4] w-full overflow-hidden',
+            card.imageFit === 'contain' ? 'bg-[#F8F6F1] p-1.5 dark:bg-[#1E1D1A]' : 'bg-muted'
+          )}
+        >
           <img
             src={card.thumbUrl}
             alt={card.title}
             loading="lazy"
-            className="size-full object-cover object-top transition-transform duration-240 group-hover:scale-[1.04]"
+            decoding="async"
+            className={cn(
+              'size-full transition-transform duration-240 group-hover:scale-[1.04]',
+              card.imageFit === 'contain' ? 'object-contain' : 'object-cover object-top'
+            )}
           />
 
           {card.isCurrent ? (
@@ -487,7 +573,7 @@ export function ReferenceSourcePickerDialog({
           e.stopPropagation()
           setPreviewItem({ url: card.fullUrl, title: card.title })
         }}
-        className="absolute top-1.5 right-1.5 z-10 flex size-7 cursor-pointer items-center justify-center rounded-full bg-black/62 text-white opacity-0 backdrop-blur-xs transition-opacity duration-150 hover:bg-black/82 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none group-hover:opacity-100"
+        className="absolute top-1.5 right-1.5 z-10 flex size-7 cursor-pointer items-center justify-center rounded-full bg-black/62 text-white opacity-100 backdrop-blur-xs transition-opacity duration-150 hover:bg-black/82 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
       >
         <ZoomInIcon className="size-3.5" />
       </button>
@@ -526,19 +612,35 @@ export function ReferenceSourcePickerDialog({
             </div>
           )}
 
-          {/* 紧凑单行顶栏：标题 + 来源 Tab + 本地上传 */}
-          <DialogHeader className="border-b border-border/80 px-5 py-3 text-left">
-            <div className="flex flex-wrap items-center justify-between gap-2.5 pr-8">
-              <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-                <DialogTitle className="shrink-0 text-base font-bold tracking-tight text-foreground">
-                  {title}
-                </DialogTitle>
+          {/* 紧凑两行顶栏：首行标题 + 本地上传 + 关闭留白；次行来源 Tab 栏（防 6 Tab 挤爆折行） */}
+          <DialogHeader className="space-y-2.5 border-b border-border/80 px-5 py-3 text-left">
+            <div className="flex items-center justify-between gap-2.5 pr-9">
+              <DialogTitle className="shrink-0 text-base font-bold tracking-tight text-foreground">
+                {title}
+              </DialogTitle>
 
-                <div
-                  role="tablist"
-                  aria-label="图片来源"
-                  className="no-scrollbar inline-flex h-8.5 max-w-full items-center overflow-x-auto rounded-full border border-border/85 bg-secondary/50 p-0.5"
+              {onSelectLocalFile && (
+                <button
+                  type="button"
+                  title={`上传本地图片（也支持拖入或 ${formatShortcut('V')} 粘贴）`}
+                  onClick={() => {
+                    playBrassDialTick()
+                    fileInputRef.current?.click()
+                  }}
+                  className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/90 bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:border-[#E5A918]/75 hover:bg-secondary/60"
                 >
+                  <UploadIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                  <span>{localUploadLabel}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="ed-fade-mask-x no-scrollbar overflow-x-auto">
+              <div
+                role="tablist"
+                aria-label="图片来源"
+                className="inline-flex h-8.5 items-center rounded-full border border-border/85 bg-secondary/50 p-0.5"
+              >
                   {showPosesTab && (
                     <button
                       type="button"
@@ -591,6 +693,26 @@ export function ReferenceSourcePickerDialog({
                   <button
                     type="button"
                     role="tab"
+                    aria-selected={tab === 'cast'}
+                    onClick={() => handleTabSelect('cast')}
+                    className={cn(
+                      'inline-flex h-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors',
+                      tab === 'cast'
+                        ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    <ContactRoundIcon className="size-3.5" />
+                    <span>演员卡</span>
+                    {isLoggedIn && allCharacters.length > 0 && (
+                      <span className="font-mono text-xs tabular-nums opacity-75">
+                        {allCharacters.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
                     aria-selected={tab === 'vault'}
                     onClick={() => handleTabSelect('vault')}
                     className={cn(
@@ -601,7 +723,7 @@ export function ReferenceSourcePickerDialog({
                     )}
                   >
                     <BookmarkIcon className="size-3.5" />
-                    <span>素材</span>
+                    <span>我的素材</span>
                     {isLoggedIn && allVaultImageAssets.length > 0 && (
                       <span className="font-mono text-xs tabular-nums opacity-75">
                         {allVaultImageAssets.length}
@@ -621,30 +743,14 @@ export function ReferenceSourcePickerDialog({
                     )}
                   >
                     <FolderHeartIcon className="size-3.5" />
-                    <span>作品集</span>
+                    <span>我的作品</span>
                     {isLoggedIn && recentWorks.length > 0 && (
                       <span className="font-mono text-xs tabular-nums opacity-75">
                         {recentWorks.length}
                       </span>
                     )}
                   </button>
-                </div>
               </div>
-
-              {onSelectLocalFile && (
-                <button
-                  type="button"
-                  title={`上传本地图片（也支持拖入或 ${formatShortcut('V')} 粘贴）`}
-                  onClick={() => {
-                    playBrassDialTick()
-                    fileInputRef.current?.click()
-                  }}
-                  className="inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/90 bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:border-[#E5A918]/75 hover:bg-secondary/60"
-                >
-                  <UploadIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                  <span>{localUploadLabel}</span>
-                </button>
-              )}
             </div>
           </DialogHeader>
 
@@ -668,11 +774,13 @@ export function ReferenceSourcePickerDialog({
                           ? '搜索人像库发型或风格…'
                           : tab === 'gallery'
                             ? '搜索画廊作品…'
-                            : tab === 'vault'
-                              ? '搜索素材…'
-                              : '搜索作品集…'
+                            : tab === 'cast'
+                              ? '搜索演员名称…'
+                              : tab === 'vault'
+                                ? '搜索我的素材…'
+                              : '搜索我的作品…'
                     }
-                    className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
+                    className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-sm"
                   />
                   {searchText && (
                     <button
@@ -692,6 +800,27 @@ export function ReferenceSourcePickerDialog({
 
                 {tab === 'gallery' && (
                   <div className="inline-flex h-8 shrink-0 items-center rounded-full border border-border/85 bg-card p-0.5 text-xs">
+                    <button
+                      type="button"
+                      title={sort === 'featured' ? '再次点击换一批' : '随机推荐'}
+                      onClick={() => {
+                        playBrassDialTick()
+                        if (sort === 'featured') {
+                          setShuffleSeed(Math.floor(Math.random() * 2_000_000_000) + 1)
+                        } else {
+                          setSort('featured')
+                        }
+                      }}
+                      className={cn(
+                        'inline-flex h-full cursor-pointer items-center gap-1 rounded-full px-2.5 font-medium transition-colors',
+                        sort === 'featured'
+                          ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      <ShuffleIcon className="size-3" />
+                      <span>随机</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -780,7 +909,7 @@ export function ReferenceSourcePickerDialog({
             {tab === 'poses' && showPosesTab ? (
               poseLibraryQuery.isLoading ? (
                 <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
                   <span>加载姿势库中…</span>
                 </div>
               ) : filteredPoses.length === 0 ? (
@@ -791,8 +920,8 @@ export function ReferenceSourcePickerDialog({
                 <>
                   <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
                     {filteredPoses.slice(0, localLimit).map((item) => {
-                      const thumb = poseThumbPath(item, false)
-                      const full = poseImagePath(item, false)
+                      const thumb = referenceImageUrl(poseThumbPath(item, false))
+                      const full = referenceImageUrl(poseImagePath(item, false))
                       const label = (item.姿势名称 || item.分类 || '姿势参考').trim()
                       return renderCard({
                         key: item.id,
@@ -832,7 +961,7 @@ export function ReferenceSourcePickerDialog({
             ) : tab === 'portraits' && showPortraitsTab ? (
               portraitLibraryQuery.isLoading ? (
                 <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
                   <span>加载人像库中…</span>
                 </div>
               ) : filteredPortraits.length === 0 ? (
@@ -884,7 +1013,7 @@ export function ReferenceSourcePickerDialog({
             ) : tab === 'gallery' ? (
               galleryQuery.isLoading ? (
                 <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
                   <span>加载画廊中…</span>
                 </div>
               ) : galleryQuery.isError ? (
@@ -936,7 +1065,7 @@ export function ReferenceSourcePickerDialog({
                         className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-card px-4 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-60"
                       >
                         {isFetchingMore && (
-                          <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
+                          <LoaderCircleIcon className="size-3.5 animate-spin text-[#B88300] dark:text-[#E5A918]" />
                         )}
                         <span>{isFetchingMore ? '加载中…' : '加载更多'}</span>
                       </button>
@@ -947,7 +1076,11 @@ export function ReferenceSourcePickerDialog({
             ) : !isLoggedIn ? (
               <div className="flex h-full min-h-60 flex-col items-center justify-center gap-3 text-center">
                 <p className="text-xs text-muted-foreground">
-                  {tab === 'vault' ? '登录后可从素材选取参考图' : worksLoginHint}
+                  {tab === 'cast'
+                    ? '登录后可从我的演员卡选取参考图'
+                    : tab === 'vault'
+                      ? '登录后可从我的素材选取参考图'
+                      : worksLoginHint}
                 </p>
                 <button
                   type="button"
@@ -961,15 +1094,166 @@ export function ReferenceSourcePickerDialog({
                   <span>立即登录</span>
                 </button>
               </div>
+            ) : tab === 'cast' ? (
+              charactersQuery.isLoading ? (
+                <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                  <span>加载我的演员卡中…</span>
+                </div>
+              ) : expandedCharacter ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-border/80 bg-secondary/35 px-3 py-2">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedCharId(null)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-foreground hover:text-[#D9381E]"
+                    >
+                      <ArrowLeftIcon className="size-3.5" />
+                      <span>返回演员卡</span>
+                    </button>
+                    <span className="truncate text-xs font-bold text-foreground">
+                      {expandedCharacter.name}（{expandedCharItems.length} 张）
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
+                    {expandedCharItems.map((item) => {
+                      const isAnchor = item.id === expandedCharacter.anchorItemId
+                      const isCover = item.imageUrl === expandedCharacter.coverUrl
+                      return renderCard({
+                        key: item.id,
+                        thumbUrl: item.imageUrl,
+                        fullUrl: item.imageUrl,
+                        title: item.title || expandedCharacter.name,
+                        badge: isAnchor ? '默认参考' : isCover ? '封面' : undefined,
+                        imageFit: item.kind === 'sheet' ? 'contain' : 'cover',
+                        isCurrent: isCurrentUrl(item.imageUrl),
+                        onSelect: () => {
+                          onSelectImage({
+                            imageUrl: item.imageUrl,
+                            title: expandedCharacter.name,
+                            sourceKind: 'vault',
+                            sourceBadge: item.kind === 'sheet' ? '设定图' : '演员卡',
+                          })
+                          handleClose(false)
+                        },
+                      })
+                    })}
+                  </div>
+                </div>
+              ) : filteredCharacters.length === 0 ? (
+                <div className="flex h-full min-h-60 flex-col items-center justify-center gap-3 text-center text-xs text-muted-foreground">
+                  <span>
+                    {allCharacters.length === 0
+                      ? '还没有创建演员卡，生成满意角色后可一键存入'
+                      : '没有匹配的演员卡'}
+                  </span>
+                  {allCharacters.length === 0 && (
+                    <Link
+                      to="/cast"
+                      onClick={() => handleClose(false)}
+                      className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground hover:bg-secondary"
+                    >
+                      <ContactRoundIcon className="size-3.5 text-[#D9381E]" />
+                      <span>前往我的演员卡</span>
+                    </Link>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
+                  {filteredCharacters.map((char) => {
+                    const effectiveUrl = char.anchorUrl || char.coverUrl
+                    return (
+                    <div
+                      key={char.id}
+                      className={cn(
+                        'group relative flex flex-col overflow-hidden rounded-xl border bg-card transition-[transform,border-color] duration-150 hover:-translate-y-0.5',
+                        isCurrentUrl(effectiveUrl) || isCurrentUrl(char.coverUrl)
+                          ? 'border-[#E5A918] ring-1 ring-[#E5A918]/45'
+                          : 'border-border/80 hover:border-[#E5A918]'
+                      )}
+                    >
+                      <button
+                        type="button"
+                        title={char.tagline ? `${char.name} · ${char.tagline}` : char.name}
+                        onClick={() => {
+                          onSelectImage({
+                            imageUrl: effectiveUrl,
+                            title: char.name,
+                            sourceKind: 'vault',
+                            sourceBadge: char.hasSheetAnchor ? '设定图' : '演员卡',
+                          })
+                          handleClose(false)
+                        }}
+                        className="flex w-full flex-1 cursor-pointer flex-col text-left focus:outline-none"
+                      >
+                        <div className="relative aspect-[3/4] w-full overflow-hidden bg-muted">
+                          <img
+                            src={char.coverUrl}
+                            alt={char.name}
+                            loading="lazy"
+                            decoding="async"
+                            className="size-full object-cover object-top transition-transform duration-240 group-hover:scale-[1.04]"
+                          />
+                          {isCurrentUrl(effectiveUrl) || isCurrentUrl(char.coverUrl) ? (
+                            <span className="pointer-events-none absolute top-1.5 left-1.5 rounded-full bg-[#E5A918] px-2 py-0.5 text-xs font-semibold text-[#171512]">
+                              当前
+                            </span>
+                          ) : char.hasSheetAnchor ? (
+                            <span className="pointer-events-none absolute top-1.5 left-1.5 rounded-full bg-[#116E65]/90 px-2 py-0.5 text-xs font-semibold text-white backdrop-blur-xs">
+                              设定图
+                            </span>
+                          ) : null}
+                          <span className="pointer-events-none absolute right-2 bottom-2 flex size-6 items-center justify-center rounded-full bg-[#C42F16] text-white opacity-0 shadow-xs transition-opacity duration-150 group-hover:opacity-100">
+                            <CheckIcon className="size-3.5 stroke-[2.5]" />
+                          </span>
+                        </div>
+                        <div className="px-2 py-1.5">
+                          <div className="truncate text-xs font-semibold text-foreground">
+                            {char.name}
+                          </div>
+                        </div>
+                      </button>
+
+                      {char.itemCount > 1 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            playBrassDialTick()
+                            setExpandedCharId(char.id)
+                          }}
+                          className="absolute bottom-9 left-1.5 z-10 cursor-pointer rounded-full bg-black/72 px-2 py-0.5 font-mono text-xs text-white backdrop-blur-xs hover:bg-black/90"
+                        >
+                          全部 {char.itemCount} 张
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        aria-label={`查看大图：${char.name}`}
+                        title="查看大图"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setPreviewItem({ url: char.coverUrl, title: char.name })
+                        }}
+                        className="absolute top-1.5 right-1.5 z-10 flex size-7 cursor-pointer items-center justify-center rounded-full bg-black/62 text-white opacity-100 backdrop-blur-xs transition-opacity duration-150 hover:bg-black/82 focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
+                      >
+                        <ZoomInIcon className="size-3.5" />
+                      </button>
+                    </div>
+                  )
+                  })}
+                </div>
+              )
             ) : tab === 'vault' ? (
               vaultAssetsQuery.isLoading ? (
                 <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
-                  <span>加载素材中…</span>
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                  <span>加载我的素材中…</span>
                 </div>
               ) : vaultAssetsQuery.isError ? (
                 <div className="flex h-full min-h-60 flex-col items-center justify-center gap-3 text-center text-xs text-muted-foreground">
-                  <span>加载素材失败，请重试</span>
+                  <span>加载我的素材失败，请重试</span>
                   <button
                     type="button"
                     onClick={() => void vaultAssetsQuery.refetch()}
@@ -983,7 +1267,7 @@ export function ReferenceSourcePickerDialog({
                 <div className="flex h-full min-h-60 flex-col items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">
                   <span>
                     {allVaultImageAssets.length === 0
-                      ? '还没有已保存的素材，可在灵感拆图或角色设定中存入'
+                      ? '还没有已保存的素材，可在逆向拆图、角色设定或多人合影中存入'
                       : '没有匹配的素材'}
                   </span>
                 </div>
@@ -1018,7 +1302,7 @@ export function ReferenceSourcePickerDialog({
             ) : filteredWorks.length === 0 ? (
               <div className="flex h-full min-h-60 flex-col items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">
                 <span>
-                  {recentWorks.length === 0 ? '作品集里还没有作品' : '没有匹配的作品'}
+                  {recentWorks.length === 0 ? '我的作品里还没有作品' : '没有匹配的作品'}
                 </span>
               </div>
             ) : (

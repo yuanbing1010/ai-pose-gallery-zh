@@ -8,7 +8,9 @@ import {
 } from 'lucide-react'
 import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
+import backASprite from '@/assets/blueprint/back-a.webp'
 import backNaturalSprite from '@/assets/blueprint/back-natural.webp'
+import backTSprite from '@/assets/blueprint/back-t.webp'
 import bustBackSprite from '@/assets/blueprint/bust-back.webp'
 import bustFrontSprite from '@/assets/blueprint/bust-front.webp'
 import bustSideSprite from '@/assets/blueprint/bust-side.webp'
@@ -16,8 +18,12 @@ import frontASprite from '@/assets/blueprint/front-a.webp'
 import frontNaturalSprite from '@/assets/blueprint/front-natural.webp'
 import frontTSprite from '@/assets/blueprint/front-t.webp'
 import heroSprite from '@/assets/blueprint/hero.webp'
-import sideSprite from '@/assets/blueprint/side.webp'
-import threeQuarterSprite from '@/assets/blueprint/three-quarter.webp'
+import sideASprite from '@/assets/blueprint/side-a.webp'
+import sideNaturalSprite from '@/assets/blueprint/side-natural.webp'
+import sideTSprite from '@/assets/blueprint/side-t.webp'
+import threeQuarterASprite from '@/assets/blueprint/three-quarter-a.webp'
+import threeQuarterNaturalSprite from '@/assets/blueprint/three-quarter-natural.webp'
+import threeQuarterTSprite from '@/assets/blueprint/three-quarter-t.webp'
 import {
   getAddonSelectedLabels,
   isBlueprintBlockOvercrowded,
@@ -48,7 +54,10 @@ interface SheetBlueprintEditorProps {
   addonSelections: SheetAddonSelectionsMap
   addonLabelMap?: Partial<Record<SheetAddonId, string>>
   addonOptionsMap?: Partial<
-    Record<SheetAddonId, ReadonlyArray<{ id: string; label: string; defaultSelected?: boolean }>>
+    Record<
+      SheetAddonId,
+      ReadonlyArray<{ id: string; label: string; defaultSelected?: boolean; fullBodyOnly?: boolean }>
+    >
   >
   focusedAddonId: SheetAddonId | null
   disabled?: boolean
@@ -124,12 +133,20 @@ function resolveBlueprintSprite(
       if (poseSpecId === 'a-pose') return { src: frontASprite }
       return { src: frontNaturalSprite }
     case 'three-quarter':
-      return { src: threeQuarterSprite }
+      if (poseSpecId === 't-pose') return { src: threeQuarterTSprite }
+      if (poseSpecId === 'a-pose') return { src: threeQuarterASprite }
+      return { src: threeQuarterNaturalSprite }
     case 'side-r':
-      return { src: sideSprite }
+      if (poseSpecId === 't-pose') return { src: sideTSprite }
+      if (poseSpecId === 'a-pose') return { src: sideASprite }
+      return { src: sideNaturalSprite }
     case 'side-l':
-      return { src: sideSprite, flipX: true }
+      if (poseSpecId === 't-pose') return { src: sideTSprite, flipX: true }
+      if (poseSpecId === 'a-pose') return { src: sideASprite, flipX: true }
+      return { src: sideNaturalSprite, flipX: true }
     case 'back':
+      if (poseSpecId === 't-pose') return { src: backTSprite }
+      if (poseSpecId === 'a-pose') return { src: backASprite }
       return { src: backNaturalSprite }
     case 'hero':
       return { src: heroSprite }
@@ -205,7 +222,12 @@ function MainViewsFrameGrid({
       />
       {slots.map((slot, i) => {
         const sprite = resolveBlueprintSprite(slot.kind, poseSpecId)
-        const isTPoseFront = slot.kind === 'front' && poseSpecId === 't-pose'
+        const isTPoseWide =
+          (slot.kind === 'front' || slot.kind === 'back') && poseSpecId === 't-pose'
+        const isAPoseWide =
+          (slot.kind === 'front' || slot.kind === 'back') && poseSpecId === 'a-pose'
+        const is34Spread =
+          slot.kind === 'three-quarter' && (poseSpecId === 't-pose' || poseSpecId === 'a-pose')
         const isNarrowSide = slot.kind === 'side-r' || slot.kind === 'side-l'
         const tickColor = slot.wide
           ? 'border-[#855B00]/55 dark:border-[#F5C443]/65'
@@ -218,11 +240,13 @@ function MainViewsFrameGrid({
               'relative z-10 flex min-h-0 min-w-0 items-center justify-center gap-1.5 @[240px]/blk:gap-2',
               slot.wide
                 ? 'flex-[1.35]'
-                : isTPoseFront
-                  ? 'flex-[1.45]'
-                  : isNarrowSide
-                    ? 'flex-[0.76]'
-                    : 'flex-1',
+                : isTPoseWide
+                  ? 'flex-[1.55]'
+                  : isAPoseWide || is34Spread
+                    ? 'flex-[1.18]'
+                    : isNarrowSide
+                      ? 'flex-[0.68]'
+                      : 'flex-1',
               isBust ? 'h-[78%] max-h-44 min-h-14' : 'h-full max-h-56 min-h-16'
             )}
           >
@@ -366,6 +390,7 @@ export function SheetBlueprintEditor({
       currentArrangement: arrangement,
       currentAddonOrder: addonOrder,
       currentBlocks: blocks,
+      allowHorizontal: aspectRatio !== '3:4',
     })
 
     const sig = `${reflowed.arrangement}:${reflowed.addonOrder.join(',')}`
@@ -412,6 +437,18 @@ export function SheetBlueprintEditor({
     ? draggingMove.previewBlocks.find((b) => b.id === draggingMove.id) ?? null
     : null
 
+  const isPortraitRatio = aspectRatio === '3:4'
+  const arrangementStatusLabel =
+    addonOrder.length === 0
+      ? '单主视图'
+      : arrangement === 'right-main'
+        ? '主图在右'
+        : arrangement === 'top-main'
+          ? '主图在上'
+          : arrangement === 'bottom-main'
+            ? '主图在下'
+            : '主图在左'
+
   const stageAspectClass =
     aspectRatio === '4:3'
       ? 'aspect-[4/3] min-h-[248px] sm:min-h-0'
@@ -449,66 +486,75 @@ export function SheetBlueprintEditor({
               )
             })}
           </div>
+
+          {addonOrder.length > 0 && (() => {
+            const isHorizontal =
+              !isPortraitRatio && (arrangement === 'left-main' || arrangement === 'right-main')
+            const isVertical =
+              isPortraitRatio || arrangement === 'top-main' || arrangement === 'bottom-main'
+            return (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={isHorizontal}
+                  title={
+                    isPortraitRatio
+                      ? '3:4 竖版仅支持上下排布'
+                      : arrangement === 'left-main'
+                        ? '主图在左，再点切换主图在右'
+                        : arrangement === 'right-main'
+                          ? '主图在右，再点切换主图在左'
+                          : '切换为左右排列'
+                  }
+                  disabled={disabled || isPortraitRatio}
+                  onClick={() => {
+                    if (isPortraitRatio) return
+                    playBrassDialTick()
+                    onAutoLayout(arrangement === 'left-main' ? 'right-main' : 'left-main')
+                  }}
+                  className={cn(
+                    'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+                    isHorizontal
+                      ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/65 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
+                      : 'border-border/85 bg-secondary/55 text-muted-foreground hover:border-foreground/30 hover:bg-card hover:text-foreground'
+                  )}
+                >
+                  <Columns2Icon className="size-3.5" />
+                  <span>左右</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={isVertical}
+                  title={
+                    arrangement === 'top-main'
+                      ? '主图在上，再点切换主图在下'
+                      : arrangement === 'bottom-main'
+                        ? '主图在下，再点切换主图在上'
+                        : '切换为上下排列'
+                  }
+                  disabled={disabled}
+                  onClick={() => {
+                    playBrassDialTick()
+                    onAutoLayout(arrangement === 'top-main' ? 'bottom-main' : 'top-main')
+                  }}
+                  className={cn(
+                    'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+                    isVertical
+                      ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/65 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
+                      : 'border-border/85 bg-secondary/55 text-muted-foreground hover:border-foreground/30 hover:bg-card hover:text-foreground'
+                  )}
+                >
+                  <Rows2Icon className="size-3.5" />
+                  <span>上下</span>
+                </button>
+              </div>
+            )
+          })()}
         </div>
 
-        {addonOrder.length > 0 && (() => {
-          const isHorizontal = arrangement === 'left-main' || arrangement === 'right-main'
-          const isVertical = arrangement === 'top-main' || arrangement === 'bottom-main'
-          return (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                aria-pressed={isHorizontal}
-                title={
-                  arrangement === 'left-main'
-                    ? '主图在左，再点切换主图在右'
-                    : arrangement === 'right-main'
-                      ? '主图在右，再点切换主图在左'
-                      : '切换为左右排列'
-                }
-                disabled={disabled}
-                onClick={() => {
-                  playBrassDialTick()
-                  onAutoLayout(arrangement === 'left-main' ? 'right-main' : 'left-main')
-                }}
-                className={cn(
-                  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
-                  isHorizontal
-                    ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/65 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                    : 'border-border/85 bg-secondary/55 text-muted-foreground hover:border-foreground/30 hover:bg-card hover:text-foreground'
-                )}
-              >
-                <Columns2Icon className="size-3.5" />
-                <span>左右</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={isVertical}
-                title={
-                  arrangement === 'top-main'
-                    ? '主图在上，再点切换主图在下'
-                    : arrangement === 'bottom-main'
-                      ? '主图在下，再点切换主图在上'
-                      : '切换为上下排列'
-                }
-                disabled={disabled}
-                onClick={() => {
-                  playBrassDialTick()
-                  onAutoLayout(arrangement === 'top-main' ? 'bottom-main' : 'top-main')
-                }}
-                className={cn(
-                  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
-                  isVertical
-                    ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/65 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                    : 'border-border/85 bg-secondary/55 text-muted-foreground hover:border-foreground/30 hover:bg-card hover:text-foreground'
-                )}
-              >
-                <Rows2Icon className="size-3.5" />
-                <span>上下</span>
-              </button>
-            </div>
-          )
-        })()}
+        <span className="text-xs text-muted-foreground">
+          <span className="font-mono">{aspectRatio}</span> · {arrangementStatusLabel}
+        </span>
       </div>
 
       <div
@@ -559,10 +605,9 @@ export function SheetBlueprintEditor({
           return (
             <div
               key={block.id}
-              onPointerDown={canDragMove ? (e) => startDrag(block, e) : undefined}
-              onPointerMove={canDragMove ? moveDrag : undefined}
-              onPointerUp={canDragMove ? endDrag : undefined}
-              onPointerCancel={canDragMove ? cancelDrag : undefined}
+              onClick={() => {
+                if (!isMain && !disabled) onSelectAddon(block.id as SheetAddonId)
+              }}
               style={{
                 left: `${renderRect.x}%`,
                 top: `${renderRect.y}%`,
@@ -575,8 +620,8 @@ export function SheetBlueprintEditor({
                     : `${accent}70`,
               }}
               className={cn(
-                'group/blk @container/blk absolute flex touch-none flex-col overflow-hidden rounded-xl border bg-card/95 shadow-[0_4px_14px_rgba(20,18,14,0.08)] dark:bg-[#1E1D1A]/95 dark:shadow-[0_6px_18px_rgba(0,0,0,0.45)]',
-                canDragMove ? 'cursor-grab active:cursor-grabbing' : 'cursor-default',
+                'group/blk @container/blk absolute flex flex-col overflow-hidden rounded-xl border bg-card/95 shadow-[0_4px_14px_rgba(20,18,14,0.08)] dark:bg-[#1E1D1A]/95 dark:shadow-[0_6px_18px_rgba(0,0,0,0.45)]',
+                !isMain && !disabled && 'cursor-pointer',
                 !isBeingDragged &&
                   !prefersReduced &&
                   'transition-[left,top,width,height] duration-200 ease-[var(--ease-out)]',
@@ -586,7 +631,14 @@ export function SheetBlueprintEditor({
               )}
             >
               <div
-                className="flex shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2 py-1"
+                onPointerDown={canDragMove ? (e) => startDrag(block, e) : undefined}
+                onPointerMove={canDragMove ? moveDrag : undefined}
+                onPointerUp={canDragMove ? endDrag : undefined}
+                onPointerCancel={canDragMove ? cancelDrag : undefined}
+                className={cn(
+                  'flex shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2 py-1',
+                  canDragMove ? 'touch-none cursor-grab active:cursor-grabbing' : 'cursor-default'
+                )}
                 style={{ backgroundColor: `${accent}14` }}
               >
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -625,7 +677,7 @@ export function SheetBlueprintEditor({
                         playMechanicalSwitch(0.92)
                         onRemoveAddon(block.id as SheetAddonId)
                       }}
-                      className="relative z-30 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-destructive"
+                      className="relative z-30 -mr-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-destructive"
                     >
                       <XIcon className="size-3" />
                     </button>

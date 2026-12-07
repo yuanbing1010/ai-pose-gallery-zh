@@ -38,13 +38,13 @@ export function ThemeToggle({ square = false }: { square?: boolean }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={square ? 'rounded-none border-zinc-950 dark:border-zinc-200' : undefined}>
         <DropdownMenuRadioGroup value={theme} onValueChange={handleThemeChange}>
-          <DropdownMenuRadioItem value="light" className={square ? 'rounded-none font-mono text-xs' : undefined}>
+          <DropdownMenuRadioItem value="light" className={square ? 'rounded-none text-xs' : undefined}>
             <SunIcon /> 浅色模式
           </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="dark" className={square ? 'rounded-none font-mono text-xs' : undefined}>
+          <DropdownMenuRadioItem value="dark" className={square ? 'rounded-none text-xs' : undefined}>
             <MoonIcon /> 深色模式
           </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="system" className={square ? 'rounded-none font-mono text-xs' : undefined}>
+          <DropdownMenuRadioItem value="system" className={square ? 'rounded-none text-xs' : undefined}>
             <MonitorIcon /> 跟随系统
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>

@@ -9,22 +9,21 @@ import { Label } from '@/components/ui/label'
 import { MOTION_SPRING_CRISP, prefersReducedMotionNow } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
-import { useStudio } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { WechatIcon } from './WechatIcon'
 import { WechatQrPanel } from './WechatQrPanel'
 
 export function AuthModal() {
-  const {
-    authModalOpen,
-    authModalTab,
-    bootstrapLoaded,
-    platform,
-    wechatLogin,
-    openAuthModal,
-    closeAuthModal,
-    login,
-    register,
-  } = useStudio()
+  const { authModalOpen, authModalTab, bootstrapLoaded, platform, wechatLogin } = useStudioShallow(
+    (s) => ({
+      authModalOpen: s.authModalOpen,
+      authModalTab: s.authModalTab,
+      bootstrapLoaded: s.bootstrapLoaded,
+      platform: s.platform,
+      wechatLogin: s.wechatLogin,
+    })
+  )
+  const { openAuthModal, closeAuthModal, login, register } = useStudioActions()
 
   const [account, setAccount] = useState('')
   const [username, setUsername] = useState('')
@@ -75,7 +74,7 @@ export function AuthModal() {
     try {
       const user = await login(account.trim(), password)
       setPassword('')
-      toast.success(`欢迎回来，${user.displayName}（剩余 ${user.creditBalance} 积分）`)
+      toast.success(`欢迎回来，${user.displayName}（剩余 ${user.creditBalance.toLocaleString('zh-CN')} 积分）`)
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败')
     } finally {
@@ -110,8 +109,8 @@ export function AuthModal() {
       setConfirmPassword('')
       toast.success(
         user.creditBalance > 0
-          ? `注册成功！已赠送 ${user.creditBalance} 积分`
-          : '注册成功！'
+          ? `注册成功，已赠送 ${user.creditBalance.toLocaleString('zh-CN')} 积分`
+          : '注册成功'
       )
       if (user.role === 'admin') {
         toast.info('您拥有管理员权限')
@@ -126,7 +125,7 @@ export function AuthModal() {
   return (
     <Dialog open={authModalOpen} onOpenChange={handleOpenChange}>
       <DialogContent className="max-h-[90dvh] w-[95vw] max-w-md overflow-y-auto rounded-2xl p-5 sm:p-6">
-        <DialogHeader className="space-y-1.5">
+        <DialogHeader className="space-y-1.5 pr-8">
           <div className="flex items-center gap-2.5">
             <BrandMark />
             <DialogTitle className="text-lg font-extrabold tracking-tight">

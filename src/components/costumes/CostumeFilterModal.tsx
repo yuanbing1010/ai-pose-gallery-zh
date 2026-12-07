@@ -22,11 +22,14 @@ import { cn } from '@/lib/utils'
 
 export type CostumeSourceFilter = string
 
-type SectionKey = 'all' | 'color' | 'source' | 'tag' | 'style' | 'category'
+export type CostumeFilterTab = 'all' | 'color' | 'source' | 'tag' | 'style' | 'category'
+type SectionKey = CostumeFilterTab
 
 export interface CostumeFilterModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  activeTab?: CostumeFilterTab
+  onActiveTabChange?: (tab: CostumeFilterTab) => void
   styleTab: CostumeStyleTab
   onSelectStyle: (tab: CostumeStyleTab) => void
   sourceFilter: CostumeSourceFilter
@@ -58,6 +61,8 @@ const RAIL_ITEMS: Array<{ id: SectionKey; label: string; icon: typeof LayersIcon
 export function CostumeFilterModal({
   open,
   onOpenChange,
+  activeTab,
+  onActiveTabChange,
   styleTab,
   onSelectStyle,
   sourceFilter,
@@ -77,7 +82,12 @@ export function CostumeFilterModal({
   onReset,
 }: CostumeFilterModalProps) {
   const prefersReduced = useReducedMotion()
-  const [section, setSection] = useState<SectionKey>('all')
+  const [uncontrolledSection, setUncontrolledSection] = useState<SectionKey>('all')
+  const section = activeTab ?? uncontrolledSection
+  const setSection = (next: SectionKey) => {
+    setUncontrolledSection(next)
+    onActiveTabChange?.(next)
+  }
   const [filterSearch, setFilterSearch] = useState('')
 
   const q = filterSearch.trim().toLowerCase()
@@ -133,6 +143,10 @@ export function CostumeFilterModal({
     style: styleTab !== 'all',
     category: category !== '',
   }
+
+  const hasActiveFilters = Boolean(
+    colorFilter || sourceFilter !== 'all' || tag !== 'all' || styleTab !== 'all' || category !== ''
+  )
 
   const showColor = (activeSection === 'all' || activeSection === 'color') && filteredColors.length > 0
   const showSource =
@@ -327,13 +341,8 @@ export function CostumeFilterModal({
 
             {showTag && (
               <section className="space-y-1.5">
-                <div className="flex items-center justify-between px-2">
-                  <span className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-                    单品标签
-                  </span>
-                  {!q && tagOptions.length > 48 && (
-                    <span className="text-xs text-muted-foreground">展示高频前 48 项，输入可搜全部</span>
-                  )}
+                <div className="px-2 text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                  单品标签
                 </div>
                 <div className="space-y-0.5" role="radiogroup" aria-label="单品标签">
                   {!q && (
@@ -522,11 +531,12 @@ export function CostumeFilterModal({
         <div className="flex items-center justify-end gap-2.5 border-t border-border bg-muted/40 px-4 py-3">
           <button
             type="button"
+            disabled={!hasActiveFilters}
             onClick={() => {
               setFilterSearch('')
               onReset()
             }}
-            className="h-9 cursor-pointer rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97]"
+            className="h-9 cursor-pointer rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground transition-[transform,scale,translate,background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
           >
             重置
           </button>

@@ -1,11 +1,7 @@
 import { useState, type DragEvent } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import {
-  BookmarkIcon,
   CircleAlertIcon,
-  FolderHeartIcon,
-  ImagePlusIcon,
-  ImagesIcon,
   LoaderCircleIcon,
   LogInIcon,
   MountainIcon,
@@ -14,8 +10,11 @@ import {
   SparklesIcon,
   UploadIcon,
   UserRoundIcon,
-  XIcon,
 } from 'lucide-react'
+import {
+  ReferenceEmptyDropzone,
+  ReferenceSourceBar,
+} from '@/components/common/ReferenceSourceBar'
 import { KineticRollText, ViewfinderButton } from '@/components/motion/SignatureBlocks'
 import { BrushPickerDock } from '@/components/studio/BrushPickerDock'
 import {
@@ -26,7 +25,7 @@ import {
   playBrassDialTick,
   playMechanicalSwitch,
 } from '@/lib/tactileFoley'
-import { cn, formatShortcut } from '@/lib/utils'
+import { cn } from '@/lib/utils'
 import type { ExtractPresetId } from '../../../shared/characterKit'
 import type {
   ImageProviderId,
@@ -60,13 +59,12 @@ export const EXTRACT_CHANNEL_SPECS: readonly ExtractChannelSpec[] = [
     code: '01',
     label: '姿势',
     en: 'POSE',
-    hint: '剥离衣景，只留动作',
+    hint: '去掉衣着与背景，只留动作',
     ledHex: '#D9381E',
     icon: PersonStandingIcon,
     presets: [
-      { id: 'pose-mannequin', label: '3D 白模', hint: '哑光灰白雕塑人偶，通用控姿' },
-      { id: 'pose-depth', label: '深度骨骼', hint: '高反差灰阶深度图，锁死前后遮挡' },
-      { id: 'pose-sketch', label: '结构线稿', hint: '纯白纸面黑线速写，适合二次元' },
+      { id: 'pose-mannequin', label: '3D 白模', hint: '哑光雕塑人偶，通用立体控姿' },
+      { id: 'pose-sketch', label: '动作线稿', hint: '纯白底黑线速写，清晰看结构' },
     ],
   },
   {
@@ -74,13 +72,12 @@ export const EXTRACT_CHANNEL_SPECS: readonly ExtractChannelSpec[] = [
     code: '02',
     label: '服装',
     en: 'COSTUME',
-    hint: '剥离人物，保留穿搭',
+    hint: '去掉人物，保留整套穿搭',
     ledHex: '#19857B',
     icon: ShirtIcon,
     presets: [
-      { id: 'costume-mannequin', label: '正面人台', hint: '自动摆正正面立裁视角，鞋靴朝前' },
-      { id: 'costume-flatlay', label: '正面平铺', hint: '俯拍整齐平铺，看清全套单品' },
-      { id: 'costume-back-mannequin', label: '背面人台', hint: '原图为露背或背饰时选用' },
+      { id: 'costume-mannequin', label: '人台立裁', hint: '按原图视角与画风立体还原' },
+      { id: 'costume-flatlay', label: '平铺拆件', hint: '俯拍整齐展开穿搭与鞋包配饰' },
     ],
   },
   {
@@ -92,8 +89,8 @@ export const EXTRACT_CHANNEL_SPECS: readonly ExtractChannelSpec[] = [
     ledHex: '#E5A918',
     icon: UserRoundIcon,
     presets: [
-      { id: 'portrait-clean', label: '纯净定妆', hint: '影棚中性底，保留长相与发型' },
-      { id: 'portrait-mood', label: '保留光影', hint: '留住原图打光与氛围特写' },
+      { id: 'portrait-clean', label: '纯净定妆', hint: '影棚中性底，保留长相与完整发型' },
+      { id: 'portrait-mood', label: '原光特写', hint: '保留原图打光与氛围神态' },
     ],
   },
   {
@@ -105,8 +102,8 @@ export const EXTRACT_CHANNEL_SPECS: readonly ExtractChannelSpec[] = [
     ledHex: '#C87D20',
     icon: MountainIcon,
     presets: [
-      { id: 'scene-clean', label: '纯净空景', hint: '自然补全人物挡住的街道建筑' },
-      { id: 'scene-wide', label: '透视底图', hint: '强化空间纵深与地平线结构' },
+      { id: 'scene-clean', label: '纯净空景', hint: '原机位抹除人物，自然补全背景' },
+      { id: 'scene-wide', label: '广角扩景', hint: '拉远机位扩展空间，便于放全身' },
     ],
   },
 ]
@@ -129,10 +126,7 @@ interface ExtractLightTableConsoleProps {
   activeResolution?: StudioResolution | null
   resolutionOptions?: readonly { resolution: StudioResolution }[]
   hasAvailableBrush: boolean
-  recentWorksCount: number
-  onOpenGalleryPicker: () => void
-  onOpenVaultPicker: () => void
-  onOpenWorksPicker: () => void
+  onOpenSourcePicker: () => void
   onDragOverChange: (over: boolean) => void
   onDropFile: (e: DragEvent<HTMLDivElement>) => void
   onPickFile: () => void
@@ -214,10 +208,7 @@ export function ExtractLightTableConsole({
   activeResolution,
   resolutionOptions,
   hasAvailableBrush,
-  recentWorksCount,
-  onOpenGalleryPicker,
-  onOpenVaultPicker,
-  onOpenWorksPicker,
+  onOpenSourcePicker,
   onDragOverChange,
   onDropFile,
   onPickFile,
@@ -244,7 +235,7 @@ export function ExtractLightTableConsole({
     (isLoggedIn && (!sourcePreviewUrl || sourceLoadFailed || selectedCount === 0 || !hasAvailableBrush))
 
   const ctaLabel = !isLoggedIn
-    ? `登录开始拆图${selectedCount > 0 && totalCost > 0 ? ` · ${totalCost} 积分` : ''}`
+    ? '登录后生成'
     : !sourcePreviewUrl
       ? '请先放入参考图'
       : sourceLoadFailed
@@ -255,9 +246,13 @@ export function ExtractLightTableConsole({
             ? providersLoaded
               ? '暂无可用画笔'
               : '加载画笔中…'
-            : totalCost > 0
-              ? `开始拆图（${selectedCount} 项）· ${totalCost} 积分`
-              : `开始拆图（${selectedCount} 项）`
+            : selectedCount > 1
+              ? totalCost > 0
+                ? `开始拆图（${selectedCount} 项）· ${totalCost} 积分`
+                : `开始拆图（${selectedCount} 项）`
+              : totalCost > 0
+                ? `开始拆图 · ${totalCost} 积分`
+                : '开始拆图'
 
   return (
     <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12 lg:gap-6">
@@ -284,84 +279,19 @@ export function ExtractLightTableConsole({
           className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px]"
         />
 
-        {/* 左操右态顶栏：左标题 + 四源直达，右来源与缩放清空 */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 text-sm font-bold tracking-tight text-foreground">参考图</span>
-            <button
-              type="button"
-              disabled={isAnyRunning}
-              onClick={onPickFile}
-              className="group inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <UploadIcon className="size-3 text-muted-foreground transition-colors group-hover:text-foreground" />
-              <span>本地</span>
-            </button>
-            <button
-              type="button"
-              disabled={isAnyRunning}
-              onClick={() => {
-                playBrassDialTick()
-                onOpenGalleryPicker()
-              }}
-              className="group inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <ImagesIcon className="size-3 text-muted-foreground transition-colors group-hover:text-foreground" />
-              <span>画廊</span>
-            </button>
-            <button
-              type="button"
-              disabled={isAnyRunning}
-              onClick={() => {
-                playBrassDialTick()
-                onOpenVaultPicker()
-              }}
-              className="group inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <BookmarkIcon className="size-3 text-muted-foreground transition-colors group-hover:text-foreground" />
-              <span>素材</span>
-            </button>
-            <button
-              type="button"
-              disabled={isAnyRunning}
-              onClick={() => {
-                playBrassDialTick()
-                onOpenWorksPicker()
-              }}
-              className="group inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <FolderHeartIcon className="size-3 text-muted-foreground transition-colors group-hover:text-foreground" />
-              <span>作品集</span>
-              {recentWorksCount > 0 && (
-                <span className="font-mono text-xs opacity-65 tabular-nums">{recentWorksCount}</span>
-              )}
-            </button>
-          </div>
-
-          {sourcePreviewUrl && (
-            <div className="flex items-center gap-1.5">
-              {sourceBadge && (
-                <span className="hidden rounded-full bg-secondary/75 px-2 py-0.5 text-xs text-muted-foreground sm:inline">
-                  {sourceBadge}
-                </span>
-              )}
-              <button
-                type="button"
-                disabled={isAnyRunning}
-                aria-label="清空当前参考图"
-                title={isAnyRunning ? '拆图进行中暂不可清空' : '清空'}
-                onClick={onClearSource}
-                className="inline-flex size-7.5 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-secondary/50 text-muted-foreground transition-colors hover:border-destructive/60 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <XIcon className="size-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
+        <ReferenceSourceBar
+          hasSource={Boolean(sourcePreviewUrl && !sourceLoadFailed)}
+          sourceBadge={sourceBadge}
+          disabled={isAnyRunning}
+          clearTitle={isAnyRunning ? '拆图进行中暂不可清空' : '清空'}
+          onPickLocal={onPickFile}
+          onOpenPicker={onOpenSourcePicker}
+          onClearSource={onClearSource}
+        />
 
         {/* 中央取景视窗（自动撑满左栏剩余高度，与右栏像素齐平） */}
         <div
-          className="relative flex min-h-[280px] flex-1 items-center justify-center bg-[#EAE5DA]/65 p-5 lg:min-h-[330px] dark:bg-[#151412]/90"
+          className="relative flex min-h-[280px] flex-1 items-center justify-center bg-[#EAE5DA]/65 p-5 lg:min-h-[330px] dark:bg-[#161513]/85"
           style={{
             backgroundImage:
               'radial-gradient(66% 56% at 50% 42%, rgba(229,169,24,0.08) 0%, transparent 74%)',
@@ -452,24 +382,12 @@ export function ExtractLightTableConsole({
               </motion.div>
             )
           ) : (
-            <button
-              type="button"
-              onClick={onPickFile}
-              className="group flex h-full w-full cursor-pointer flex-col items-center justify-center gap-3.5 rounded-2xl border border-dashed border-foreground/18 bg-card/45 px-5 py-8 text-center transition-colors hover:border-[#E5A918]/65 hover:bg-card/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:border-white/14 dark:bg-white/[0.025] dark:hover:bg-white/[0.04]"
-            >
-              <div className="flex size-14 items-center justify-center rounded-full border border-[#E5A918]/40 bg-gradient-to-br from-white via-[#F4F0E6] to-[#E8E2D5] shadow-[0_10px_24px_rgba(20,18,14,0.10)] transition-transform duration-200 group-hover:scale-105 dark:from-[#282622] dark:via-[#1E1C19] dark:to-[#161513]">
-                <ImagePlusIcon className="size-5 text-[#855B00] dark:text-[#F5C443]" />
-              </div>
-
-              <div className="space-y-1">
-                <div className="ed-display-serif text-lg text-foreground sm:text-xl">
-                  放入参考图开始拆解
-                </div>
-                <p className="ed-editorial-prose max-w-xs text-xs text-muted-foreground">
-                  点击上传、拖入图片或 {formatShortcut('V')} 粘贴，也可从上方站内选图
-                </p>
-              </div>
-            </button>
+            <ReferenceEmptyDropzone
+              title="放入参考图开始拆解"
+              disabled={isAnyRunning}
+              onPickLocal={onPickFile}
+              onOpenPicker={onOpenSourcePicker}
+            />
           )}
         </div>
       </section>
@@ -477,19 +395,16 @@ export function ExtractLightTableConsole({
       {/* ====================================================================
        * 右栏（7 列）：巧思 2×2「四维光学分色仓」（内嵌样式拨片，零多余输入框）
        * ==================================================================== */}
-      <section className="atelier-glass flex min-w-0 flex-col justify-between rounded-[22px] p-4 sm:p-5 lg:col-span-7">
+      <section className="atelier-glass relative flex min-w-0 flex-col justify-between overflow-hidden rounded-[22px] p-4 sm:p-5 lg:col-span-7">
+        <span
+          aria-hidden="true"
+          className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px]"
+        />
         <div className="space-y-4">
           {/* 左操右态头 */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold tracking-tight text-foreground sm:text-base">
-                选择拆解维度
-              </h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                勾选要拆解的维度，单项失败自动全额退还积分
-              </p>
-            </div>
-            <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 pb-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-foreground">选择拆解维度</h2>
               <button
                 type="button"
                 disabled={isAnyRunning}
@@ -498,14 +413,14 @@ export function ExtractLightTableConsole({
                   playMechanicalSwitch(allSelected ? 0.94 : 1.06)
                   onSetAllChannels(!allSelected)
                 }}
-                className="cursor-pointer rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex h-7 cursor-pointer items-center rounded-full border border-border/80 bg-secondary/45 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {selectedCount === EXTRACT_CHANNEL_SPECS.length ? '清空维度' : '全选'}
               </button>
-              <span className="rounded-full border border-border/80 bg-secondary/55 px-3 py-1 font-mono text-xs font-semibold text-foreground tabular-nums">
-                已选 {selectedCount} / {EXTRACT_CHANNEL_SPECS.length}
-              </span>
             </div>
+            <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+              已选 {selectedCount} / {EXTRACT_CHANNEL_SPECS.length}
+            </span>
           </div>
 
           {/* 2×2 维度仓：每张卡片内置输出形态拨片 */}
@@ -560,7 +475,7 @@ export function ExtractLightTableConsole({
                         </div>
                         <p
                           title={active ? activePreset.hint : ch.hint}
-                          className="mt-0.5 truncate text-xs text-muted-foreground"
+                          className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-muted-foreground"
                         >
                           {active ? activePreset.hint : ch.hint}
                         </p>
@@ -606,7 +521,9 @@ export function ExtractLightTableConsole({
                             'h-7 cursor-pointer rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed',
                             active && isPresetActive
                               ? 'border-foreground/20 bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                              : 'border-border/75 bg-secondary/40 text-muted-foreground hover:border-foreground/25 hover:text-foreground'
+                              : isPresetActive
+                                ? 'border-foreground/35 bg-card/85 text-foreground/85 hover:border-foreground/45 hover:text-foreground dark:border-[#E5A918]/40 dark:bg-[#E5A918]/10 dark:text-foreground/90'
+                                : 'border-border/75 bg-secondary/40 text-muted-foreground hover:border-foreground/25 hover:text-foreground'
                           )}
                         >
                           {preset.label}
@@ -621,49 +538,52 @@ export function ExtractLightTableConsole({
         </div>
 
         {/* 底部整合发令条：共享画笔抽屉 + 朱砂红主按钮 */}
-        <BrushPickerDock
-          providers={providers}
-          providersLoaded={providersLoaded}
-          activeProviderId={activeProviderId}
-          activeProfileId={activeProfileId}
-          selectedProfileByProvider={selectedProfileByProvider}
-          activeBrushName={activeBrushName}
-          activeResolution={activeResolution}
-          resolutionOptions={resolutionOptions}
-          onSelectResolution={onSelectResolution}
-          onSelectProvider={onSelectProvider}
-          onSelectProfile={onSelectProfile}
-          disabled={isAnyRunning}
-          className="mt-5 border-t border-border/75 pt-4"
-          action={
-            <ViewfinderButton
-              type="button"
-              tone="vermilion"
-              size="md"
-              foley="shutter"
-              disabled={ctaDisabled}
-              onClick={onStartExtract}
-              className="w-full px-6 sm:w-auto sm:shrink-0"
-            >
-              {isAnyRunning ? (
-                <>
-                  <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
-                  <span>拆图中…</span>
-                </>
-              ) : !isLoggedIn ? (
-                <>
-                  <LogInIcon className="size-4 shrink-0" />
-                  <KineticRollText text={ctaLabel} />
-                </>
-              ) : (
-                <>
-                  <SparklesIcon className="size-4 shrink-0" />
-                  <KineticRollText text={ctaLabel} />
-                </>
-              )}
-            </ViewfinderButton>
-          }
-        />
+        <div className="-mx-4 -mb-4 mt-5 rounded-b-[22px] border-t border-border/80 bg-card/94 px-4 py-3 backdrop-blur-xl sm:-mx-5 sm:-mb-5 sm:px-5 dark:bg-[#181715]/94">
+          <BrushPickerDock
+            providers={providers}
+            providersLoaded={providersLoaded}
+            activeProviderId={activeProviderId}
+            activeProfileId={activeProfileId}
+            selectedProfileByProvider={selectedProfileByProvider}
+            activeBrushName={activeBrushName}
+            activeResolution={activeResolution}
+            resolutionOptions={resolutionOptions}
+            onSelectResolution={onSelectResolution}
+            onSelectProvider={onSelectProvider}
+            onSelectProfile={onSelectProfile}
+            disabled={isAnyRunning}
+            action={
+              <ViewfinderButton
+                type="button"
+                tone="vermilion"
+                size="lg"
+                foley="none"
+                disabled={ctaDisabled}
+                onClick={onStartExtract}
+                className="h-11 w-full px-6 @[500px]/dock:w-auto @[500px]/dock:shrink-0"
+              >
+                {isAnyRunning ? (
+                  <>
+                    <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
+                    <span>生成中…</span>
+                  </>
+                ) : !isLoggedIn ? (
+                  <>
+                    <LogInIcon className="size-4 shrink-0" />
+                    <span>{ctaLabel}</span>
+                  </>
+                ) : !hasAvailableBrush ? (
+                  <span>{ctaLabel}</span>
+                ) : (
+                  <>
+                    <SparklesIcon className="size-4 shrink-0" />
+                    <KineticRollText text={ctaLabel} />
+                  </>
+                )}
+              </ViewfinderButton>
+            }
+          />
+        </div>
       </section>
     </div>
   )

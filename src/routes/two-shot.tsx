@@ -1,6 +1,6 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { TwoShotWorkshop } from '@/components/kit/TwoShotWorkshop'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
+// 兼容旧链接与外部书签：自动保留查询参数重定向至 /group-shot
 export const Route = createFileRoute('/two-shot')({
   staticData: { title: '多人合影' },
   validateSearch: (
@@ -17,16 +17,12 @@ export const Route = createFileRoute('/two-shot')({
         ? search.compLabel.trim()
         : undefined,
   }),
-  component: TwoShotPage,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/group-shot',
+      search,
+      replace: true,
+    })
+  },
+  component: () => null,
 })
-
-function TwoShotPage() {
-  const { source, compRef, compLabel } = Route.useSearch()
-  return (
-    <TwoShotWorkshop
-      initialSourceUrl={source}
-      initialCompRefUrl={compRef}
-      initialCompRefLabel={compLabel}
-    />
-  )
-}

@@ -6,15 +6,15 @@ import type { LibrarySwapKind } from '@/lib/studioPromptChips'
 const BANNER_META: Record<LibrarySwapKind, { label: string; desc: string }> = {
   portrait: {
     label: '换人',
-    desc: '点选任意人像卡片（或详情页确认）即可作为转绘换人素材带回创作台，不影响配方合图。',
+    desc: '点选任意人像即可作为转绘换人参考带回创作台。',
   },
   costume: {
     label: '换装',
-    desc: '点选任意服装卡片（或详情页确认）即可作为转绘换装素材带回创作台，不影响配方合图。',
+    desc: '点选任意服装即可作为转绘换装参考带回创作台。',
   },
   pose: {
     label: '换姿',
-    desc: '点选任意姿势卡片（或详情页确认）即可作为转绘换姿素材带回创作台，不影响配方合图。',
+    desc: '点选任意姿势即可作为转绘换姿参考带回创作台。',
   },
 }
 
@@ -24,7 +24,7 @@ export function RedrawPickBanner({ kind }: { kind: LibrarySwapKind }) {
     kind === 'portrait' ? UserRoundIcon : kind === 'costume' ? ShirtIcon : AccessibilityIcon
 
   return (
-    <div className="sticky top-16 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#19857B]/45 bg-card/95 px-4 py-2.5 shadow-sm backdrop-blur-md">
+    <div className="sticky top-[4.5rem] z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#19857B]/45 bg-card/95 px-4 py-2.5 shadow-sm backdrop-blur-md">
       <div className="flex min-w-0 items-center gap-2.5">
         <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#19857B]/40 bg-[#19857B]/12 px-2.5 py-0.5 text-xs font-bold text-[#116E65] dark:text-[#4FD1C5]">
           <Icon className="size-3.5" />

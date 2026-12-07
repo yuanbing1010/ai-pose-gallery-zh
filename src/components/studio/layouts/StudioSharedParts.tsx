@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   ArrowUpRightIcon,
@@ -40,13 +41,19 @@ export function StudioGeneratePrimaryButton({
   const disabled =
     !s.hydrated ||
     s.showGeneratingState ||
-    s.userQueueFull ||
     s.uploadingSlot !== null ||
-    (Boolean(s.user) && (!s.activeProviderReady || !s.activeProfileModeCompatible))
+    (Boolean(s.user) && !s.userQueueFull && (!s.activeProviderReady || !s.activeProfileModeCompatible))
+
+  const readableModeTag =
+    s.activeProfileModeTag === '仅文生图'
+      ? '仅纯文字描述'
+      : s.activeProfileModeTag === '仅图生图'
+        ? '仅支持参考图'
+        : '支持参考图与文字'
 
   const actionVerb =
     s.studioMode === 'recipe' && s.effectiveTextToImageMode
-      ? '图转文生图'
+      ? '文字描述还原'
       : s.coreCount > 0
         ? '立即生成'
         : s.extraImages.length > 0 && s.userPrompt.trim().length >= 2
@@ -68,13 +75,13 @@ export function StudioGeneratePrimaryButton({
           compact
             ? 'h-10 rounded-full py-1 pr-1.5 pl-4 text-xs sm:text-sm'
             : 'h-11 w-full justify-between rounded-full py-1.5 pr-1.5 pl-5 text-sm',
-          s.insufficientCredits
+          s.insufficientCredits || s.userQueueFull
             ? 'bg-amber-600 text-white hover:bg-amber-700'
             : 'skin-accent-btn',
           className
         )}
       >
-        {!disabled && !s.insufficientCredits && (
+        {!disabled && !s.insufficientCredits && !s.userQueueFull && (
           <span
             aria-hidden="true"
             className="ks-cta-glint pointer-events-none absolute inset-y-0 left-0 w-12 bg-gradient-to-r from-transparent via-white/35 to-transparent"
@@ -91,8 +98,8 @@ export function StudioGeneratePrimaryButton({
               <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
               <span className="truncate">
                 {compact
-                  ? '绘制中…'
-                  : `${s.foregroundJob?.profileName || getProviderModelFamilyName(s.runningArtistId)} 绘制中…`}
+                  ? '生成中…'
+                  : `${s.foregroundJob?.profileName || getProviderModelFamilyName(s.runningArtistId)} 生成中…`}
               </span>
             </>
           ) : s.userQueueFull ? (
@@ -100,8 +107,8 @@ export function StudioGeneratePrimaryButton({
               <ClockIcon className="size-4 shrink-0" />
               <span className="truncate">
                 {compact
-                  ? '队列已满'
-                  : `并发队列已满（绘制 ${s.processingJobsCount} · 排队 ${s.queuedJobsCount}）`}
+                  ? '队列已满 · 查看作品集'
+                  : `队列已满（${s.processingJobsCount} 生成中 · ${s.queuedJobsCount} 排队）· 查看作品集`}
               </span>
             </>
           ) : !s.user ? (
@@ -109,9 +116,7 @@ export function StudioGeneratePrimaryButton({
               <LogInIcon className="size-4 shrink-0" />
               <span className="truncate">
                 {s.providersLoaded && s.activeProviderReady
-                  ? compact
-                    ? `登录生成 · ${s.activeCost} 积分`
-                    : `登录后${actionVerb} · 消耗 ${s.activeCost} 积分`
+                  ? `登录后${actionVerb} · ${s.activeCost} 积分`
                   : `登录后${actionVerb}`}
               </span>
             </>
@@ -120,8 +125,8 @@ export function StudioGeneratePrimaryButton({
               <CircleAlertIcon className="size-4 shrink-0" />
               <span className="truncate">
                 {compact
-                  ? '模型暂休'
-                  : `${getProviderModelShortName(s.selectedProvider)} 暂不可用，换个模型试试`}
+                  ? '画笔暂休'
+                  : `${getProviderModelShortName(s.selectedProvider)} 暂不可用，请更换画笔`}
               </span>
             </>
           ) : !s.activeProfileModeCompatible ? (
@@ -129,8 +134,8 @@ export function StudioGeneratePrimaryButton({
               <CircleAlertIcon className="size-4 shrink-0" />
               <span className="truncate">
                 {compact
-                  ? `${s.activeProfileModeTag} · 请换笔`
-                  : `当前画笔${s.activeProfileModeTag}，请切换模式或更换画笔`}
+                  ? `${readableModeTag} · 请换笔`
+                  : `当前画笔${readableModeTag}，请切换方式或更换画笔`}
               </span>
             </>
           ) : s.insufficientCredits ? (
@@ -145,24 +150,12 @@ export function StudioGeneratePrimaryButton({
           ) : s.studioMode === 'recipe' && s.effectiveTextToImageMode ? (
             <>
               <FileTextIcon className="size-4 shrink-0" />
-              <span className="truncate">
-                {compact ? `图转文 · ${s.activeCost} 积分` : `图转文生图 · 消耗 ${s.activeCost} 积分`}
-              </span>
+              <span className="truncate">{`文字描述还原 · ${s.activeCost} 积分`}</span>
             </>
           ) : (
             <>
               <SparklesIcon className="size-4 shrink-0" />
-              <span className="truncate">
-                {compact
-                  ? `${actionVerb} · ${s.activeCost} 积分`
-                  : s.coreCount > 0
-                    ? `立即生成 · 消耗 ${s.activeCost} 积分`
-                    : s.extraImages.length > 0 && s.userPrompt.trim().length >= 2
-                      ? `立即参考转绘 · 消耗 ${s.activeCost} 积分`
-                      : s.extraImages.length > 0
-                        ? `立即生成 · 消耗 ${s.activeCost} 积分`
-                        : `立即文生图 · 消耗 ${s.activeCost} 积分`}
-              </span>
+              <span className="truncate">{`${actionVerb} · ${s.activeCost} 积分`}</span>
             </>
           )}
         </span>
@@ -179,6 +172,101 @@ export function StudioGeneratePrimaryButton({
           )}
         </span>
       </Button>
+    </div>
+  )
+}
+
+/**
+ * 局部实时秒表：将 500ms 定时器隔离在最小叶节点，避免拖动整个 StudioPage / 3D 精灵重渲染
+ */
+export function LiveElapsedSeconds({
+  startedAt,
+  className,
+}: {
+  startedAt: number | null
+  className?: string
+}) {
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  useEffect(() => {
+    if (!startedAt) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      setNowTick(Date.now())
+    }, 500)
+    return () => window.clearInterval(timer)
+  }, [startedAt])
+  const elapsed = startedAt ? Math.max(0, Math.floor((nowTick - startedAt) / 1000)) : 0
+  return <span className={className ?? 'font-mono tabular-nums'}>{elapsed}s</span>
+}
+
+function LiveGeneratingProgressBar({
+  jobId,
+  startedAt,
+  isDrawingStage,
+  liveStageOrder,
+  effectiveProgressPercent,
+  prefersReduced,
+}: {
+  jobId: string | null
+  startedAt: number | null
+  isDrawingStage: boolean
+  liveStageOrder: number
+  effectiveProgressPercent: number | null
+  prefersReduced: boolean
+}) {
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  const [highWater, setHighWater] = useState<{ jobId: string | null; value: number }>({
+    jobId: null,
+    value: 0,
+  })
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      setNowTick(Date.now())
+    }, 500)
+    return () => window.clearInterval(timer)
+  }, [jobId, startedAt])
+
+  const elapsedSeconds = startedAt ? Math.max(0, Math.floor((nowTick - startedAt) / 1000)) : 0
+  const smoothWaitPercent = Math.min(
+    78,
+    Math.round(32 + (1 - Math.exp(-elapsedSeconds / 24)) * 46)
+  )
+  const rawProgressPercent = isDrawingStage
+    ? Math.max(effectiveProgressPercent ?? 32, smoothWaitPercent)
+    : effectiveProgressPercent ?? (liveStageOrder === 0 ? 18 : 88)
+
+  if (highWater.jobId !== jobId) {
+    const nextVal =
+      highWater.jobId === null && jobId !== null
+        ? Math.max(highWater.value, rawProgressPercent)
+        : rawProgressPercent
+    setHighWater({ jobId, value: nextVal })
+  } else if (rawProgressPercent > highWater.value) {
+    setHighWater({ jobId, value: rawProgressPercent })
+  }
+
+  const effectiveHighWater =
+    highWater.jobId === jobId || (highWater.jobId === null && jobId !== null)
+      ? highWater.value
+      : 0
+  const barWidth = Math.max(effectiveHighWater, rawProgressPercent)
+
+  return (
+    <div className="relative h-2 overflow-hidden rounded-full border border-border bg-card">
+      <div
+        className="h-full w-full origin-left bg-[var(--skin-accent)] transition-transform duration-300 ease-[var(--ease-out)]"
+        style={{ transform: `scaleX(${Math.max(0, Math.min(100, barWidth)) / 100})` }}
+      />
+      {isDrawingStage && !prefersReduced && (
+        <motion.div
+          aria-hidden="true"
+          animate={{ x: ['-40%', '220%'] }}
+          transition={{ duration: 1.4, repeat: Infinity, ease: 'linear' }}
+          className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent"
+        />
+      )}
     </div>
   )
 }
@@ -273,10 +361,10 @@ export function StudioGeneratingAndFailedOverlay({
                           : ''
                       }`
                     : s.foregroundJob.queueInfo.reason === 'user_busy'
-                      ? '您同时绘制的任务数已达上限'
-                      : '当前全站生图并发较高'
+                      ? '您同时生成的任务数已达上限'
+                      : '当前全站生成并发较高'
                 }`
-              : '正在等待空闲并发槽位，轮到后将自动开画…'}
+              : '正在等待空闲并发槽位，轮到后将自动开始生成…'}
           </p>
           <div className="relative h-1.5 overflow-hidden rounded-full border border-border bg-background">
             {!prefersReduced ? (
@@ -291,7 +379,9 @@ export function StudioGeneratingAndFailedOverlay({
             )}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
-            <span className="font-mono text-muted-foreground">已等待 {s.elapsedSeconds}s</span>
+            <span className="text-muted-foreground">
+              已等待 <LiveElapsedSeconds startedAt={s.effectiveStartedAt} />
+            </span>
             <div className="flex items-center gap-1.5">
               <Button
                 type="button"
@@ -330,39 +420,33 @@ export function StudioGeneratingAndFailedOverlay({
           )}
         >
           <div className="text-sm font-bold text-foreground">
-            {s.foregroundJob?.profileName || getProviderModelFamilyName(s.runningArtistId)} 正在绘制中
+            {s.foregroundJob?.profileName || getProviderModelFamilyName(s.runningArtistId)} 正在生成
           </div>
           <div className="space-y-1.5">
-            <div className="relative h-2 overflow-hidden rounded-full border border-border bg-card">
-              <div
-                className="h-full w-full origin-left bg-[var(--skin-accent)] transition-transform duration-300 ease-[var(--ease-out)]"
-                style={{ transform: `scaleX(${Math.max(0, Math.min(100, s.barWidth)) / 100})` }}
-              />
-              {s.isDrawingStage && !prefersReduced && (
-                <motion.div
-                  aria-hidden="true"
-                  animate={{ x: ['-40%', '220%'] }}
-                  transition={{ duration: 1.4, repeat: Infinity, ease: 'linear' }}
-                  className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent"
-                />
-              )}
-            </div>
-            <div className="flex items-center justify-between font-mono text-xs text-muted-foreground">
+            <LiveGeneratingProgressBar
+              jobId={s.activeCloudJobId}
+              startedAt={s.effectiveStartedAt}
+              isDrawingStage={s.isDrawingStage}
+              liveStageOrder={s.liveStageOrder}
+              effectiveProgressPercent={s.effectiveProgressPercent}
+              prefersReduced={Boolean(prefersReduced)}
+            />
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>
                 {s.liveStage === 'transcribing_refs'
-                  ? '正在将参考图转为文字…'
+                  ? '正在理解参考图…'
                   : s.liveStage === 'text_generating'
-                    ? '纯文生图绘制中…'
+                    ? '正在生成画面…'
                     : s.liveStage === 'downloading_output'
                       ? '获取原图中…'
                       : s.liveStageOrder === 0
                         ? '准备素材中…'
                         : s.liveStageOrder === 1
-                          ? '绘制中…'
+                          ? '生成中…'
                           : '保存成图中…'}
               </span>
               <div className="flex items-center gap-2">
-                <span>{s.elapsedSeconds}s</span>
+                <LiveElapsedSeconds startedAt={s.effectiveStartedAt} />
                 <Button
                   type="button"
                   variant="outline"
@@ -370,12 +454,12 @@ export function StudioGeneratingAndFailedOverlay({
                   onClick={s.activeCloudJobId ? s.handleMoveToBackground : s.handleCancelBeforeJob}
                   title={
                     s.activeCloudJobId
-                      ? '收起绘制界面转入后台继续画，可立即发起下一个任务，完成后自动通知入库'
+                      ? '转入后台继续生成，可立即发起下一个任务，完成后自动保存'
                       : '取消本次上传与生成请求'
                   }
-                  className="h-6 rounded-full px-2.5 font-sans text-xs"
+                  className="h-6 rounded-full px-2.5 text-xs"
                 >
-                  {s.activeCloudJobId ? '后台绘制' : '取消'}
+                  {s.activeCloudJobId ? '后台生成' : '取消'}
                 </Button>
               </div>
             </div>
@@ -392,7 +476,12 @@ export function StudioGeneratingAndFailedOverlay({
             <Button
               type="button"
               size="sm"
-              disabled={s.showGeneratingState || s.userQueueFull || (Boolean(s.user) && !s.activeProviderReady)}
+              disabled={
+                !s.hydrated ||
+                s.showGeneratingState ||
+                s.uploadingSlot !== null ||
+                (Boolean(s.user) && !s.userQueueFull && (!s.activeProviderReady || !s.activeProfileModeCompatible))
+              }
               className="rounded-full bg-foreground text-xs font-bold text-background hover:opacity-90"
               onClick={() => s.handleGenerate()}
             >
@@ -407,7 +496,12 @@ export function StudioGeneratingAndFailedOverlay({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={s.showGeneratingState || s.userQueueFull || (Boolean(s.user) && !s.activeProviderReady)}
+                  disabled={
+                    !s.hydrated ||
+                    s.showGeneratingState ||
+                    s.uploadingSlot !== null ||
+                    (Boolean(s.user) && !s.userQueueFull && !s.activeProviderReady)
+                  }
                   className="rounded-full border-[#E5A918]/55 text-xs font-semibold hover:bg-[#E5A918]/10"
                   onClick={() => {
                     s.setTextToImageMode(true)
@@ -415,7 +509,7 @@ export function StudioGeneratingAndFailedOverlay({
                   }}
                 >
                   <FileTextIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
-                  改用图转文生图
+                  改用文字描述还原
                 </Button>
               )}
             {s.previewUrl && (
@@ -441,7 +535,7 @@ export function StudioGeneratingAndFailedOverlay({
           </div>
         </div>
       ) : (
-        <div className="text-xs font-bold text-muted-foreground">画好啦 · 作品飞向画框中…</div>
+        <div className="text-xs font-bold text-muted-foreground">生成完成 · 正在展示…</div>
       )}
     </div>
   )
@@ -454,16 +548,19 @@ export function StudioGeneratingAndFailedOverlay({
 export function StudioAspectResolutionControls({
   s,
   layoutIdPrefix = 'studio',
+  resolutionOnly = false,
 }: {
   s: StudioLayoutProps
   layoutIdPrefix?: string
+  resolutionOnly?: boolean
 }) {
   const prefersReduced = useReducedMotion()
   const pillTransition = prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP
 
   return (
     <div className="space-y-2.5">
-      <div className="space-y-1.5">
+      {!resolutionOnly && (
+        <div className="space-y-1.5">
         <div
           role="group"
           aria-label="选择成图画幅比例"
@@ -490,7 +587,7 @@ export function StudioAspectResolutionControls({
                 onFocus={() => s.setHoveredRatio(opt.id)}
                 onBlur={() => s.setHoveredRatio(null)}
                 className={cn(
-                  'relative flex h-9 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-1.5 transition-[transform,scale,translate,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
+                  'relative flex h-11 min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 transition-[transform,scale,translate,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-9 sm:flex-row sm:gap-1.5 sm:px-1.5 sm:py-0',
                   selected
                     ? 'text-white dark:text-[#F5C443]'
                     : 'text-muted-foreground hover:text-foreground'
@@ -515,6 +612,7 @@ export function StudioAspectResolutionControls({
           })}
         </div>
       </div>
+      )}
 
       {s.activeProfile && s.activeProfileResolutions.length >= 2 && (
         <div className="space-y-1.5">

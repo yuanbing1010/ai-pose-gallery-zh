@@ -130,13 +130,22 @@ export function AdminAccessTab({
         allowRegistration: platformCfg.allowRegistration,
         registerBonusCredits: platformCfg.registerBonusCredits,
         dailyCheckinCredits: platformCfg.dailyCheckinCredits ?? 10,
+        galleryPublishRewardCredits: platformCfg.galleryPublishRewardCredits ?? 2,
+        galleryPublishDailyLimit: platformCfg.galleryPublishDailyLimit ?? 3,
+        galleryRemixMilestoneStep: platformCfg.galleryRemixMilestoneStep ?? 3,
+        galleryRemixRewardCredits: platformCfg.galleryRemixRewardCredits ?? 1,
+        galleryRemixDailyLimit: platformCfg.galleryRemixDailyLimit ?? 5,
+        feedbackRewardCredits: platformCfg.feedbackRewardCredits ?? 2,
+        feedbackDailyLimit: platformCfg.feedbackDailyLimit ?? 1,
+        wechatBindRewardCredits: platformCfg.wechatBindRewardCredits ?? 10,
+        firstCastRewardCredits: platformCfg.firstCastRewardCredits ?? 5,
         maintenanceMode: Boolean(platformCfg.maintenanceMode),
         maintenanceMessage: platformCfg.maintenanceMessage ?? '',
       })
       setPlatformCfg(res.platform)
       setSavedPlatformJson(JSON.stringify(res.platform))
       await onRefreshBootstrap()
-      toast.success('准入与注册积分配置已保存')
+      toast.success('准入与积分奖励配置已保存')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '保存失败')
     } finally {
@@ -191,13 +200,13 @@ export function AdminAccessTab({
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="SECTION 06 // ACCESS & GLOBAL POLICY"
-        title="准入与全局配置"
-        description="管理访客自助注册开关、新成员默认赠送积分及可选第三方微信开放平台扫码登录。（全局默认画风已归属「05. 画风图鉴管理」，参考图传输协议已归属「04. 画笔档位与路由」）"
+        eyebrow="SECTION 06 // ACCESS & REWARDS POLICY"
+        title="准入与积分奖励配置"
+        description="统一管理访客自助注册、全站所有积分奖励数额与日上限、服务维护横幅及可选微信开放平台扫码登录。"
       />
 
       <AdminPanel
-        title="成员准入与新账号福利"
+        title="成员准入与服务维护"
         subtitle="关闭自助注册后，前端仅显示登录入口，由管理员在「01. 成员与积分」创建并分发账号。"
       >
         <div className="grid gap-4 sm:grid-cols-2">
@@ -216,38 +225,6 @@ export function AdminAccessTab({
                 }
               />
             </div>
-          </AdminField>
-
-          <AdminField label="新用户默认赠送积分">
-            <Input
-              type="number"
-              min={0}
-              max={100000}
-              value={platformCfg.registerBonusCredits}
-              onChange={(e) =>
-                setPlatformCfg({
-                  ...platformCfg,
-                  registerBonusCredits: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
-                })
-              }
-              className={ADMIN_INPUT_CLS}
-            />
-          </AdminField>
-
-          <AdminField label="每日签到奖励积分（设为 0 则关闭）">
-            <Input
-              type="number"
-              min={0}
-              max={10000}
-              value={platformCfg.dailyCheckinCredits ?? 10}
-              onChange={(e) =>
-                setPlatformCfg({
-                  ...platformCfg,
-                  dailyCheckinCredits: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
-                })
-              }
-              className={ADMIN_INPUT_CLS}
-            />
           </AdminField>
 
           <AdminField label="服务维护横幅开关（展示于通知中心与 /status）">
@@ -282,9 +259,228 @@ export function AdminAccessTab({
             </AdminField>
           </div>
         </div>
+      </AdminPanel>
 
-        <div className="mt-4 flex flex-wrap items-center justify-end gap-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-          {platformDirty && <AdminBadge tone="warning">有未保存的准入配置更改</AdminBadge>}
+      <AdminPanel
+        title="全站积分奖励策略"
+        subtitle="任意奖励积分设为 0 即关闭对应项；首次绑定微信与首次创建演员卡均为每账号终身仅 1 次，数据库唯一索引防重复领取。"
+      >
+        <div className="space-y-5">
+          <div>
+            <div className="mb-2.5 font-mono text-xs font-semibold tracking-wider text-zinc-500 uppercase">
+              01 · 注册、签到与新手引导
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <AdminField label="新用户注册赠送积分">
+                <Input
+                  type="number"
+                  min={0}
+                  max={100000}
+                  value={platformCfg.registerBonusCredits}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      registerBonusCredits: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+
+              <AdminField label="每日签到奖励积分（0 关闭）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={platformCfg.dailyCheckinCredits ?? 10}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      dailyCheckinCredits: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+
+              <AdminField label="首次绑定微信奖励（终身 1 次）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={platformCfg.wechatBindRewardCredits ?? 10}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      wechatBindRewardCredits: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+
+              <AdminField label="首次创建演员卡奖励（终身 1 次）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={platformCfg.firstCastRewardCredits ?? 5}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      firstCastRewardCredits: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+            </div>
+          </div>
+
+          <div className="border-t border-zinc-200 pt-4 dark:border-zinc-800">
+            <div className="mb-2.5 font-mono text-xs font-semibold tracking-wider text-zinc-500 uppercase">
+              02 · 画廊社区激励
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+              <AdminField label="投稿过审奖励积分（0 关闭）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={platformCfg.galleryPublishRewardCredits ?? 2}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      galleryPublishRewardCredits: Math.max(
+                        0,
+                        Math.trunc(Number(e.target.value) || 0)
+                      ),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+
+              <AdminField label="投稿过审每日上限（次）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={platformCfg.galleryPublishDailyLimit ?? 3}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      galleryPublishDailyLimit: Math.max(
+                        0,
+                        Math.trunc(Number(e.target.value) || 0)
+                      ),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+
+              <AdminField label="被做同款触发阈值（每满 N 次）">
+                <Input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={platformCfg.galleryRemixMilestoneStep ?? 3}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      galleryRemixMilestoneStep: Math.max(
+                        1,
+                        Math.trunc(Number(e.target.value) || 1)
+                      ),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+
+              <AdminField label="每次同款里程碑奖励（0 关闭）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={platformCfg.galleryRemixRewardCredits ?? 1}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      galleryRemixRewardCredits: Math.max(
+                        0,
+                        Math.trunc(Number(e.target.value) || 0)
+                      ),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+
+              <AdminField label="同款激励每日上限（次）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={platformCfg.galleryRemixDailyLimit ?? 5}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      galleryRemixDailyLimit: Math.max(
+                        0,
+                        Math.trunc(Number(e.target.value) || 0)
+                      ),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+            </div>
+          </div>
+
+          <div className="border-t border-zinc-200 pt-4 dark:border-zinc-800">
+            <div className="mb-2.5 font-mono text-xs font-semibold tracking-wider text-zinc-500 uppercase">
+              03 · 意见反馈激励
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <AdminField label="提交意见反馈奖励积分（0 关闭）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={platformCfg.feedbackRewardCredits ?? 2}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      feedbackRewardCredits: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+
+              <AdminField label="意见反馈每日奖励上限（次）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={platformCfg.feedbackDailyLimit ?? 1}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      feedbackDailyLimit: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+          {platformDirty && <AdminBadge tone="warning">有未保存的配置更改</AdminBadge>}
           <Button
             size="sm"
             className={ADMIN_BTN_CLS}
@@ -296,7 +492,7 @@ export function AdminAccessTab({
             ) : (
               <CheckIcon className="size-3.5" />
             )}
-            保存准入配置
+            保存准入与奖励配置
           </Button>
         </div>
       </AdminPanel>

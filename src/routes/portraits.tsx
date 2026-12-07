@@ -5,14 +5,11 @@ import {
   ChevronRightIcon,
   ImageIcon,
   SlidersHorizontalIcon,
-  SmileIcon,
   SparklesIcon,
-  UsersIcon,
-  UsersRoundIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { portraitsQuery } from '@/api/gallery'
 import { PortraitCard } from '@/components/cards/PortraitCard'
 import { EmptyState } from '@/components/common/EmptyState'
@@ -88,16 +85,23 @@ export const Route = createFileRoute('/portraits')({
   },
   loader: ({ context }) => context.queryClient.ensureQueryData(portraitsQuery),
   pendingComponent: () => (
-    <div className="space-y-5">
-      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-        <div className="space-y-2">
-          <Skeleton className="h-4 w-36 rounded-full" />
-          <Skeleton className="h-9 w-48 rounded-xl" />
-          <Skeleton className="h-4 w-56 rounded-full" />
+    <div className="space-y-4">
+      <div className="flex flex-col justify-between gap-3 border-b border-border/80 pb-4 lg:flex-row lg:items-center">
+        <div className="flex items-center gap-3">
+          <Skeleton className="h-9 w-28 rounded-xl" />
+          <Skeleton className="h-6 w-20 rounded-full" />
         </div>
-        <Skeleton className="h-14 w-72 rounded-xl" />
+        <div className="flex items-center gap-2.5">
+          <Skeleton className="h-10 w-64 rounded-full" />
+          <Skeleton className="h-10 w-24 rounded-full" />
+          <Skeleton className="h-10 w-40 rounded-full" />
+        </div>
       </div>
-      <Skeleton className="h-10 w-full rounded-xl" />
+      <div className="flex items-center justify-between gap-3">
+        <Skeleton className="h-10 w-80 rounded-full" />
+        <Skeleton className="hidden h-9 w-64 rounded-full lg:block" />
+      </div>
+      <Skeleton className="h-9 w-full rounded-xl" />
       <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
         {Array.from({ length: 10 }).map((_, idx) => (
           <Skeleton key={idx} className="aspect-[4/5] rounded-[14px]" />
@@ -278,6 +282,16 @@ function PortraitsPage() {
   const [desktopCols, setDesktopCols] = useGalleryDesktopCols()
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('public')
   const [privateQuery, setPrivateQuery] = useState('')
+  const [searchInput, setSearchInput] = useState(query)
+  const [prevUrlQuery, setPrevUrlQuery] = useState(query)
+  const pendingQueryRef = useRef<string | null>(null)
+  if (query !== prevUrlQuery) {
+    setPrevUrlQuery(query)
+    setSearchInput(query)
+  }
+  useEffect(() => {
+    pendingQueryRef.current = null
+  }, [query])
   const [shown, setShown] = useState(60)
   const [filterOpen, setFilterOpen] = useState(false)
   const [filterTab, setFilterTab] = useState<PortraitFilterTab>('all')
@@ -290,6 +304,24 @@ function PortraitsPage() {
 
   const viewerIndex = viewerNav.index
   const searchInputRef = useRef<HTMLInputElement>(null)
+
+  const syncDebouncedSearch = useEffectEvent((trimmed: string) => {
+    setQuery(trimmed)
+    setShown(60)
+    setViewerOpen(false)
+  })
+
+  useEffect(() => {
+    if (libraryScope !== 'public') return
+    const trimmed = searchInput.trim()
+    if (pendingQueryRef.current !== null && trimmed === pendingQueryRef.current) {
+      if (trimmed === query) pendingQueryRef.current = null
+      return
+    }
+    if (trimmed === query) return
+    const timer = window.setTimeout(() => syncDebouncedSearch(trimmed), trimmed ? 200 : 0)
+    return () => window.clearTimeout(timer)
+  }, [libraryScope, searchInput, query])
 
   const openViewer = (idx: number) => {
     setViewerNav({ index: idx, dir: 1 })
@@ -319,15 +351,20 @@ function PortraitsPage() {
     }))
   }, [portraits, section, trait])
 
-  const traitOptions = useMemo(() => {
+  const rawTraitCounts = useMemo(() => {
     const sub = portraits.filter(
       (p) => (!section || p.分区 === section) && (!hair || p.发长 === hair)
     )
     return PORTRAIT_TRAITS.map((t) => ({
       id: t.id,
       count: sub.filter((p) => t.pattern.test(p.发型名称)).length,
-    })).filter((t) => t.count > 0 || t.id === trait)
-  }, [portraits, section, hair, trait])
+    }))
+  }, [portraits, section, hair])
+
+  const traitOptions = useMemo(
+    () => rawTraitCounts.filter((t) => t.count > 0 || t.id === trait),
+    [rawTraitCounts, trait]
+  )
 
   const styleOptions = useMemo(() => {
     const sub = portraits.filter(
@@ -377,6 +414,8 @@ function PortraitsPage() {
   }, [portraits])
 
   const resetFilters = () => {
+    pendingQueryRef.current = ''
+    setSearchInput('')
     void navigate({ search: isRedrawPick ? { pickFor: 'redraw' } : {}, replace: true })
     setShown(60)
     setViewerOpen(false)
@@ -420,6 +459,7 @@ function PortraitsPage() {
       const typing =
         target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      const hasOpenDialog = Boolean(document.querySelector('[role="dialog"]'))
 
       if (
         e.key === '/' &&
@@ -428,7 +468,8 @@ function PortraitsPage() {
         !e.ctrlKey &&
         !e.altKey &&
         !effectiveViewerOpen &&
-        !filterOpen
+        !filterOpen &&
+        !hasOpenDialog
       ) {
         e.preventDefault()
         searchInputRef.current?.focus()
@@ -442,6 +483,7 @@ function PortraitsPage() {
         !e.ctrlKey &&
         !e.altKey &&
         !effectiveViewerOpen &&
+        !hasOpenDialog &&
         libraryScope === 'public'
       ) {
         e.preventDefault()
@@ -472,9 +514,9 @@ function PortraitsPage() {
           active: section === tab.id,
           onClick: () => selectSection(tab.id),
         }))}
-        searchValue={libraryScope === 'private' ? privateQuery : query}
+        searchValue={libraryScope === 'private' ? privateQuery : searchInput}
         searchPlaceholder={
-          libraryScope === 'private' ? '搜索我的人像素材…' : `搜索 ${allStyleCount} 款发型与发色…`
+          libraryScope === 'private' ? '搜索我的人像素材…' : `搜索 ${allStyleCount} 款发型、发色或造型氛围…`
         }
         searchInputRef={searchInputRef}
         onSearchChange={(val) => {
@@ -482,9 +524,13 @@ function PortraitsPage() {
             setPrivateQuery(val)
             return
           }
-          setQuery(val)
-          setShown(60)
-          setViewerOpen(false)
+          setSearchInput(val)
+          if (!val.trim()) {
+            pendingQueryRef.current = ''
+            setQuery('')
+            setShown(60)
+            setViewerOpen(false)
+          }
         }}
         onOpenFilter={() => openFilterAt('all')}
         activeFilterCount={activeFilterCount}
@@ -495,9 +541,7 @@ function PortraitsPage() {
         extraControls={
           <>
             <LibraryScopeToggle value={libraryScope} onChange={setLibraryScope} />
-            {libraryScope === 'public' && (
-              <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
-            )}
+            <GalleryDensityControl value={desktopCols} onChange={setDesktopCols} />
           </>
         }
         tabsRightSlot={
@@ -555,6 +599,7 @@ function PortraitsPage() {
           isRedrawPick={isRedrawPick}
           searchQuery={privateQuery}
           desktopCols={desktopCols}
+          onClearSearch={() => setPrivateQuery('')}
         />
       ) : (
       <>
@@ -568,6 +613,22 @@ function PortraitsPage() {
             >
               <span>发型：{styleName}</span>
               <XIcon className="size-3" />
+            </button>
+          )}
+
+          {traitOptions.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={trait === ''}
+              onClick={() => selectTrait('')}
+              className={cn(
+                'shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                trait === ''
+                  ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
+                  : 'border-border bg-card text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+              )}
+            >
+              全部特征
             </button>
           )}
 
@@ -650,6 +711,20 @@ function PortraitsPage() {
         onLoadMore={() => setShown((s) => s + 60)}
       />
 
+      <footer className="space-y-1 border-t border-border/75 pt-4 text-xs text-muted-foreground">
+        <p>
+          <a
+            href="https://ai-portrait-gallery.pages.dev/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-foreground underline hover:opacity-80"
+          >
+            ギア（@giaaibusi）
+          </a>
+          ：正脸与造型氛围人像参考素材（CC0 1.0 协议），源自原作者公开图集并作中文本地化整理。
+        </p>
+      </footer>
+
       {/* 双栏命令筛选面板 */}
       <PortraitFilterModal
         open={filterOpen}
@@ -702,7 +777,7 @@ function PortraitsPage() {
               isRedrawPick
                 ? '选为参考'
                 : picked
-                  ? '已选入（点击移除）'
+                  ? '移除已选'
                   : '加入配方'
             }
             onTogglePick={() => handlePickPortrait(currentItem)}
@@ -724,7 +799,7 @@ function PortraitsPage() {
             }
             stageContent={
               viewerStageMode === 'frame' ? (
-                <div className="relative -mx-6 flex w-[calc(100%+3rem)] items-center justify-center">
+                <div className="relative -mx-4 flex w-[calc(100%+2rem)] items-center justify-center sm:-mx-6 sm:w-[calc(100%+3rem)]">
                   {filtered.length > 1 && (
                     <>
                       <button
@@ -773,16 +848,25 @@ function PortraitsPage() {
             }
             sidebarBody={
               <div className="space-y-5">
-                {isNamedStyle ? (
-                  <button
-                    type="button"
-                    onClick={() => selectStyleName(currentItem.发型名称)}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-secondary/45 px-3 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
-                  >
-                    <SlidersHorizontalIcon className="size-3 text-muted-foreground" />
-                    <span>筛选同款发型</span>
-                  </button>
-                ) : (
+                {isNamedStyle ? (() => {
+                  const isSameStyleActive = styleName === currentItem.发型名称
+                  return (
+                    <button
+                      type="button"
+                      aria-pressed={isSameStyleActive}
+                      onClick={() => selectStyleName(isSameStyleActive ? 'all' : currentItem.发型名称)}
+                      className={cn(
+                        'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors',
+                        isSameStyleActive
+                          ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
+                          : 'border-border bg-secondary/45 text-foreground hover:border-foreground/30 hover:bg-secondary'
+                      )}
+                    >
+                      <SlidersHorizontalIcon className={cn('size-3', isSameStyleActive ? 'opacity-85' : 'text-muted-foreground')} />
+                      <span>{isSameStyleActive ? `已筛选：${currentItem.发型名称}` : '筛选同款发型'}</span>
+                    </button>
+                  )
+                })() : (
                   hair !== currentItem.发长 &&
                   currentItem.发长 && (
                     <button
@@ -801,58 +885,23 @@ function PortraitsPage() {
                     <div className="text-xs font-medium tracking-wide text-muted-foreground">
                       直接用于创作
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          applyLibraryRedrawSwap({
-                            kind: 'portrait',
-                            itemId: String(currentItem.id),
-                            label: displayTitle,
-                            url: fullImageUrl,
-                          })
-                          setViewerOpen(false)
-                          void navigate({ to: '/studio' })
-                        }}
-                        className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
-                      >
-                        <SparklesIcon className="size-3.5 text-muted-foreground" />
-                        <span>创作台转绘</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setViewerOpen(false)
-                          void navigate({ to: '/character-sheet', search: { source: fullImageUrl } })
-                        }}
-                        className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
-                      >
-                        <UsersIcon className="size-3.5 text-muted-foreground" />
-                        <span>角色设定</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setViewerOpen(false)
-                          void navigate({ to: '/stickers', search: { source: fullImageUrl } })
-                        }}
-                        className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
-                      >
-                        <SmileIcon className="size-3.5 text-muted-foreground" />
-                        <span>表情包</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setViewerOpen(false)
-                          void navigate({ to: '/two-shot', search: { source: fullImageUrl } })
-                        }}
-                        className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
-                      >
-                        <UsersRoundIcon className="size-3.5 text-muted-foreground" />
-                        <span>多人合影</span>
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        applyLibraryRedrawSwap({
+                          kind: 'portrait',
+                          itemId: String(currentItem.id),
+                          label: displayTitle,
+                          url: fullImageUrl,
+                        })
+                        setViewerOpen(false)
+                        void navigate({ to: '/studio' })
+                      }}
+                      className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
+                    >
+                      <SparklesIcon className="size-3.5 text-muted-foreground" />
+                      <span>创作台转绘</span>
+                    </button>
                   </div>
                 )}
               </div>

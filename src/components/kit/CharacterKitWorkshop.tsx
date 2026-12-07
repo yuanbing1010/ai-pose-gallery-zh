@@ -7,32 +7,36 @@ import {
   type ChangeEvent,
   type DragEvent,
 } from 'react'
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   AlertTriangleIcon,
   BookmarkCheckIcon,
-  BookmarkIcon,
   BookmarkPlusIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  ContactRoundIcon,
   DownloadIcon,
   EraserIcon,
-  FolderHeartIcon,
-  ImagePlusIcon,
-  ImagesIcon,
   LoaderCircleIcon,
   LogInIcon,
   PencilIcon,
+  RefreshCwIcon,
   RotateCcwIcon,
   ScissorsIcon,
   SendIcon,
   SparklesIcon,
   UploadIcon,
   WandSparklesIcon,
-  XIcon,
-  ZoomInIcon,
 } from 'lucide-react'
 import { ImageViewer } from '@/components/common/ImageViewer'
+import {
+  ReferenceEmptyDropzone,
+  ReferenceSourceBar,
+} from '@/components/common/ReferenceSourceBar'
+import { SaveToCharacterDialog } from '@/components/common/SaveToCharacterDialog'
 import {
   ReferenceSourcePickerDialog,
   type SourcePickerTab,
@@ -50,7 +54,9 @@ import { BrushPickerDock } from '@/components/studio/BrushPickerDock'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
+  addCharacterItemApi,
   createUserAssetApi,
+  fetchCharacterDetailApi,
   fetchGenerationByIdApi,
   startGenerationStreamApi,
   uploadReferenceFileApi,
@@ -144,10 +150,20 @@ interface ResultSnapshot {
   stickerGridId?: StickerGridId
 }
 
+interface PendingKitJob {
+  jobId: string
+  mode: CharacterKitMode
+  title: string
+  sheetLayoutId: SheetLayoutId
+  stickerGridId: StickerGridId
+  progressText?: string
+}
+
 const MAX_STICKER_CELLS = Math.max(...STICKER_GRIDS.map((g) => g.count))
 const STICKER_SESSION_KEY = 'castdeck_stickers_session_v1'
 
 interface StickerSessionState {
+  userId?: string | null
   source?: Omit<SourceDraft, 'file'> | null
   stickerGridId?: StickerGridId
   stickerStyleId?: StickerStyleId
@@ -160,11 +176,13 @@ interface StickerSessionState {
   captionScale?: number
   captionPositions?: Record<number, StickerCaptionCoord>
   result?: ResultSnapshot | null
+  pendingJob?: PendingKitJob | null
 }
 
 const SHEET_SESSION_KEY = 'castdeck_sheet_session_v1'
 
 interface SheetSessionState {
+  userId?: string | null
   source?: Omit<SourceDraft, 'file'> | null
   sheetLayoutId?: SheetLayoutId
   sheetPoseSpecId?: SheetPoseSpecId
@@ -178,6 +196,21 @@ interface SheetSessionState {
   savedVaultUrls?: string[]
   sheetVersions?: ResultSnapshot[]
   result?: ResultSnapshot | null
+  pendingJob?: PendingKitJob | null
+}
+
+function patchKitSession(
+  targetMode: CharacterKitMode,
+  updater: (prev: SheetSessionState & StickerSessionState) => SheetSessionState & StickerSessionState
+): void {
+  const key = targetMode === 'turnaround' ? SHEET_SESSION_KEY : STICKER_SESSION_KEY
+  try {
+    const raw = window.sessionStorage.getItem(key)
+    const base = raw ? (JSON.parse(raw) as SheetSessionState & StickerSessionState) : {}
+    window.sessionStorage.setItem(key, JSON.stringify(updater(base && typeof base === 'object' ? base : {})))
+  } catch {
+    // 忽略隐私模式或配额异常
+  }
 }
 
 function loadSheetSession(): SheetSessionState | null {
@@ -258,11 +291,14 @@ async function compressReferenceBlob(blob: Blob, filename: string): Promise<{ fi
 export function CharacterKitWorkshop({
   mode,
   initialSourceUrl,
+  initialCharacterId,
 }: {
   mode: CharacterKitMode
   initialSourceUrl?: string
+  initialCharacterId?: string
 }) {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const prefersReduced = useReducedMotion()
   const {
     user,
@@ -282,10 +318,51 @@ export function CharacterKitWorkshop({
     addExtraImage,
     setStudioMode,
     setUserPrompt,
+    setSceneNote,
+    setRemixGallerySource,
     refreshBootstrap,
   } = useStudio()
 
   const toolCatalog = platform.toolCatalog
+  const [bindingAnchorBusy, setBindingAnchorBusy] = useState(false)
+
+  const boundCharacterQuery = useQuery({
+    queryKey: ['user-character-detail', initialCharacterId],
+    enabled: Boolean(user && mode === 'turnaround' && initialCharacterId),
+    staleTime: 20_000,
+    queryFn: () => fetchCharacterDetailApi(initialCharacterId!),
+  })
+  const boundCharacter = boundCharacterQuery.data?.character ?? null
+  const syncedBoundCharRef = useRef<string | null>(null)
+
+  const handleBindResultAsCharacterAnchor = async () => {
+    if (!boundCharacter || !result?.imageUrl || bindingAnchorBusy) return
+    setBindingAnchorBusy(true)
+    try {
+      await addCharacterItemApi(boundCharacter.id, {
+        kind: 'sheet',
+        title: `${boundCharacter.name} · ${activeResultSheetLayout.label}`,
+        imageUrl: result.imageUrl,
+        sourceJobId: result.job?.id ?? null,
+        setAsAnchor: true,
+      })
+      playInkStamp()
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
+        queryClient.invalidateQueries({ queryKey: ['user-character-detail', boundCharacter.id] }),
+      ])
+      toast.success(`已设为 @${boundCharacter.name} 的默认设定图`, {
+        action: {
+          label: '返回演员卡',
+          onClick: () => void navigate({ to: '/cast', search: { id: boundCharacter.id } }),
+        },
+      })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '保存设定图失败')
+    } finally {
+      setBindingAnchorBusy(false)
+    }
+  }
 
   // 合并后台可配置的公开选项目录（绝不含英文提示词）
   const configuredLayouts = useMemo(() => {
@@ -320,13 +397,18 @@ export function CharacterKitWorkshop({
     const map = new Map(toolCatalog?.sheetAddons.map((item) => [item.id, item]))
     return SHEET_ADDONS.map((base) => {
       const ov = map.get(base.id)
+      const baseSubMap = new Map(base.subOptions.map((o) => [o.id, o]))
       const subOptions =
         ov && ov.subOptions.length > 0
-          ? ov.subOptions
+          ? ov.subOptions.map((o) => ({
+              ...o,
+              fullBodyOnly: o.fullBodyOnly ?? baseSubMap.get(o.id)?.fullBodyOnly,
+            }))
           : base.subOptions.map((o) => ({
               id: o.id,
               label: o.label,
               defaultSelected: base.defaultOptionIds.includes(o.id),
+              fullBodyOnly: o.fullBodyOnly,
             }))
       return {
         ...base,
@@ -345,7 +427,15 @@ export function CharacterKitWorkshop({
 
   const addonOptionsMap = useMemo(() => {
     const out: Partial<
-      Record<SheetAddonId, ReadonlyArray<{ id: string; label: string; defaultSelected?: boolean }>>
+      Record<
+        SheetAddonId,
+        ReadonlyArray<{
+          id: string
+          label: string
+          defaultSelected?: boolean
+          fullBodyOnly?: boolean
+        }>
+      >
     > = {}
     for (const a of configuredAddons) out[a.id] = a.subOptions
     return out
@@ -383,6 +473,17 @@ export function CharacterKitWorkshop({
   const [initialStickerSession] = useState<StickerSessionState | null>(() =>
     mode === 'stickers' ? loadStickerSession() : null
   )
+  const activeInitialSession =
+    mode === 'turnaround' ? initialSheetSession : initialStickerSession
+  const restoredUserIdRef = useRef<string | null>(
+    typeof activeInitialSession?.userId === 'string' ? activeInitialSession.userId : null
+  )
+  const prevUserIdRef = useRef<string | null>(user?.id ?? null)
+  const initialSourceDiffersFromSession = Boolean(
+    initialSourceUrl &&
+      activeInitialSession?.source?.previewUrl !== initialSourceUrl &&
+      activeInitialSession?.source?.uploadedUrl !== initialSourceUrl
+  )
 
   const [source, setSource] = useState<SourceDraft | null>(() => {
     if (initialSourceUrl) {
@@ -413,6 +514,21 @@ export function CharacterKitWorkshop({
     }
     return null
   })
+  useEffect(() => {
+    if (!boundCharacter || initialSourceUrl) return
+    if (syncedBoundCharRef.current === boundCharacter.id) return
+    syncedBoundCharRef.current = boundCharacter.id
+    const url = boundCharacter.coverUrl
+    window.queueMicrotask(() => {
+      setSource({
+        previewUrl: url,
+        uploadedUrl: url.startsWith('/api/files/') ? url : undefined,
+        r2Key: url.startsWith('/api/files/') ? url.slice('/api/files/'.length) : undefined,
+        filename: `${boundCharacter.name}.png`,
+        sourceBadge: `@${boundCharacter.name}`,
+      })
+    })
+  }, [boundCharacter, initialSourceUrl])
   const [dragOver, setDragOver] = useState(false)
   const [failedSourceUrl, setFailedSourceUrl] = useState<string | null>(null)
   const sourceLoadError = Boolean(source && failedSourceUrl === source.previewUrl)
@@ -510,9 +626,21 @@ export function CharacterKitWorkshop({
   const [brushDrawerOpen, setBrushDrawerOpen] = useState(false)
 
   // 运行与产出
-  const [running, setRunning] = useState(false)
-  const [progressText, setProgressText] = useState('')
+  const initialPendingJob: PendingKitJob | null = (() => {
+    if (initialSourceDiffersFromSession) return null
+    const raw =
+      mode === 'turnaround' ? initialSheetSession?.pendingJob : initialStickerSession?.pendingJob
+    return raw && raw.mode === mode && typeof raw.jobId === 'string' && raw.jobId.trim()
+      ? raw
+      : null
+  })()
+  const [pendingJob, setPendingJob] = useState<PendingKitJob | null>(() => initialPendingJob)
+  const [running, setRunning] = useState(() => Boolean(initialPendingJob))
+  const [progressText, setProgressText] = useState(
+    () => initialPendingJob?.progressText || (initialPendingJob ? '正在恢复生成进度…' : '')
+  )
   const [result, setResult] = useState<ResultSnapshot | null>(() => {
+    if (initialSourceDiffersFromSession) return null
     if (mode === 'turnaround') {
       const savedSheet = initialSheetSession?.result
       if (
@@ -561,19 +689,24 @@ export function CharacterKitWorkshop({
   )
   const [captionPositions, setCaptionPositions] = useState<Record<number, StickerCaptionCoord>>(
     () =>
+      !initialSourceDiffersFromSession &&
       initialStickerSession?.captionPositions &&
       typeof initialStickerSession.captionPositions === 'object'
         ? initialStickerSession.captionPositions
         : {}
   )
   const [slicing, setSlicing] = useState(false)
+  const [sliceError, setSliceError] = useState('')
+  const [sliceRetrySeq, setSliceRetrySeq] = useState(0)
   const [slicedTiles, setSlicedTiles] = useState<SlicedGridTile[]>([])
   const [copiedTileIdx, setCopiedTileIdx] = useState<number | null>(null)
   const [packingZip, setPackingZip] = useState(false)
 
   // 设定图后处理台（色卡提取 + 角色名设定卡 + 整图去白底 + 整图存私人库 + 本轮多版切换）
   const [sheetVersions, setSheetVersions] = useState<ResultSnapshot[]>(() =>
-    mode === 'turnaround' && Array.isArray(initialSheetSession?.sheetVersions)
+    !initialSourceDiffersFromSession &&
+    mode === 'turnaround' &&
+    Array.isArray(initialSheetSession?.sheetVersions)
       ? initialSheetSession.sheetVersions
           .filter(
             (v) =>
@@ -591,13 +724,17 @@ export function CharacterKitWorkshop({
     colors: [],
   })
   const [specCardName, setSpecCardName] = useState(() =>
-    mode === 'turnaround' && typeof initialSheetSession?.specCardName === 'string'
+    !initialSourceDiffersFromSession &&
+    mode === 'turnaround' &&
+    typeof initialSheetSession?.specCardName === 'string'
       ? initialSheetSession.specCardName
       : ''
   )
   const [savingSheetToVault, setSavingSheetToVault] = useState(false)
   const [savedVaultUrls, setSavedVaultUrls] = useState<string[]>(() =>
-    mode === 'turnaround' && Array.isArray(initialSheetSession?.savedVaultUrls)
+    !initialSourceDiffersFromSession &&
+    mode === 'turnaround' &&
+    Array.isArray(initialSheetSession?.savedVaultUrls)
       ? initialSheetSession.savedVaultUrls.filter((u): u is string => typeof u === 'string')
       : []
   )
@@ -611,22 +748,34 @@ export function CharacterKitWorkshop({
   const [sourcePickerTab, setSourcePickerTab] = useState<SourcePickerTab>('works')
   const [zoomUrl, setZoomUrl] = useState<{ url: string; title: string } | null>(null)
   const [publishJob, setPublishJob] = useState<GenerationHistoryItem | null>(null)
+  const [saveCharOpen, setSaveCharOpen] = useState(false)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const directSliceInputRef = useRef<HTMLInputElement | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
+  const pollTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+  const resumedJobIdRef = useRef<string | null>(null)
   const cellCaptionInputRefs = useRef<Array<HTMLInputElement | null>>([])
   const pendingFocusCellIdxRef = useRef<number | null>(null)
   const tileUrlsRef = useRef<string[]>([])
+  const lastSliceScopeRef = useRef<string>('')
   const objectUrlRef = useRef<string | null>(null)
   const directSliceUrlRef = useRef<string | null>(null)
   const zoomBlobUrlRef = useRef<string | null>(null)
   const topConsoleRef = useRef<HTMLDivElement | null>(null)
   const resultSectionRef = useRef<HTMLElement | null>(null)
+  const syncedInitialSourceRef = useRef<string | undefined>(initialSourceUrl)
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
-      controllerRef.current?.abort()
+      mountedRef.current = false
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current)
+        pollTimerRef.current = null
+      }
+      // 切页时不中断云端生成流，由 sessionStorage 承接任务进度与成图回写
       if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
       if (directSliceUrlRef.current) URL.revokeObjectURL(directSliceUrlRef.current)
       if (zoomBlobUrlRef.current) URL.revokeObjectURL(zoomBlobUrlRef.current)
@@ -635,24 +784,83 @@ export function CharacterKitWorkshop({
     }
   }, [])
 
-  // 路由停留在本页时若外部带入新的 ?source= 参数，自动同步参考图
-  const [syncedInitialSource, setSyncedInitialSource] = useState(initialSourceUrl)
-  if (initialSourceUrl && initialSourceUrl !== syncedInitialSource) {
-    setSyncedInitialSource(initialSourceUrl)
-    setSource((prev) =>
-      prev?.previewUrl === initialSourceUrl
-        ? prev
-        : {
-            previewUrl: initialSourceUrl,
-            uploadedUrl: initialSourceUrl.startsWith('/api/files/') ? initialSourceUrl : undefined,
-            r2Key: initialSourceUrl.startsWith('/api/files/')
-              ? initialSourceUrl.slice('/api/files/'.length)
-              : undefined,
-            filename: 'character.png',
-            sourceBadge: '已带入',
-          }
-    )
-  }
+  // 账号切换或退出登录时清理会话缓存与上一用户的现场
+  useEffect(() => {
+    const curUserId = user?.id ?? null
+    const prevUserId = prevUserIdRef.current
+    prevUserIdRef.current = curUserId
+    const switchedAccount =
+      (curUserId !== null &&
+        restoredUserIdRef.current !== null &&
+        restoredUserIdRef.current !== curUserId) ||
+      (prevUserId !== null && curUserId === null)
+    if (switchedAccount) {
+      restoredUserIdRef.current = curUserId
+      try {
+        window.sessionStorage.removeItem(SHEET_SESSION_KEY)
+        window.sessionStorage.removeItem(STICKER_SESSION_KEY)
+      } catch {
+        // ignore storage errors
+      }
+      controllerRef.current?.abort()
+      controllerRef.current = null
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current)
+        pollTimerRef.current = null
+      }
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current)
+        objectUrlRef.current = null
+      }
+      if (directSliceUrlRef.current) {
+        URL.revokeObjectURL(directSliceUrlRef.current)
+        directSliceUrlRef.current = null
+      }
+      tileUrlsRef.current.forEach((u) => URL.revokeObjectURL(u))
+      tileUrlsRef.current = []
+      lastSliceScopeRef.current = ''
+      setPendingJob(null)
+      setRunning(false)
+      setProgressText('')
+      setSource(null)
+      setFailedSourceUrl(null)
+      setResult(null)
+      setSlicedTiles([])
+      setSliceError('')
+      setSheetVersions([])
+      setSpecCardName('')
+      setSavedVaultUrls([])
+      setCaptionPositions({})
+      setErrorMessage('')
+    } else if (curUserId !== null && restoredUserIdRef.current === null) {
+      restoredUserIdRef.current = curUserId
+    }
+  }, [user?.id])
+
+  // 路由停留在本页时若外部带入新的 ?source= 参数，自动同步参考图并清理旧结果
+  useEffect(() => {
+    if (!initialSourceUrl || initialSourceUrl === syncedInitialSourceRef.current) return
+    syncedInitialSourceRef.current = initialSourceUrl
+    setSource({
+      previewUrl: initialSourceUrl,
+      uploadedUrl: initialSourceUrl.startsWith('/api/files/') ? initialSourceUrl : undefined,
+      r2Key: initialSourceUrl.startsWith('/api/files/')
+        ? initialSourceUrl.slice('/api/files/'.length)
+        : undefined,
+      filename: 'character.png',
+      sourceBadge: '已带入',
+    })
+    setFailedSourceUrl(null)
+    setErrorMessage('')
+    setResult(null)
+    setSheetVersions([])
+    setSpecCardName('')
+    setSavedVaultUrls([])
+    setCaptionPositions({})
+    setSlicedTiles([])
+    setSliceError('')
+    lastSliceScopeRef.current = ''
+  }, [initialSourceUrl])
 
   const activeSheetLayout = useMemo(
     () => configuredLayouts.find((l) => l.id === sheetLayoutId) ?? configuredLayouts[0]!,
@@ -717,18 +925,11 @@ export function CharacterKitWorkshop({
     return availableBrushes.find((b) => b.providerId === selectedProvider) ?? availableBrushes[0]!
   }, [availableBrushes, selectedBrushKey, selectedProfileByProvider, selectedProvider])
 
-  const isHighResBrushSelected =
-    activeBrush?.resolution === '2K' ||
-    (activeBrush?.resolution === '1.5K' &&
-      !activeBrush.profile.resolutions.some((r) => r.resolution === '2K'))
-  const showHighDensityHint =
-    !isHighResBrushSelected &&
-    (mode === 'turnaround'
-      ? Boolean(activeSheetLayout.highDensity || sheetAddonIds.length >= 3)
-      : Boolean(activeStickerGrid.highDensity))
+  const isOriginal4x3 =
+    mode === 'stickers' && activeStickerStyle.id === 'original' && stickerGridId === '4x3'
 
   const recentSucceededWorks = useMemo(
-    () => history.filter((h) => h.status === 'succeeded' && Boolean(h.imageUrl)).slice(0, 16),
+    () => history.filter((h) => h.status === 'succeeded' && Boolean(h.imageUrl)),
     [history]
   )
 
@@ -778,6 +979,17 @@ export function CharacterKitWorkshop({
     playBrassDialTick()
     setStickerGridId(nextGrid)
     const spec = STICKER_GRIDS.find((g) => g.id === nextGrid) ?? STICKER_GRIDS[1]!
+    // 切换更小规格时自动清理越界格子的文字定位
+    setCaptionPositions((prev) => {
+      const keys = Object.keys(prev)
+      if (!keys.some((k) => Number(k) >= spec.count)) return prev
+      const next: Record<number, StickerCaptionCoord> = {}
+      for (const k of keys) {
+        const idx = Number(k)
+        if (idx >= 0 && idx < spec.count) next[idx] = prev[idx]!
+      }
+      return next
+    })
     // 本地导入的网格图支持随时改切图格数
     setResult((prev) =>
       prev && prev.mode === 'stickers' && prev.job === null
@@ -810,20 +1022,27 @@ export function CharacterKitWorkshop({
         setFocusedAddonId(compatibleAddons[compatibleAddons.length - 1] ?? null)
       }
     }
-    // 切到半身视图时，若服饰与道具只选了下装/鞋履，自动补选一个半身适用项避免空选
+    // 切到半身视图时，若某附带特写仅选了全身子项，自动补选半身适用项避免空选
     if (SHEET_LAYOUTS.find((l) => l.id === nextLayoutId)?.isBust) {
       setAddonSelections((prev) => {
-        const outfitOpts = addonOptionsMap['outfit-props'] ?? []
-        const curIds = prev['outfit-props']?.optionIds ?? []
-        const kept = curIds.filter((id) =>
-          isAddonSubOptionCompatibleWithLayout('outfit-props', id, nextLayoutId)
-        )
-        if (kept.length > 0) return prev
-        const fallback = outfitOpts.find((o) =>
-          isAddonSubOptionCompatibleWithLayout('outfit-props', o.id, nextLayoutId)
-        )
-        if (!fallback) return prev
-        return { ...prev, 'outfit-props': { optionIds: [fallback.id] } }
+        let changed = false
+        const next = { ...prev }
+        for (const addon of configuredAddons) {
+          if (!isAddonCompatibleWithLayout(addon.id, nextLayoutId)) continue
+          const curIds = prev[addon.id]?.optionIds ?? []
+          const kept = curIds.filter((id) =>
+            isAddonSubOptionCompatibleWithLayout(addon.id, id, nextLayoutId)
+          )
+          if (kept.length > 0) continue
+          const fallback = addon.subOptions.find((o) =>
+            isAddonSubOptionCompatibleWithLayout(addon.id, o.id, nextLayoutId)
+          )
+          if (fallback) {
+            next[addon.id] = { optionIds: [fallback.id] }
+            changed = true
+          }
+        }
+        return changed ? next : prev
       })
     }
   }
@@ -869,7 +1088,7 @@ export function CharacterKitWorkshop({
       validIds.size > 0 ? cur.optionIds.filter((id) => validIds.has(id)) : cur.optionIds
     const exists = activeValidIds.includes(optionId)
     if (exists && activeValidIds.length <= 1) {
-      toast.info('至少保留 1 项，不需要可直接点 × 移除')
+      toast.info('至少保留 1 项，不需要可点击对应标签取消')
       return
     }
     playBrassDialTick()
@@ -995,57 +1214,63 @@ export function CharacterKitWorkshop({
   // 将当前角色设定会话写入 sessionStorage（跳过本地 blob 链接），刷新/切页返回不丢参考图、版面与版本
   useEffect(() => {
     if (mode !== 'turnaround') return
-    try {
-      const persistableSource =
-        source && !source.previewUrl.startsWith('blob:')
-          ? {
-              previewUrl: source.previewUrl,
-              uploadedUrl: source.uploadedUrl,
-              r2Key: source.r2Key,
-              filename: source.filename,
-              sourceBadge: source.sourceBadge,
-            }
-          : source && source.uploadedUrl && !source.uploadedUrl.startsWith('blob:')
+    const timer = window.setTimeout(() => {
+      try {
+        const persistableSource =
+          source && !source.previewUrl.startsWith('blob:')
             ? {
-                previewUrl: source.uploadedUrl,
+                previewUrl: source.previewUrl,
                 uploadedUrl: source.uploadedUrl,
                 r2Key: source.r2Key,
                 filename: source.filename,
                 sourceBadge: source.sourceBadge,
               }
+            : source && source.uploadedUrl && !source.uploadedUrl.startsWith('blob:')
+              ? {
+                  previewUrl: source.uploadedUrl,
+                  uploadedUrl: source.uploadedUrl,
+                  r2Key: source.r2Key,
+                  filename: source.filename,
+                  sourceBadge: source.sourceBadge,
+                }
+              : null
+        const persistableResult =
+          result && result.mode === 'turnaround' && !result.imageUrl.startsWith('blob:')
+            ? result
             : null
-      const persistableResult =
-        result && result.mode === 'turnaround' && !result.imageUrl.startsWith('blob:')
-          ? result
-          : null
-      const persistableVersions = sheetVersions
-        .filter((v) => v.mode === 'turnaround' && !v.imageUrl.startsWith('blob:'))
-        .slice(0, 6)
-      const payload: SheetSessionState = {
-        source: persistableSource,
-        sheetLayoutId,
-        sheetPoseSpecId,
-        sheetAspectRatio,
-        sheetAddonIds,
-        addonSelections,
-        blueprintArrangement,
-        blueprintBlocks,
-        extraNote,
-        specCardName,
-        savedVaultUrls,
-        sheetVersions: persistableVersions,
-        result: persistableResult,
+        const persistableVersions = sheetVersions
+          .filter((v) => v.mode === 'turnaround' && !v.imageUrl.startsWith('blob:'))
+          .slice(0, 6)
+        const payload: SheetSessionState = {
+          userId: user?.id ?? restoredUserIdRef.current,
+          source: persistableSource,
+          sheetLayoutId,
+          sheetPoseSpecId,
+          sheetAspectRatio,
+          sheetAddonIds,
+          addonSelections,
+          blueprintArrangement,
+          blueprintBlocks,
+          extraNote,
+          specCardName,
+          savedVaultUrls,
+          sheetVersions: persistableVersions,
+          result: persistableResult,
+          pendingJob: pendingJob && pendingJob.mode === 'turnaround' ? pendingJob : null,
+        }
+        window.sessionStorage.setItem(SHEET_SESSION_KEY, JSON.stringify(payload))
+      } catch {
+        // 忽略隐私模式或配额异常
       }
-      window.sessionStorage.setItem(SHEET_SESSION_KEY, JSON.stringify(payload))
-    } catch {
-      // 忽略隐私模式或配额异常
-    }
+    }, 280)
+    return () => window.clearTimeout(timer)
   }, [
     addonSelections,
     blueprintArrangement,
     blueprintBlocks,
     extraNote,
     mode,
+    pendingJob,
     result,
     savedVaultUrls,
     sheetAddonIds,
@@ -1055,52 +1280,58 @@ export function CharacterKitWorkshop({
     sheetVersions,
     source,
     specCardName,
+    user?.id,
   ])
 
-  // 将当前表情包精修会话写入 sessionStorage（跳过本地 blob 链接），刷新不丢参考图、排版与拖拽位置
+  // 将当前表情包精修会话防抖写入 sessionStorage（跳过本地 blob 链接），刷新不丢参考图、排版与拖拽位置
   useEffect(() => {
     if (mode !== 'stickers') return
-    try {
-      const persistableSource =
-        source && !source.previewUrl.startsWith('blob:')
-          ? {
-              previewUrl: source.previewUrl,
-              uploadedUrl: source.uploadedUrl,
-              r2Key: source.r2Key,
-              filename: source.filename,
-              sourceBadge: source.sourceBadge,
-            }
-          : source && source.uploadedUrl && !source.uploadedUrl.startsWith('blob:')
+    const timer = window.setTimeout(() => {
+      try {
+        const persistableSource =
+          source && !source.previewUrl.startsWith('blob:')
             ? {
-                previewUrl: source.uploadedUrl,
+                previewUrl: source.previewUrl,
                 uploadedUrl: source.uploadedUrl,
                 r2Key: source.r2Key,
                 filename: source.filename,
                 sourceBadge: source.sourceBadge,
               }
+            : source && source.uploadedUrl && !source.uploadedUrl.startsWith('blob:')
+              ? {
+                  previewUrl: source.uploadedUrl,
+                  uploadedUrl: source.uploadedUrl,
+                  r2Key: source.r2Key,
+                  filename: source.filename,
+                  sourceBadge: source.sourceBadge,
+                }
+              : null
+        const persistableResult =
+          result && result.mode === 'stickers' && !result.imageUrl.startsWith('blob:')
+            ? result
             : null
-      const persistableResult =
-        result && result.mode === 'stickers' && !result.imageUrl.startsWith('blob:')
-          ? result
-          : null
-      const payload: StickerSessionState = {
-        source: persistableSource,
-        stickerGridId,
-        stickerStyleId,
-        stickerThemeId,
-        customStickerCells,
-        removeBg,
-        captionStyle,
-        captionFont,
-        captionColor,
-        captionScale,
-        captionPositions,
-        result: persistableResult,
+        const payload: StickerSessionState = {
+          userId: user?.id ?? restoredUserIdRef.current,
+          source: persistableSource,
+          stickerGridId,
+          stickerStyleId,
+          stickerThemeId,
+          customStickerCells,
+          removeBg,
+          captionStyle,
+          captionFont,
+          captionColor,
+          captionScale,
+          captionPositions,
+          result: persistableResult,
+          pendingJob: pendingJob && pendingJob.mode === 'stickers' ? pendingJob : null,
+        }
+        window.sessionStorage.setItem(STICKER_SESSION_KEY, JSON.stringify(payload))
+      } catch {
+        // 忽略隐私模式或配额异常
       }
-      window.sessionStorage.setItem(STICKER_SESSION_KEY, JSON.stringify(payload))
-    } catch {
-      // 忽略隐私模式或配额异常
-    }
+    }, 280)
+    return () => window.clearTimeout(timer)
   }, [
     captionColor,
     captionFont,
@@ -1109,18 +1340,31 @@ export function CharacterKitWorkshop({
     captionStyle,
     customStickerCells,
     mode,
+    pendingJob,
     removeBg,
     result,
     source,
     stickerGridId,
     stickerStyleId,
     stickerThemeId,
+    user?.id,
   ])
 
   // 仅在结果图、网格规格或去白底开关变化时切出 512×512 纯净角色图；配字与拖拽 0ms 纯前端实时生效
   useEffect(() => {
     if (!result || result.mode !== 'stickers') return
     let cancelled = false
+    const sliceScope = `${result.imageUrl}|${activeResultGrid.rows}x${activeResultGrid.cols}`
+    if (lastSliceScopeRef.current !== sliceScope) {
+      lastSliceScopeRef.current = sliceScope
+      const prevUrls = tileUrlsRef.current
+      tileUrlsRef.current = []
+      setSlicedTiles([])
+      if (prevUrls.length > 0) {
+        window.setTimeout(() => prevUrls.forEach((u) => URL.revokeObjectURL(u)), 200)
+      }
+    }
+    setSliceError('')
     const timer = window.setTimeout(() => {
       setSlicing(true)
       sliceGridImage({
@@ -1141,12 +1385,17 @@ export function CharacterKitWorkshop({
           const prevUrls = tileUrlsRef.current
           tileUrlsRef.current = tiles.map((t) => t.dataUrl)
           setSlicedTiles(tiles)
+          setSliceError('')
           if (prevUrls.length > 0) {
             window.setTimeout(() => prevUrls.forEach((u) => URL.revokeObjectURL(u)), 200)
           }
         })
         .catch((err) => {
-          if (!cancelled) toast.error(err instanceof Error ? err.message : '自动切图失败')
+          if (!cancelled) {
+            const msg = err instanceof Error ? err.message : '自动切图失败'
+            setSliceError(msg)
+            toast.error(msg)
+          }
         })
         .finally(() => {
           if (!cancelled) setSlicing(false)
@@ -1156,7 +1405,7 @@ export function CharacterKitWorkshop({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [activeResultGrid.cols, activeResultGrid.rows, removeBg, result])
+  }, [activeResultGrid.cols, activeResultGrid.rows, removeBg, result, sliceRetrySeq])
 
   // 设定图自动提取 5 色主色卡
   const activeResultSheetLayout = useMemo(() => {
@@ -1212,9 +1461,17 @@ export function CharacterKitWorkshop({
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (running) return
+      if (running || sourcePickerOpen || zoomUrl !== null || publishJob !== null) return
       const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          Boolean(target.closest('[role="dialog"]')))
+      ) {
+        return
+      }
       const items = e.clipboardData?.items
       if (!items) return
       for (const item of items) {
@@ -1230,7 +1487,7 @@ export function CharacterKitWorkshop({
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [applyLocalFile, running])
+  }, [applyLocalFile, publishJob, running, sourcePickerOpen, zoomUrl])
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -1245,7 +1502,7 @@ export function CharacterKitWorkshop({
       objectUrlRef.current = null
     }
     playMechanicalSwitch(0.92)
-    setSyncedInitialSource(undefined)
+    setFailedSourceUrl(null)
     setSource(null)
   }
 
@@ -1326,12 +1583,26 @@ export function CharacterKitWorkshop({
       }
       let fileToUpload = draft.file
       if (!fileToUpload) {
-        const res = await fetch(draft.previewUrl, { credentials: 'include' })
-        if (!res.ok) throw new Error('读取角色参考图失败，请重新选择')
-        const blob = await res.blob()
-        fileToUpload = new File([blob], draft.filename || 'character.png', {
-          type: blob.type || 'image/png',
-        })
+        try {
+          const res = await fetch(draft.previewUrl, { credentials: 'include' })
+          if (res.ok) {
+            const blob = await res.blob()
+            fileToUpload = new File([blob], draft.filename || 'character.png', {
+              type: blob.type || 'image/png',
+            })
+          } else if (/^https:\/\//i.test(draft.previewUrl)) {
+            return { url: draft.previewUrl }
+          } else {
+            throw new Error('读取角色参考图失败，请重新选择')
+          }
+        } catch (err) {
+          if (/^https:\/\//i.test(draft.previewUrl)) {
+            return { url: draft.previewUrl }
+          }
+          throw err instanceof Error && err.message.includes('读取角色参考图失败')
+            ? err
+            : new Error('读取角色参考图失败，请重新选择')
+        }
       }
       const optimized = await compressReferenceBlob(fileToUpload, draft.filename || 'character.png')
       const uploaded = await uploadReferenceFileApi({
@@ -1350,6 +1621,112 @@ export function CharacterKitWorkshop({
     []
   )
 
+  // 切回页面或刷新后自动恢复仍在云端运行/排队的角色设定或表情包任务轮询
+  useEffect(() => {
+    if (!user?.id || !pendingJob?.jobId || pendingJob.mode !== mode) return
+    if (resumedJobIdRef.current === pendingJob.jobId) return
+    resumedJobIdRef.current = pendingJob.jobId
+    const target = pendingJob
+    let cancelled = false
+    let round = 0
+
+    const poll = async () => {
+      if (cancelled || !mountedRef.current) return
+      round += 1
+      if (round > 90) {
+        patchKitSession(target.mode, (prev) => ({ ...prev, pendingJob: null }))
+        setPendingJob(null)
+        setRunning(false)
+        setProgressText('')
+        toast.info('等待超时，可稍后到「我的作品」查看成图')
+        return
+      }
+      try {
+        const polled = await fetchGenerationByIdApi(target.jobId)
+        if (cancelled || !mountedRef.current) return
+        if (polled.job.status === 'succeeded' && polled.job.imageUrl) {
+          const snap: ResultSnapshot = {
+            mode: target.mode,
+            imageUrl: polled.job.imageUrl,
+            job: polled.job,
+            title: target.title,
+            sheetLayoutId: target.sheetLayoutId,
+            stickerGridId: target.stickerGridId,
+          }
+          patchKitSession(target.mode, (prev) => ({
+            ...prev,
+            pendingJob: null,
+            result: snap,
+            ...(target.mode === 'turnaround'
+              ? {
+                  sheetVersions: [
+                    snap,
+                    ...(prev.sheetVersions ?? []).filter((v) => v.imageUrl !== snap.imageUrl),
+                  ].slice(0, 6),
+                }
+              : {}),
+          }))
+          setPendingJob(null)
+          setRunning(false)
+          setProgressText('')
+          setResult(snap)
+          if (target.mode === 'turnaround') {
+            setSheetVersions((prev) =>
+              [snap, ...prev.filter((item) => item.imageUrl !== snap.imageUrl)].slice(0, 6)
+            )
+          }
+          playInkStamp()
+          void refreshBootstrap()
+          return
+        }
+        if (polled.job.status === 'failed' || polled.job.status === 'cancelled') {
+          patchKitSession(target.mode, (prev) => ({ ...prev, pendingJob: null }))
+          const msg =
+            polled.job.errorMessage ||
+            (polled.job.status === 'cancelled' ? '任务已取消' : '生成失败，积分已全额退还')
+          setPendingJob(null)
+          setRunning(false)
+          setProgressText('')
+          setErrorMessage(msg)
+          toast.error(msg)
+          void refreshBootstrap()
+          return
+        }
+        setProgressText(
+          polled.job.status === 'queued' ? '云端排队中…' : `正在绘制${target.title}…`
+        )
+        pollTimerRef.current = window.setTimeout(() => void poll(), 2500)
+      } catch {
+        if (cancelled || !mountedRef.current) return
+        pollTimerRef.current = window.setTimeout(() => void poll(), 3500)
+      }
+    }
+
+    void poll()
+    return () => {
+      cancelled = true
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current)
+        pollTimerRef.current = null
+      }
+    }
+  }, [mode, pendingJob, refreshBootstrap, user?.id])
+
+  const handleCancelGenerate = () => {
+    if (!running) return
+    controllerRef.current?.abort()
+    controllerRef.current = null
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+    patchKitSession(mode, (prev) => ({ ...prev, pendingJob: null }))
+    setPendingJob(null)
+    setRunning(false)
+    setProgressText('')
+    toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
+  }
+
   const handleGenerateKit = async () => {
     if (!user) {
       openAuthModal('login')
@@ -1367,7 +1744,7 @@ export function CharacterKitWorkshop({
       toast.error('当前没有支持图生图的可用画笔')
       return
     }
-    if (user.creditBalance < activeBrush.cost) {
+    if (user.role !== 'admin' && user.creditBalance < activeBrush.cost) {
       toast.error(`积分不足：本次生成需 ${activeBrush.cost} 积分`)
       openAccountModal('redeem')
       return
@@ -1411,7 +1788,18 @@ export function CharacterKitWorkshop({
 
     setRunning(true)
     setErrorMessage('')
-    if (chosenMode === 'stickers') setCaptionPositions({})
+    if (chosenMode === 'stickers') {
+      setCaptionPositions((prev) => {
+        const keys = Object.keys(prev)
+        if (!keys.some((k) => Number(k) >= activeStickerGrid.count)) return prev
+        const next: Record<number, StickerCaptionCoord> = {}
+        for (const k of keys) {
+          const idx = Number(k)
+          if (idx >= 0 && idx < activeStickerGrid.count) next[idx] = prev[idx]!
+        }
+        return next
+      })
+    }
     setProgressText('正在上传角色参考图…')
     playCameraShutter()
 
@@ -1459,7 +1847,21 @@ export function CharacterKitWorkshop({
         {
           signal: controller.signal,
           onProgress: (p) => {
-            setProgressText(p.message || `正在绘制${kitTitle}…`)
+            const nextText = p.message || `正在绘制${kitTitle}…`
+            if (p.jobId) {
+              resumedJobIdRef.current = p.jobId
+              const nextPending: PendingKitJob = {
+                jobId: p.jobId,
+                mode: chosenMode,
+                title: kitTitle,
+                sheetLayoutId: chosenLayoutId,
+                stickerGridId: chosenGridId,
+                progressText: nextText,
+              }
+              patchKitSession(chosenMode, (prev) => ({ ...prev, pendingJob: nextPending }))
+              if (mountedRef.current) setPendingJob(nextPending)
+            }
+            if (mountedRef.current) setProgressText(nextText)
           },
         }
       )
@@ -1474,14 +1876,29 @@ export function CharacterKitWorkshop({
           sheetLayoutId: chosenLayoutId,
           stickerGridId: chosenGridId,
         }
-        setResult(snap)
-        if (chosenMode === 'turnaround') {
-          setSheetVersions((prev) => [
-            snap,
-            ...prev.filter((item) => item.imageUrl !== snap.imageUrl),
-          ].slice(0, 6))
+        patchKitSession(chosenMode, (prev) => ({
+          ...prev,
+          pendingJob: null,
+          result: snap,
+          ...(chosenMode === 'turnaround'
+            ? {
+                sheetVersions: [
+                  snap,
+                  ...(prev.sheetVersions ?? []).filter((item) => item.imageUrl !== snap.imageUrl),
+                ].slice(0, 6),
+              }
+            : {}),
+        }))
+        if (mountedRef.current) {
+          setPendingJob(null)
+          setResult(snap)
+          if (chosenMode === 'turnaround') {
+            setSheetVersions((prev) =>
+              [snap, ...prev.filter((item) => item.imageUrl !== snap.imageUrl)].slice(0, 6)
+            )
+          }
+          playInkStamp()
         }
-        playInkStamp()
         void refreshBootstrap()
       }
 
@@ -1492,11 +1909,25 @@ export function CharacterKitWorkshop({
 
       if (res.kind === 'queued') {
         const queuedJobId = res.job.id
-        setProgressText(`云端排队中（前方 ${Math.max(0, res.queueInfo.aheadCount)} 项）…`)
+        const queuedText = `云端排队中（前方 ${Math.max(0, res.queueInfo.aheadCount)} 项）…`
+        resumedJobIdRef.current = queuedJobId
+        const nextPending: PendingKitJob = {
+          jobId: queuedJobId,
+          mode: chosenMode,
+          title: kitTitle,
+          sheetLayoutId: chosenLayoutId,
+          stickerGridId: chosenGridId,
+          progressText: queuedText,
+        }
+        patchKitSession(chosenMode, (prev) => ({ ...prev, pendingJob: nextPending }))
+        if (mountedRef.current) {
+          setPendingJob(nextPending)
+          setProgressText(queuedText)
+        }
         for (let round = 0; round < 90; round++) {
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted || !mountedRef.current) return
           await new Promise((r) => window.setTimeout(r, 2500))
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted || !mountedRef.current) return
           const polled = await fetchGenerationByIdApi(queuedJobId)
           if (polled.job.status === 'succeeded' && polled.job.imageUrl) {
             commitResult(polled.job)
@@ -1506,18 +1937,28 @@ export function CharacterKitWorkshop({
             throw new Error(polled.job.errorMessage || '生成失败，积分已全额退还')
           }
         }
-        throw new Error('生成超时，请稍后在云端作品集查看')
+        throw new Error('生成超时，请稍后在作品集查看')
       }
 
       throw new Error('未返回成品图像')
     } catch (err) {
       if (controller.signal.aborted) return
-      const msg = err instanceof Error ? err.message : '生成失败，请稍后重试'
-      setErrorMessage(msg)
-      toast.error(msg)
+      patchKitSession(chosenMode, (prev) => ({ ...prev, pendingJob: null }))
+      if (mountedRef.current) {
+        setPendingJob(null)
+        const msg = err instanceof Error ? err.message : '生成失败，请稍后重试'
+        setErrorMessage(msg)
+        toast.error(msg)
+      }
       void refreshBootstrap()
     } finally {
-      if (!controller.signal.aborted) setRunning(false)
+      if (controllerRef.current === controller) {
+        controllerRef.current = null
+        if (mountedRef.current) {
+          setRunning(false)
+          setProgressText('')
+        }
+      }
     }
   }
 
@@ -1560,7 +2001,7 @@ export function CharacterKitWorkshop({
       triggerDownload(blobUrl, downloadFileName(prefix, '', 'zip'))
       window.setTimeout(() => URL.revokeObjectURL(blobUrl), 30000)
       playInkStamp()
-      toast.success(`已打包下载 ${tiles.length} 张图片 (.zip)`)
+      toast.success(`已打包下载 ${tiles.length} 张图片`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '打包 ZIP 失败')
     } finally {
@@ -1575,7 +2016,7 @@ export function CharacterKitWorkshop({
       const cardTitle = specCardName.trim() || result.title
       const subtitle =
         visiblePalette.length > 0
-          ? `${activeResultSheetLayout.subtitle} · ${visiblePalette.length} COLOR SWATCHES`
+          ? `${activeResultSheetLayout.subtitle} · ${visiblePalette.length} 组主色`
           : activeResultSheetLayout.subtitle
       const blob = await renderCharacterSpecCardPng({
         imageUrl: result.imageUrl,
@@ -1651,10 +2092,11 @@ export function CharacterKitWorkshop({
       })
       const savedUrl = result.imageUrl
       setSavedVaultUrls((prev) => (prev.includes(savedUrl) ? prev : [...prev, savedUrl]))
+      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
       playInkStamp()
-      toast.success('已将整张设定图存入私人人像素材库')
+      toast.success('已存入我的素材')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '存入私人库失败')
+      toast.error(err instanceof Error ? err.message : '存入素材失败')
     } finally {
       setSavingSheetToVault(false)
     }
@@ -1673,9 +2115,11 @@ export function CharacterKitWorkshop({
 
   const handleSendToStudio = () => {
     if (!result?.imageUrl) return
-    clearRecipe()
+    clearRecipe({ silent: true })
     setStudioMode('prompt')
     setUserPrompt('')
+    setSceneNote('')
+    setRemixGallerySource(null)
     const r2Key = result.imageUrl.startsWith('/api/files/')
       ? result.imageUrl.slice('/api/files/'.length)
       : undefined
@@ -1683,21 +2127,10 @@ export function CharacterKitWorkshop({
       name: result.title,
       url: result.imageUrl,
       r2Key,
+      silent: true,
     })
     toast.success('已带入创作台继续精修')
     void navigate({ to: '/studio' })
-  }
-
-  const handleUseSheetForStickers = () => {
-    if (!result || result.mode !== 'turnaround') return
-    playInkStamp()
-    void navigate({ to: '/stickers', search: { source: result.imageUrl } })
-  }
-
-  const handleUseSheetForTwoShot = () => {
-    if (!result || result.mode !== 'turnaround') return
-    playInkStamp()
-    void navigate({ to: '/two-shot', search: { source: result.imageUrl } })
   }
 
   const handleCopyTilePng = async (tile: SlicedGridTile, idx: number) => {
@@ -1774,7 +2207,7 @@ export function CharacterKitWorkshop({
       ))
 
   return (
-    <div className="flex w-full flex-1 flex-col gap-5 pb-10">
+    <div className="flex w-full flex-1 flex-col gap-5">
       <input
         ref={fileInputRef}
         type="file"
@@ -1783,41 +2216,80 @@ export function CharacterKitWorkshop({
         onChange={handleFileChange}
       />
 
-      {/* 页头：与全站统一（和纸宋体大标题 + 极简右工具） */}
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border/75 pb-5">
-        <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
-          <EditorialTextEffect text={pageTitle} stagger={0.04} />
-        </h1>
+      {/* 页头：左操作（和纸宋体大标题 + 快捷入口）、右实时状态 */}
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border/75 pb-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
+            <EditorialTextEffect text={pageTitle} stagger={0.04} />
+          </h1>
 
-        {mode === 'stickers' && (
-          <div className="flex items-center gap-2">
-            <input
-              ref={directSliceInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/avif"
-              className="hidden"
-              onChange={handleDirectSliceUpload}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              title="已有 2×2 / 3×3 / 4×3 表情拼图？跳过生成直接切图、去白底并配字"
-              onClick={() => {
-                playBrassDialTick()
-                directSliceInputRef.current?.click()
-              }}
-              className="h-9 rounded-full px-3.5 text-xs font-medium"
+          {mode === 'turnaround' && boundCharacter && (
+            <Link
+              to="/cast"
+              search={{ id: boundCharacter.id }}
+              className="inline-flex h-8 items-center gap-2 rounded-full border border-[#E5A918]/55 bg-[#E5A918]/12 pr-3 pl-1.5 text-xs font-semibold text-[#7A5200] transition-colors hover:bg-[#E5A918]/20 dark:text-[#F5C443]"
             >
-              <ScissorsIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
-              <span>切分已有拼图</span>
-            </Button>
-          </div>
+              <img
+                src={boundCharacter.coverUrl}
+                alt={boundCharacter.name}
+                className="size-5 rounded-full object-cover object-top"
+              />
+              <span>为 @{boundCharacter.name} 制作设定图</span>
+            </Link>
+          )}
+
+          {mode === 'stickers' && (
+            <>
+              <input
+                ref={directSliceInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/avif"
+                className="hidden"
+                onChange={handleDirectSliceUpload}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                title="已有 2×2 / 3×3 / 4×3 表情拼图？跳过生成直接切图、去白底并配字"
+                onClick={() => {
+                  playBrassDialTick()
+                  directSliceInputRef.current?.click()
+                }}
+                className="h-8.5 rounded-full px-3.5 text-xs font-medium"
+              >
+                <ScissorsIcon className="size-3.5 text-muted-foreground" />
+                <span>切分已有拼图</span>
+              </Button>
+            </>
+          )}
+        </div>
+
+        {(running || result) && (
+          <span className="ed-oval-stamp bg-card/85 text-foreground">
+            <span
+              aria-hidden="true"
+              className={cn(
+                'size-1.5 rounded-full',
+                running ? 'animate-pulse bg-[#E5A918] motion-reduce:animate-none' : 'bg-[#19857B]'
+              )}
+            />
+            <span>
+              {running
+                ? '生成中…'
+                : result?.mode === 'stickers' && !result.job
+                  ? '切图就绪'
+                  : '已完成'}
+            </span>
+          </span>
         )}
       </header>
 
       {/* ==================== 主工作台（与 /extract 统一 12 列和纸玻璃双栏） ==================== */}
-      <div ref={topConsoleRef} className="grid items-stretch gap-5 lg:grid-cols-12 lg:items-start">
-        {/* 左栏（5 列）：参考图（桌面端吸顶跟随，消除底部大片留白） */}
+      <div
+        ref={topConsoleRef}
+        className="grid items-stretch gap-5 lg:grid-cols-12 lg:items-start lg:gap-6"
+      >
+        {/* 左栏（5 列）：参考图（首屏饱满 + 桌面端吸顶跟随） */}
         <section
           onDragOver={(e) => {
             e.preventDefault()
@@ -1830,7 +2302,7 @@ export function CharacterKitWorkshop({
           }}
           onDrop={handleDropFile}
           className={cn(
-            'atelier-glass relative flex flex-col overflow-hidden rounded-[22px] transition-shadow lg:sticky lg:top-20 lg:col-span-5',
+            'atelier-glass relative flex flex-col overflow-hidden rounded-[22px] transition-shadow lg:sticky lg:top-20 lg:col-span-5 lg:h-[min(600px,calc(100dvh-10.5rem))]',
             dragOver && 'ring-2 ring-[#E5A918]'
           )}
         >
@@ -1839,128 +2311,30 @@ export function CharacterKitWorkshop({
             className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px]"
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-sm font-semibold text-foreground">参考图</span>
-              <button
-                type="button"
-                disabled={running}
-                onClick={() => {
-                  playBrassDialTick()
-                  fileInputRef.current?.click()
-                }}
-                className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:border-[#E5A918]/65 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <UploadIcon className="size-3 text-[#855B00] dark:text-[#F5C443]" />
-                <span>本地</span>
-              </button>
-              <button
-                type="button"
-                disabled={running}
-                onClick={() => {
-                  playBrassDialTick()
-                  setSourcePickerTab('gallery')
-                  setSourcePickerOpen(true)
-                }}
-                className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:border-[#E5A918]/65 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <ImagesIcon className="size-3 text-[#19857B] dark:text-[#4FD1C5]" />
-                <span>画廊</span>
-              </button>
-              <button
-                type="button"
-                disabled={running}
-                onClick={() => {
-                  playBrassDialTick()
-                  setSourcePickerTab('vault')
-                  setSourcePickerOpen(true)
-                }}
-                className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:border-[#E5A918]/65 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <BookmarkIcon className="size-3 text-[#855B00] dark:text-[#F5C443]" />
-                <span>素材</span>
-              </button>
-              <button
-                type="button"
-                disabled={running}
-                onClick={() => {
-                  playBrassDialTick()
-                  setSourcePickerTab('works')
-                  setSourcePickerOpen(true)
-                }}
-                className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:border-[#E5A918]/65 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <FolderHeartIcon className="size-3 text-[#D9381E] dark:text-[#FF7A63]" />
-                <span>作品集</span>
-                {recentSucceededWorks.length > 0 && (
-                  <span className="font-mono text-xs opacity-65 tabular-nums">
-                    {recentSucceededWorks.length}
-                  </span>
-                )}
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              {source && (
-                <>
-                  {source.sourceBadge && (
-                    <span className="hidden rounded-full bg-secondary/75 px-2 py-0.5 text-xs text-muted-foreground sm:inline">
-                      {source.sourceBadge}
-                    </span>
-                  )}
-                  {!sourceLoadError && (
-                    <button
-                      type="button"
-                      aria-label="查看大图"
-                      title="查看大图"
-                      onClick={() => setZoomUrl({ url: source.previewUrl, title: '参考图' })}
-                      className="inline-flex size-7.5 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-secondary/50 text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
-                    >
-                      <ZoomInIcon className="size-3.5" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={running}
-                    aria-label="清空参考图"
-                    title="清空"
-                    onClick={handleClearSource}
-                    className="inline-flex size-7.5 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-secondary/50 text-muted-foreground transition-colors hover:border-destructive/60 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    <XIcon className="size-3.5" />
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
+          <ReferenceSourceBar
+            hasSource={Boolean(source)}
+            sourceBadge={source?.sourceBadge}
+            disabled={running}
+            clearTitle={running ? '生成中暂不可清空' : '清空'}
+            onPickLocal={() => fileInputRef.current?.click()}
+            onOpenPicker={() => {
+              setSourcePickerTab(user ? 'works' : 'gallery')
+              setSourcePickerOpen(true)
+            }}
+            onClearSource={handleClearSource}
+          />
 
           <div
-            className="relative flex min-h-[340px] flex-1 items-center justify-center bg-[#EAE5DA]/65 p-5 lg:min-h-[420px] dark:bg-[#161513]/85"
+            className="relative flex min-h-[340px] flex-1 items-center justify-center bg-[#EAE5DA]/65 p-5 lg:min-h-0 dark:bg-[#161513]/85"
             style={{
               backgroundImage:
-                'radial-gradient(66% 56% at 50% 42%, rgba(229,169,24,0.08) 0%, rgba(217,56,30,0.02) 52%, transparent 76%)',
+                'radial-gradient(66% 56% at 50% 42%, rgba(229,169,24,0.08) 0%, transparent 74%)',
             }}
           >
-            {source && (
-              <>
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute top-4 left-4 size-3.5 border-t-2 border-l-2 border-[#855B00]/35 dark:border-[#E5A918]/45"
-                />
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute top-4 right-4 size-3.5 border-t-2 border-r-2 border-[#855B00]/35 dark:border-[#E5A918]/45"
-                />
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute bottom-4 left-4 size-3.5 border-b-2 border-l-2 border-[#855B00]/35 dark:border-[#E5A918]/45"
-                />
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute right-4 bottom-4 size-3.5 border-r-2 border-b-2 border-[#855B00]/35 dark:border-[#E5A918]/45"
-                />
-              </>
-            )}
+            <span aria-hidden="true" className="pointer-events-none absolute top-4 left-4 size-3 border-t-2 border-l-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
+            <span aria-hidden="true" className="pointer-events-none absolute top-4 right-4 size-3 border-t-2 border-r-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
+            <span aria-hidden="true" className="pointer-events-none absolute bottom-4 left-4 size-3 border-b-2 border-l-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
+            <span aria-hidden="true" className="pointer-events-none absolute right-4 bottom-4 size-3 border-r-2 border-b-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
 
             {source ? (
               sourceLoadError ? (
@@ -1987,7 +2361,7 @@ export function CharacterKitWorkshop({
                     src={source.previewUrl}
                     alt="参考图"
                     onError={() => setFailedSourceUrl(source.previewUrl)}
-                    className="block max-h-[480px] max-w-full object-contain"
+                    className="block max-h-full max-w-full object-contain"
                   />
                   {running && (
                     <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -2014,23 +2388,15 @@ export function CharacterKitWorkshop({
                 </button>
               )
             ) : (
-              <button
-                type="button"
+              <ReferenceEmptyDropzone
+                title={mode === 'turnaround' ? '放入角色参考图' : '放入角色参考图制作表情包'}
                 disabled={running}
-                onClick={() => {
-                  playBrassDialTick()
-                  fileInputRef.current?.click()
+                onPickLocal={() => fileInputRef.current?.click()}
+                onOpenPicker={() => {
+                  setSourcePickerTab(user ? 'works' : 'gallery')
+                  setSourcePickerOpen(true)
                 }}
-                className="group flex h-full w-full cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-foreground/20 bg-card/55 px-5 py-8 text-center transition-colors hover:border-[#E5A918]/65 hover:bg-card/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A918] disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/15 dark:bg-white/[0.025] dark:hover:bg-white/[0.04]"
-              >
-                <div className="relative flex size-14 items-center justify-center rounded-full border border-[#E5A918]/45 bg-gradient-to-br from-white via-[#F4F0E6] to-[#E8E2D5] shadow-[0_10px_24px_rgba(20,18,14,0.10)] transition-transform duration-200 group-hover:scale-105 dark:from-[#2A2824] dark:via-[#1F1E1A] dark:to-[#161513]">
-                  <ImagePlusIcon className="size-5 text-[#855B00] dark:text-[#F5C443]" />
-                </div>
-                <div className="space-y-1">
-                  <div className="text-sm font-semibold text-foreground">上传角色图</div>
-                  <p className="text-xs text-muted-foreground">点击选择、拖入或 Ctrl+V 粘贴</p>
-                </div>
-              </button>
+              />
             )}
           </div>
         </section>
@@ -2097,7 +2463,7 @@ export function CharacterKitWorkshop({
                             {active && (
                               <span
                                 aria-hidden="true"
-                                className="size-1.5 shrink-0 rounded-full bg-[#D9381E] dark:bg-[#F5C443]"
+                                className="size-1.5 shrink-0 rounded-full bg-[#E5A918] dark:bg-[#F5C443]"
                               />
                             )}
                             <span className="truncate">{layout.label}</span>
@@ -2149,7 +2515,7 @@ export function CharacterKitWorkshop({
                             {active && (
                               <span
                                 aria-hidden="true"
-                                className="size-1.5 shrink-0 rounded-full bg-[#D9381E] dark:bg-[#F5C443]"
+                                className="size-1.5 shrink-0 rounded-full bg-[#E5A918] dark:bg-[#F5C443]"
                               />
                             )}
                             <span>{pose.label}</span>
@@ -2203,16 +2569,15 @@ export function CharacterKitWorkshop({
                         <button
                           type="button"
                           aria-pressed={active}
-                          title={compatible ? addon.hint : '半身视图不适用'}
+                          title={
+                            compatible
+                              ? active
+                                ? `点击取消「${addon.label}」`
+                                : addon.hint
+                              : '半身视图不适用'
+                          }
                           disabled={running || !compatible}
-                          onClick={() => {
-                            if (active) {
-                              playBrassDialTick()
-                              setFocusedAddonId(isFocused ? null : addon.id)
-                            } else {
-                              handleToggleSheetAddon(addon.id)
-                            }
-                          }}
+                          onClick={() => handleToggleSheetAddon(addon.id)}
                           className="inline-flex h-full cursor-pointer items-center gap-1.5 px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45"
                         >
                           <span
@@ -2221,21 +2586,30 @@ export function CharacterKitWorkshop({
                             style={{ backgroundColor: addon.accentHex }}
                           />
                           <span>{addon.label}</span>
-                          {active && (
-                            <span className="font-mono text-xs text-[#855B00] dark:text-[#F5C443]">
-                              {pickedCount}
-                            </span>
-                          )}
                         </button>
-                        {active && !running && (
+                        {active && (
                           <button
                             type="button"
-                            aria-label={`移除 ${addon.label}`}
-                            title={`移除 ${addon.label}`}
-                            onClick={() => handleToggleSheetAddon(addon.id)}
-                            className="inline-flex h-full cursor-pointer items-center border-l border-border/60 pr-2.5 pl-1.5 text-muted-foreground transition-colors hover:text-destructive"
+                            disabled={running}
+                            aria-expanded={isFocused}
+                            aria-label={
+                              isFocused
+                                ? `收起 ${addon.label} 细项`
+                                : `展开 ${addon.label} 细项`
+                            }
+                            title={isFocused ? '收起细项' : '展开选择细项'}
+                            onClick={() => {
+                              playBrassDialTick()
+                              setFocusedAddonId(isFocused ? null : addon.id)
+                            }}
+                            className="inline-flex h-full cursor-pointer items-center gap-1 border-l border-border/60 pr-2.5 pl-2 text-xs text-[#855B00] transition-colors hover:bg-card/80 disabled:cursor-not-allowed disabled:opacity-45 dark:text-[#F5C443]"
                           >
-                            <XIcon className="size-3" />
+                            <span className="font-mono tabular-nums">{pickedCount}</span>
+                            {isFocused ? (
+                              <ChevronUpIcon className="size-3.5" />
+                            ) : (
+                              <ChevronDownIcon className="size-3.5" />
+                            )}
                           </button>
                         )}
                       </div>
@@ -2246,16 +2620,18 @@ export function CharacterKitWorkshop({
                 {activeFocusedAddonSpec && (
                   <div className="space-y-2.5 rounded-xl bg-secondary/45 p-3">
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-                        <span
-                          className="size-2 rounded-full"
-                          style={{ backgroundColor: activeFocusedAddonSpec.accentHex }}
-                        />
-                        <span>{activeFocusedAddonSpec.label}</span>
-                      </span>
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-muted-foreground tabular-nums">
-                          已选{' '}
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                          <span
+                            className="size-2 rounded-full"
+                            style={{ backgroundColor: activeFocusedAddonSpec.accentHex }}
+                          />
+                          <span>{activeFocusedAddonSpec.label}</span>
+                        </span>
+                      </div>
+                      <span className="text-muted-foreground tabular-nums">
+                        已选{' '}
+                        <span className="font-mono">
                           {
                             getAddonSelectedLabels(
                               activeFocusedAddonSpec.id,
@@ -2263,8 +2639,8 @@ export function CharacterKitWorkshop({
                               activeFocusedAddonSpec.subOptions,
                               Boolean(activeSheetLayout.isBust)
                             ).length
-                          }{' '}
-                          /{' '}
+                          }
+                          /
                           {
                             activeFocusedAddonSpec.subOptions.filter((o) =>
                               isAddonSubOptionCompatibleWithLayout(
@@ -2275,17 +2651,7 @@ export function CharacterKitWorkshop({
                             ).length
                           }
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            playBrassDialTick()
-                            setFocusedAddonId(null)
-                          }}
-                          className="cursor-pointer rounded-full px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
-                        >
-                          收起
-                        </button>
-                      </div>
+                      </span>
                     </div>
 
                     <div className="flex flex-wrap gap-1.5">
@@ -2355,7 +2721,7 @@ export function CharacterKitWorkshop({
                 onChange={(e) => setExtraNote(e.target.value)}
                 maxLength={200}
                 placeholder="补充细节，如：补全背面长发层次、保留左耳耳饰（可选）"
-                className="h-9 rounded-xl border-border/90 bg-card text-base sm:text-xs dark:border-white/15 dark:bg-[#161513]/90"
+                className="h-9 rounded-xl border-border/85 bg-card/85 text-base focus:border-[#E5A918]/70 sm:text-xs dark:border-white/15 dark:bg-[#161513]/90"
               />
             </div>
           ) : (
@@ -2419,11 +2785,6 @@ export function CharacterKitWorkshop({
                       )
                     })}
                   </div>
-                  {activeStickerStyle.id === 'original' && stickerGridId === '4x3' && (
-                    <p className="text-xs font-medium text-[#855B00] dark:text-[#F5C443]">
-                      原画风细节较密，建议选 2×2 或 3×3
-                    </p>
-                  )}
                 </div>
               </div>
 
@@ -2440,7 +2801,7 @@ export function CharacterKitWorkshop({
                       }}
                       className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-card"
                     >
-                      <PencilIcon className="size-3 text-[#855B00] dark:text-[#F5C443]" />
+                      <PencilIcon className="size-3 text-muted-foreground" />
                       <span>{scriptEditorOpen ? '收起编辑' : '编辑每格'}</span>
                     </button>
                     {cellsCustomized && (
@@ -2565,141 +2926,127 @@ export function CharacterKitWorkshop({
             </div>
           )}
 
-          {/* 生图前高危排布预警（T-Pose 撞手 / 多特写偏密） */}
-          {(tPoseCrowded || sheetDensityOvercrowded) && (
+          {/* 生图前高危排布预警（T-Pose 撞手 / 多特写偏密 / 原画风 4×3 细节过密） */}
+          {(tPoseCrowded || sheetDensityOvercrowded || isOriginal4x3) && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5A918]/45 bg-[#E5A918]/10 px-3 py-2 text-xs text-[#734E00] dark:border-[#E5A918]/35 dark:bg-[#E5A918]/12 dark:text-[#F5C443]">
               <div className="flex min-w-0 items-center gap-1.5">
                 <AlertTriangleIcon className="size-3.5 shrink-0" />
                 <span>
-                  {tPoseCrowded && sheetDensityOvercrowded
-                    ? 'T-Pose 臂展较宽且特写偏密，容易撞手或裁切，建议改用 A-Pose 并精简至 1~2 项特写'
-                    : tPoseCrowded
-                      ? 'T-Pose 臂展较宽，四视图或带特写时容易撞手，建议改用 A-Pose'
-                      : '当前特写偏密，容易裁切或糊图，建议精简至 1~2 项特写或减少子项'}
+                  {isOriginal4x3
+                    ? '原画风在 4×3 格子下细节较密，建议改用 3×3 或切换 Q 版'
+                    : tPoseCrowded && sheetDensityOvercrowded
+                      ? 'T-Pose 臂展较宽且特写偏密，容易撞手或裁切，建议改用 A-Pose 并精简至 1~2 项特写'
+                      : tPoseCrowded
+                        ? 'T-Pose 臂展较宽，四视图或带特写时容易撞手，建议改用 A-Pose'
+                        : '当前特写偏密，容易裁切或糊图，建议精简至 1~2 项特写或减少子项'}
                 </span>
               </div>
-              {tPoseCrowded && configuredPoses.some((p) => p.id === 'a-pose') && (
+              {isOriginal4x3 ? (
                 <button
                   type="button"
                   disabled={running}
-                  onClick={() => {
-                    playBrassDialTick()
-                    setSheetPoseSpecId('a-pose')
-                  }}
+                  onClick={() => handleSelectStickerGrid('3x3')}
                   className="shrink-0 cursor-pointer rounded-full border border-[#855B00]/35 bg-card px-2.5 py-0.5 text-xs font-semibold text-foreground transition-colors hover:border-[#855B00] disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#F5C443]/40 dark:bg-[#22211e] dark:text-[#F5C443]"
                 >
-                  改用 A-Pose
+                  改用 3×3
                 </button>
+              ) : (
+                tPoseCrowded &&
+                configuredPoses.some((p) => p.id === 'a-pose') && (
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => {
+                      playBrassDialTick()
+                      setSheetPoseSpecId('a-pose')
+                    }}
+                    className="shrink-0 cursor-pointer rounded-full border border-[#855B00]/35 bg-card px-2.5 py-0.5 text-xs font-semibold text-foreground transition-colors hover:border-[#855B00] disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#F5C443]/40 dark:bg-[#22211e] dark:text-[#F5C443]"
+                  >
+                    改用 A-Pose
+                  </button>
+                )
               )}
             </div>
           )}
 
-          {/* 底部操作栏：共享画笔抽屉 + 唯一主按钮 */}
-          <BrushPickerDock
-            providers={providers}
-            providersLoaded={providersLoaded}
-            activeProviderId={activeBrush?.providerId ?? selectedProvider}
-            activeProfileId={activeBrush?.profile.profileId ?? null}
-            selectedProfileByProvider={selectedProfileByProvider}
-            activeBrushName={
-              activeBrush?.profile.displayName ||
-              (providersLoaded ? '暂无可用画笔' : '选择画笔')
-            }
-            activeResolution={activeBrush?.resolution ?? null}
-            resolutionOptions={activeBrush?.profile.resolutions}
-            onSelectResolution={
-              activeBrush
-                ? (res) =>
-                    setSelectedResolutionForProfile(activeBrush.profile.profileId, res)
-                : undefined
-            }
-            onSelectProvider={(providerId) => {
-              setSelectedProvider(providerId)
-              const prefProfileId = selectedProfileByProvider[providerId]
-              const match =
-                (prefProfileId
-                  ? availableBrushes.find(
-                      (b) =>
-                        b.providerId === providerId &&
-                        b.profile.profileId === prefProfileId
-                    )
-                  : undefined) ??
-                availableBrushes.find((b) => b.providerId === providerId)
-              if (match) setSelectedBrushKey(match.key)
-            }}
-            onSelectProfile={(providerId, profileId) => {
-              setSelectedProvider(providerId)
-              setSelectedProfileForProvider(providerId, profileId)
-              setSelectedBrushKey(`${providerId}:${profileId}`)
-            }}
-            disabled={running}
-            open={brushDrawerOpen}
-            onOpenChange={setBrushDrawerOpen}
-            className="border-t border-border/80 pt-4"
-            extraControls={
-              showHighDensityHint
-                ? (() => {
-                    const highResTarget =
-                      activeBrush?.profile.resolutions.find((r) => r.resolution === '2K')
-                        ?.resolution ??
-                      activeBrush?.profile.resolutions.find((r) => r.resolution === '1.5K')
-                        ?.resolution ??
-                      null
-                    return (
-                      <button
-                        type="button"
-                        disabled={running}
-                        onClick={() => {
-                          playBrassDialTick()
-                          if (activeBrush && highResTarget) {
-                            setSelectedResolutionForProfile(
-                              activeBrush.profile.profileId,
-                              highResTarget
-                            )
-                          } else {
-                            setBrushDrawerOpen(true)
-                          }
-                        }}
-                        className="cursor-pointer rounded-full border border-[#E5A918]/40 bg-[#E5A918]/12 px-2.5 py-1 text-xs font-medium text-[#855B00] transition-colors hover:border-[#E5A918]/75 hover:bg-[#E5A918]/20 disabled:cursor-not-allowed disabled:opacity-45 dark:text-[#F5C443]"
-                      >
-                        {highResTarget ? `建议切 ${highResTarget}` : '建议高分辨率画笔'}
-                      </button>
-                    )
-                  })()
-                : undefined
-            }
-            action={
-              <ViewfinderButton
-                type="button"
-                tone="vermilion"
-                foley="none"
-                disabled={running || (Boolean(user) && !activeBrush)}
-                onClick={() => void handleGenerateKit()}
-                className="h-11 w-full border-0 px-6 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto sm:min-w-[192px]"
-              >
-                {running ? (
-                  <>
-                    <LoaderCircleIcon className="size-4 animate-spin" />
-                    <span>生成中…</span>
-                  </>
-                ) : !user ? (
-                  <>
-                    <LogInIcon className="size-4" />
-                    <span>登录后生成</span>
-                  </>
-                ) : (
-                  <>
-                    <SparklesIcon className="size-4" />
-                    <KineticRollText
-                      text={
-                        creditCost > 0 ? `${primaryCtaVerb} · ${creditCost} 积分` : primaryCtaVerb
-                      }
-                    />
-                  </>
-                )}
-              </ViewfinderButton>
-            }
-          />
+          {/* 底部吸底发令栏：共享画笔抽屉 + 唯一主按钮（与多人合影一致） */}
+          <div className="sticky bottom-0 z-30 -mx-4 -mb-4 rounded-b-[22px] border-t border-border/80 bg-card/94 px-4 py-3 backdrop-blur-xl sm:-mx-5 sm:-mb-5 sm:px-5 dark:bg-[#181715]/94">
+            <BrushPickerDock
+              providers={providers}
+              providersLoaded={providersLoaded}
+              activeProviderId={activeBrush?.providerId ?? selectedProvider}
+              activeProfileId={activeBrush?.profile.profileId ?? null}
+              selectedProfileByProvider={selectedProfileByProvider}
+              activeBrushName={
+                activeBrush?.profile.displayName ||
+                (providersLoaded ? '暂无可用画笔' : '加载画笔中…')
+              }
+              activeResolution={activeBrush?.resolution ?? null}
+              resolutionOptions={activeBrush?.profile.resolutions}
+              onSelectResolution={
+                activeBrush
+                  ? (res) =>
+                      setSelectedResolutionForProfile(activeBrush.profile.profileId, res)
+                  : undefined
+              }
+              onSelectProvider={(providerId) => {
+                setSelectedProvider(providerId)
+                const prefProfileId = selectedProfileByProvider[providerId]
+                const match =
+                  (prefProfileId
+                    ? availableBrushes.find(
+                        (b) =>
+                          b.providerId === providerId &&
+                          b.profile.profileId === prefProfileId
+                      )
+                    : undefined) ??
+                  availableBrushes.find((b) => b.providerId === providerId)
+                if (match) setSelectedBrushKey(match.key)
+              }}
+              onSelectProfile={(providerId, profileId) => {
+                setSelectedProvider(providerId)
+                setSelectedProfileForProvider(providerId, profileId)
+                setSelectedBrushKey(`${providerId}:${profileId}`)
+              }}
+              disabled={running}
+              open={brushDrawerOpen}
+              onOpenChange={setBrushDrawerOpen}
+              action={
+                <ViewfinderButton
+                  type="button"
+                  tone="vermilion"
+                  size="lg"
+                  foley="none"
+                  disabled={running || (Boolean(user) && !activeBrush)}
+                  onClick={() => void handleGenerateKit()}
+                  className="h-11 w-full px-6 @[500px]/dock:w-auto @[500px]/dock:min-w-[192px]"
+                >
+                  {running ? (
+                    <>
+                      <LoaderCircleIcon className="size-4 animate-spin" />
+                      <span>生成中…</span>
+                    </>
+                  ) : !user ? (
+                    <>
+                      <LogInIcon className="size-4" />
+                      <span>登录后生成</span>
+                    </>
+                  ) : !activeBrush ? (
+                    <span>{providersLoaded ? '暂无可用画笔' : '加载画笔中…'}</span>
+                  ) : (
+                    <>
+                      <SparklesIcon className="size-4" />
+                      <KineticRollText
+                        text={
+                          creditCost > 0 ? `${primaryCtaVerb} · ${creditCost} 积分` : primaryCtaVerb
+                        }
+                      />
+                    </>
+                  )}
+                </ViewfinderButton>
+              }
+            />
+          </div>
         </section>
       </div>
 
@@ -2730,7 +3077,7 @@ export function CharacterKitWorkshop({
                         playBrassDialTick()
                         directSliceInputRef.current?.click()
                       }}
-                      className="h-8 rounded-full px-3 text-xs font-medium"
+                      className="h-8.5 rounded-full px-3 text-xs font-medium"
                     >
                       <UploadIcon className="size-3.5" />
                       <span>更换网格</span>
@@ -2751,10 +3098,10 @@ export function CharacterKitWorkshop({
                             )
                           )
                         }
-                        className="h-8 rounded-full px-3 text-xs font-medium"
+                        className="h-8.5 rounded-full px-3 text-xs font-medium"
                       >
                         <DownloadIcon className="size-3.5" />
-                        <span>下载整图</span>
+                        <span>下载原图</span>
                       </Button>
                       <Button
                         type="button"
@@ -2762,12 +3109,12 @@ export function CharacterKitWorkshop({
                         variant="outline"
                         disabled={exportingAlphaSheet}
                         onClick={() => void handleExportAlphaSheet()}
-                        className="h-8 rounded-full px-3 text-xs font-medium"
+                        className="h-8.5 rounded-full px-3 text-xs font-medium"
                       >
                         {exportingAlphaSheet ? (
                           <LoaderCircleIcon className="size-3.5 animate-spin" />
                         ) : (
-                          <EraserIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                          <EraserIcon className="size-3.5 text-muted-foreground" />
                         )}
                         <span>透明 PNG</span>
                       </Button>
@@ -2778,7 +3125,7 @@ export function CharacterKitWorkshop({
                         disabled={savingSheetToVault || savedSheetToVault}
                         onClick={() => void handleSaveWholeSheetToVault()}
                         className={cn(
-                          'h-8 rounded-full px-3 text-xs font-medium',
+                          'h-8.5 rounded-full px-3 text-xs font-medium',
                           savedSheetToVault &&
                             'border-[#19857B]/50 bg-[#19857B]/12 text-[#19857B] dark:text-[#4FD1C5]'
                         )}
@@ -2788,9 +3135,19 @@ export function CharacterKitWorkshop({
                         ) : savedSheetToVault ? (
                           <BookmarkCheckIcon className="size-3.5" />
                         ) : (
-                          <BookmarkPlusIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                          <BookmarkPlusIcon className="size-3.5 text-muted-foreground" />
                         )}
-                        <span>{savedSheetToVault ? '已存素材库' : '存为素材'}</span>
+                        <span>{savedSheetToVault ? '已存素材' : '存为素材'}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleSendToStudio}
+                        className="h-8.5 rounded-full px-3 text-xs font-medium"
+                      >
+                        <WandSparklesIcon className="size-3.5" />
+                        <span>发创作台</span>
                       </Button>
                     </>
                   ) : (
@@ -2802,10 +3159,14 @@ export function CharacterKitWorkshop({
                         onClick={() =>
                           triggerDownload(
                             result.imageUrl,
-                            downloadFileName(`character-${result.mode}`, result.imageUrl, 'png')
+                            downloadFileName(
+                              result.title || `character-${result.mode}`,
+                              result.imageUrl,
+                              'png'
+                            )
                           )
                         }
-                        className="h-8 rounded-full px-3 text-xs font-medium"
+                        className="h-8.5 rounded-full px-3 text-xs font-medium"
                       >
                         <DownloadIcon className="size-3.5" />
                         <span>下载整图</span>
@@ -2815,7 +3176,7 @@ export function CharacterKitWorkshop({
                         size="sm"
                         variant="outline"
                         onClick={handleSendToStudio}
-                        className="h-8 rounded-full px-3 text-xs font-medium"
+                        className="h-8.5 rounded-full px-3 text-xs font-medium"
                       >
                         <WandSparklesIcon className="size-3.5" />
                         <span>发创作台</span>
@@ -2823,16 +3184,63 @@ export function CharacterKitWorkshop({
                     </>
                   )}
                   {result.job && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setPublishJob(result.job!)}
-                      className="h-8 rounded-full px-3 text-xs font-medium"
-                    >
-                      <SendIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
-                      <span>投稿画廊</span>
-                    </Button>
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={running || !source || !activeBrush}
+                        onClick={() => {
+                          playBrassDialTick()
+                          void handleGenerateKit()
+                        }}
+                        className="h-8.5 rounded-full px-3 text-xs font-semibold"
+                      >
+                        <RefreshCwIcon className="size-3.5 text-muted-foreground" />
+                        <span>重新生成</span>
+                      </Button>
+                      {mode === 'turnaround' && boundCharacter ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={bindingAnchorBusy}
+                          onClick={() => void handleBindResultAsCharacterAnchor()}
+                          className="h-8.5 rounded-full border-[#19857B]/55 bg-[#19857B]/12 px-3 text-xs font-semibold text-[#116E65] hover:bg-[#19857B]/20 dark:text-[#5EEAD4]"
+                        >
+                          {bindingAnchorBusy ? (
+                            <LoaderCircleIcon className="size-3.5 animate-spin" />
+                          ) : (
+                            <CheckIcon className="size-3.5" />
+                          )}
+                          <span>设为 @{boundCharacter.name} 设定图</span>
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            playBrassDialTick()
+                            setSaveCharOpen(true)
+                          }}
+                          className="h-8.5 rounded-full px-3 text-xs font-medium"
+                        >
+                          <ContactRoundIcon className="size-3.5 text-muted-foreground" />
+                          <span>存入演员卡</span>
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setPublishJob(result.job!)}
+                        className="h-8.5 rounded-full px-3 text-xs font-medium"
+                      >
+                        <SendIcon className="size-3.5 text-muted-foreground" />
+                        <span>投稿画廊</span>
+                      </Button>
+                    </>
                   )}
                 </div>
               )}
@@ -2866,6 +3274,15 @@ export function CharacterKitWorkshop({
               <div className="text-sm font-medium text-foreground">
                 {progressText || '生成中…'}
               </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleCancelGenerate}
+                className="mt-1 h-8 rounded-full px-3.5 text-xs"
+              >
+                停止等待
+              </Button>
             </div>
           ) : result?.mode === 'turnaround' ? (
             <SheetResultWorkbench
@@ -2884,9 +3301,6 @@ export function CharacterKitWorkshop({
               onCopyHex={(hex) => void handleCopyHex(hex)}
               onChangeSpecCardName={setSpecCardName}
               onExportSpecCard={() => void handleExportSpecCard()}
-              onSendToStudio={handleSendToStudio}
-              onUseForTwoShot={handleUseSheetForTwoShot}
-              onUseForStickers={handleUseSheetForStickers}
             />
           ) : (
             result && (
@@ -2898,6 +3312,7 @@ export function CharacterKitWorkshop({
                 stickerCells={stickerCells}
                 tiles={visibleStickerTiles}
                 slicing={slicing}
+                sliceError={sliceError}
                 packingZip={packingZip}
                 removeBg={removeBg}
                 captionStyle={captionStyle}
@@ -2907,6 +3322,7 @@ export function CharacterKitWorkshop({
                 captionPositions={captionPositions}
                 copiedTileIdx={copiedTileIdx}
                 onSelectGrid={handleSelectStickerGrid}
+                onRetrySlice={() => setSliceRetrySeq((n) => n + 1)}
                 onChangeRemoveBg={setRemoveBg}
                 onChangeCaptionStyle={setCaptionStyle}
                 onChangeCaptionFont={setCaptionFont}
@@ -2940,7 +3356,7 @@ export function CharacterKitWorkshop({
                 onDownloadZip={() =>
                   void handleDownloadTilesZip(
                     visibleStickerTiles,
-                    `stickers-${activeResultGrid.id}`
+                    sanitizeFilenameSegment(result.title, `stickers-${activeResultGrid.id}`)
                   )
                 }
               />
@@ -2954,6 +3370,7 @@ export function CharacterKitWorkshop({
         activeTab={sourcePickerTab}
         isLoggedIn={Boolean(user)}
         recentWorks={recentSucceededWorks}
+        showPortraitsTab
         currentImageUrl={source?.previewUrl}
         onSelectLocalFile={(file) => applyLocalFile(file)}
         onTabChange={setSourcePickerTab}
@@ -2968,6 +3385,15 @@ export function CharacterKitWorkshop({
         onOpenChange={(open) => {
           if (!open) setPublishJob(null)
         }}
+      />
+
+      <SaveToCharacterDialog
+        open={saveCharOpen}
+        onOpenChange={setSaveCharOpen}
+        imageUrl={result?.imageUrl ?? ''}
+        defaultTitle={result?.title ?? ''}
+        defaultKind={result?.mode === 'turnaround' ? 'sheet' : 'sticker'}
+        sourceJobId={result?.job?.id ?? null}
       />
 
       <ImageViewer

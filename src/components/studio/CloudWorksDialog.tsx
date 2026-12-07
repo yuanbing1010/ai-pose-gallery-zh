@@ -56,15 +56,18 @@ export interface CloudWorksDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   history: GenerationHistoryItem[]
+  historyTotal?: number
   foregroundJobId: string | null
   cancellingJobIds: Record<string, boolean>
   onRefresh: () => Promise<void>
+  onLoadMore?: () => Promise<boolean>
   onOpenDetail: (item: GenerationHistoryItem) => void
   onFocusMonitor: (jobId: string) => void
   onCancelQueued: (jobId: string) => Promise<boolean>
   onApplyRecipe: (item: GenerationHistoryItem) => void
   onRegenerate: (item: GenerationHistoryItem) => void
   estimateRegenerateCost?: (item: GenerationHistoryItem) => number
+  getRegenerateWarning?: (item: GenerationHistoryItem) => string | null
   onRequestDelete: (item: GenerationHistoryItem) => void
   onBatchDelete: (ids: string[]) => Promise<void>
 }
@@ -73,15 +76,18 @@ export function CloudWorksDialog({
   open,
   onOpenChange,
   history,
+  historyTotal,
   foregroundJobId,
   cancellingJobIds,
   onRefresh,
+  onLoadMore,
   onOpenDetail,
   onFocusMonitor,
   onCancelQueued,
   onApplyRecipe,
   onRegenerate,
   estimateRegenerateCost,
+  getRegenerateWarning,
   onRequestDelete,
   onBatchDelete,
 }: CloudWorksDialogProps) {
@@ -89,6 +95,7 @@ export function CloudWorksDialog({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [brushFilter, setBrushFilter] = useState<string>('all')
   const [refreshing, setRefreshing] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [batchMode, setBatchMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [batchDeleting, setBatchDeleting] = useState(false)
@@ -252,11 +259,15 @@ export function CloudWorksDialog({
     return estimateRegenerateCost ? estimateRegenerateCost(item) : item.creditsCost
   }
   const pendingRegenCost = resolveRegenCost(pendingRegenerateItem)
+  const pendingRegenWarning = pendingRegenerateItem
+    ? getRegenerateWarning?.(pendingRegenerateItem) ?? null
+    : null
+  const effectiveTotal = Math.max(history.length, historyTotal ?? history.length)
 
   const statusTabs: Array<{ id: StatusFilter; label: string; count: number }> = [
-    { id: 'all', label: '全部', count: counts.all },
+    { id: 'all', label: '全部', count: effectiveTotal },
     { id: 'succeeded', label: '已完成', count: counts.succeeded },
-    { id: 'processing', label: '绘制中', count: counts.processing },
+    { id: 'processing', label: '生成中', count: counts.processing },
     { id: 'queued', label: '排队中', count: counts.queued },
     { id: 'failed', label: '失败/取消', count: counts.failed },
   ]
@@ -267,10 +278,10 @@ export function CloudWorksDialog({
         {/* 顶栏：左标题 + 右侧自动保存、刷新与批量管理 */}
         <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 pr-8 text-left">
           <DialogTitle className="flex items-center gap-2 text-base font-extrabold tracking-tight sm:text-lg">
-            <span>云端作品集</span>
-            {history.length > 0 && (
+            <span>我的作品</span>
+            {effectiveTotal > 0 && (
               <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
-                {history.length}
+                {effectiveTotal}
               </span>
             )}
           </DialogTitle>
@@ -282,6 +293,13 @@ export function CloudWorksDialog({
                 variant="outline"
                 size="sm"
                 onClick={() => void handleQuickAutoSave()}
+                aria-label={
+                  autoSaveState.enabled && autoSaveState.directoryName
+                    ? autoSaveState.permission === 'granted'
+                      ? `自动保存已开启：${autoSaveState.directoryName}`
+                      : `重新授权自动保存文件夹：${autoSaveState.directoryName}`
+                    : '自动保存设置'
+                }
                 title={
                   autoSaveState.enabled && autoSaveState.directoryName
                     ? autoSaveState.permission === 'granted'
@@ -346,7 +364,7 @@ export function CloudWorksDialog({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="搜索描述、参考或画笔…"
-                  className="h-9 rounded-xl bg-card pr-8 pl-8 text-base sm:h-8 sm:text-xs"
+                  className="h-9 rounded-xl bg-card pr-8 pl-8 text-base sm:h-8 sm:text-sm"
                 />
                 {searchQuery && (
                   <button
@@ -487,14 +505,17 @@ export function CloudWorksDialog({
               </Button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <>
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {filteredItems.map((h) => {
                 const duration = formatJobDuration(h.startedAt ?? h.createdAt, h.finishedAt)
                 const isPromptJob = h.snapshot?.generationMode === 'prompt'
+                const isKitJob = h.snapshot?.sourceKind === 'kit'
+                const isRunningJob = h.status === 'processing' || h.status === 'queued'
                 const descriptionText = isPromptJob
                   ? h.snapshot?.userPrompt?.trim() || ''
                   : h.snapshot?.sceneNote?.trim() || ''
-                const deletable = h.status !== 'processing' && h.status !== 'queued'
+                const deletable = !isRunningJob
                 const selected = selectedIds.has(h.id)
 
                 return (
@@ -533,7 +554,7 @@ export function CloudWorksDialog({
                         <div className="flex h-full min-h-[168px] flex-col items-center justify-center gap-2 p-3 text-center">
                           <LoaderCircleIcon className="size-6 animate-spin text-[#E5A918]" />
                           <span className="text-xs font-semibold text-foreground">
-                            {h.liveProgress?.message || '绘制中…'}
+                            {h.liveProgress?.message || '生成中…'}
                           </span>
                           {foregroundJobId !== h.id ? (
                             <Button
@@ -546,7 +567,7 @@ export function CloudWorksDialog({
                               }}
                               className="h-7 rounded-full border-[#E5A918]/55 px-2.5 text-xs font-semibold hover:bg-[#E5A918]/10"
                             >
-                              画布查看
+                              在创作台查看
                             </Button>
                           ) : (
                             <span className="rounded-full bg-[#E5A918]/15 px-2 py-0.5 text-xs font-semibold text-[#7A5200] dark:text-[#F5C443]">
@@ -574,7 +595,7 @@ export function CloudWorksDialog({
                               }}
                               className="mt-1 h-7 rounded-full px-2 text-xs"
                             >
-                              画布查看
+                              在创作台查看
                             </Button>
                           )}
                         </div>
@@ -618,7 +639,7 @@ export function CloudWorksDialog({
                           className={cn(
                             'absolute top-2 right-2 flex size-6 items-center justify-center rounded-full border transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-90',
                             selected
-                              ? 'skin-accent-btn border-transparent'
+                              ? 'border-[#D9381E] bg-[#D9381E] text-white'
                               : 'border-border bg-background/90 text-transparent hover:border-foreground'
                           )}
                         >
@@ -656,15 +677,21 @@ export function CloudWorksDialog({
                           )}
                           <span
                             className={cn(
-                              'rounded-md px-1.5 py-0.5 font-mono font-semibold tabular-nums',
+                              'rounded-md px-1.5 py-0.5 font-semibold',
                               h.creditsRefunded > 0
                                 ? 'bg-[#116E65]/12 text-[#116E65] dark:text-[#4FD1C5]'
                                 : 'bg-[#E5A918]/15 text-[#7A5200] dark:text-[#F5C443]'
                             )}
                           >
-                            {h.creditsRefunded > 0
-                              ? `已退 ${h.creditsRefunded}`
-                              : `${h.creditsCost} 积分`}
+                            {h.creditsRefunded > 0 ? (
+                              <>
+                                已退 <span className="font-mono tabular-nums">{h.creditsRefunded}</span> 积分
+                              </>
+                            ) : (
+                              <>
+                                <span className="font-mono tabular-nums">{h.creditsCost}</span> 积分
+                              </>
+                            )}
                           </span>
                         </div>
 
@@ -681,7 +708,7 @@ export function CloudWorksDialog({
                       {/* 底部高频操作栏（最多 4 项清晰操作；其余对比/设为参考/衍生工具在点击封面进入详情后使用） */}
                       <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/70 pt-2">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {h.snapshot?.recipe && (
+                          {h.snapshot?.recipe && !isKitJob && (
                             <>
                               <button
                                 type="button"
@@ -692,19 +719,21 @@ export function CloudWorksDialog({
                                 <RotateCcwIcon className="size-3" />
                                 <span>套用</span>
                               </button>
-                              <button
-                                type="button"
-                                title={
-                                  resolveRegenCost(h) > 0
-                                    ? `沿用原参数重绘（预计 ${resolveRegenCost(h)} 积分）`
-                                    : '沿用原参数再来一张'
-                                }
-                                onClick={() => setPendingRegenerateItem(h)}
-                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border/75 bg-background px-2 text-xs font-semibold text-[var(--skin-accent)] transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[var(--skin-accent)]/10 active:scale-95"
-                              >
-                                <SparklesIcon className="size-3" />
-                                <span>重绘</span>
-                              </button>
+                              {!isRunningJob && (
+                                <button
+                                  type="button"
+                                  title={
+                                    resolveRegenCost(h) > 0
+                                      ? `沿用原参数重新生成（预计 ${resolveRegenCost(h)} 积分）`
+                                      : '沿用原参数重新生成'
+                                  }
+                                  onClick={() => setPendingRegenerateItem(h)}
+                                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border/75 bg-background px-2 text-xs font-semibold text-[var(--skin-accent)] transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[var(--skin-accent)]/10 active:scale-95"
+                                >
+                                  <SparklesIcon className="size-3" />
+                                  <span>重新生成</span>
+                                </button>
+                              )}
                             </>
                           )}
 
@@ -747,6 +776,34 @@ export function CloudWorksDialog({
                 )
               })}
             </div>
+            {onLoadMore && history.length < effectiveTotal && (
+              <div className="mt-4 flex justify-center pb-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loadingMore}
+                  onClick={async () => {
+                    if (loadingMore) return
+                    setLoadingMore(true)
+                    try {
+                      await onLoadMore()
+                    } finally {
+                      setLoadingMore(false)
+                    }
+                  }}
+                  className="h-8 rounded-full px-5 text-xs font-semibold"
+                >
+                  {loadingMore && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+                  <span>
+                    {loadingMore
+                      ? '加载中…'
+                      : `加载更多（已显示 ${history.length} / ${effectiveTotal}）`}
+                  </span>
+                </Button>
+              </div>
+            )}
+          </>
           )}
         </div>
       </DialogContent>
@@ -756,7 +813,7 @@ export function CloudWorksDialog({
           <AlertDialogHeader>
             <AlertDialogTitle>确认永久删除选中的 {selectedIds.size} 件作品？</AlertDialogTitle>
             <AlertDialogDescription className="text-xs leading-relaxed">
-              将从云端作品集永久移除这 {selectedIds.size} 条记录及对应成图，删除后不可恢复。
+              将从我的作品永久移除这 {selectedIds.size} 条记录及对应成图，删除后不可恢复。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -783,11 +840,16 @@ export function CloudWorksDialog({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认沿用原参数重绘？</AlertDialogTitle>
+            <AlertDialogTitle>确认沿用原参数重新生成？</AlertDialogTitle>
             <AlertDialogDescription className="text-xs leading-relaxed">
               将直接复用「{pendingRegenerateItem?.recipeSummary || '该作品'}」的创作参数发起生图
               {pendingRegenCost > 0 ? `，预计消耗 ${pendingRegenCost} 积分` : ''}
               （失败自动全额退还积分）。
+              {pendingRegenWarning && (
+                <span className="mt-2 block rounded-lg border border-[#E5A918]/45 bg-[#E5A918]/12 px-2.5 py-1.5 font-medium text-foreground">
+                  {pendingRegenWarning}
+                </span>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -802,8 +864,8 @@ export function CloudWorksDialog({
                 onRegenerate(target)
               }}
             >
-              确认重绘
-              {pendingRegenCost > 0 ? `（${pendingRegenCost} 积分）` : ''}
+              确认重新生成
+              {pendingRegenCost > 0 ? ` · ${pendingRegenCost} 积分` : ''}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

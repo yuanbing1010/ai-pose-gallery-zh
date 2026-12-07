@@ -113,7 +113,7 @@ export function CostumeDetailModal({
       : picked
         ? activeViewLabel
           ? `已选${activeViewLabel} · 移除`
-          : '已选入（点击移除）'
+          : '移除已选'
         : activeViewLabel
           ? `加入配方（${activeViewLabel}）`
           : '加入配方')
@@ -147,8 +147,7 @@ export function CostumeDetailModal({
     if (!next) setStageMode('frame')
   }
 
-  const stageHints = [
-    '点击画框放大',
+  const keyboardHints = [
     ...(totalCount > 1 ? ['←/→ 切套'] : []),
     ...(hasMultiViews ? ['↑/↓ 切视角'] : []),
   ].join(' · ')
@@ -183,13 +182,13 @@ export function CostumeDetailModal({
         stageMode === 'zoom' ? (
           <div className="w-full pt-2">
             <ZoomViewport
-              imageUrl={referenceImageUrl(item.预览图 || item.原图)}
+              imageUrl={referenceImageUrl(item.原图 || item.预览图)}
               alt={item.服装名称}
               className="min-h-0 h-[56dvh]"
             />
           </div>
         ) : (
-          <div className="relative -mx-6 flex w-[calc(100%+3rem)] items-center justify-center">
+          <div className="relative -mx-4 flex w-[calc(100%+2rem)] items-center justify-center sm:-mx-6 sm:w-[calc(100%+3rem)]">
             {totalCount > 1 && (
               <>
                 <button
@@ -224,37 +223,12 @@ export function CostumeDetailModal({
           <>
             <div className="flex flex-wrap items-center justify-center gap-2">
               {hasMultiViews && (
-                <div className="flex items-center gap-1.5 rounded-full border border-border bg-background/85 px-3 py-1 backdrop-blur-md">
-                  <div className="flex items-center gap-1">
-                    {views.map((entry, idx) => {
-                      const active = idx === activeViewIdx
-                      return (
-                        <button
-                          key={entry.id}
-                          type="button"
-                          aria-label={`切换到${entry.label}`}
-                          onClick={() => handleViewSwitch(entry.id)}
-                          className="group/dot inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-full p-1"
-                        >
-                          <span
-                            className={cn(
-                              'h-2 rounded-full transition-colors duration-200 ease-[var(--ease-out)]',
-                              active
-                                ? 'w-5 bg-foreground'
-                                : 'w-2 bg-muted-foreground/35 group-hover/dot:bg-muted-foreground/65'
-                            )}
-                          />
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <span className="pl-0.5 text-xs text-muted-foreground">
-                    {activeViewLabel}{' '}
-                    <span className="font-mono tabular-nums">
-                      {activeViewIdx + 1}/{views.length}
-                    </span>
+                <span className="rounded-full border border-border bg-background/85 px-3 py-1 text-xs text-muted-foreground backdrop-blur-md">
+                  {activeViewLabel}{' '}
+                  <span className="font-mono tabular-nums">
+                    {activeViewIdx + 1}/{views.length}
                   </span>
-                </div>
+                </span>
               )}
               {totalCount > 1 && (
                 <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono text-xs font-medium tabular-nums text-foreground backdrop-blur-md">
@@ -262,7 +236,15 @@ export function CostumeDetailModal({
                 </span>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">{stageHints}</p>
+            <p className="text-xs text-muted-foreground">
+              <span>点击画框放大</span>
+              {keyboardHints && (
+                <span className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline">
+                  {' · '}
+                  {keyboardHints}
+                </span>
+              )}
+            </p>
           </>
         ) : null
       }
@@ -374,7 +356,7 @@ export function CostumeDetailModal({
                       onClick={() => onSelectSimilar(simIdx)}
                       className={cn(
                         'group relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-lg border border-border transition-[transform,border-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/45 active:scale-[0.96]',
-                        sim.source === 'shisei' ? 'bg-[#E6E6E8]' : 'bg-muted/40'
+                        sim.source === 'shisei' ? 'bg-[#E6E6E8] dark:bg-[#232328]' : 'bg-muted/40'
                       )}
                     >
                       <img

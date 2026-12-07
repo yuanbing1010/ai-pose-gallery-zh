@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
+import { memo, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { motion } from 'motion/react'
 import { CheckIcon, ImageOffIcon, LayersIcon, PlusIcon, RotateCwIcon } from 'lucide-react'
 import { isContainCostumeSource } from '@/lib/costumeSources'
@@ -14,16 +14,18 @@ export interface FashionCardProps {
   aspect?: '2/3' | '3/4'
   pickMode?: 'recipe' | 'redraw'
   picked: boolean
+  secondaryPickedLabel?: string
   eager?: boolean
   onTogglePick: () => void
   onOpenViewer: () => void
 }
 
-export function FashionCard({
+export const FashionCard = memo(function FashionCard({
   item,
   aspect = '2/3',
   pickMode = 'recipe',
   picked,
+  secondaryPickedLabel,
   eager = false,
   onTogglePick,
   onOpenViewer,
@@ -95,7 +97,9 @@ export function FashionCard({
           'relative flex w-full flex-col overflow-hidden rounded-[14px] border bg-card transition-[border-color,box-shadow] duration-200 ease-[var(--ease-out)] group-hover:shadow-[0_14px_30px_rgba(10,10,10,0.09)] dark:group-hover:shadow-[0_16px_36px_rgba(0,0,0,0.65)]',
           picked
             ? 'border-[#D9381E] ring-2 ring-[#D9381E]/35'
-            : 'border-border/90 group-hover:border-foreground/30'
+            : secondaryPickedLabel
+              ? 'border-[#D9381E]/45 group-hover:border-[#D9381E]/70'
+              : 'border-border/90 group-hover:border-foreground/30'
         )}
       >
         {/* 指针驱动暖金箔镜面边棱（对齐 GalleryHoloCard，零父级样式重算） */}
@@ -117,8 +121,8 @@ export function FashionCard({
           className={cn(
             'relative w-full overflow-hidden',
             aspect === '3/4' ? 'aspect-[3/4]' : 'aspect-[2/3]',
-            isMixedShisei
-              ? 'bg-[#E6E6E8]'
+            isShisei
+              ? 'bg-[#E6E6E8] dark:bg-[#232328]'
               : 'bg-muted/35'
           )}
         >
@@ -163,7 +167,7 @@ export function FashionCard({
           )}
 
           {picked && viewCount > 1 && (
-            <div className="pointer-events-none absolute bottom-2 left-2 z-[4] opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+            <div className="pointer-events-none absolute bottom-2 left-2 z-[4] opacity-100 transition-opacity duration-200 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100">
               <span className="ks-liquid-glass-dark inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-xs font-medium">
                 <LayersIcon className="size-3" />
                 <span>{viewCount}</span>
@@ -176,19 +180,19 @@ export function FashionCard({
             title={
               isRedraw
                 ? picked
-                  ? '当前换装参考'
+                  ? '已选为参考'
                   : '选为参考'
                 : picked
-                  ? '已选入（点击移除）'
+                  ? '移除已选'
                   : '加入配方'
             }
             aria-label={
               isRedraw
                 ? picked
-                  ? '当前换装参考'
+                  ? '已选为参考'
                   : '选为参考'
                 : picked
-                  ? '从配方移除'
+                  ? '移除已选'
                   : '加入配方'
             }
             aria-pressed={picked}
@@ -197,7 +201,7 @@ export function FashionCard({
               'absolute top-1 right-1 z-[4] flex size-11 cursor-pointer items-center justify-center rounded-full transition-[transform,scale,translate,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.95] sm:top-2.5 sm:right-2.5 sm:size-7.5',
               picked
                 ? 'opacity-100'
-                : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+                : 'opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100'
             )}
           >
             <span
@@ -236,12 +240,18 @@ export function FashionCard({
             </div>
             {picked ? (
               <span className="shrink-0 text-xs font-semibold text-[#C42F16] dark:text-[#FF7A63]">已选</span>
+            ) : secondaryPickedLabel ? (
+              <span className="shrink-0 text-xs font-medium text-[#C42F16]/85 dark:text-[#FF7A63]/85">
+                {secondaryPickedLabel}
+              </span>
             ) : viewCount > 1 ? (
-              <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">{viewCount}视角</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                <span className="font-mono tabular-nums">{viewCount}</span>视角
+              </span>
             ) : null}
           </div>
         </button>
       </div>
     </figure>
   )
-}
+})

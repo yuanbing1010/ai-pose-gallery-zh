@@ -1,9 +1,12 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { Link } from '@tanstack/react-router'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useNavigate } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   ArrowRightIcon,
+  AtSignIcon,
   ChevronDownIcon,
+  ContactRoundIcon,
   DicesIcon,
   DownloadIcon,
   EyeIcon,
@@ -15,23 +18,36 @@ import {
   MapPinIcon,
   MoreHorizontalIcon,
   PaletteIcon,
-  PlusIcon,
   RatioIcon,
-  ScissorsIcon,
+  RefreshCwIcon,
   Share2Icon,
-  SmileIcon,
   SparklesIcon,
   Trash2Icon,
   UploadIcon,
-  UsersIcon,
-  UsersRoundIcon,
   Volume2Icon,
   VolumeXIcon,
   WandSparklesIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
+import { CastMentionBar } from '@/components/cast/CastMentionBar'
+import { CastMentionPopover } from '@/components/cast/CastMentionPopover'
+import { addCharacterItemApi } from '@/lib/apiClient'
+import {
+  detectActiveMention,
+  filterMentionCandidates,
+  insertActorMention,
+  recordRecentActorUse,
+  type ActiveMentionRange,
+} from '@/lib/castMentions'
+import { playInkStamp } from '@/lib/tactileFoley'
 import { ArtistStageSelector } from '@/components/studio/ArtistSprite3D'
+import {
+  StudioInlineInpaintCanvas,
+  StudioInlineInpaintDock,
+  StudioInlineInpaintToolbar,
+  useStudioInlineInpaint,
+} from '@/components/studio/StudioInlineInpaintStage'
 import { StudioInspirationDrawer } from '@/components/studio/StudioInspirationDrawer'
 import {
   StudioCameraAndCustomStyleRow,
@@ -49,7 +65,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Textarea } from '@/components/ui/textarea'
@@ -64,6 +79,7 @@ import { cn, formatShortcut } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { useTheme } from '@/components/theme/ThemeProvider'
 import {
+  LiveElapsedSeconds,
   StudioAspectResolutionControls,
   StudioGeneratePrimaryButton,
   StudioGeneratingAndFailedOverlay,
@@ -79,6 +95,8 @@ export function ClassicStudioLayout({
   s: StudioLayoutProps
   initialSlotsOpen?: boolean
 }) {
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const prefersReduced = useReducedMotion()
   const { resolvedTheme } = useTheme()
   const isDark = resolvedTheme === 'dark'
@@ -86,13 +104,153 @@ export function ClassicStudioLayout({
     activeCustomStyleCard: st.activeCustomStyleCard,
     activeCameraCard: st.activeCameraCard,
   }))
-  const { setActiveCustomStyleCard, setActiveCameraCard, applyRecipe } = useStudioActions()
+  const { setActiveCustomStyleCard, setActiveCameraCard, applyRecipe, openAuthModal } = useStudioActions()
   const dockRef = useRef<HTMLDivElement | null>(null)
+  const promptInputRef = useRef<HTMLTextAreaElement | null>(null)
+  const mentionBlurTimerRef = useRef<number | null>(null)
+  const isComposingRef = useRef(false)
+  useEffect(() => {
+    return () => {
+      if (mentionBlurTimerRef.current !== null) {
+        window.clearTimeout(mentionBlurTimerRef.current)
+      }
+    }
+  }, [])
   const autoOpenedRemixIdRef = useRef<string | null>(null)
   const [inspirationDrawerOpen, setInspirationDrawerOpen] = useState(false)
+  const [quickSavingCast, setQuickSavingCast] = useState(false)
+  const [activeMention, setActiveMention] = useState<ActiveMentionRange | null>(null)
+  const [mentionIdx, setMentionIdx] = useState(0)
+  const [mentionExpandedCharId, setMentionExpandedCharId] = useState<string | null>(null)
   const [openTray, setOpenTray] = useState<StudioTrayKey>(() =>
     initialSlotsOpen ? 'assets' : null
   )
+
+  const mentionCandidates = useMemo(
+    () => filterMentionCandidates(activeMention, s.userCharacters, mentionExpandedCharId),
+    [activeMention, s.userCharacters, mentionExpandedCharId]
+  )
+  const mentionListLength =
+    mentionCandidates.mode === 'looks'
+      ? mentionCandidates.looks.length
+      : mentionCandidates.actors.length
+  const safeMentionIdx = mentionListLength > 0 ? Math.min(mentionIdx, mentionListLength - 1) : 0
+
+  const syncMentionAtCursor = (text: string, cursor: number | null | undefined) => {
+    if (!s.user || isComposingRef.current) {
+      setActiveMention(null)
+      return
+    }
+    const pos = typeof cursor === 'number' ? cursor : text.length
+    const detected = detectActiveMention(text, pos)
+    setActiveMention(detected)
+    if (!detected) {
+      setMentionExpandedCharId(null)
+      setMentionIdx(0)
+    } else if (detected.hasLookSlash) {
+      setMentionIdx(0)
+    }
+  }
+
+  const handleSelectMentionActor = (
+    char: (typeof s.userCharacters)[number],
+    lookItem?: (typeof char.previewItems)[number] | null
+  ) => {
+    const range = activeMention ?? { start: s.userPrompt.length, end: s.userPrompt.length }
+    const { nextText, nextCursor } = insertActorMention(
+      s.userPrompt,
+      range,
+      char.name,
+      lookItem && lookItem.id !== char.anchorItemId ? lookItem.title || null : null
+    )
+    playBrassDialTick()
+    recordRecentActorUse(char.id)
+    if (lookItem) {
+      s.setCastLookOverride(char.id, lookItem.id === char.anchorItemId ? null : lookItem.id)
+    }
+    s.setUserPrompt(nextText)
+    setActiveMention(null)
+    setMentionExpandedCharId(null)
+    setMentionIdx(0)
+    window.requestAnimationFrame(() => {
+      const el = promptInputRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange(nextCursor, nextCursor)
+      }
+    })
+  }
+
+  const handleTriggerAtMentionButton = () => {
+    if (!s.user) {
+      openAuthModal('login')
+      return
+    }
+    playBrassDialTick()
+    setOpenTray(null)
+    const el = promptInputRef.current
+    const start = el?.selectionStart ?? s.userPrompt.length
+    const end = el?.selectionEnd ?? s.userPrompt.length
+    const before = s.userPrompt.slice(0, start)
+    const after = s.userPrompt.slice(end)
+    const needsSpace = before.length > 0 && !/[\s@]$/.test(before)
+    const prefix = before.endsWith('@') ? '' : `${needsSpace ? ' ' : ''}@`
+    const nextText = `${before}${prefix}${after}`
+    const nextCursor = before.length + prefix.length
+    if (prefix) {
+      s.setUserPrompt(nextText)
+    }
+    setMentionExpandedCharId(null)
+    setMentionIdx(0)
+    setActiveMention(detectActiveMention(nextText, nextCursor))
+    window.requestAnimationFrame(() => {
+      if (el) {
+        el.focus()
+        el.setSelectionRange(nextCursor, nextCursor)
+      }
+    })
+  }
+
+  const singleResultCast =
+    s.previewResult?.snapshot?.castRefs?.length === 1
+      ? s.previewResult.snapshot.castRefs[0]
+      : null
+
+  const handleQuickArchiveToSingleCast = async () => {
+    if (!singleResultCast || !s.previewUrl || quickSavingCast) return
+    setQuickSavingCast(true)
+    try {
+      const res = await addCharacterItemApi(singleResultCast.characterId, {
+        kind: 'work',
+        title: s.previewResult?.recipeSummary || `${singleResultCast.name} · 剧照`,
+        imageUrl: s.previewUrl,
+        sourceJobId: s.previewResult?.id ?? null,
+      })
+      playInkStamp()
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
+        queryClient.invalidateQueries({
+          queryKey: ['user-character-detail', singleResultCast.characterId],
+        }),
+      ])
+      toast.success(
+        res.alreadyExists
+          ? `这张图已在 @${singleResultCast.name} 的演员卡中`
+          : `已保存到 @${singleResultCast.name}`,
+        {
+          action: {
+            label: '查看演员卡',
+            onClick: () =>
+              void navigate({ to: '/cast', search: { id: singleResultCast.characterId } }),
+          },
+        }
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '保存到演员卡失败，请稍后重试')
+    } finally {
+      setQuickSavingCast(false)
+    }
+  }
   const hasActiveStyle = Boolean(s.stylePreset !== 'none' || activeCustomStyleCard)
   const hasAnyStyleOrCamera = Boolean(hasActiveStyle || activeCameraCard)
   const previewHasRefs = Boolean(
@@ -130,14 +288,98 @@ export function ClassicStudioLayout({
     Boolean(s.generationError) ||
     Boolean(s.previewUrl)
 
+  const MAX_VISIBLE_EXTRA_REFS = 3
   // 生成或交付动画期间真正收起参数浮层，避免生图结束后旧抽屉又自动弹回
   const isBusyStage = s.showGeneratingState || s.showDeliveryScene
-  if (isBusyStage && openTray !== null) {
-    setOpenTray(null)
-  }
-  const effectiveTray: StudioTrayKey = isBusyStage ? null : openTray
+  const effectiveTray: StudioTrayKey = isBusyStage
+    ? null
+    : s.inpaintMode && openTray !== 'brush' && openTray !== 'ratio'
+      ? null
+      : openTray
 
-  // 从灵感词库/画廊选择「换我的图做同款」时自动展开参考托盘，方便立即传图
+  const inpaint = useStudioInlineInpaint(s.inpaintMode, s.previewUrl || null)
+  const pinInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
+
+  const handleExitInpaint = () => {
+    setOpenTray(null)
+    s.closeLocalInpaint()
+  }
+
+  const handleSubmitInlineInpaint = async () => {
+    const payload = await inpaint.buildAndUploadPayload({
+      isAuthenticated: Boolean(s.user),
+      onRequireAuth: () => s.openAuthModal('login'),
+      onBeforeUpload: s.checkLocalEditReady,
+    })
+    if (!payload) return
+    setOpenTray(null)
+    inpaint.reset()
+    s.handleLocalEditSubmit(payload)
+  }
+
+  const handleInpaintKeyDown = useEffectEvent((e: KeyboardEvent) => {
+    if (!s.inpaintMode) return
+    if (e.key === 'Escape') {
+      if (
+        document.querySelector(
+          '[role="dialog"], [data-slot="select-content"], [role="listbox"], [role="menu"]'
+        )
+      ) {
+        return
+      }
+      if (openTray) {
+        setOpenTray(null)
+        return
+      }
+      e.preventDefault()
+      handleExitInpaint()
+      return
+    }
+    const activeEl = document.activeElement as HTMLElement | null
+    const inField = Boolean(
+      activeEl &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.isContentEditable)
+    )
+    if (inField) return
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      if (inpaint.canUndo) {
+        e.preventDefault()
+        playBrassDialTick()
+        inpaint.undo()
+      }
+      return
+    }
+    if (e.key === '[' && inpaint.tool !== 'pin') {
+      e.preventDefault()
+      inpaint.setBrushSize((sz) => Math.max(12, sz - 8))
+    } else if (e.key === ']' && inpaint.tool !== 'pin') {
+      e.preventDefault()
+      inpaint.setBrushSize((sz) => Math.min(96, sz + 8))
+    }
+  })
+
+  useEffect(() => {
+    if (!s.inpaintMode) return
+    const onKeyDown = (e: KeyboardEvent) => handleInpaintKeyDown(e)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [s.inpaintMode])
+
+  useEffect(() => {
+    if (isBusyStage) {
+      setOpenTray(null)
+    }
+  }, [isBusyStage])
+
+  useEffect(() => {
+    if (initialSlotsOpen) {
+      setOpenTray('assets')
+    }
+  }, [initialSlotsOpen])
+
+  // 从灵感画廊选择「换我的图做同款」时自动展开参考托盘，方便立即传图
   useEffect(() => {
     const src = s.remixGallerySource
     if (
@@ -245,7 +487,7 @@ export function ClassicStudioLayout({
   if (s.recipe.pose) {
     inlineRefThumbs.push({
       key: `inline-pose-${s.recipe.pose.id}`,
-      label: s.recipe.pose.useDepth ? '姿势(深)' : '姿势',
+      label: s.recipe.pose.useDepth ? '姿势 · 深度' : '姿势',
       src: referenceImageUrl(poseThumbPath(s.recipe.pose)),
       fullSrc: referenceImageUrl(poseImagePath(s.recipe.pose)),
       contain: true,
@@ -285,7 +527,7 @@ export function ClassicStudioLayout({
       },
     })
   }
-  for (const [idx, extra] of s.extraImages.slice(0, 4).entries()) {
+  for (const [idx, extra] of s.extraImages.slice(0, MAX_VISIBLE_EXTRA_REFS).entries()) {
     const extraUrl = referenceImageUrl(extra.url)
     const rawName = extra.name || '参考图'
     inlineRefThumbs.push({
@@ -309,7 +551,6 @@ export function ClassicStudioLayout({
       stylePreset: s.stylePreset,
       activeCustomStyleCard,
       activeCameraCard,
-      previewUrl: s.previewUrl,
       recipe: {
         portrait: s.recipe.portrait ?? null,
         costume: s.recipe.costume ?? null,
@@ -323,13 +564,12 @@ export function ClassicStudioLayout({
     s.setStylePreset('none')
     setActiveCustomStyleCard(null)
     setActiveCameraCard(null)
-    if (s.previewUrl) {
-      s.dismissPreview()
-    }
+    s.clearCastLookOverrides()
+    setActiveMention(null)
     if (s.hasAnyRef) {
       applyRecipe({ portrait: null, costume: null, pose: null, extraImages: [] })
     }
-    toast.info('已清空当前画布与创作配置', {
+    toast.info('已清空当前创作台输入与参考', {
       duration: 4500,
       action: {
         label: '撤销',
@@ -340,9 +580,6 @@ export function ClassicStudioLayout({
           s.setStylePreset(snapshot.stylePreset)
           setActiveCustomStyleCard(snapshot.activeCustomStyleCard)
           setActiveCameraCard(snapshot.activeCameraCard)
-          if (snapshot.previewUrl) {
-            s.setPreviewUrl(snapshot.previewUrl)
-          }
           applyRecipe(snapshot.recipe)
         },
       },
@@ -385,6 +622,19 @@ export function ClassicStudioLayout({
               </span>
             </div>
           </>
+        ) : activeCustomStyleCard.palette.length > 0 ? (
+          <>
+            <div className="flex size-full flex-col">
+              {activeCustomStyleCard.palette.map((hex, i) => (
+                <span key={`${hex}_${i}`} style={{ backgroundColor: hex }} className="flex-1" />
+              ))}
+            </div>
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 pt-5 pb-2 text-center">
+              <span className="block truncate text-xs font-bold text-[#F5C443]">
+                {activeCustomStyleCard.title}
+              </span>
+            </div>
+          </>
         ) : (
           <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
             <WandSparklesIcon className="size-5 text-[#E5A918]" />
@@ -414,7 +664,7 @@ export function ClassicStudioLayout({
       ) : (
         <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
           <LayersIcon className="size-5 text-muted-foreground transition-colors group-hover:text-[#E5A918]" />
-          <span className="text-xs font-semibold text-foreground">自由画风</span>
+          <span className="text-xs font-semibold text-foreground">无预设画风</span>
           <span className="text-xs text-muted-foreground">点此挑选</span>
         </div>
       )}
@@ -424,7 +674,7 @@ export function ClassicStudioLayout({
   return (
     <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#F3F0EA] text-foreground dark:bg-[#121110] dark:text-[#F6F4F0]">
       {/* ====================================================================
-       * 1. 全屏温润影棚画布（日间暖光画室 / 暗间暖炭灰暗房，抽屉悬浮其上绝不挤压成品图）
+       * 1. 全屏温润影棚创作台（日间暖光画室 / 夜间暖炭灰影棚，抽屉悬浮其上绝不挤压成品图）
        * ==================================================================== */}
       <div
         className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden"
@@ -462,54 +712,15 @@ export function ClassicStudioLayout({
           )}
         </AnimatePresence>
 
-        {/* 顶部极简单行悬浮 HUD：左右边缘与顶栏 1420px 基准线严格对齐 */}
+        {/* 顶部极简单行悬浮 HUD：左标题与操作按钮，右状态与静音，边缘与顶栏 1420px 基准线严格对齐 */}
         <div className="pointer-events-none absolute inset-x-0 top-3 z-20 px-3 sm:top-4 sm:px-5 lg:px-7">
-          <div className="mx-auto flex w-full max-w-[1420px] items-center justify-between gap-2">
-          <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
-            {showStatusPill && (
-              <span
-                className={cn(
-                  'atelier-glass h-8 shrink-0 items-center gap-2 rounded-full px-3 font-mono text-xs font-semibold tabular-nums',
-                  !s.showGeneratingState && !s.generationError && s.previewUrl
-                    ? 'hidden sm:inline-flex'
-                    : 'inline-flex',
-                  s.showGeneratingState
-                    ? 'border-[#E5A918]/50 text-[#855B00] dark:text-[#F5C443]'
-                    : s.generationError
-                      ? 'border-destructive/50 text-destructive'
-                      : s.previewUrl
-                        ? 'border-[#19857B]/45 text-[#116E65] dark:text-[#5EEAD4]'
-                        : 'text-foreground/85'
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'size-1.5 rounded-full',
-                    s.showGeneratingState
-                      ? 'animate-pulse bg-[#E5A918] motion-reduce:animate-none'
-                      : s.generationError
-                        ? 'bg-destructive'
-                        : s.previewUrl
-                          ? 'bg-[#19857B] dark:bg-[#2DD4BF]'
-                          : 'bg-[#D9381E]'
-                  )}
-                />
-                <span>
-                  {s.showForegroundQueued
-                    ? `排队 #${s.foregroundJob?.queueInfo?.position ?? 1}`
-                    : s.showGeneratingState
-                      ? `绘制中 · ${s.elapsedSeconds}s`
-                      : s.generationError
-                        ? '生成中断'
-                        : s.previewUrl
-                          ? `${s.previewResult?.resolution ? `${s.previewResult.resolution} · ` : ''}已完成`
-                          : `参考 · ${totalAssetsCount}`}
-                </span>
-              </span>
-            )}
+          <div className="mx-auto flex w-full max-w-[1420px] flex-wrap items-center justify-between gap-2">
+          <div className="pointer-events-auto flex min-w-0 flex-wrap items-center gap-1.5">
+            <h1 className="ed-display-serif shrink-0 pr-1 text-lg leading-none text-foreground sm:text-xl">
+              创作台
+            </h1>
 
-            {(s.history.length > 0 || s.activeJobsCount > 0) && (
+            {(s.historyTotal > 0 || s.history.length > 0 || s.activeJobsCount > 0) && (
               <button
                 type="button"
                 onClick={s.openGalleryModal}
@@ -525,8 +736,10 @@ export function ClassicStudioLayout({
                 ) : (
                   <ImagesIcon className="size-3.5 text-[#E5A918]" />
                 )}
-                <span className="hidden sm:inline">作品集</span>
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">{s.history.length}</span>
+                <span className="hidden sm:inline">我的作品</span>
+                <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                  {s.historyTotal || s.history.length}
+                </span>
                 {s.activeBadgeLabel && (
                   <span className="rounded-full bg-[#E5A918]/20 px-1.5 py-0.5 text-xs font-bold leading-none text-[#855B00] dark:text-[#F5C443]">
                     {s.activeBadgeLabel}
@@ -534,15 +747,15 @@ export function ClassicStudioLayout({
                 )}
               </button>
             )}
-          </div>
 
-          <div className="pointer-events-auto flex shrink-0 items-center justify-end gap-1.5">
-            {!s.showGeneratingState && !s.showDeliveryScene && !s.showFailedStage && s.previewUrl && (
+            {!s.showGeneratingState && !s.showDeliveryScene && !s.showFailedStage && s.previewUrl && s.inpaintMode ? (
+              <StudioInlineInpaintToolbar inpaint={inpaint} onExit={handleExitInpaint} />
+            ) : !s.showGeneratingState && !s.showDeliveryScene && !s.showFailedStage && s.previewUrl && (
               <motion.div
                 initial={prefersReduced ? false : { opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.2, ease: MOTION_EASE_OUT }}
-                className="atelier-glass flex items-center gap-0.5 rounded-full px-1.5 py-1"
+                className="atelier-glass flex flex-wrap items-center gap-0.5 rounded-full px-1.5 py-1"
               >
                 {s.previewResult && (
                   <>
@@ -552,18 +765,18 @@ export function ClassicStudioLayout({
                       className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-foreground px-2.5 text-xs font-semibold text-background transition-opacity hover:opacity-90 sm:px-3"
                     >
                       <Share2Icon className="size-3.5" />
-                      <span className="hidden sm:inline">分享画廊</span>
+                      <span className="hidden sm:inline">投稿画廊</span>
                     </button>
                     {previewHasRefs && (
                       <button
                         type="button"
                         title="对比参考与成片"
-                        aria-label="对比参考与成片"
+                        aria-label="对比参考"
                         onClick={() => s.setComparisonResult(s.previewResult!)}
                         className="hidden h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground md:inline-flex xl:px-2.5"
                       >
                         <EyeIcon className="size-3.5" />
-                        <span className="hidden xl:inline">对比</span>
+                        <span className="hidden md:inline">对比参考</span>
                       </button>
                     )}
                     <button
@@ -574,7 +787,7 @@ export function ClassicStudioLayout({
                       className="hidden h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground md:inline-flex xl:px-2.5"
                     >
                       <ImagePlusIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
-                      <span className="hidden xl:inline">设为参考</span>
+                      <span className="hidden md:inline">设为参考</span>
                     </button>
                     <button
                       type="button"
@@ -592,6 +805,11 @@ export function ClassicStudioLayout({
                   aria-label="局部改图"
                   title="局部改图"
                   onClick={() => {
+                    if (!s.user) {
+                      toast.info('请先登录后使用局部改图')
+                      s.openAuthModal('login')
+                      return
+                    }
                     playBrassDialTick()
                     s.openLocalInpaintModal()
                   }}
@@ -622,20 +840,20 @@ export function ClassicStudioLayout({
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
-                      aria-label="更多作品操作与衍生创作"
+                      aria-label="更多作品操作"
                       title="更多操作"
-                      className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground"
+                      className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground md:hidden"
                     >
                       <MoreHorizontalIcon className="size-3.5" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" sideOffset={8} className="w-44 rounded-2xl p-1.5">
+                  <DropdownMenuContent align="end" sideOffset={8} className="w-40 rounded-2xl p-1.5">
                     {s.previewResult && (
                       <>
                         {previewHasRefs && (
                           <DropdownMenuItem
                             onSelect={() => s.setComparisonResult(s.previewResult!)}
-                            className="cursor-pointer rounded-xl text-xs font-medium md:hidden"
+                            className="cursor-pointer rounded-xl text-xs font-medium"
                           >
                             <EyeIcon className="size-3.5" />
                             <span>对比参考</span>
@@ -643,10 +861,10 @@ export function ClassicStudioLayout({
                         )}
                         <DropdownMenuItem
                           onSelect={() => s.handleUseImageAsExtraRef(s.previewResult!)}
-                          className="cursor-pointer rounded-xl text-xs font-medium md:hidden"
+                          className="cursor-pointer rounded-xl text-xs font-medium"
                         >
                           <ImagePlusIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
-                          <span>设为参考图</span>
+                          <span>设为参考</span>
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           onSelect={() => s.setDetailWorkItem(s.previewResult!)}
@@ -664,54 +882,13 @@ export function ClassicStudioLayout({
                       <ZoomInIcon className="size-3.5" />
                       <span>放大查看原图</span>
                     </DropdownMenuItem>
-                    <DropdownMenuSeparator className="md:hidden" />
-                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
-                      <Link
-                        to="/character-sheet"
-                        search={{ source: s.previewUrl }}
-                        className="flex items-center gap-2"
-                      >
-                        <UsersIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
-                        <span>角色设定</span>
-                      </Link>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
-                      <Link
-                        to="/two-shot"
-                        search={{ source: s.previewUrl }}
-                        className="flex items-center gap-2"
-                      >
-                        <UsersRoundIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
-                        <span>多人合影</span>
-                      </Link>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
-                      <Link
-                        to="/stickers"
-                        search={{ source: s.previewUrl }}
-                        className="flex items-center gap-2"
-                      >
-                        <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                        <span>表情包</span>
-                      </Link>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
-                      <Link
-                        to="/extract"
-                        search={{ source: s.previewUrl }}
-                        className="flex items-center gap-2"
-                      >
-                        <ScissorsIcon className="size-3.5 text-muted-foreground" />
-                        <span>灵感拆图</span>
-                      </Link>
-                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
                 <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border/80" />
                 <button
                   type="button"
-                  aria-label="收起画布预览"
-                  title="收起预览（作品保留在作品集）"
+                  aria-label="收起预览区"
+                  title="收起预览区"
                   onClick={() => {
                     playBrassDialTick()
                     s.dismissPreview()
@@ -721,6 +898,67 @@ export function ClassicStudioLayout({
                   <XIcon className="size-3.5" />
                 </button>
               </motion.div>
+            )}
+          </div>
+
+          <div className="pointer-events-auto flex shrink-0 items-center justify-end gap-1.5">
+            {showStatusPill && (
+              <span
+                className={cn(
+                  'atelier-glass inline-flex h-8 shrink-0 items-center gap-2 rounded-full px-3 text-xs font-semibold tabular-nums',
+                  s.showGeneratingState
+                    ? 'border-[#E5A918]/50 text-[#855B00] dark:text-[#F5C443]'
+                    : s.generationError
+                      ? 'border-destructive/50 text-destructive'
+                      : s.previewUrl
+                        ? 'border-[#19857B]/45 text-[#116E65] dark:text-[#5EEAD4]'
+                        : 'text-foreground/85'
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'size-1.5 rounded-full',
+                    s.showGeneratingState
+                      ? 'animate-pulse bg-[#E5A918] motion-reduce:animate-none'
+                      : s.generationError
+                        ? 'bg-destructive'
+                        : s.previewUrl
+                          ? 'bg-[#19857B] dark:bg-[#2DD4BF]'
+                          : 'bg-[#D9381E]'
+                  )}
+                />
+                <span>
+                  {s.showForegroundQueued
+                    ? (
+                      <>
+                        排队 <span className="font-mono">#{s.foregroundJob?.queueInfo?.position ?? 1}</span>
+                      </>
+                    )
+                    : s.showGeneratingState
+                      ? (
+                        <>
+                          生成中 · <LiveElapsedSeconds startedAt={s.effectiveStartedAt} className="font-mono" />
+                        </>
+                      )
+                      : s.generationError
+                        ? '生成中断'
+                        : s.previewUrl
+                          ? (
+                            <>
+                              {s.previewResult?.resolution && (
+                                <span className="font-mono">{s.previewResult.resolution} · </span>
+                              )}
+                              已完成
+                            </>
+                          )
+                          : (
+                            <>
+                              参考 · <span className="font-mono">{totalAssetsCount}</span>
+                            </>
+                          )}
+                </span>
+              </span>
             )}
 
             <button
@@ -736,8 +974,8 @@ export function ClassicStudioLayout({
           </div>
         </div>
 
-        {/* 主画布核心区域（高度完全恒定，不受抽屉开关挤压；小画家作画/交作业浮层绝对居中，绝不被成品图顶偏到左侧） */}
-        <div className="relative flex min-h-0 w-full flex-1 items-center justify-center px-4 pt-14 pb-2 sm:px-8">
+        {/* 主核心展示区域（高度恒定，不受抽屉开关挤压；小画家作画/交作业浮层绝对居中） */}
+        <div className="relative flex min-h-0 w-full flex-1 items-center justify-center px-4 pt-20 pb-2 sm:px-8 sm:pt-16">
           {(s.showGeneratingState || s.showDeliveryScene || s.showFailedStage) && (
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-4 pt-14 pb-2 sm:px-8">
               <div className="pointer-events-auto flex w-full justify-center">
@@ -747,18 +985,63 @@ export function ClassicStudioLayout({
           )}
 
           {!s.showGeneratingState && !s.showFailedStage && s.previewUrl ? (
-            <div className="relative flex size-full max-w-[1160px] items-center justify-center">
-              <div className="absolute inset-0">
-                <DarkroomExposureReveal
-                  previewUrl={s.previewUrl}
-                  hiddenForDelivery={s.showDeliveryScene}
-                  skipIntro={s.skipResultIntro}
-                  onImageReady={() => s.setResultImgLoadedUrl(s.previewUrl)}
-                  onZoom={() => s.setZoomImageUrl(s.previewUrl)}
-                  variant={isDark ? 'darkroom' : 'lookbook'}
-                />
+            s.inpaintMode ? (
+              <StudioInlineInpaintCanvas
+                imageUrl={s.previewUrl}
+                inpaint={inpaint}
+                onFocusPinInput={(pinId) => {
+                  window.requestAnimationFrame(() => {
+                    pinInputRefs.current[pinId]?.focus()
+                  })
+                }}
+              />
+            ) : (
+            <div className="relative flex size-full max-w-[1160px] flex-col items-center gap-2">
+              <div className="relative min-h-0 w-full flex-1">
+                <div className="absolute inset-0">
+                  <DarkroomExposureReveal
+                    previewUrl={s.previewUrl}
+                    hiddenForDelivery={s.showDeliveryScene}
+                    skipIntro={s.skipResultIntro}
+                    onImageReady={() => s.setResultImgLoadedUrl(s.previewUrl)}
+                    onZoom={() => s.setZoomImageUrl(s.previewUrl)}
+                    variant={isDark ? 'darkroom' : 'lookbook'}
+                  />
+                </div>
               </div>
+              {!s.showDeliveryScene && (
+                <div className="atelier-glass z-10 flex max-w-full shrink-0 flex-wrap items-center justify-center gap-1 rounded-full px-2 py-1 shadow-xs">
+                  <button
+                    type="button"
+                    disabled={s.showGeneratingState || s.userQueueFull}
+                    onClick={() => {
+                      playBrassDialTick()
+                      s.handleGenerate()
+                    }}
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold text-foreground transition-colors hover:bg-foreground/10 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <RefreshCwIcon className="size-3.5 text-[#D9381E]" />
+                    <span>重新生成</span>
+                  </button>
+                  {singleResultCast && (
+                    <button
+                      type="button"
+                      disabled={quickSavingCast}
+                      onClick={() => void handleQuickArchiveToSingleCast()}
+                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium text-foreground/90 transition-colors hover:bg-foreground/10 hover:text-foreground disabled:opacity-50"
+                    >
+                      {quickSavingCast ? (
+                        <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
+                      ) : (
+                        <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                      )}
+                      <span>存入 @{singleResultCast.name}</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
+            )
           ) : !s.showGeneratingState && !s.showFailedStage ? (
             !s.hasAnyRef ? (
               <div className="relative flex w-full max-w-[520px] flex-col items-center gap-4 text-center">
@@ -776,68 +1059,71 @@ export function ClassicStudioLayout({
                 <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      playBrassDialTick()
-                      setOpenTray(null)
-                      setInspirationDrawerOpen(true)
-                    }}
-                    className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-4 text-xs font-medium text-foreground/90 transition-colors hover:border-[#C79326]/60 hover:bg-card hover:text-foreground"
-                  >
-                    <SparklesIcon className="size-3.5 text-[#C79326] dark:text-[#E5A918]" />
-                    <span>浏览灵感词库</span>
-                  </button>
-                  <button
-                    type="button"
                     disabled={s.randomizingAll}
                     onClick={() => void s.handleRandom()}
                     className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-4 text-xs font-medium text-muted-foreground transition-colors hover:border-[#C79326]/60 hover:bg-card hover:text-foreground disabled:opacity-50"
                   >
                     <DicesIcon className={cn('size-3.5 text-[#D9381E]', s.randomizingAll && 'animate-spin')} />
-                    <span>随机组合参考图</span>
+                    <span>随机参考</span>
                   </button>
                 </div>
               </div>
             ) : (
               <div className="relative flex w-full max-w-lg flex-col items-center gap-5 text-center">
                 <div className="relative flex max-w-full items-center justify-center gap-3 sm:gap-6">
-                  <InteractiveRecipeFan
-                    cards={
-                      s.coreCount > 0
-                        ? s.recipeFanCards.map((c) => ({
-                            ...c,
-                            onClick: () => {
-                              if (c.key === 'pose' && s.recipe.pose) {
-                                s.setZoomImageUrl(referenceImageUrl(poseImagePath(s.recipe.pose)))
-                              } else if (c.key === 'costume' && s.recipe.costume) {
-                                s.setZoomImageUrl(
-                                  referenceImageUrl(
-                                    s.recipe.costume.预览图 || s.recipe.costume.原图 || s.recipe.costume.缩略图
+                  <div className="relative flex items-center">
+                    <InteractiveRecipeFan
+                      cards={
+                        s.coreCount > 0
+                          ? s.recipeFanCards.map((c) => ({
+                              ...c,
+                              onClick: () => {
+                                if (c.key === 'pose' && s.recipe.pose) {
+                                  s.setZoomImageUrl(referenceImageUrl(poseImagePath(s.recipe.pose)))
+                                } else if (c.key === 'costume' && s.recipe.costume) {
+                                  s.setZoomImageUrl(
+                                    referenceImageUrl(
+                                      s.recipe.costume.预览图 || s.recipe.costume.原图 || s.recipe.costume.缩略图
+                                    )
                                   )
-                                )
-                              } else if (c.key === 'portrait' && s.recipe.portrait) {
-                                s.setZoomImageUrl(
-                                  referenceImageUrl(s.recipe.portrait.原图 || s.recipe.portrait.缩略图)
-                                )
-                              } else if (c.imageUrl) {
-                                s.setZoomImageUrl(c.imageUrl)
+                                } else if (c.key === 'portrait' && s.recipe.portrait) {
+                                  s.setZoomImageUrl(
+                                    referenceImageUrl(s.recipe.portrait.原图 || s.recipe.portrait.缩略图)
+                                  )
+                                } else if (c.imageUrl) {
+                                  s.setZoomImageUrl(c.imageUrl)
+                                } else {
+                                  playMechanicalSwitch(1.05)
+                                  setOpenTray('assets')
+                                }
+                              },
+                            }))
+                          : s.extraImages.slice(0, MAX_VISIBLE_EXTRA_REFS).map((extra, idx) => {
+                              const url = referenceImageUrl(extra.url)
+                              return {
+                                key: `extra-${extra.id}`,
+                                label: s.extraImages.length > 1 ? `图${idx + 1}` : '参考图',
+                                subtitle: extra.name || undefined,
+                                imageUrl: url,
+                                onClick: () => s.setZoomImageUrl(url),
                               }
-                            },
-                          }))
-                        : s.extraImages.slice(0, 3).map((extra, idx) => {
-                            const url = referenceImageUrl(extra.url)
-                            return {
-                              key: `extra-${extra.id}`,
-                              label: s.extraImages.length > 1 ? `图${idx + 1}` : (extra.name || '参考图'),
-                              subtitle: s.extraImages.length > 1 ? extra.name : undefined,
-                              imageUrl: url,
-                              onClick: () => s.setZoomImageUrl(url),
-                            }
-                          })
-                    }
-                    shuffleTick={s.allDiceSpin}
-                    variant={isDark ? 'darkroom' : 'lookbook'}
-                    size={s.isMobile ? 'sm' : 'lg'}
-                  />
+                            })
+                      }
+                      shuffleTick={s.allDiceSpin}
+                      variant={isDark ? 'darkroom' : 'lookbook'}
+                      size={s.isMobile ? 'sm' : 'lg'}
+                    />
+                    {s.coreCount === 0 && s.extraImages.length > MAX_VISIBLE_EXTRA_REFS && (
+                      <button
+                        type="button"
+                        onClick={() => toggleTray('assets')}
+                        title="查看并管理全部参考图"
+                        className="atelier-glass ml-1.5 inline-flex h-7 shrink-0 cursor-pointer items-center rounded-full px-2.5 font-mono text-xs font-bold text-[#855B00] transition-colors hover:border-[#E5A918]/60 dark:text-[#F5C443]"
+                      >
+                        +{s.extraImages.length - MAX_VISIBLE_EXTRA_REFS}
+                      </button>
+                    )}
+                  </div>
 
                   <div aria-hidden="true" className="relative hidden w-10 shrink-0 items-center justify-center sm:flex">
                     <div className="h-[1px] w-full border-t border-dashed border-[#855B00]/35 dark:border-[#E5A918]/45" />
@@ -877,13 +1163,13 @@ export function ClassicStudioLayout({
         </div>
 
         {/* ====================================================================
-         * 2. 底部胶片历史缩略带（常驻稳定高度，支持键盘 ←/→ 翻阅）
+         * 2. 底部胶片历史缩略带（常驻稳定高度，支持键盘 ←/→ 翻阅；原地局部改图态隐藏以留出最大作画空间）
          * ==================================================================== */}
-        {s.recentHistory.length > 0 && (
+        {s.recentHistory.length > 0 && !s.inpaintMode && (
           <div className="z-20 mx-auto mb-2 flex w-full max-w-[940px] items-center gap-2 px-3 sm:px-4">
             <div className="ed-fade-mask-x no-scrollbar min-w-0 flex-1 overflow-x-auto py-0.5 pr-4">
               <div className="mx-auto flex w-max items-center gap-1.5">
-                {s.recentHistory.map((h, idx) => {
+                {s.recentHistory.map((h) => {
                   const active = h.imageUrl === s.previewUrl
                   return (
                     <motion.button
@@ -905,25 +1191,9 @@ export function ClassicStudioLayout({
                       )}
                     >
                       <img src={h.imageUrl} alt={h.recipeSummary} className="size-full object-cover" />
-                      <span
-                        className={cn(
-                          'pointer-events-none absolute top-0.5 left-0.5 rounded px-1 font-mono text-xs font-bold leading-none',
-                          active ? 'bg-[#D9381E] text-white' : 'bg-black/70 text-[#E5A918]'
-                        )}
-                      >
-                        {String(idx + 1).padStart(2, '0')}
-                      </span>
                     </motion.button>
                   )
                 })}
-                <button
-                  type="button"
-                  onClick={s.openGalleryModal}
-                  className="atelier-glass inline-flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-[8px] px-2.5 text-xs font-semibold text-foreground transition-colors hover:border-[#E5A918]/50"
-                >
-                  <span>全部</span>
-                  <span className="font-mono text-[#855B00] tabular-nums dark:text-[#F5C443]">{s.history.length}</span>
-                </button>
                 {s.recentHistory.length > 1 && (
                   <span className="hidden pl-1 font-mono text-xs text-muted-foreground/60 xl:inline">← →</span>
                 )}
@@ -975,8 +1245,8 @@ export function ClassicStudioLayout({
                       </button>
                     )}
                     {effectiveTray === 'ratio' && (
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {s.displayRatio.hint} · {s.displayRatioDims.label}
+                      <span className="text-xs text-muted-foreground">
+                        {s.displayRatio.hint} · <span className="font-mono tabular-nums">{s.displayRatioDims.label}</span>
                       </span>
                     )}
                     <button
@@ -994,18 +1264,8 @@ export function ClassicStudioLayout({
                   <div className="space-y-2.5">
                     <StudioUnifiedAssetRail s={s} />
                     {s.remixGallerySource?.mode === 'redraw_own' && s.extraImages.length === 0 && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#19857B]/35 bg-[#19857B]/12 px-3 py-2 text-xs text-[#116E65] dark:text-[#5EEAD4]">
-                        <span>
-                          已载入同款灵感描述：点上方「传图」、拖入或 {formatShortcut('V')}{' '}
-                          粘贴参考图即可转绘。
-                        </span>
-                        <button
-                          type="button"
-                          onClick={s.triggerExtraFileUpload}
-                          className="shrink-0 cursor-pointer font-semibold underline underline-offset-2"
-                        >
-                          立即上传参考图
-                        </button>
+                      <div className="rounded-xl border border-[#19857B]/35 bg-[#19857B]/12 px-3 py-2 text-xs text-[#116E65] dark:text-[#5EEAD4]">
+                        已载入同款灵感描述：点上方「本地上传」、拖入或 {formatShortcut('V')} 粘贴参考图即可转绘。
                       </div>
                     )}
                   </div>
@@ -1057,6 +1317,7 @@ export function ClassicStudioLayout({
                     <StudioAspectResolutionControls
                       s={s}
                       layoutIdPrefix="canvas-dock"
+                      resolutionOnly={s.inpaintMode}
                     />
                   </div>
                 )}
@@ -1064,17 +1325,41 @@ export function ClassicStudioLayout({
             )}
           </AnimatePresence>
 
-          {/* 核心悬浮创作指令坞 */}
+          {/* 核心悬浮创作指令坞（局部改图态原地切换为局部修改指令坞，完全不碰原草稿与配方） */}
+          {s.inpaintMode ? (
+            <StudioInlineInpaintDock
+              s={s}
+              inpaint={inpaint}
+              effectiveTray={effectiveTray}
+              activeBrushName={activeBrushName}
+              activeBrushColor={activeBrushColor}
+              onToggleTray={(key) => toggleTray(key)}
+              onSubmit={() => void handleSubmitInlineInpaint()}
+              pinInputRefs={pinInputRefs}
+            />
+          ) : (
           <div
             className={cn(
               'atelier-glass rounded-[24px] p-2.5 transition-opacity duration-300 sm:p-3',
               s.showGeneratingState && 'opacity-70 hover:opacity-100'
             )}
           >
-            {/* 内联迷你参考缩略图条 + 同款来源标记（移动端单行顺滑横滚，绝不折行撑高指令坞） */}
-            {(inlineRefThumbs.length > 0 || s.remixGallerySource) && (
+            {/* 内联出场演员名牌条 + 迷你参考缩略图条 + 同款来源标记 */}
+            {(s.mentionedCast.length > 0 || inlineRefThumbs.length > 0 || s.remixGallerySource) && (
               <div className="mb-2 flex items-center justify-between gap-2 border-b border-border/75 px-1 pb-2">
                 <div className="max-sm:ed-fade-mask-x no-scrollbar flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain pr-4 sm:flex-wrap sm:overflow-visible sm:pr-0">
+                  <CastMentionBar
+                    mentions={s.mentionedCast}
+                    onSelectLookOverride={s.setCastLookOverride}
+                    onRemoveActor={s.removeCastMention}
+                    onPreviewImage={(url) => s.setZoomImageUrl(url)}
+                  />
+                  {s.mentionedCast.length > 0 && inlineRefThumbs.length > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="mx-0.5 hidden h-5 w-px shrink-0 bg-border/80 sm:inline-block"
+                    />
+                  )}
                   {inlineRefThumbs.map((thumb) => (
                     <div
                       key={thumb.key}
@@ -1116,24 +1401,13 @@ export function ClassicStudioLayout({
                       </button>
                     </div>
                   ))}
-                  {s.extraImages.length > 4 && (
+                  {s.extraImages.length > MAX_VISIBLE_EXTRA_REFS && (
                     <button
                       type="button"
                       onClick={() => toggleTray('assets')}
                       className="inline-flex h-10 shrink-0 cursor-pointer items-center rounded-xl border border-border bg-secondary/60 px-2.5 font-mono text-xs text-[#855B00] hover:border-foreground/30 dark:text-[#F5C443]"
                     >
-                      +{s.extraImages.length - 4}
-                    </button>
-                  )}
-                  {inlineRefThumbs.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => toggleTray('assets')}
-                      aria-label="添加或管理更多参考图"
-                      title="添加或管理更多参考图"
-                      className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-dashed border-foreground/25 text-muted-foreground transition-colors hover:border-[#E5A918]/70 hover:text-[#855B00] dark:hover:text-[#F5C443]"
-                    >
-                      <PlusIcon className="size-4" />
+                      +{s.extraImages.length - MAX_VISIBLE_EXTRA_REFS}
                     </button>
                   )}
 
@@ -1156,36 +1430,117 @@ export function ClassicStudioLayout({
                     </span>
                   )}
                 </div>
-
-                {hasClearableContent && (
-                  <TactileHoldButton
-                    label="长按清空"
-                    holdingLabel="松开取消…"
-                    icon={<Trash2Icon className="size-3" />}
-                    onConfirm={handleClearCanvasAll}
-                    className="h-7 shrink-0 px-2.5 text-xs dark:border-white/20 dark:bg-white/[0.06] dark:text-foreground/85 dark:hover:text-white"
-                  />
-                )}
               </div>
             )}
 
-            {/* 主输入行：描述框 + 随机灵感 + 唯一朱砂生成按钮 */}
+            {/* 主输入行：描述框（支持 @ 点名演员） + 唯一朱砂生成按钮 */}
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="relative min-w-0 flex-1">
+                <CastMentionPopover
+                  open={Boolean(activeMention && s.user)}
+                  mention={activeMention}
+                  characters={s.userCharacters}
+                  activeIndex={safeMentionIdx}
+                  expandedCharId={mentionExpandedCharId}
+                  onActiveIndexChange={setMentionIdx}
+                  onExpandedCharChange={setMentionExpandedCharId}
+                  onSelectActor={handleSelectMentionActor}
+                  onClose={() => {
+                    setActiveMention(null)
+                    setMentionExpandedCharId(null)
+                  }}
+                />
                 <Textarea
+                  ref={promptInputRef}
                   id="studio-t2i-prompt"
                   aria-label="画面描述或补充要求"
                   rows={2}
-                  maxLength={8000}
+                  maxLength={s.coreCount > 0 ? 500 : 8000}
                   value={s.userPrompt}
-                  onChange={(e) => s.setUserPrompt(e.target.value)}
+                  onCompositionStart={() => {
+                    isComposingRef.current = true
+                  }}
+                  onCompositionEnd={(e) => {
+                    isComposingRef.current = false
+                    syncMentionAtCursor(e.currentTarget.value, e.currentTarget.selectionStart)
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value
+                    s.setUserPrompt(nextVal)
+                    syncMentionAtCursor(nextVal, e.target.selectionStart)
+                  }}
+                  onClick={(e) => {
+                    syncMentionAtCursor(e.currentTarget.value, e.currentTarget.selectionStart)
+                  }}
+                  onBlur={() => {
+                    if (mentionBlurTimerRef.current !== null) {
+                      window.clearTimeout(mentionBlurTimerRef.current)
+                    }
+                    mentionBlurTimerRef.current = window.setTimeout(() => {
+                      mentionBlurTimerRef.current = null
+                      setActiveMention(null)
+                      setMentionExpandedCharId(null)
+                    }, 120)
+                  }}
                   onKeyDown={(e) => {
+                    if (activeMention && s.user && !isComposingRef.current) {
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        setActiveMention(null)
+                        setMentionExpandedCharId(null)
+                        return
+                      }
+                      if (e.key === 'ArrowDown' && mentionListLength > 0) {
+                        e.preventDefault()
+                        setMentionIdx((prev) => (prev + 1) % mentionListLength)
+                        return
+                      }
+                      if (e.key === 'ArrowUp' && mentionListLength > 0) {
+                        e.preventDefault()
+                        setMentionIdx((prev) => (prev - 1 + mentionListLength) % mentionListLength)
+                        return
+                      }
+                      if (
+                        e.key === 'ArrowRight' &&
+                        mentionCandidates.mode === 'actors' &&
+                        mentionCandidates.actors[safeMentionIdx]
+                      ) {
+                        const focused = mentionCandidates.actors[safeMentionIdx]!
+                        if ((focused.previewItems?.length ?? 0) > 1) {
+                          e.preventDefault()
+                          setMentionExpandedCharId(focused.id)
+                          setMentionIdx(0)
+                          return
+                        }
+                      }
+                      if (e.key === 'ArrowLeft' && mentionCandidates.mode === 'looks') {
+                        e.preventDefault()
+                        setMentionExpandedCharId(null)
+                        setMentionIdx(0)
+                        return
+                      }
+                      if (
+                        (e.key === 'Enter' || e.key === 'Tab') &&
+                        !e.metaKey &&
+                        !e.ctrlKey &&
+                        mentionListLength > 0
+                      ) {
+                        e.preventDefault()
+                        if (mentionCandidates.mode === 'looks' && mentionCandidates.targetActor) {
+                          const pickedLook = mentionCandidates.looks[safeMentionIdx]
+                          handleSelectMentionActor(mentionCandidates.targetActor, pickedLook ?? null)
+                        } else if (mentionCandidates.actors[safeMentionIdx]) {
+                          handleSelectMentionActor(mentionCandidates.actors[safeMentionIdx]!, null)
+                        }
+                        return
+                      }
+                    }
+
                     if (
                       (e.metaKey || e.ctrlKey) &&
                       e.key === 'Enter' &&
                       s.hydrated &&
                       !s.showGeneratingState &&
-                      !s.userQueueFull &&
                       s.uploadingSlot === null
                     ) {
                       e.preventDefault()
@@ -1193,12 +1548,29 @@ export function ClassicStudioLayout({
                     }
                   }}
                   placeholder={
-                    totalAssetsCount > 0
-                      ? '补充细节描述，留空可按参考直接生成…'
-                      : '描述你想生成的画面，或拖入 / 粘贴参考图…'
+                    s.remixGallerySource?.mode === 'redraw_with_ref' && totalAssetsCount > 0
+                      ? '可输入 @ 换上你的演员，或描述想在参考图上做的改动…'
+                      : totalAssetsCount > 0 || s.mentionedCast.length > 0
+                        ? '输入画面描述，支持 @ 引用演员…'
+                        : '描述你想生成的画面，输入 @ 引用演员，或拖入参考图…'
                   }
                   className="max-h-[112px] min-h-[46px] resize-none border-0 bg-transparent px-2 py-1.5 text-base leading-relaxed text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0 sm:text-sm"
                 />
+                {s.coreCount > 0 && s.userPrompt.length > 0 && (
+                  <div
+                    className={cn(
+                      'px-2 pb-0.5 text-right text-xs',
+                      s.userPrompt.length > 500
+                        ? 'font-semibold text-destructive'
+                        : s.userPrompt.length >= 450
+                          ? 'font-medium text-[#B88300] dark:text-[#F5C443]'
+                          : 'text-muted-foreground'
+                    )}
+                  >
+                    <span className="font-mono tabular-nums">{s.userPrompt.length}/500</span>
+                    {s.userPrompt.length > 500 && ' · 超出部分将被截断'}
+                  </div>
+                )}
               </div>
 
               <div className="shrink-0 sm:min-w-[200px]">
@@ -1206,9 +1578,24 @@ export function ClassicStudioLayout({
               </div>
             </div>
 
-            {/* 底部单行仪器参数触发胶囊（移动端单行横滚防折行，桌面端左右对齐） */}
-            <div className="max-sm:ed-fade-mask-x no-scrollbar mt-2 flex flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain border-t border-border/75 pt-2 pr-5 sm:flex-wrap sm:justify-between sm:overflow-visible sm:pr-0">
-              <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:flex-wrap">
+            {/* 底部仪器参数触发胶囊（移动端与桌面端均自动换行，确保所有控件直观可见） */}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-border/75 pt-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleTriggerAtMentionButton}
+                  title="输入 @ 引用演员卡"
+                  className={cn(
+                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-colors',
+                    activeMention || s.mentionedCast.length > 0
+                      ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
+                      : 'border-border bg-secondary/50 text-foreground/85 hover:border-foreground/30 hover:text-foreground'
+                  )}
+                >
+                  <AtSignIcon className="size-3.5 text-[#D9381E]" />
+                  <span>{s.mentionedCast.length > 0 ? `演员 · ${s.mentionedCast.length}` : '演员'}</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => toggleTray('assets')}
@@ -1298,7 +1685,7 @@ export function ClassicStudioLayout({
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                {inlineRefThumbs.length === 0 && !s.remixGallerySource && hasClearableContent && (
+                {hasClearableContent && (
                   <TactileHoldButton
                     label="长按清空"
                     holdingLabel="松开取消…"
@@ -1317,11 +1704,12 @@ export function ClassicStudioLayout({
                   className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-secondary/50 px-3 text-xs font-medium whitespace-nowrap text-foreground/85 transition-colors hover:border-[#E5A918]/55 hover:text-foreground"
                 >
                   <SparklesIcon className="size-3.5 text-[#E5A918]" />
-                  <span>灵感词库</span>
+                  <span>画廊</span>
                 </button>
               </div>
             </div>
           </div>
+          )}
         </div>
       </div>
 

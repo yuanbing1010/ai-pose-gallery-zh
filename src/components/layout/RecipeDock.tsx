@@ -26,6 +26,7 @@ import { TactileHoldButton } from '@/components/motion/SignatureBlocks'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
@@ -145,6 +146,7 @@ export function RecipeDock() {
 
   // 监听盲盒单卡或整包落槽撞击：槽位 Q 弹 + 星芒迸发 + 整条配方坞按落点左/中/右微倾抖动 + 三槽满员点燃主按钮
   useEffect(() => {
+    const slotPopTimers = new Set<number>()
     const onImpact = (e: Event) => {
       const detail = (e as CustomEvent<{ slot?: CoreSlot; index?: number; isFinal?: boolean }>).detail
       const slot = detail?.slot
@@ -155,7 +157,11 @@ export function RecipeDock() {
         slotEl.classList.remove('hp-slot-pop')
         void slotEl.offsetWidth
         slotEl.classList.add('hp-slot-pop')
-        window.setTimeout(() => slotEl.classList.remove('hp-slot-pop'), 480)
+        const tid = window.setTimeout(() => {
+          slotPopTimers.delete(tid)
+          slotEl.classList.remove('hp-slot-pop')
+        }, 480)
+        slotPopTimers.add(tid)
       }
       setSparkKeys((prev) => ({ ...prev, [slot]: prev[slot] + 1 }))
 
@@ -186,6 +192,8 @@ export function RecipeDock() {
     return () => {
       window.removeEventListener('recipe-dock-impact', onImpact)
       if (impactTimerRef.current) window.clearTimeout(impactTimerRef.current)
+      slotPopTimers.forEach((tid) => window.clearTimeout(tid))
+      slotPopTimers.clear()
     }
   }, [])
 
@@ -294,10 +302,15 @@ export function RecipeDock() {
 
           <Link
             to="/studio"
+            search={{ mode: 'recipe' }}
             data-dock-cta
             className={cn(
               'inline-flex h-11 items-center gap-1 rounded-full px-4 text-xs font-semibold whitespace-nowrap transition-[scale,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-8 sm:px-3',
-              isFullReady ? 'skin-accent-btn' : 'bg-foreground text-background hover:opacity-90'
+              isHome
+                ? 'border border-border bg-card text-foreground hover:bg-muted'
+                : isFullReady
+                  ? 'skin-accent-btn'
+                  : 'bg-foreground text-background hover:opacity-90'
             )}
           >
             <span>{hasRunningJob ? '绘制中…' : '去创作台'}</span>
@@ -357,7 +370,12 @@ export function RecipeDock() {
           />
         </div>
 
-        <div className="flex flex-row items-center gap-2 sm:gap-3.5">
+        <div
+          className={cn(
+            'flex gap-2 sm:flex-row sm:items-center sm:gap-3.5',
+            extraCount > 0 ? 'flex-col sm:flex-row' : 'flex-row items-center'
+          )}
+        >
           {/* 三张纯图像配方卡槽 + 可选附加参考卡管理 */}
           <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-muted/70 p-1 sm:gap-2 sm:rounded-2xl sm:p-1.5">
             {/* Slot 1: Pose */}
@@ -407,7 +425,7 @@ export function RecipeDock() {
                             {recipe.pose.姿势名称}
                           </div>
                           <div className="text-xs text-muted-foreground">
-                            {[recipe.pose.角度, recipe.pose.useDepth ? '深度图' : '素体白模']
+                            {[recipe.pose.角度, recipe.pose.useDepth ? '深度图' : '原图']
                               .filter(Boolean)
                               .join(' · ')}
                           </div>
@@ -421,18 +439,20 @@ export function RecipeDock() {
                             onClick={toggleRecipePoseDepth}
                             className="flex w-full items-center justify-between rounded-xl border border-border bg-muted/50 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted"
                           >
-                            <span>底图模式：{recipe.pose.useDepth ? '深度图' : '素体白模'}</span>
-                            <span className="font-mono text-xs text-[#D9381E]">切换</span>
+                            <span>底图模式：{recipe.pose.useDepth ? '深度图' : '原图'}</span>
+                            <span className="text-xs text-[#D9381E]">切换</span>
                           </button>
                         )}
                         <div className="flex items-center gap-1.5">
-                          <Link
-                            to="/poses"
-                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-muted"
+                          <DropdownMenuItem
+                            asChild
+                            className="flex-1 cursor-pointer justify-center gap-1 rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-muted focus:bg-muted"
                           >
-                            <ExternalLinkIcon className="size-3" />
-                            <span>去图库换卡</span>
-                          </Link>
+                            <Link to="/poses">
+                              <ExternalLinkIcon className="size-3" />
+                              <span>去图库换卡</span>
+                            </Link>
+                          </DropdownMenuItem>
                           <button
                             type="button"
                             onClick={removePoseCard}
@@ -450,16 +470,16 @@ export function RecipeDock() {
                     <button
                       type="button"
                       onClick={toggleRecipePoseDepth}
-                      title="切换白模或深度图"
-                      aria-label={`切换白模或深度图，当前为${recipe.pose.useDepth ? '深度图' : '白模'}`}
+                      title="切换原图或深度图"
+                      aria-label={`切换原图或深度图，当前为${recipe.pose.useDepth ? '深度图' : '原图'}`}
                       className={cn(
-                        'absolute bottom-1 left-1 z-10 hidden h-5 items-center rounded-md px-1.5 font-mono text-xs font-bold leading-none shadow-xs backdrop-blur-xs transition-colors sm:inline-flex',
+                        'absolute bottom-1 left-1 z-10 hidden h-5 items-center rounded-md px-1.5 text-xs font-bold leading-none shadow-xs backdrop-blur-xs transition-colors sm:inline-flex',
                         recipe.pose.useDepth
                           ? 'bg-[#C42F16] text-white'
                           : 'border border-white/15 bg-zinc-900/82 text-white hover:bg-zinc-900'
                       )}
                     >
-                      {recipe.pose.useDepth ? '深' : '白'}
+                      {recipe.pose.useDepth ? '深' : '原'}
                     </button>
                   )}
                   <button
@@ -485,7 +505,6 @@ export function RecipeDock() {
                     aria-label="选择姿势参考图"
                     className="group/empty relative flex h-[58px] w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border/90 bg-card/55 text-muted-foreground transition-colors duration-150 hover:border-[#D9381E]/75 hover:bg-card hover:text-foreground sm:h-[92px] sm:w-[70px] sm:gap-1 sm:rounded-xl"
                   >
-                    <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1.5 hidden font-mono text-xs text-[#9C9486] sm:inline">01</span>
                     <PersonStandingIcon className="size-4 text-[#D9381E] transition-transform group-hover/empty:scale-110 sm:size-5" />
                     <span className="text-xs font-medium leading-none">姿势</span>
                   </Link>
@@ -540,7 +559,7 @@ export function RecipeDock() {
                           )}
                         />
                         <div className="min-w-0 flex-1 space-y-1">
-                          <div className="text-xs font-semibold text-[#116E65] dark:text-[#4FD1C5]">服装穿搭</div>
+                          <div className="text-xs font-semibold text-[#116E65] dark:text-[#4FD1C5]">服装</div>
                           <div className="line-clamp-2 text-xs font-bold leading-snug">
                             {recipe.costume.服装名称}
                           </div>
@@ -589,13 +608,15 @@ export function RecipeDock() {
                       )}
                       <DropdownMenuSeparator className="my-2.5" />
                       <div className="flex items-center gap-1.5">
-                        <Link
-                          to="/costumes"
-                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-muted"
+                        <DropdownMenuItem
+                          asChild
+                          className="flex-1 cursor-pointer justify-center gap-1 rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-muted focus:bg-muted"
                         >
-                          <ExternalLinkIcon className="size-3" />
-                          <span>去图库换卡</span>
-                        </Link>
+                          <Link to="/costumes">
+                            <ExternalLinkIcon className="size-3" />
+                            <span>去图库换卡</span>
+                          </Link>
+                        </DropdownMenuItem>
                         <button
                           type="button"
                           onClick={removeCostumeCard}
@@ -631,7 +652,6 @@ export function RecipeDock() {
                     aria-label="选择服装参考图"
                     className="group/empty relative flex h-[58px] w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border/90 bg-card/55 text-muted-foreground transition-colors duration-150 hover:border-[#19857B]/75 hover:bg-card hover:text-foreground sm:h-[92px] sm:w-[70px] sm:gap-1 sm:rounded-xl"
                   >
-                    <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1.5 hidden font-mono text-xs text-[#9C9486] sm:inline">02</span>
                     <ShirtIcon className="size-4 text-[#19857B] transition-transform group-hover/empty:scale-110 sm:size-5" />
                     <span className="text-xs font-medium leading-none">服装</span>
                   </Link>
@@ -676,7 +696,7 @@ export function RecipeDock() {
                           className="h-20 w-15 shrink-0 rounded-xl border border-border bg-muted/30 object-cover object-top"
                         />
                         <div className="min-w-0 flex-1 space-y-1">
-                          <div className="text-xs font-semibold text-[#7A5200] dark:text-[#E5A918]">人像颜模</div>
+                          <div className="text-xs font-semibold text-[#7A5200] dark:text-[#E5A918]">人像</div>
                           <div className="line-clamp-2 text-xs font-bold leading-snug">
                             {recipe.portrait.标题 || recipe.portrait.发型名称}
                           </div>
@@ -687,13 +707,15 @@ export function RecipeDock() {
                       </div>
                       <DropdownMenuSeparator className="my-2.5" />
                       <div className="flex items-center gap-1.5">
-                        <Link
-                          to="/portraits"
-                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-muted"
+                        <DropdownMenuItem
+                          asChild
+                          className="flex-1 cursor-pointer justify-center gap-1 rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-muted focus:bg-muted"
                         >
-                          <ExternalLinkIcon className="size-3" />
-                          <span>去图库换卡</span>
-                        </Link>
+                          <Link to="/portraits">
+                            <ExternalLinkIcon className="size-3" />
+                            <span>去图库换卡</span>
+                          </Link>
+                        </DropdownMenuItem>
                         <button
                           type="button"
                           onClick={removePortraitCard}
@@ -729,7 +751,6 @@ export function RecipeDock() {
                     aria-label="选择人像参考图"
                     className="group/empty relative flex h-[58px] w-[44px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border/90 bg-card/55 text-muted-foreground transition-colors duration-150 hover:border-[#E5A918]/75 hover:bg-card hover:text-foreground sm:h-[92px] sm:w-[70px] sm:gap-1 sm:rounded-xl"
                   >
-                    <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1.5 hidden font-mono text-xs text-[#9C9486] sm:inline">03</span>
                     <UserRoundIcon className="size-4 text-[#E5A918] transition-transform group-hover/empty:scale-110 sm:size-5" />
                     <span className="text-xs font-medium leading-none">人像</span>
                   </Link>
@@ -743,6 +764,7 @@ export function RecipeDock() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
+                    aria-label={`查看或移除 ${extraCount} 张附加参考图`}
                     title="查看或移除附加参考图"
                     className="flex h-[58px] flex-col items-center justify-center gap-1 rounded-lg border border-border bg-card/85 px-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-card sm:h-[92px] sm:rounded-xl sm:px-2.5"
                   >
@@ -753,9 +775,14 @@ export function RecipeDock() {
                 <DropdownMenuContent side="top" align="center" sideOffset={10} className="w-64 rounded-2xl p-3">
                   <div className="mb-2 flex items-center justify-between text-xs">
                     <span className="font-bold">附加参考图 ({extraCount})</span>
-                    <Link to="/studio" className="text-xs text-muted-foreground underline hover:text-foreground">
-                      创作台管理
-                    </Link>
+                    <DropdownMenuItem
+                      asChild
+                      className="h-auto cursor-pointer rounded px-1.5 py-0.5 text-xs text-muted-foreground underline hover:text-foreground"
+                    >
+                      <Link to="/studio" search={{ mode: 'recipe' }}>
+                        创作台管理
+                      </Link>
+                    </DropdownMenuItem>
                   </div>
                   <div className="max-h-56 space-y-2 overflow-y-auto">
                     {extraImages.map((img) => (
@@ -807,7 +834,7 @@ export function RecipeDock() {
               {hasAnyItem && (
                 <TactileHoldButton
                   label="长按清空"
-                  holdingLabel="清空中…"
+                  holdingLabel="松开取消…"
                   icon={<Trash2Icon className="size-3.5" />}
                   onConfirm={clearRecipe}
                   className="h-11 shrink-0 px-2.5 sm:h-9 sm:px-3"
@@ -817,7 +844,7 @@ export function RecipeDock() {
 
             {/* 立即合成主按钮（三槽就位触发冲击波纹 + 周期性高光流光） */}
             <div className="relative w-full">
-              {ctaIgniteKey > 0 && isFullReady && (
+              {ctaIgniteKey > 0 && isFullReady && !isHome && (
                 <span
                   key={ctaIgniteKey}
                   aria-hidden="true"
@@ -827,17 +854,20 @@ export function RecipeDock() {
               <Link
                 ref={ctaLinkRef}
                 to="/studio"
+                search={{ mode: 'recipe' }}
                 data-dock-cta
                 onPointerEnter={() => sparklesIconRef.current?.startAnimation()}
                 onPointerLeave={() => sparklesIconRef.current?.stopAnimation()}
                 className={cn(
                   'group relative inline-flex h-11 w-full items-center justify-center gap-1.5 overflow-hidden rounded-full px-3 text-xs font-semibold whitespace-nowrap transition-[scale,background-color,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-10 sm:px-5 sm:text-sm',
-                  isFullReady
-                    ? 'skin-accent-btn'
-                    : 'bg-foreground text-background hover:opacity-90'
+                  isHome
+                    ? 'border border-border bg-card text-foreground hover:bg-muted'
+                    : isFullReady
+                      ? 'skin-accent-btn'
+                      : 'bg-foreground text-background hover:opacity-90'
                 )}
               >
-                {isFullReady && !hasRunningJob && (
+                {isFullReady && !isHome && !hasRunningJob && (
                   <span
                     aria-hidden="true"
                     className="cta-sheen-bar pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent"

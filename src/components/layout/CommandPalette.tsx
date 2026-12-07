@@ -6,6 +6,7 @@ import {
   CoinsIcon,
   CornerDownLeftIcon,
   DicesIcon,
+  ImagesIcon,
   LayersIcon,
   LogInIcon,
   MoonIcon,
@@ -39,7 +40,6 @@ interface PaletteCommand {
   label: string
   subtitle?: string
   keywords: string
-  code?: string
   thumbUrl?: string
   thumbContain?: boolean
   badge?: string
@@ -56,8 +56,8 @@ const GROUP_LABELS: Record<PaletteCommand['group'], string> = {
   portrait: '人像库匹配',
 }
 
-export function CommandPalette() {
-  const [open, setOpen] = useState(false)
+export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
+  const [open, setOpen] = useState(defaultOpen)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const [catalogLoaded, setCatalogLoaded] = useState(0)
@@ -69,10 +69,11 @@ export function CommandPalette() {
   const qc = useQueryClient()
   const { resolvedTheme, setTheme } = useTheme()
 
-  const { user, recipe, poseDepthMode } = useStudioShallow((s) => ({
+  const { user, recipe, poseDepthMode, allowRegistration } = useStudioShallow((s) => ({
     user: s.user,
     recipe: s.recipe,
     poseDepthMode: s.poseDepthMode,
+    allowRegistration: s.platform.allowRegistration,
   }))
   const {
     openAuthModal,
@@ -121,10 +122,16 @@ export function CommandPalette() {
     }
   }, [])
 
-  // 打开时聚焦并预热三库数据以支持跨库瞬搜
+  // 打开时聚焦输入框；仅当用户实际输入搜索词时才按需加载三库约 4MB 静态数据，避免单纯按 Cmd+K 切路由触发大流量下载
   useEffect(() => {
     if (!open) return
     const raf = requestAnimationFrame(() => inputRef.current?.focus())
+    return () => cancelAnimationFrame(raf)
+  }, [open])
+
+  const hasSearchQuery = query.trim().length > 0
+  useEffect(() => {
+    if (!open || !hasSearchQuery) return
     void Promise.all([
       qc.ensureQueryData(posesQuery),
       qc.ensureQueryData(costumesQuery),
@@ -132,8 +139,7 @@ export function CommandPalette() {
     ])
       .then(() => setCatalogLoaded((n) => n + 1))
       .catch(() => {})
-    return () => cancelAnimationFrame(raf)
-  }, [open, qc])
+  }, [open, hasSearchQuery, qc])
 
   const closeAndRun = useCallback((fn: () => void) => {
     playMechanicalSwitch(1.06)
@@ -150,7 +156,6 @@ export function CommandPalette() {
         qc.ensureQueryData(portraitsQuery),
       ])
       randomizeRecipe({ poses: posesRes.items, costumes, portraits })
-      toast.success('已随机抽取一套参考素材')
     } catch {
       toast.error('素材库加载失败，请稍后重试')
     }
@@ -171,10 +176,9 @@ export function CommandPalette() {
       list.push({
         id: `nav:${item.to}`,
         group: 'nav',
-        code: item.code,
         label: item.title,
-        subtitle: isCurrent ? '当前所在页面' : `前往 ${item.to}`,
-        keywords: `${item.code} ${item.title} ${item.to} 导航 页面`,
+        subtitle: isCurrent ? '当前所在页面' : item.description,
+        keywords: `${item.title} ${item.description} ${item.to} 导航 页面`,
         icon: <item.icon className="size-4" />,
         badge: isCurrent ? '当前' : undefined,
         onSelect: () => closeAndRun(() => void navigate({ to: item.to })),
@@ -185,7 +189,6 @@ export function CommandPalette() {
       list.push({
         id: 'nav:/admin',
         group: 'nav',
-        code: 'AD',
         label: '管理控制台',
         subtitle: '前往管理后台',
         keywords: 'admin 管理后台 控制台 运维',
@@ -198,9 +201,9 @@ export function CommandPalette() {
     list.push({
       id: 'action:toggle-theme',
       group: 'action',
-      label: resolvedTheme === 'dark' ? '切换至日间浅色模式' : '切换至暗间深色模式',
-      subtitle: '切换日间暖纸或暗间深色界面',
-      keywords: 'theme dark light 主题 日间 暗房 浅色 深色',
+      label: resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式',
+      subtitle: '切换浅色或深色界面外观',
+      keywords: 'theme dark light 主题 浅色 深色 昼夜',
       icon:
         resolvedTheme === 'dark' ? (
           <SunIcon className="size-4 text-[#E5A918]" />
@@ -217,8 +220,8 @@ export function CommandPalette() {
       id: 'action:random-recipe',
       group: 'action',
       label: '随机抽取参考素材',
-      subtitle: '从姿势、服装与人像库各随机挑选 1 张参考图',
-      keywords: 'random 随机 抽卡 盲盒 配方 素材',
+      subtitle: '随机挑选姿势、服装与人像参考',
+      keywords: 'random 随机 抽卡 盲盒 参考 素材',
       icon: <DicesIcon className="size-4 text-[#E5A918]" />,
       onSelect: () => void handleRandomRecipe(),
     })
@@ -227,14 +230,13 @@ export function CommandPalette() {
       list.push({
         id: 'action:clear-recipe',
         group: 'action',
-        label: '清空当前配方',
+        label: '清空已选参考',
         subtitle: '移除已选的姿势、服装、人像与附图',
-        keywords: 'clear 清空 重置 配方',
+        keywords: 'clear 清空 重置 参考',
         icon: <Trash2Icon className="size-4 text-destructive" />,
         onSelect: () =>
           closeAndRun(() => {
             clearRecipe()
-            toast.info('已清空当前配方')
           }),
       })
     }
@@ -243,13 +245,13 @@ export function CommandPalette() {
       id: 'action:toggle-depth',
       group: 'action',
       label: poseDepthMode ? '姿势默认显示原图' : '姿势默认显示深度图',
-      subtitle: `当前姿势预览：${poseDepthMode ? '深度图' : '姿势原图'}`,
-      keywords: 'depth white 深度图 姿势 原图',
+      subtitle: `当前姿势预览：${poseDepthMode ? '深度图' : '原图'}`,
+      keywords: 'depth 深度图 姿势 原图',
       icon: <LayersIcon className="size-4 text-[#D9381E]" />,
       onSelect: () =>
         closeAndRun(() => {
           setPoseDepthMode(!poseDepthMode)
-          toast.success(`已切换为${!poseDepthMode ? '深度图' : '姿势原图'}预览`)
+          toast.success(`已切换为${!poseDepthMode ? '深度图' : '原图'}预览`)
         }),
     })
 
@@ -258,18 +260,18 @@ export function CommandPalette() {
         id: 'action:account',
         group: 'action',
         label: '打开个人账户与积分流水',
-        subtitle: `${user.displayName} · 当前余额 ${user.creditBalance} 积分`,
+        subtitle: `${user.displayName} · 当前余额 ${user.creditBalance.toLocaleString('zh-CN')} 积分`,
         keywords: 'account profile user 账户 积分 流水 密码',
         icon: <UserRoundIcon className="size-4" />,
-        badge: `${user.creditBalance} 积分`,
+        badge: `${user.creditBalance.toLocaleString('zh-CN')} 积分`,
         onSelect: () => closeAndRun(() => openAccountModal('overview')),
       })
       list.push({
         id: 'action:redeem',
         group: 'action',
-        label: '兑换积分卡密',
+        label: '积分兑换',
         subtitle: '输入兑换码为当前账号充值创作积分',
-        keywords: 'redeem code credits 卡密 兑换 充值 积分',
+        keywords: 'redeem code credits 卡密 兑换 兑换码 充值 积分',
         icon: <CoinsIcon className="size-4 text-[#E5A918]" />,
         onSelect: () => closeAndRun(() => openAccountModal('redeem')),
       })
@@ -277,7 +279,7 @@ export function CommandPalette() {
       list.push({
         id: 'action:login',
         group: 'action',
-        label: '登录 / 注册创作账号',
+        label: allowRegistration ? '登录 / 注册' : '登录',
         subtitle: '登录后解锁云端 AI 合成与跨设备作品存档',
         keywords: 'login register auth 登录 注册 账号',
         icon: <LogInIcon className="size-4" />,
@@ -294,8 +296,21 @@ export function CommandPalette() {
         )
       : list
 
-    // 3. 当用户输入关键词时，实时跨库检索姿势、服装与人像
+    // 3. 当用户输入关键词时，突出画廊搜图并实时跨库检索姿势、服装与人像
     if (q.length >= 1) {
+      const trimmedQuery = query.trim()
+      baseFiltered.unshift({
+        id: 'action:search-gallery',
+        group: 'action',
+        label: `在画廊搜索「${trimmedQuery}」`,
+        subtitle: '前往画廊查看匹配作品与同款画面描述',
+        keywords: `gallery 画廊 搜索 ${q}`,
+        icon: <ImagesIcon className="size-4 text-[#D9381E]" />,
+        badge: '搜画廊',
+        onSelect: () =>
+          closeAndRun(() => void navigate({ to: '/gallery', search: { q: trimmedQuery } })),
+      })
+
       const posesData = qc.getQueryData(posesQuery.queryKey) as
         | { groups: PoseGroup[] }
         | undefined
@@ -326,11 +341,10 @@ export function CommandPalette() {
             thumbUrl: referenceImageUrl(poseThumbPath(item, useDepth)),
             thumbContain: true,
             picked,
-            badge: picked ? '已选入' : '加入配方',
+            badge: picked ? '已选入' : '选用参考',
             icon: <PersonStandingIcon className="size-4 text-[#D9381E]" />,
             onSelect: () => {
               togglePose({ ...item, useDepth })
-              toast.success(picked ? `已移出姿势：${g.name}` : `已加入配方：${g.name}`)
               setOpen(false)
             },
           })
@@ -357,11 +371,10 @@ export function CommandPalette() {
             thumbUrl: referenceImageUrl(c.缩略图),
             thumbContain: isContainCostumeSource(c.source),
             picked,
-            badge: picked ? '已选入' : '加入配方',
+            badge: picked ? '已选入' : '选用参考',
             icon: <ShirtIcon className="size-4 text-[#19857B]" />,
             onSelect: () => {
               toggleCostume(c)
-              toast.success(picked ? `已移出服装：${c.服装名称}` : `已加入配方：${c.服装名称}`)
               setOpen(false)
             },
           })
@@ -387,11 +400,10 @@ export function CommandPalette() {
             keywords: p.标题 || p.发型名称,
             thumbUrl: referenceImageUrl(p.缩略图),
             picked,
-            badge: picked ? '已选入' : '加入配方',
+            badge: picked ? '已选入' : '选用参考',
             icon: <UserRoundIcon className="size-4 text-[#E5A918]" />,
             onSelect: () => {
               togglePortrait(p)
-              toast.success(picked ? `已移出人像：${p.发型名称}` : `已加入配方：${p.发型名称}`)
               setOpen(false)
             },
           })
@@ -401,6 +413,7 @@ export function CommandPalette() {
 
     return baseFiltered
   }, [
+    allowRegistration,
     catalogLoaded,
     clearRecipe,
     closeAndRun,
@@ -448,6 +461,17 @@ export function CommandPalette() {
     })
     return groups
   }, [commands])
+
+  const isSearchFilterRoute =
+    pathname.startsWith('/gallery') ||
+    pathname.startsWith('/poses') ||
+    pathname.startsWith('/costumes') ||
+    pathname.startsWith('/portraits')
+  const isStudioRoute = pathname.startsWith('/studio')
+  const trimmedQuery = query.trim()
+  const galleryExploreSections = grouped.filter(
+    (s) => s.group === 'pose' || s.group === 'costume' || s.group === 'portrait'
+  )
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -502,7 +526,7 @@ export function CommandPalette() {
                 commands[safeActiveIndex]?.onSelect()
               }
             }}
-            placeholder="输入页面、指令，或直接检索姿势 / 服装 / 人像（如 站姿、和服、短发）…"
+            placeholder="输入页面、指令，或直接搜索画廊、姿势 / 服装 / 人像…"
             className="w-full bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-sm"
           />
           {query && (
@@ -515,7 +539,7 @@ export function CommandPalette() {
                 setActiveIndex(0)
                 inputRef.current?.focus()
               }}
-              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-secondary text-muted-foreground hover:text-foreground"
+              className="relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-secondary text-muted-foreground before:absolute before:-inset-2 before:content-[''] hover:text-foreground"
             >
               <XIcon className="size-3.5" />
             </button>
@@ -523,6 +547,13 @@ export function CommandPalette() {
           <kbd className="hidden shrink-0 rounded-md border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-muted-foreground sm:inline-block">
             ESC
           </kbd>
+          <button
+            type="button"
+            onClick={() => handleOpenChange(false)}
+            className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground sm:hidden"
+          >
+            关闭
+          </button>
         </div>
 
         {/* 指令与跨库匹配列表 */}
@@ -542,29 +573,17 @@ export function CommandPalette() {
           ) : (
             <div className="space-y-2">
               {grouped.map((section) => (
-                <div key={section.group}>
-                  <div className="flex items-center justify-between px-2.5 py-1.5 text-xs font-semibold text-muted-foreground">
-                    <span>{GROUP_LABELS[section.group]}</span>
-                    {section.group !== 'nav' && section.group !== 'action' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          closeAndRun(() => {
-                            const to =
-                              section.group === 'pose'
-                                ? '/poses'
-                                : section.group === 'costume'
-                                  ? '/costumes'
-                                  : '/portraits'
-                            void navigate({ to, search: { q: query.trim() } })
-                          })
-                        }
-                        className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-semibold text-[#855B00] hover:underline dark:text-[#F5C443]"
-                      >
-                        <span>在图库查看全部</span>
-                        <ArrowRightIcon className="size-3" />
-                      </button>
-                    )}
+                <div
+                  key={section.group}
+                  role="group"
+                  aria-labelledby={`cmd-group-${section.group}`}
+                >
+                  <div
+                    id={`cmd-group-${section.group}`}
+                    role="presentation"
+                    className="px-2.5 py-1.5 text-xs font-semibold text-muted-foreground"
+                  >
+                    {GROUP_LABELS[section.group]}
                   </div>
                   <div className="space-y-0.5">
                     {section.items.map(({ cmd, index }) => {
@@ -615,11 +634,6 @@ export function CommandPalette() {
 
                           <div className="relative z-10 min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              {cmd.code && (
-                                <span className="font-mono text-xs font-semibold text-[#855B00] dark:text-[#E5A918]">
-                                  {cmd.code}
-                                </span>
-                              )}
                               <span className="truncate text-xs font-semibold sm:text-sm">
                                 {cmd.label}
                               </span>
@@ -664,6 +678,40 @@ export function CommandPalette() {
           )}
         </div>
 
+        {/* 在图库查看全部（置于 listbox 之外保证 ARIA 语义合法；灵感画廊已置顶在列表首项不重复） */}
+        {trimmedQuery.length >= 1 && galleryExploreSections.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-border/75 bg-secondary/30 px-4 py-2 text-xs">
+            <span className="text-muted-foreground">在图库查看全部：</span>
+            {galleryExploreSections.map((section) => {
+              const to =
+                section.group === 'pose'
+                  ? '/poses'
+                  : section.group === 'costume'
+                    ? '/costumes'
+                    : '/portraits'
+              const label =
+                section.group === 'pose'
+                  ? '姿势库'
+                  : section.group === 'costume'
+                    ? '服装库'
+                    : '人像库'
+              return (
+                <button
+                  key={section.group}
+                  type="button"
+                  onClick={() =>
+                    closeAndRun(() => void navigate({ to, search: { q: trimmedQuery } }))
+                  }
+                  className="inline-flex cursor-pointer items-center gap-0.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-semibold text-[#855B00] transition-colors hover:border-[#E5A918]/50 hover:underline dark:text-[#F5C443]"
+                >
+                  <span>{label}</span>
+                  <ArrowRightIcon className="size-3" />
+                </button>
+              )
+            })}
+          </div>
+        )}
+
         {/* 底部快捷键图例 */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/80 bg-secondary/45 px-4 py-2.5 text-xs text-muted-foreground">
           <div className="flex flex-wrap items-center gap-3">
@@ -675,20 +723,26 @@ export function CommandPalette() {
               <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">↵</kbd>
               <span>执行</span>
             </span>
-            <span className="hidden items-center gap-1.5 sm:inline-flex">
-              <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">/</kbd>
-              <span>搜图</span>
-            </span>
-            <span className="hidden items-center gap-1.5 sm:inline-flex">
-              <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">F</kbd>
-              <span>筛选</span>
-            </span>
-            <span className="hidden items-center gap-1.5 md:inline-flex">
-              <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">
-                {formatShortcut('↵')}
-              </kbd>
-              <span>创作台生图</span>
-            </span>
+            {isSearchFilterRoute && (
+              <>
+                <span className="hidden items-center gap-1.5 sm:inline-flex">
+                  <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">/</kbd>
+                  <span>搜图</span>
+                </span>
+                <span className="hidden items-center gap-1.5 sm:inline-flex">
+                  <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">F</kbd>
+                  <span>筛选</span>
+                </span>
+              </>
+            )}
+            {isStudioRoute && (
+              <span className="hidden items-center gap-1.5 md:inline-flex">
+                <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">
+                  {formatShortcut('↵')}
+                </kbd>
+                <span>创作台生图</span>
+              </span>
+            )}
           </div>
           <span className="font-mono text-[#855B00] dark:text-[#F5C443]">
             CASTDECK · {formatShortcut('K')}

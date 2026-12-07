@@ -135,9 +135,8 @@
     position: absolute;
     left: 9%;
     top: calc(var(--crimp) + 1%);
-    font: 700 calc(var(--pw) * 0.029) / 1 system-ui, sans-serif;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
+    font: 700 max(12px, calc(var(--pw) * 0.029)) / 1 system-ui, sans-serif;
+    letter-spacing: 0.08em;
     color: rgba(255, 255, 255, 0.8);
 }
 
@@ -233,8 +232,8 @@
 }
 
 .hp-orb-rest b { font-size: max(14px, calc(var(--pw) * 0.13)); line-height: 1; }
-.hp-orb-rest small { font: 700 max(12px, calc(var(--pw) * 0.036)) / 1 ui-monospace, monospace; letter-spacing: 0.12em; }
-.hp-orb-ouch { opacity: 0; transform: scale(0.6); font: 900 max(12px, calc(var(--pw) * 0.08)) / 1 ui-monospace, monospace; }
+.hp-orb-rest small { font: 700 max(12px, calc(var(--pw) * 0.036)) / 1 system-ui, sans-serif; letter-spacing: 0.08em; }
+.hp-orb-ouch { opacity: 0; transform: scale(0.6); font: 900 max(12px, calc(var(--pw) * 0.08)) / 1 system-ui, sans-serif; }
 
 @keyframes hp-tremble {
     0% { transform: scale(1.06, 0.92) translate3d(-1px, 0, 0); }
@@ -326,6 +325,11 @@
 .hp-stage[data-phase='opened'] .hp-card {
     pointer-events: auto;
     cursor: pointer;
+}
+.hp-card:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 4px;
+    border-radius: calc(var(--cw) * 0.072);
 }
 
 .hp-face,

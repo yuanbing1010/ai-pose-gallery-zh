@@ -54,7 +54,7 @@ export function KineticRollText({
 
 export function TactileHoldButton({
   label,
-  holdingLabel = '继续按住…',
+  holdingLabel = '松开取消…',
   icon,
   holdDurationMs = 550,
   onConfirm,
@@ -120,9 +120,18 @@ export function TactileHoldButton({
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
-          onConfirm()
+          if (!e.repeat && timerRef.current === null) {
+            startHold()
+          }
         }
       }}
+      onKeyUp={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          cancelHold()
+        }
+      }}
+      onBlur={cancelHold}
       animate={prefersReduced ? undefined : { scale: holding ? 0.96 : 1 }}
       transition={{ duration: holding ? 0.16 : 0.14, ease: MOTION_EASE_OUT }}
       className={cn(

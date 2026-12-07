@@ -18,7 +18,7 @@ import {
 } from '@/lib/stylePresets'
 import { toast } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
-import { useStudio } from '@/store/studioStore'
+import { useStudioShallow } from '@/store/studioStore'
 import { NONE_STYLE_PRESET } from '../../../shared/studio'
 
 export interface StyleBrowserPanelProps {
@@ -40,7 +40,10 @@ export function StyleBrowserPanel({
   gridColsClassName = 'grid-cols-2 sm:grid-cols-3',
   className,
 }: StyleBrowserPanelProps) {
-  const { platform, activeCustomStyleCard } = useStudio()
+  const { platform, activeCustomStyleCard } = useStudioShallow((s) => ({
+    platform: s.platform,
+    activeCustomStyleCard: s.activeCustomStyleCard,
+  }))
   const isNoneSelected = value === 'none' && !activeCustomStyleCard
   const instanceId = useId()
 
@@ -244,7 +247,7 @@ export function StyleBrowserPanel({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜索画风或分类…"
               aria-label="搜索画风"
-              className="h-9 w-full rounded-xl border border-border/80 bg-secondary/55 pr-7 pl-8 text-base text-foreground placeholder:text-muted-foreground focus:border-foreground/40 focus:outline-none sm:h-8 sm:text-xs dark:bg-muted/35"
+              className="h-9 w-full rounded-xl border border-border/80 bg-secondary/55 pr-7 pl-8 text-base text-foreground placeholder:text-muted-foreground focus:border-foreground/40 focus:outline-none sm:h-8 sm:text-sm dark:bg-muted/35"
             />
             {searchQuery && (
               <button
@@ -287,15 +290,12 @@ export function StyleBrowserPanel({
           </button>
         </div>
 
-        {/* 一级大类筛选轨 */}
+        {/* 分类筛选轨 */}
         <div className="space-y-1.5">
           <div className="flex items-center gap-1.5">
-            <span className="w-7 shrink-0 font-mono text-xs font-bold tracking-wider text-muted-foreground uppercase">
-              大类
-            </span>
             <div
               role="tablist"
-              aria-label="画风大类筛选"
+              aria-label="画风分类筛选"
               className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5"
             >
               <button
@@ -344,15 +344,12 @@ export function StyleBrowserPanel({
             </div>
           </div>
 
-          {/* 二级小类筛选轨 */}
+          {/* 细分标签筛选轨 */}
           {visibleSubcategories.length > 0 && (
             <div className="flex items-center gap-1.5">
-              <span className="w-7 shrink-0 font-mono text-xs font-bold tracking-wider text-muted-foreground uppercase">
-                小类
-              </span>
               <div
                 role="tablist"
-                aria-label="画风小类筛选"
+                aria-label="画风细分筛选"
                 className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5"
               >
                 <button
@@ -367,7 +364,7 @@ export function StyleBrowserPanel({
                       : 'border-border/70 bg-card text-muted-foreground hover:border-foreground/40 hover:text-foreground'
                   )}
                 >
-                  <span>{activeCategory ? `全部${activeCategory.label}` : '全部小类'}</span>
+                  <span>{activeCategory ? `全部${activeCategory.label}` : '全部细分'}</span>
                 </button>
 
                 {visibleSubcategories.map((sub) => {
@@ -422,7 +419,7 @@ export function StyleBrowserPanel({
               {activeCategoryLabel ? (
                 <strong className="text-foreground"> {activeCategoryLabel}</strong>
               ) : (
-                ' 全部大类'
+                ' 全部分类'
               )}
               {activeSubcategoryLabel ? (
                 <>
@@ -444,7 +441,7 @@ export function StyleBrowserPanel({
         className="min-h-0 flex-1 overflow-y-auto pt-2.5 pr-2 pb-4"
       >
         {visualStyles.length === 0 ? (
-          <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border/80 bg-secondary/55/60 p-6 text-center dark:bg-muted/20">
+          <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border/80 bg-secondary/45 p-6 text-center dark:bg-muted/20">
             <FolderOpenIcon className="size-7 text-muted-foreground/60" />
             <div className="space-y-1">
               <div className="text-xs font-bold text-foreground">暂无预设画风</div>
@@ -454,7 +451,7 @@ export function StyleBrowserPanel({
             </div>
           </div>
         ) : filteredStyles.length === 0 ? (
-          <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border/80 bg-secondary/55/60 p-6 text-center dark:bg-muted/20">
+          <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border/80 bg-secondary/45 p-6 text-center dark:bg-muted/20">
             <FolderOpenIcon className="size-7 text-muted-foreground/60" />
             <div className="space-y-1">
               <div className="text-xs font-bold text-foreground">
@@ -465,7 +462,7 @@ export function StyleBrowserPanel({
                     : '未找到匹配的画风'}
               </div>
               <p className="text-xs text-muted-foreground">
-                试试切换其他大类、小类，或清空搜索关键词查看全部画风。
+                试试切换其他分类，或清空搜索关键词查看全部画风。
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -489,13 +486,10 @@ export function StyleBrowserPanel({
           </div>
         ) : groupedSections ? (
           <div className="space-y-4 pb-2">
-            {groupedSections.map((section, idx) => (
+            {groupedSections.map((section) => (
               <section key={section.category.id} className="space-y-2">
                 <div className="flex items-center justify-between gap-2 px-0.5">
                   <div className="flex items-center gap-1.5">
-                    <span className="font-mono text-xs font-bold text-muted-foreground">
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
                     <h3 className="text-xs font-extrabold tracking-tight text-foreground">
                       {section.category.label}
                     </h3>
@@ -512,8 +506,8 @@ export function StyleBrowserPanel({
                       </button>
                     )}
                   </div>
-                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-semibold text-muted-foreground">
-                    共 {section.items.length} 种
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-semibold text-muted-foreground">
+                    共 <span className="font-mono tabular-nums">{section.items.length}</span> 种
                   </span>
                 </div>
                 <div className={cn('grid gap-2', gridColsClassName)}>

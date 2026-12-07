@@ -1,12 +1,11 @@
+import { useState } from 'react'
 import {
-  ArrowRightIcon,
+  CircleAlertIcon,
   CopyIcon,
   DownloadIcon,
   LoaderCircleIcon,
   PaletteIcon,
-  SmileIcon,
-  UsersRoundIcon,
-  WandSparklesIcon,
+  RotateCcwIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -31,9 +30,6 @@ interface SheetResultWorkbenchProps {
   onCopyHex: (hex: string) => void
   onChangeSpecCardName: (name: string) => void
   onExportSpecCard: () => void
-  onSendToStudio: () => void
-  onUseForTwoShot: () => void
-  onUseForStickers: () => void
 }
 
 export function SheetResultWorkbench({
@@ -49,10 +45,11 @@ export function SheetResultWorkbench({
   onCopyHex,
   onChangeSpecCardName,
   onExportSpecCard,
-  onSendToStudio,
-  onUseForTwoShot,
-  onUseForStickers,
 }: SheetResultWorkbenchProps) {
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null)
+  const [retrySeq, setRetrySeq] = useState(0)
+  const imageBroken = brokenUrl === imageUrl
+
   return (
     <div className="space-y-4">
       {versions.length > 1 && (
@@ -92,17 +89,43 @@ export function SheetResultWorkbench({
       )}
 
       <div className="ed-mat overflow-hidden rounded-2xl p-2">
-        <button
-          type="button"
-          onClick={() => onZoomImage(imageUrl, title)}
-          className="block w-full cursor-zoom-in overflow-hidden rounded-xl focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none"
-        >
-          <img
-            src={imageUrl}
-            alt={title}
-            className="mx-auto max-h-[58dvh] w-full object-contain"
-          />
-        </button>
+        {imageBroken ? (
+          <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-destructive/40 bg-card/70 px-5 py-16 text-center">
+            <CircleAlertIcon className="size-7 text-destructive" />
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-foreground">设定图加载失败</div>
+              <p className="text-xs text-muted-foreground">网络波动或图片缓存已过期，请点击重试加载</p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setBrokenUrl(null)
+                setRetrySeq((n) => n + 1)
+              }}
+              className="h-8 rounded-full px-3.5 text-xs"
+            >
+              <RotateCcwIcon className="size-3.5" />
+              <span>重试加载</span>
+            </Button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onZoomImage(imageUrl, title)}
+            className="block w-full cursor-zoom-in overflow-hidden rounded-xl focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none"
+          >
+            <img
+              key={`${imageUrl}-${retrySeq}`}
+              src={imageUrl}
+              alt={title}
+              onLoad={() => setBrokenUrl((cur) => (cur === imageUrl ? null : cur))}
+              onError={() => setBrokenUrl(imageUrl)}
+              className="mx-auto max-h-[58dvh] w-full object-contain"
+            />
+          </button>
+        )}
       </div>
 
       <div className="space-y-3 rounded-2xl bg-secondary/40 p-4">
@@ -160,43 +183,6 @@ export function SheetResultWorkbench({
                 <DownloadIcon className="size-3.5" />
               )}
               <span>导出设定卡</span>
-            </Button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="hidden text-xs text-muted-foreground sm:inline">继续创作</span>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={onSendToStudio}
-              className="h-9 rounded-full px-3.5 text-xs font-medium"
-            >
-              <WandSparklesIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-              <span>发创作台</span>
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={onUseForTwoShot}
-              className="h-9 rounded-full px-3.5 text-xs font-medium"
-            >
-              <UsersRoundIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
-              <span>多人合影</span>
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={onUseForStickers}
-              className="h-9 rounded-full border-[#D9381E]/40 px-3.5 text-xs font-medium text-[#C42F16] hover:bg-[#D9381E]/10 dark:border-[#E5A918]/45 dark:text-[#F5C443] dark:hover:bg-[#E5A918]/12"
-            >
-              <SmileIcon className="size-3.5" />
-              <span>做表情包</span>
-              <ArrowRightIcon className="size-3.5" />
             </Button>
           </div>
         </div>

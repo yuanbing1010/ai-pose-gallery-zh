@@ -198,7 +198,7 @@ export const SHEET_POSE_SPECS: readonly SheetPoseSpec[] = [
     label: 'A-Pose',
     hint: '双臂斜下展开，适合 Live2D / 建模',
     promptDirective:
-      'symmetrical neutral A-pose (arms angled slightly away from torso around 35 degrees, feet shoulder-width apart) under flat shadowless orthographic-style studio lighting',
+      'distinct symmetrical 45-degree 3D-modeling A-pose (on BOTH front and back views, both straight arms are held clearly outward and downward at a 45-degree diagonal — NOT hanging vertically against the sides — creating a wide, unmistakable white triangular gap between each arm and the waist/hips, palms facing inward, legs straight with feet shoulder-width apart) under flat shadowless orthographic-style studio lighting',
   },
   {
     id: 't-pose',
@@ -251,18 +251,21 @@ export const SHEET_ADDONS: readonly SheetAddonSpec[] = [
       {
         id: 'eyes',
         label: '眼部',
-        promptEn: 'close-up of eyes, iris color, and natural gaze faithful to the reference',
+        promptEn:
+          'tight horizontal macro close-up strip showing ONLY the pair of eyes, eyelashes, and iris color faithful to the reference (NOT a full face or full head portrait)',
       },
       {
         id: 'hair',
         label: '发型',
-        promptEn: 'close-up of hairstyle structure, bangs, and rear hair layering faithful to the reference',
+        promptEn:
+          'dedicated hairstyle study vignette focusing strictly on hair parting, crown volume, and rear/side layering texture faithful to the reference',
       },
       {
         id: 'hands',
         label: '手部',
         promptEn:
-          'close-up of natural hand pose and cuff detail faithful to the reference (keep natural bare nails and no extra rings unless clearly visible in the reference)',
+          'one single complete graceful hand close-up floating cleanly with soft fade-out at the wrist faithful to the reference (keep natural bare nails, NO extra rings unless visible, NO cropped arm stubs, and NO duplicate second hand)',
+        fullBodyOnly: true,
       },
       {
         id: 'profile',
@@ -477,14 +480,22 @@ export function createDefaultAddonSelections(): SheetAddonSelectionsMap {
 export function getAddonSelectedLabels(
   addonId: SheetAddonId,
   selection?: SheetAddonSelection,
-  overrideOptions?: ReadonlyArray<{ id: string; label: string; defaultSelected?: boolean }>,
+  overrideOptions?: ReadonlyArray<{
+    id: string
+    label: string
+    defaultSelected?: boolean
+    fullBodyOnly?: boolean
+  }>,
   isBust = false
 ): string[] {
   const spec = SHEET_ADDONS.find((a) => a.id === addonId)
   if (!spec) return []
   if (isBust && spec.fullBodyOnly) return []
   const fullBodyOnlyIds = isBust
-    ? new Set(spec.subOptions.filter((o) => o.fullBodyOnly).map((o) => o.id))
+    ? new Set([
+        ...spec.subOptions.filter((o) => o.fullBodyOnly).map((o) => o.id),
+        ...(overrideOptions ?? []).filter((o) => o.fullBodyOnly).map((o) => o.id),
+      ])
     : null
   const options = (overrideOptions ?? spec.subOptions).filter(
     (o) => !fullBodyOnlyIds?.has(o.id)
@@ -594,23 +605,44 @@ export function resolveMagneticAutoReflow(params: {
   currentArrangement: BlueprintArrangement
   currentAddonOrder: readonly SheetAddonId[]
   currentBlocks: readonly SheetBlueprintBlock[]
+  allowHorizontal?: boolean
 }): {
   arrangement: BlueprintArrangement
   addonOrder: SheetAddonId[]
   snappedBlocks: SheetBlueprintBlock[]
 } {
-  const { draggedId, pointerX, pointerY, currentArrangement, currentAddonOrder, currentBlocks } =
-    params
+  const {
+    draggedId,
+    pointerX,
+    pointerY,
+    currentArrangement,
+    currentAddonOrder,
+    currentBlocks,
+    allowHorizontal = true,
+  } = params
+
+  const safeCurrentArr: BlueprintArrangement =
+    !allowHorizontal && (currentArrangement === 'left-main' || currentArrangement === 'right-main')
+      ? 'top-main'
+      : currentArrangement
 
   if (currentAddonOrder.length === 0) {
     return {
-      arrangement: currentArrangement,
+      arrangement: safeCurrentArr,
       addonOrder: [],
-      snappedBlocks: autoLayoutBlueprintBlocks([], currentArrangement),
+      snappedBlocks: autoLayoutBlueprintBlocks([], safeCurrentArr),
     }
   }
 
   if (draggedId === 'main-views') {
+    if (!allowHorizontal) {
+      const nextArr: BlueprintArrangement = pointerY <= 50 ? 'top-main' : 'bottom-main'
+      return {
+        arrangement: nextArr,
+        addonOrder: [...currentAddonOrder],
+        snappedBlocks: autoLayoutBlueprintBlocks(currentAddonOrder, nextArr),
+      }
+    }
     const distLeft = pointerX
     const distRight = 100 - pointerX
     const distTop = pointerY
@@ -633,24 +665,30 @@ export function resolveMagneticAutoReflow(params: {
     }
   }
 
-  let nextArr = currentArrangement
-  if (
-    (currentArrangement === 'left-main' || currentArrangement === 'right-main') &&
+  let nextArr = safeCurrentArr
+  if (!allowHorizontal) {
+    if (pointerY >= 70) {
+      nextArr = 'top-main'
+    } else if (pointerY <= 30) {
+      nextArr = 'bottom-main'
+    }
+  } else if (
+    (safeCurrentArr === 'left-main' || safeCurrentArr === 'right-main') &&
     pointerY >= 80
   ) {
     nextArr = 'top-main'
   } else if (
-    (currentArrangement === 'left-main' || currentArrangement === 'right-main') &&
+    (safeCurrentArr === 'left-main' || safeCurrentArr === 'right-main') &&
     pointerY <= 18
   ) {
     nextArr = 'bottom-main'
   } else if (
-    (currentArrangement === 'top-main' || currentArrangement === 'bottom-main') &&
+    (safeCurrentArr === 'top-main' || safeCurrentArr === 'bottom-main') &&
     pointerX >= 80
   ) {
     nextArr = 'left-main'
   } else if (
-    (currentArrangement === 'top-main' || currentArrangement === 'bottom-main') &&
+    (safeCurrentArr === 'top-main' || safeCurrentArr === 'bottom-main') &&
     pointerX <= 20
   ) {
     nextArr = 'right-main'
@@ -750,15 +788,62 @@ function describeAddonZonePlacement(
   return `${band} row (${order}, ${index + 1} of ${total})`
 }
 
+function describeInternalAddonLayout(
+  block: SheetBlueprintBlock,
+  itemCount: number,
+  ratio: SheetAspectRatioId
+): string {
+  if (itemCount <= 1) {
+    return 'centered cleanly as one balanced standalone visual with generous white margins'
+  }
+  const canvasRatio = ratio === '4:3' ? 4 / 3 : ratio === '3:4' ? 3 / 4 : 16 / 9
+  const blockAspect = (block.w / Math.max(1, block.h)) * canvasRatio
+
+  if (blockAspect < 0.8) {
+    if (itemCount <= 3) {
+      return `arranged in a crisp vertical stack of ${itemCount} equal-sized, evenly spaced items strictly centered along one vertical axis (uniform visual weight — never one giant portrait on top with tiny scraps squeezed at the bottom)`
+    }
+    if (itemCount === 4) {
+      return 'arranged in a tidy 2-column by 2-row balanced grid of 4 equal-sized items with aligned rows, aligned columns, and uniform white margins'
+    }
+    return `arranged in a tidy 2-column balanced vertical grid of ${itemCount} equal-sized items with aligned edges and uniform white margins`
+  }
+
+  if (blockAspect > 1.35) {
+    if (itemCount <= 3) {
+      return `arranged in one crisp evenly spaced horizontal row of ${itemCount} equal-sized items sharing aligned horizontal baselines`
+    }
+    if (itemCount === 4) {
+      return 'arranged in a crisp 2-column by 2-row balanced grid (or single even row) of 4 equal-sized items with aligned baselines'
+    }
+    return `arranged in a tidy 2-row balanced grid of ${itemCount} equal-sized items with uniform spacing and aligned baselines`
+  }
+
+  if (itemCount === 2) {
+    return 'arranged neatly in 2 equal-sized balanced slots aligned cleanly with uniform white spacing'
+  }
+  if (itemCount === 3) {
+    return 'arranged neatly in a crisp 3-item vertical stack or clean triangle at equal visual scale with uniform white spacing'
+  }
+  if (itemCount === 4) {
+    return 'arranged in a crisp 2x2 grid of 4 equal-sized items with strictly aligned rows and columns'
+  }
+  return `arranged in a tidy balanced multi-row grid of ${itemCount} equal-sized items with uniform white spacing`
+}
+
 function compileAddonPromptFragment(
   spec: SheetAddonSpec,
   selection?: SheetAddonSelection,
   prefixOverride?: string,
   optionsOverride?: readonly SheetAddonSubOption[],
-  isBust = false
+  isBust = false,
+  layoutHint?: string
 ): string {
   const fullBodyOnlyIds = isBust
-    ? new Set(spec.subOptions.filter((o) => o.fullBodyOnly).map((o) => o.id))
+    ? new Set([
+        ...spec.subOptions.filter((o) => o.fullBodyOnly).map((o) => o.id),
+        ...(optionsOverride ?? []).filter((o) => o.fullBodyOnly).map((o) => o.id),
+      ])
     : null
   const rawOptions = optionsOverride && optionsOverride.length > 0 ? optionsOverride : spec.subOptions
   const subOptions = rawOptions.filter((o) => !fullBodyOnlyIds?.has(o.id))
@@ -777,7 +862,8 @@ function compileAddonPromptFragment(
     else if (subOptions[0]) pickedEn.push(subOptions[0].promptEn)
   }
   const prefix = (prefixOverride || spec.promptPrefix).trim()
-  return `${prefix} ${pickedEn.join(', ')}, ${spec.promptSuffix}`
+  const arrangementClause = layoutHint ? `${layoutHint}, ${spec.promptSuffix}` : spec.promptSuffix
+  return `${prefix} ${pickedEn.join('; ')} — ${arrangementClause}`
 }
 
 export function buildCharacterSheetPrompt(params: {
@@ -788,6 +874,9 @@ export function buildCharacterSheetPrompt(params: {
   addonSelections?: Partial<SheetAddonSelectionsMap>
   hasBlueprintGuideImage?: boolean
   extraNote?: string
+  /** 纯文字从 0 捏设定图时传入，此时不依赖 Reference Image 1 */
+  textConcept?: string
+  textStyleHint?: string
   overrides?: Partial<ToolPromptTemplatesConfig> | null
 }): string {
   const tpl = mergeToolPromptTemplates(params.overrides).characterSheet
@@ -806,16 +895,24 @@ export function buildCharacterSheetPrompt(params: {
     .replaceAll('{{ratio}}', ratio)
     .replace(/\b16:9\b/g, ratio)
 
+  const cleanTextConcept = (params.textConcept || '').trim()
+  const cleanTextStyleHint = (params.textStyleHint || '').trim()
+  const identityClause = cleanTextConcept
+    ? `Design one original, cohesive character strictly from this description: ${cleanTextConcept}.${cleanTextStyleHint ? ` Visual rendering style: ${cleanTextStyleHint}.` : ''} Maintain 100% consistent facial features, hairstyle, proportions, outfit tailoring, accessories, and color palette across every turnaround view.`
+    : layout.isBust
+      ? tpl.bustIdentityClause
+      : tpl.fullBodyIdentityClause
+
   const parts: string[] = [
     headerText,
-    layout.isBust ? tpl.bustIdentityClause : tpl.fullBodyIdentityClause,
+    identityClause,
     'Pure solid flat white background (#FFFFFF).',
   ]
 
   const mainContentDirective = !layout.supportsPoseSpec
     ? `${layoutCore}, under clean even studio lighting with sharp hair and facial readability`
     : layout.id === 'hero-front-back'
-      ? `${layoutCore} (apply ${poseDirective} strictly to the front and back reference figures while keeping the left hero illustration natural and expressive)`
+      ? `${layoutCore} (apply ${poseDirective} strictly to the front and back reference figures while keeping the left hero figure natural and expressive)`
       : `${layoutCore}, using a ${poseDirective}`
 
   if (addonBlocks.length === 0) {
@@ -836,12 +933,20 @@ export function buildCharacterSheetPrompt(params: {
     addonBlocks.forEach((blk, idx) => {
       const addonSpec = SHEET_ADDONS.find((a) => a.id === blk.id)
       if (!addonSpec) return
+      const itemCount = getAddonSelectedLabels(
+        addonSpec.id,
+        params.addonSelections?.[addonSpec.id],
+        tpl.addonOptions[addonSpec.id],
+        Boolean(layout.isBust)
+      ).length
+      const internalLayout = describeInternalAddonLayout(blk, Math.max(1, itemCount), ratio)
       const fragment = compileAddonPromptFragment(
         addonSpec,
         params.addonSelections?.[addonSpec.id],
         tpl.addonPrefixes[addonSpec.id],
         tpl.addonOptions[addonSpec.id],
-        Boolean(layout.isBust)
+        Boolean(layout.isBust),
+        internalLayout
       )
       const placement = describeAddonZonePlacement(arrangement, idx, addonBlocks.length)
       parts.push(
@@ -850,7 +955,7 @@ export function buildCharacterSheetPrompt(params: {
     })
 
     parts.push(
-      'CRITICAL PRESENTATION RULE: Every figure, expression, detail vignette, and standalone garment must float cleanly and borderless directly on the pure #FFFFFF white canvas — NEVER draw rectangular photo frames, grey background boxes, hard square crop edges, grid divider lines, or repeated duplicate views.'
+      'CRITICAL PRESENTATION RULE: Every figure, expression, detail vignette, and standalone garment must float cleanly and borderless directly on the pure #FFFFFF white canvas, strictly aligned to a tidy editorial grid at balanced visual scale with generous white margins — NEVER draw rectangular photo frames, grey background boxes, hard square crop edges, grid divider lines, awkwardly scattered fragments, or repeated duplicate views.'
     )
   }
 
@@ -1138,11 +1243,9 @@ export function buildSingleStickerCellPrompt(params: {
 
 export type ExtractPresetId =
   | 'pose-mannequin'
-  | 'pose-depth'
   | 'pose-sketch'
   | 'costume-mannequin'
   | 'costume-flatlay'
-  | 'costume-back-mannequin'
   | 'portrait-clean'
   | 'portrait-mood'
   | 'scene-clean'
@@ -1154,38 +1257,32 @@ export const EXTRACT_PRESET_META: ReadonlyArray<{
   label: string
 }> = [
   { id: 'pose-mannequin', channelLabel: '姿势', label: '3D 白模' },
-  { id: 'pose-depth', channelLabel: '姿势', label: '深度骨骼' },
-  { id: 'pose-sketch', channelLabel: '姿势', label: '结构线稿' },
-  { id: 'costume-mannequin', channelLabel: '服装', label: '正面人台' },
-  { id: 'costume-flatlay', channelLabel: '服装', label: '正面平铺' },
-  { id: 'costume-back-mannequin', channelLabel: '服装', label: '背面人台' },
+  { id: 'pose-sketch', channelLabel: '姿势', label: '动作线稿' },
+  { id: 'costume-mannequin', channelLabel: '服装', label: '人台立裁' },
+  { id: 'costume-flatlay', channelLabel: '服装', label: '平铺拆件' },
   { id: 'portrait-clean', channelLabel: '人像', label: '纯净定妆' },
-  { id: 'portrait-mood', channelLabel: '人像', label: '保留光影' },
+  { id: 'portrait-mood', channelLabel: '人像', label: '原光特写' },
   { id: 'scene-clean', channelLabel: '场景', label: '纯净空景' },
-  { id: 'scene-wide', channelLabel: '场景', label: '透视底图' },
+  { id: 'scene-wide', channelLabel: '场景', label: '广角扩景' },
 ]
 
 export const DEFAULT_EXTRACT_PROMPTS: Record<ExtractPresetId, string> = {
   'pose-mannequin':
     'Extract ONLY the exact human body pose, limb angles, torso twist, head tilt, hand gestures, and camera perspective from the reference image. Render a clean, featureless matte light-gray 3D articulated clay mannequin figure matching that exact posture on a plain solid neutral studio gray background (#E6E4DF). Completely remove all original clothing, hair, facial identity, accessories, and background scenery. Soft neutral studio lighting, crisp anatomical proportions, full matching framing.',
-  'pose-depth':
-    'Extract ONLY the exact human posture and spatial depth silhouette from the reference image as a clean grayscale depth map render (closer body parts bright white, farther parts darker gray) on a pure solid black background (#000000). Strip all facial features, clothing textures, patterns, hair details, and background elements. Pure smooth anatomical 3D depth relief matching the exact body pose and camera angle.',
   'pose-sketch':
-    'Extract ONLY the exact human pose, body proportions, joint structure, and perspective from the reference image as clean black anatomical gesture lineart on a pure white paper background (#FFFFFF). Remove all clothing details, face identity, hair, shading, and background scenery. Minimal crisp construction lines suitable as a drawing pose reference.',
+    'Extract ONLY the exact human pose, body proportions, joint structure, and camera perspective from the reference image as clean black anatomical gesture lineart on a pure white paper background (#FFFFFF). Remove all clothing details, face identity, hair, shading, and background scenery. Minimal crisp construction lines suitable as a clean pose reference.',
   'costume-mannequin':
-    'Extract ONLY the complete outfit, garments, layering, fabric textures, colors, footwear, and wearable accessories worn by the subject in the reference image. Render it as a clean, professional 3D ghost-mannequin studio fashion catalog photograph centered on a pure solid warm-white background (#F7F6F2). CRITICAL ORIENTATION RULE: Always re-orient and reconstruct the outfit into a strictly straight-on, symmetrical FRONT-facing catalog view facing the camera — even if the reference photo is a back view, side view, or twisted pose. Keep shoes or boots placed neatly upright side-by-side in natural anatomical front-facing orientation (toes pointing forward toward the viewer, left/right shoes correctly paired, NEVER backwards heels or twisted feet). Completely remove the human head, face, hair, skin, hands, limbs, and all background scenery. Even soft studio catalog lighting.',
+    'Extract ONLY the complete outfit, garments, layering, fabric textures, colors, footwear, and wearable accessories worn by the subject in the reference image. Render the complete outfit on an invisible ghost-mannequin standing cleanly centered on a pure solid warm-white background (#F7F6F2), strictly preserving the original visual medium and rendering style of the reference image (photorealistic studio fashion photography for photographic references, or matching 2D anime/illustration/3D rendering style for illustrated or 3D references). Faithfully preserve the primary visible orientation of the outfit shown in the reference (front view if facing forward, back view if showing back details, cleanly straightened and balanced without inventing unseen reverse-side designs), with footwear placed neatly upright side-by-side in consistent anatomical orientation. Completely remove the human head, face, hair, skin, hands, limbs, and all background scenery. Even soft neutral lighting.',
   'costume-flatlay':
-    'Extract ONLY the complete outfit, garments, footwear, and wearable accessories from the reference image and arrange them neatly as a clean overhead FRONT-facing flat-lay fashion lookbook photograph on a plain warm-white studio surface (#F7F6F2). CRITICAL ORIENTATION RULE: Lay all garments flat facing upward with the front side visible (collar at top, sleeves symmetrical), and place shoes neatly upright side-by-side with toes pointing naturally downward/outward in anatomically correct left-right order (never reversed or twisted), even if the reference subject was turned away or seen from behind. Completely remove the person and original background. Crisp soft natural overhead lighting, zero clutter.',
-  'costume-back-mannequin':
-    'Extract ONLY the complete outfit, back garment design, layering, fabric textures, colors, footwear, and accessories from the reference image as a clean, symmetrical straight-on BACK-facing 3D ghost-mannequin studio fashion catalog photograph centered on a pure solid warm-white background (#F7F6F2). Keep the entire outfit and footwear strictly consistent from the rear view (heels facing the viewer, toes pointing away, anatomically consistent left and right shoes, never mixing front-facing feet with a back-facing garment). Completely remove the human head, hair, skin, limbs, and all background scenery. Even soft studio catalog lighting.',
+    'Extract ONLY the complete outfit, garments, footwear, and wearable accessories from the reference image and arrange every piece neatly separated in a clean overhead flat-lay (knolling) layout on a plain solid warm-white surface (#F7F6F2), strictly preserving the original visual medium and rendering style of the reference image (photorealistic overhead lookbook photography for photographic references, or matching 2D anime/illustration/3D art style for illustrated or 3D references). Lay garments flat, neatly smoothed and symmetrically aligned with footwear placed neatly upright side-by-side and accessories arranged cleanly beside them. Completely remove the person and original background. Crisp soft even overhead lighting, zero clutter.',
   'portrait-clean':
-    'Extract the subject portrait identity from the reference image: preserve the exact facial features, hairstyle, hair color, eye expression, and head proportions. Render a crisp head-and-shoulders studio portrait reference against a clean solid neutral warm-gray studio backdrop (#E8E5DE) with balanced soft editorial lighting and a simple neutral neckline, completely removing busy background distractions.',
+    'Extract the subject portrait identity from the reference image: faithfully preserve the exact facial features, eye expression, hairstyle, hair color, full hair length, and head proportions, strictly matching the original visual medium and rendering style of the reference image (photorealistic studio portrait for photos, or matching anime/illustration/3D art style for illustrated or 3D references). Render a crisp clean bust/chest-up portrait reference (with enough framing to preserve long hair and collar cleanly) against a plain solid neutral warm-gray backdrop (#E8E5DE) with balanced soft neutral lighting, completely removing busy background distractions.',
   'portrait-mood':
-    'Extract a clean close-up portrait mood and lighting reference from the subject in the reference image: faithfully preserve the hairstyle, facial charm, key-light direction, rim light, and color temperature while cleaning up distracting background clutter into a smooth cinematic studio gradient.',
+    'Extract a clean close-up portrait mood and lighting reference of the subject from the reference image: faithfully preserve the facial charm, hairstyle, expression, key-light direction, rim light, color temperature, and original visual medium/rendering style, while simplifying distracting background clutter into a smooth matching atmospheric backdrop gradient.',
   'scene-clean':
-    'Extract ONLY the background environment, architecture, road/ground surface, interior/exterior setting, props fixed in the scene, perspective geometry, and natural environmental lighting from the reference image. Completely remove ALL foreground people, characters, human figures, and their cast shadows, seamlessly inpainting the occluded environment behind them so the entire scene is a pristine, uninhabited location plate ready to be reused as a background reference.',
+    'Extract ONLY the background environment, setting, surfaces, props fixed in the scene, perspective geometry, and natural environmental lighting from the reference image, strictly matching the original visual medium and art style. Completely remove ALL foreground people, characters, human figures, and their cast shadows, seamlessly inpainting the occluded environment behind them at the exact same camera angle and framing so the entire scene is a pristine, uninhabited location plate ready to be reused as a background reference.',
   'scene-wide':
-    'Reconstruct ONLY the architectural and environmental space from the reference image as a clean, uninhabited establishing background plate with clear spatial depth, crisp road/floor geometry, and coherent architectural details. Completely remove every human subject and distracting foreground clutter while keeping the original atmosphere and perspective lines intact.',
+    'Extract ONLY the background environment from the reference image and expand the camera perspective outward into a wider establishing shot (zooming out to reveal more surrounding floor/ground plane, walls, skyline, or natural scenery while strictly matching the original location, lighting, atmosphere, color palette, and visual medium/art style). Completely remove ALL foreground people, characters, and their cast shadows, leaving generous open midground space so a full-body subject can be naturally placed into this scene.',
 }
 
 export interface SheetLayoutOptionMeta {
@@ -1270,6 +1367,7 @@ export interface PublicToolCatalog {
       id: string
       label: string
       defaultSelected: boolean
+      fullBodyOnly?: boolean
     }>
   }>
   stickerStyles: Array<{
@@ -1305,6 +1403,7 @@ export function createDefaultToolPromptTemplates(): ToolPromptTemplatesConfig {
       label: opt.label,
       promptEn: opt.promptEn,
       defaultSelected: item.defaultOptionIds.includes(opt.id),
+      ...(opt.fullBodyOnly ? { fullBodyOnly: true } : {}),
     }))
   }
   const styles = {} as Record<StickerStyleId, string>
@@ -1317,15 +1416,15 @@ export function createDefaultToolPromptTemplates(): ToolPromptTemplatesConfig {
   return {
     characterSheet: {
       headerPrompt:
-        'Create a production-grade {{ratio}} character design reference sheet strictly based on the exact character in Reference Image 1.',
+        'Create a production-grade {{ratio}} multi-view character reference sheet strictly based on the exact subject in Reference Image 1.',
       fullBodyIdentityClause:
-        'Strictly preserve 100% consistent character identity, facial features, eye color, hairstyle, hair color, silhouette proportions, outfit design, colors, textures, and footwear across every view on the sheet.',
+        'Strictly preserve 100% consistent identity, facial features, eye color, hairstyle, hair color, silhouette proportions, outfit design, colors, textures, footwear, and the EXACT original visual medium and rendering style of Reference Image 1 across every view (if Reference Image 1 is a real-life photograph, render natural photorealistic studio photography with authentic skin and fabric textures — NEVER convert it into cartoon, anime, 2D illustration, or 3D CGI; if it is anime, illustration, or 3D, match that exact rendering style).',
       bustIdentityClause:
-        'Strictly preserve 100% consistent character identity, facial features, eye color, hairstyle, hair color, and upper collar styling across every view on the sheet.',
+        'Strictly preserve 100% consistent identity, facial features, eye color, hairstyle, hair color, upper collar styling, and the EXACT original visual medium and rendering style of Reference Image 1 across every view (if Reference Image 1 is a real-life photograph, render natural photorealistic studio photography with authentic skin and hair textures — NEVER convert it into cartoon, anime, 2D illustration, or 3D CGI; if it is anime, illustration, or 3D, match that exact rendering style).',
       blueprintGuideClause:
-        'Follow the exact spatial zone layout shown in Reference Image 2 (the wireframe blueprint diagram) to position each module cleanly with zero overlap. IMPORTANT: Reference Image 2 is ONLY a spatial placement blueprint — DO NOT draw any rectangular boxes, dashed lines, colored frames, zone numbers, or English labels from Reference Image 2 in the final artwork.',
+        'Follow the exact spatial zone layout shown in Reference Image 2 (the wireframe blueprint diagram) to position each module cleanly with zero overlap. IMPORTANT: Reference Image 2 is ONLY a spatial placement blueprint — DO NOT draw any rectangular boxes, dashed lines, colored frames, zone numbers, or English labels from Reference Image 2 in the final image.',
       footerPrompt:
-        'Crisp clean illustration rendering, pure solid white background (#FFFFFF), no random text, no garbled letters, no watermarks, no drawn borders or boxes.',
+        'Strictly match the original visual medium and rendering fidelity of Reference Image 1 (photorealistic studio photography for photographic references, or matching art style for illustrated references), pure solid white background (#FFFFFF), sharp crisp details, no random text, no garbled letters, no watermarks, no drawn borders or boxes.',
       layouts,
       layoutMeta,
       poses,
@@ -1340,7 +1439,7 @@ export function createDefaultToolPromptTemplates(): ToolPromptTemplatesConfig {
       gridRulesClause:
         'Maintain 100% consistent hairstyle, hair color, eye color, and recognizable outfit details across every single cell. Pure solid flat white background (#FFFFFF) in every cell with generous white margin around each character so every cell can be cleanly sliced and keyed to transparent PNG. STRICTLY NO TEXT, NO LETTERS, NO CHINESE CHARACTERS, NO SPEECH BUBBLES anywhere in the image (text will be added later).',
       singleCellHeaderTemplate:
-        'Create a SINGLE standalone 1:1 square sticker illustration (NOT a grid, only 1 centered character) of {{style}}, strictly featuring the exact same character from the reference image.',
+        'Create a SINGLE standalone 1:1 square sticker image (NOT a grid, only 1 centered character) of {{style}}, strictly featuring the exact same character from the reference image.',
       singleCellRulesClause:
         'Pure solid flat white background (#FFFFFF) with generous clean white margin around the character for clean transparent PNG cutout. STRICTLY NO TEXT, NO LETTERS, NO CHINESE CHARACTERS, NO SPEECH BUBBLES anywhere in the image.',
       styles,
@@ -1441,6 +1540,9 @@ export function mergeToolPromptTemplates(
     for (const id of Object.keys(addonOptions) as SheetAddonId[]) {
       const arr = rec[id]
       if (!Array.isArray(arr)) continue
+      const baseSubOptMap = new Map(
+        (SHEET_ADDONS.find((a) => a.id === id)?.subOptions ?? []).map((o) => [o.id, o])
+      )
       const seen = new Set<string>()
       const parsed: SheetAddonSubOption[] = []
       for (let i = 0; i < Math.min(arr.length, 30); i++) {
@@ -1462,11 +1564,16 @@ export function mergeToolPromptTemplates(
             : ''
         if (!keepWs && (!label || !promptEn)) continue
         seen.add(optId)
+        const isFullBodyOnly =
+          typeof obj.fullBodyOnly === 'boolean'
+            ? obj.fullBodyOnly
+            : Boolean(baseSubOptMap.get(optId)?.fullBodyOnly)
         parsed.push({
           id: optId,
           label,
           promptEn,
           defaultSelected: Boolean(obj.defaultSelected),
+          ...(isFullBodyOnly ? { fullBodyOnly: true } : {}),
         })
       }
       if (parsed.length > 0 || keepWs) {
@@ -1600,6 +1707,7 @@ export function buildPublicToolCatalog(
         id: o.id,
         label: o.label,
         defaultSelected: Boolean(o.defaultSelected),
+        ...(o.fullBodyOnly ? { fullBodyOnly: true } : {}),
       })),
     })),
     stickerStyles: STICKER_STYLES.map((s) => ({
@@ -1637,6 +1745,8 @@ export type KitGenerationPayload =
       addonSelections?: Partial<SheetAddonSelectionsMap>
       hasBlueprintGuideImage?: boolean
       extraNote?: string
+      textConcept?: string
+      textStyleHint?: string
     }
   | {
       kind: 'sticker-grid'
@@ -1676,6 +1786,8 @@ export function compileKitGenerationPayload(
       addonSelections: payload.addonSelections,
       hasBlueprintGuideImage: payload.hasBlueprintGuideImage,
       extraNote: payload.extraNote,
+      textConcept: payload.textConcept,
+      textStyleHint: payload.textStyleHint,
       overrides,
     })
   }

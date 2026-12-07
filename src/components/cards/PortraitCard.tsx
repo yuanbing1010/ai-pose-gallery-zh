@@ -1,6 +1,6 @@
-import { useRef, useState, type MouseEvent, type PointerEvent } from 'react'
+import { memo, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { motion } from 'motion/react'
-import { CheckIcon, ImageOffIcon, PlusIcon } from 'lucide-react'
+import { CheckIcon, ImageOffIcon, PlusIcon, RotateCwIcon } from 'lucide-react'
 import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import { playInkStamp } from '@/lib/tactileFoley'
@@ -16,7 +16,7 @@ export interface PortraitCardProps {
   onOpenViewer: () => void
 }
 
-export function PortraitCard({
+export const PortraitCard = memo(function PortraitCard({
   item,
   picked,
   isRedrawPick = false,
@@ -28,6 +28,7 @@ export function PortraitCard({
   const rimRef = useRef<HTMLSpanElement>(null)
   const rectRef = useRef<DOMRect | null>(null)
   const [imgError, setImgError] = useState(false)
+  const [retryTick, setRetryTick] = useState(0)
   const displayLabel =
     item.发型名称 === '标准基础款'
       ? [item.发长, item.分区].filter(Boolean).join(' · ') || item.标题
@@ -95,19 +96,32 @@ export function PortraitCard({
         />
 
         <div className="relative aspect-[4/5] w-full overflow-hidden bg-muted/35">
-          <button
-            type="button"
-            aria-label={`查看人像详情：${displayLabel} #${item.id}`}
-            onClick={onOpenViewer}
-            className="relative block size-full cursor-zoom-in overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-inset"
-          >
-            {imgError ? (
-              <div className="flex size-full flex-col items-center justify-center gap-1.5 bg-muted/60 px-3 text-center text-xs text-muted-foreground">
-                <ImageOffIcon className="size-5 opacity-60" />
-                <span>人像加载失败</span>
-              </div>
-            ) : (
+          {imgError ? (
+            <div className="flex size-full flex-col items-center justify-center gap-2 bg-muted/60 px-3 text-center text-muted-foreground">
+              <ImageOffIcon className="size-5 opacity-60" />
+              <span className="text-xs">人像加载失败</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setImgError(false)
+                  setRetryTick((t) => t + 1)
+                }}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <RotateCwIcon className="size-3" />
+                <span>重试</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              aria-label={`查看人像详情：${displayLabel} #${item.id}`}
+              onClick={onOpenViewer}
+              className="relative block size-full cursor-zoom-in overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-inset"
+            >
               <img
+                key={`${item.id}-${retryTick}`}
                 src={referenceImageUrl(item.缩略图)}
                 alt={item.标题}
                 loading={eager ? 'eager' : 'lazy'}
@@ -116,8 +130,8 @@ export function PortraitCard({
                 onError={() => setImgError(true)}
                 className="block size-full object-cover object-top transition-transform duration-220 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none"
               />
-            )}
-          </button>
+            </button>
+          )}
 
           <button
             type="button"
@@ -127,7 +141,7 @@ export function PortraitCard({
                   ? '已选为参考'
                   : '选为参考'
                 : picked
-                  ? '已选入（点击移除）'
+                  ? '移除已选'
                   : '加入配方'
             }
             aria-label={
@@ -136,7 +150,7 @@ export function PortraitCard({
                   ? '已选为参考'
                   : '选为参考'
                 : picked
-                  ? '从配方移除'
+                  ? '移除已选'
                   : '加入配方'
             }
             aria-pressed={picked}
@@ -145,7 +159,7 @@ export function PortraitCard({
               'absolute top-1 right-1 z-[4] flex size-11 cursor-pointer items-center justify-center rounded-full transition-[transform,scale,translate,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.95] sm:top-2.5 sm:right-2.5 sm:size-7.5',
               picked
                 ? 'opacity-100'
-                : 'opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+                : 'opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100'
             )}
           >
             <span
@@ -186,11 +200,11 @@ export function PortraitCard({
               </span>
             </div>
             {picked && (
-              <span className="shrink-0 font-mono text-xs font-semibold text-[#C42F16] dark:text-[#FF7A63]">已选</span>
+              <span className="shrink-0 text-xs font-semibold text-[#C42F16] dark:text-[#FF7A63]">已选</span>
             )}
           </div>
         </button>
       </div>
     </figure>
   )
-}
+})

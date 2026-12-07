@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react'
+import { memo, type CSSProperties, type ReactNode } from 'react'
 import { motion } from 'motion/react'
 import { CheckIcon, PlusIcon } from 'lucide-react'
 import type { CardAccent } from '@/lib/cardAccents'
@@ -20,7 +20,7 @@ export interface GalleryHoloCardProps {
   media: ReactNode
 }
 
-export function GalleryHoloCard({
+export const GalleryHoloCard = memo(function GalleryHoloCard({
   title,
   index = 0,
   picked,
@@ -30,7 +30,7 @@ export function GalleryHoloCard({
   footerMeta,
   secondaryPickedLabel,
   pickLabel = '加入配方',
-  pickedLabel = '已选入',
+  pickedLabel = '移除已选',
   media,
 }: GalleryHoloCardProps) {
   const handlePick = () => {
@@ -67,8 +67,8 @@ export function GalleryHoloCard({
 
           <button
             type="button"
-            aria-label={picked ? `${pickedLabel}（点击移除）` : pickLabel}
-            title={picked ? `${pickedLabel}（点击移除）` : pickLabel}
+            aria-label={picked ? pickedLabel : pickLabel}
+            title={picked ? pickedLabel : pickLabel}
             aria-pressed={picked}
             onClick={(e) => {
               e.stopPropagation()
@@ -78,7 +78,7 @@ export function GalleryHoloCard({
               'absolute top-1 right-1 z-10 flex size-11 cursor-pointer items-center justify-center rounded-full transition-[transform,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.95] sm:top-2 sm:right-2 sm:size-7.5',
               picked
                 ? 'opacity-100'
-                : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+                : 'opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100'
             )}
           >
             <span
@@ -121,15 +121,15 @@ export function GalleryHoloCard({
               </span>
             </div>
             {picked ? (
-              <span className="shrink-0 font-mono text-xs font-semibold text-[#C42F16] dark:text-[#FF7A63]">
+              <span className="shrink-0 text-xs font-semibold text-[#C42F16] dark:text-[#FF7A63]">
                 已选
               </span>
             ) : secondaryPickedLabel ? (
-              <span className="shrink-0 font-mono text-xs font-medium text-[#C42F16]/85 dark:text-[#FF7A63]/85">
+              <span className="shrink-0 text-xs font-medium text-[#C42F16]/85 dark:text-[#FF7A63]/85">
                 {secondaryPickedLabel}
               </span>
             ) : footerMeta ? (
-              <span className="shrink-0 font-mono text-xs text-muted-foreground">
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                 {footerMeta}
               </span>
             ) : null}
@@ -138,4 +138,4 @@ export function GalleryHoloCard({
       </div>
     </div>
   )
-}
+})

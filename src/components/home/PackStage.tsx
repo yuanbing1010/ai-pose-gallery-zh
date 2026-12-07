@@ -16,6 +16,13 @@ export interface DrawnPack {
   pose: PoseItem
 }
 
+export interface PackSlotSnapshot {
+  id: string
+  title: string
+  img: string
+  contain?: boolean
+}
+
 export interface PackStageProps {
   drawn: DrawnPack
   totalCount?: number
@@ -27,6 +34,8 @@ export interface PackStageProps {
   onSynthesizeSlot?: (slot: 'portrait' | 'costume' | 'pose', pack: DrawnPack) => void
   onRerollSlot?: (slot: 'portrait' | 'costume' | 'pose') => void
   slotTitleOverrides?: Partial<Record<'portrait' | 'costume' | 'pose', string>>
+  recipeSlots?: Record<'portrait' | 'costume' | 'pose', PackSlotSnapshot | null>
+  acceptedSlotIds?: Partial<Record<'portrait' | 'costume' | 'pose', string>>
   onGoToStudio?: () => void
   onClose?: () => void
   variant?: 'inline' | 'modal'
@@ -51,10 +60,10 @@ function seededShuffle<T>(items: T[], seedStr: string): T[] {
 }
 
 const PACK_SKINS = [
-  ['Sienna', '#B86B27'],
-  ['Vermilion', '#d9381e'],
-  ['Jade', '#0e9c79'],
-  ['Plum', '#7A3E48'],
+  ['赭石', '#B86B27'],
+  ['朱砂', '#d9381e'],
+  ['青瓷', '#0e9c79'],
+  ['绛梅', '#7A3E48'],
 ] as const
 
 const BANDS = ['#f5c443', '#e5a918', '#f3ede0', '#d9381e', '#19857b', '#c9932c', '#faf4e6']
@@ -272,6 +281,8 @@ export function PackStage({
   onSynthesizeSlot,
   onRerollSlot,
   slotTitleOverrides,
+  recipeSlots,
+  acceptedSlotIds,
   onGoToStudio,
   onClose,
   variant = 'inline',
@@ -279,7 +290,25 @@ export function PackStage({
 }: PackStageProps) {
   const [phase, setPhase] = useState<'sealed' | 'opened' | 'flying'>('sealed')
   const [flyingClones, setFlyingClones] = useState<FlyingCardClone[]>([])
-  const [lockedSlots, setLockedSlots] = useState<Partial<Record<'portrait' | 'costume' | 'pose', boolean>>>({})
+  const [localLockedSlots, setLocalLockedSlots] = useState<Partial<Record<'portrait' | 'costume' | 'pose', boolean>>>({})
+  const [inFlightSlots, setInFlightSlots] = useState<Partial<Record<'portrait' | 'costume' | 'pose', boolean>>>({})
+  const lockedSlots = useMemo<Partial<Record<'portrait' | 'costume' | 'pose', boolean>>>(() => {
+    if (!recipeSlots) return localLockedSlots
+    return {
+      portrait: Boolean(
+        inFlightSlots.portrait ||
+          (recipeSlots.portrait && acceptedSlotIds?.portrait === recipeSlots.portrait.id)
+      ),
+      costume: Boolean(
+        inFlightSlots.costume ||
+          (recipeSlots.costume && acceptedSlotIds?.costume === recipeSlots.costume.id)
+      ),
+      pose: Boolean(
+        inFlightSlots.pose ||
+          (recipeSlots.pose && acceptedSlotIds?.pose === recipeSlots.pose.id)
+      ),
+    }
+  }, [acceptedSlotIds, inFlightSlots, localLockedSlots, recipeSlots])
   const lockedSlotsRef = useRef<Partial<Record<'portrait' | 'costume' | 'pose', boolean>>>({})
   const launchCardsRef = useRef<(indices: number[], announceSingle?: boolean) => void>(() => {})
 
@@ -311,7 +340,8 @@ export function PackStage({
     onSynthesizeSlotRef.current = onSynthesizeSlot
     onRedrawRef.current = onRedraw
     drawnRef.current = drawn
-  }, [onSynthesize, onSynthesizeSlot, onRedraw, drawn])
+    lockedSlotsRef.current = lockedSlots
+  }, [onSynthesize, onSynthesizeSlot, onRedraw, drawn, lockedSlots])
 
   useEffect(() => {
     mutedRef.current = muted
@@ -319,9 +349,9 @@ export function PackStage({
   }, [muted])
 
   useEffect(() => {
-    const timers = flyTimersRef.current
     return () => {
-      timers.forEach((id) => window.clearTimeout(id))
+      flyTimersRef.current.forEach((id) => window.clearTimeout(id))
+      flyTimersRef.current = []
       if (pendingPackRef.current && pendingPackRef.current.written.size < 3) {
         onSynthesizeRef.current(pendingPackRef.current.pack)
         pendingPackRef.current = null
@@ -333,12 +363,18 @@ export function PackStage({
 
   // 每次抽卡均随机打乱 3 张卡在舞台上的展示顺序，并生成随机错落起飞次序
   const cardSpecs = useMemo(() => {
+    const portraitTitle =
+      drawn.portrait.发型名称 === '标准基础款'
+        ? drawn.portrait.标题 ||
+          [drawn.portrait.发长, drawn.portrait.分区].filter(Boolean).join(' · ') ||
+          drawn.portrait.发型名称
+        : drawn.portrait.发型名称 || drawn.portrait.标题
     const base = [
       {
         slotKey: 'portrait' as const,
         kindLabel: '人像',
         dotColor: '#E5A918',
-        title: drawn.portrait.发型名称,
+        title: portraitTitle,
         img: referenceImageUrl(drawn.portrait.缩略图),
       },
       {
@@ -364,6 +400,25 @@ export function PackStage({
     )
   }, [drawn, packSeed])
 
+  // 当底部 RecipeDock 移除、清空或随机替换了配方槽位时，自动恢复舞台对应卡片的显示与可交互性
+  useEffect(() => {
+    const scene = sceneRef.current
+    if (!scene || phase === 'sealed') return
+    const cardEls = scene.querySelectorAll<HTMLDivElement>('.hp-card')
+    cardSpecs.forEach((spec, idx) => {
+      const el = cardEls[idx]
+      if (!el) return
+      const isLocked = Boolean(lockedSlots[spec.slotKey])
+      if (!isLocked && el.dataset.docked === '1') {
+        delete el.dataset.docked
+        el.style.opacity = ''
+        el.style.pointerEvents = ''
+        el.removeAttribute('aria-hidden')
+        el.tabIndex = 0
+      }
+    })
+  }, [cardSpecs, lockedSlots, phase])
+
   // 执行：单张或剩余全部未入槽卡牌起飞，立即从舞台移除并落入底部配方槽，触发底座抖动与三槽满员流光
   const launchCardsToDock = (indices: number[], announceSingle = false) => {
     if (phase !== 'opened') return
@@ -380,9 +435,13 @@ export function PackStage({
     const nextLocked: Partial<Record<'portrait' | 'costume' | 'pose', boolean>> = {
       ...lockedSlotsRef.current,
     }
+    const flightMap: Partial<Record<'portrait' | 'costume' | 'pose', boolean>> = {}
     validIndices.forEach((idx) => {
       const spec = cardSpecs[idx]
-      if (spec) nextLocked[spec.slotKey] = true
+      if (spec) {
+        nextLocked[spec.slotKey] = true
+        flightMap[spec.slotKey] = true
+      }
     })
     const willCompletePack = Boolean(nextLocked.portrait && nextLocked.costume && nextLocked.pose)
 
@@ -392,6 +451,8 @@ export function PackStage({
       el.dataset.docked = '1'
       el.style.opacity = '0'
       el.style.pointerEvents = 'none'
+      el.setAttribute('aria-hidden', 'true')
+      el.tabIndex = -1
     }
 
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
@@ -414,7 +475,7 @@ export function PackStage({
         sfxRef.current?.land(rank)
       })
       lockedSlotsRef.current = nextLocked
-      setLockedSlots(nextLocked)
+      setLocalLockedSlots(nextLocked)
       if (willCompletePack) {
         const fullChime = window.setTimeout(() => sfxRef.current?.dockFull(), 80)
         flyTimersRef.current.push(fullChime)
@@ -431,6 +492,7 @@ export function PackStage({
     })
 
     setPhase('flying')
+    setInFlightSlots((prev) => ({ ...prev, ...flightMap }))
     pendingPackRef.current = { pack: drawn, written: new Set() }
 
     requestAnimationFrame(() => {
@@ -481,7 +543,8 @@ export function PackStage({
         })
         if (!onSynthesizeSlotRef.current) onSynthesize(drawn)
         lockedSlotsRef.current = nextLocked
-        setLockedSlots(nextLocked)
+        setLocalLockedSlots(nextLocked)
+        setInFlightSlots({})
         setPhase('opened')
         return
       }
@@ -527,7 +590,13 @@ export function PackStage({
 
           const updatedLocked = { ...lockedSlotsRef.current, [c.slotKey]: true }
           lockedSlotsRef.current = updatedLocked
-          setLockedSlots(updatedLocked)
+          setLocalLockedSlots(updatedLocked)
+          setInFlightSlots((prev) => {
+            if (!prev[c.slotKey]) return prev
+            const next = { ...prev }
+            delete next[c.slotKey]
+            return next
+          })
           const packAllLocked = Boolean(
             updatedLocked.portrait && updatedLocked.costume && updatedLocked.pose
           )
@@ -557,6 +626,7 @@ export function PackStage({
             }
             const doneAt = window.setTimeout(() => {
               setFlyingClones([])
+              setInFlightSlots({})
               setPhase('opened')
             }, 220)
             flyTimersRef.current.push(doneAt)
@@ -634,9 +704,10 @@ export function PackStage({
     flyTimersRef.current.forEach((id) => window.clearTimeout(id))
     flyTimersRef.current = []
     setFlyingClones([])
+    setInFlightSlots({})
     setPhase('sealed')
     lockedSlotsRef.current = {}
-    setLockedSlots({})
+    setLocalLockedSlots({})
 
     const skin = PACK_SKINS[packSeed % PACK_SKINS.length]
     pack.style.setProperty('--pack', skin[1])
@@ -718,7 +789,7 @@ export function PackStage({
       const el = document.createElement('div')
       el.className = 'hp-ply'
       el.hidden = true
-      el.innerHTML = `<div class="hp-ply-front"><span class="hp-tear-tag">TEAR HERE ⟶</span><i class="hp-lip"></i><i class="hp-tone"></i></div><div class="hp-ply-foil"><i class="hp-tone"></i></div>`
+      el.innerHTML = `<div class="hp-ply-front"><span class="hp-tear-tag">沿此撕开 ⟶</span><i class="hp-lip"></i><i class="hp-tone"></i></div><div class="hp-ply-foil"><i class="hp-tone"></i></div>`
       flap.append(el)
       const front = el.children[0] as HTMLElement
       const foil = el.children[1] as HTMLElement
@@ -1008,7 +1079,17 @@ export function PackStage({
         const slot = i
         const el = document.createElement('div')
         el.className = 'hp-card'
-        el.setAttribute('aria-hidden', 'true')
+        el.setAttribute('role', 'button')
+        el.setAttribute('aria-label', `将${spec.kindLabel}「${spec.title}」加入配方`)
+        el.tabIndex = reduce ? 0 : -1
+        el.addEventListener('keydown', (ke) => {
+          if (ke.key === 'Enter' || ke.key === ' ') {
+            ke.preventDefault()
+            if (state === 'spread' && el.dataset.docked !== '1') {
+              launchCardsRef.current([i], true)
+            }
+          }
+        })
         const bevel = document.createElement('i')
         bevel.className = 'hp-bevel'
         const face = document.createElement('div')
@@ -1421,6 +1502,17 @@ export function PackStage({
       finishTear(0.24, 1)
     }
 
+    let raf = 0
+    let inView = true
+    let scrollRectRaf = 0
+    const onScrollSyncRect = () => {
+      if (scrollRectRaf) return
+      scrollRectRaf = requestAnimationFrame(() => {
+        scrollRectRaf = 0
+        syncStageRect()
+      })
+    }
+
     const onStagePointerMove = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse') {
         pointer.in = false
@@ -1431,6 +1523,10 @@ export function PackStage({
       pointer.x = e.clientX
       pointer.y = e.clientY
       pointer.in = true
+      if (inView && !raf && state === 'spread' && document.visibilityState === 'visible') {
+        last = performance.now()
+        raf = requestAnimationFrame(frame)
+      }
     }
     const onStagePointerLeave = () => {
       pointer.in = false
@@ -1456,10 +1552,20 @@ export function PackStage({
     stage.addEventListener('click', onStageClick)
     const ro = new ResizeObserver(fit)
     ro.observe(stage)
-    window.addEventListener('scroll', syncStageRect, { passive: true })
+    window.addEventListener('scroll', onScrollSyncRect, { passive: true })
 
-    let raf = 0
-    let inView = true
+    // 预分配弹簧数组避免 60fps 每帧构造多个临时数组造成 GC 抖动
+    const allSprings = [
+      ...Object.values(P),
+      tear.p,
+      tear.th,
+      tear.ph,
+      squeeze,
+      glow,
+      ...ribbons.map((b) => b.g),
+      ...cards.flatMap((c) => Object.values(c.p)),
+    ]
+
     const frame = (now: number) => {
       raf = 0
       if (!inView || document.visibilityState === 'hidden') return
@@ -1486,20 +1592,10 @@ export function PackStage({
         P.rz.to = Math.sin(t * 0.9) * 1.6 * motion - (held && tear.p.x > 0 ? tear.dir * tear.p.x * 3 : 0)
       }
 
-      const springs = [
-        ...Object.values(P),
-        tear.p,
-        tear.th,
-        tear.ph,
-        squeeze,
-        glow,
-        ...ribbons.map((b) => b.g),
-        ...cards.flatMap((c) => Object.values(c.p)),
-      ]
       const steps = Math.ceil(dt * 240)
       const h = dt / steps
       for (let i = 0; i < steps; i++) {
-        for (const s of springs) s.step(h)
+        for (let j = 0; j < allSprings.length; j++) allSprings[j]!.step(h)
       }
 
       if (state === 'idle' && tear.p.x > 0) {
@@ -1631,6 +1727,11 @@ export function PackStage({
 
       if (state === 'open' && spreadAt && t > spreadAt + (reduce ? 0.1 : ORBIT_DUR + 0.12)) {
         state = 'spread'
+        for (const c of cards) {
+          if (c.el.dataset.docked !== '1') {
+            c.el.tabIndex = 0
+          }
+        }
         setPhase('opened')
       }
 
@@ -1729,10 +1830,11 @@ export function PackStage({
       window.clearTimeout(wasDragResetTimer)
       window.clearTimeout(relaxTimer)
       cancelAnimationFrame(raf)
+      if (scrollRectRaf) cancelAnimationFrame(scrollRectRaf)
       visObs.disconnect()
       document.removeEventListener('visibilitychange', onVisibility)
       ro.disconnect()
-      window.removeEventListener('scroll', syncStageRect)
+      window.removeEventListener('scroll', onScrollSyncRect)
       hit.removeEventListener('pointerdown', onHitDown)
       hit.removeEventListener('pointermove', onHitMove)
       hit.removeEventListener('pointerup', letGo)
@@ -1778,13 +1880,18 @@ export function PackStage({
               transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
               className="flex flex-col items-center gap-1.5"
             >
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-white/75 px-3 py-0.5 font-mono text-xs font-semibold whitespace-nowrap text-foreground/85 backdrop-blur-md sm:text-xs dark:border-white/15 dark:bg-white/10">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-white/75 px-3 py-0.5 text-xs font-semibold whitespace-nowrap text-foreground/85 backdrop-blur-md dark:border-white/15 dark:bg-white/10">
                 <span className="size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
-                <span className="sm:hidden">盲盒抽卡 · {totalCount.toLocaleString('zh-CN')} 参考卡</span>
-                <span className="hidden sm:inline">盲盒抽卡 · {totalCount.toLocaleString('zh-CN')} 套参考素材</span>
+                <span>
+                  盲盒抽卡 ·{' '}
+                  <span className="font-mono tabular-nums">
+                    {totalCount.toLocaleString('zh-CN')}
+                  </span>{' '}
+                  张参考素材
+                </span>
               </span>
               <p className="max-w-[300px] text-balance text-xs leading-relaxed text-muted-foreground sm:max-w-none sm:text-sm">
-                沿顶部铝箔横向划开，或轻点直接拆封今日角色配方
+                沿顶部铝箔横向划开，或轻点直接拆封随机灵感卡包
               </p>
             </motion.div>
           ) : (
@@ -1822,7 +1929,7 @@ export function PackStage({
                       )}
                     >
                       <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: spec.dotColor }} />
-                      <span className={cn('shrink-0 font-mono', isLocked ? 'opacity-80' : 'text-muted-foreground')}>
+                      <span className={cn('shrink-0', isLocked ? 'opacity-80' : 'text-muted-foreground')}>
                         {spec.kindLabel}
                       </span>
                       <span className="truncate font-semibold">{displayTitle}</span>
@@ -1831,11 +1938,11 @@ export function PackStage({
                   )
                 })}
               </div>
-              <p className="text-xs text-muted-foreground">
-                {lockedSlots.portrait && lockedSlots.costume && lockedSlots.pose
-                  ? '本包 3 张参考卡已加入配方'
-                  : '轻点单张卡牌可单独加入，或点击下方「加入配方」'}
-              </p>
+              {!(lockedSlots.portrait && lockedSlots.costume && lockedSlots.pose) && (
+                <p className="text-xs text-muted-foreground">
+                  轻点单张卡牌可单独加入，或点击下方「全部加入配方」
+                </p>
+              )}
             </motion.div>
           )}
         </AnimatePresence>
@@ -1848,7 +1955,7 @@ export function PackStage({
           aria-label={muted ? '开启音效' : '静音'}
           aria-pressed={muted}
           onClick={onToggleMute}
-          className="flex size-9 items-center justify-center rounded-full border border-black/10 bg-white/75 text-[#141414] backdrop-blur-md transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-95 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+          className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-black/10 bg-white/75 text-[#141414] backdrop-blur-md transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-95 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
         >
           {muted ? <VolumeXIcon className="size-4" /> : <Volume2Icon className="size-4" />}
         </button>
@@ -1857,7 +1964,7 @@ export function PackStage({
             type="button"
             aria-label="关闭抽卡舞台"
             onClick={onClose}
-            className="flex size-9 items-center justify-center rounded-full border border-black/10 bg-white/75 text-[#141414] backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-95 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+            className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-black/10 bg-white/75 text-[#141414] backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-95 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
           >
             <XIcon className="size-4" />
           </button>
@@ -1874,7 +1981,7 @@ export function PackStage({
 
         <div ref={packRef} className="hp-pack">
           <div ref={frontSkinRef} className="hp-skin hp-front" aria-hidden="true">
-            <span className="hp-tear-tag">TEAR HERE ⟶</span>
+            <span className="hp-tear-tag">沿此撕开 ⟶</span>
             <span className="hp-lips">
               <i ref={bodyLipRef} className="hp-lip" />
             </span>
@@ -1884,25 +1991,25 @@ export function PackStage({
               <div className="hp-orb-core">
                 <span className="hp-orb-rest">
                   <b>✦</b>
-                  <small>3-IN-1</small>
+                  <small>三合一</small>
                 </span>
                 <span className="hp-orb-ouch">
                   <b>✦</b>
-                  <small>OPEN</small>
+                  <small>开启</small>
                 </span>
               </div>
             </div>
             <span className="hp-foot hp-l">参考盲盒</span>
-            <span className="hp-foot hp-r">3 cards</span>
+            <span className="hp-foot hp-r">3 张参考卡</span>
           </div>
 
           <div ref={backSkinRef} className="hp-skin hp-back" aria-hidden="true">
             <i className="hp-fin" />
             <b className="hp-mark hp-sm">CASTDECK</b>
             <p className="hp-blurb">
-              姿势 × 服装 × 人像参考工作台
+              CASTDECK 灵感盲盒
               <br />
-              3-IN-1 角色配方卡包
+              3 张随机视觉参考
             </p>
           </div>
 
@@ -1928,42 +2035,102 @@ export function PackStage({
             transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
             className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-4"
           >
-            <div className="pointer-events-auto flex max-w-sm flex-col items-center gap-3 rounded-3xl border border-black/10 bg-white/86 px-6 py-5 text-center shadow-lg backdrop-blur-md dark:border-white/12 dark:bg-[#1E1D1A]/88">
-              <span className="inline-flex size-10 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                <CheckIcon className="size-5 stroke-[2.5]" />
-              </span>
-              <div className="space-y-1">
-                <div className="text-sm font-bold text-foreground">本包 3 张参考卡已加入配方</div>
-                <p className="text-xs text-muted-foreground">
-                  不满意某一项可直接单换，无需整包重抽
-                </p>
+            <div className="pointer-events-auto flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border border-black/10 bg-white/88 px-5 py-4 text-center shadow-lg backdrop-blur-md sm:px-6 sm:py-5 dark:border-white/12 dark:bg-[#1E1D1A]/90">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-7 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                  <CheckIcon className="size-4 stroke-[2.5]" />
+                </span>
+                <span className="text-sm font-bold text-foreground">本包 3 张参考卡已加入配方</span>
               </div>
-              {onRerollSlot && (
-                <div className="flex flex-wrap items-center justify-center gap-1.5">
-                  {(
-                    [
-                      { slot: 'portrait', label: '换人像' },
-                      { slot: 'costume', label: '换服装' },
-                      { slot: 'pose', label: '换姿势' },
-                    ] as const
-                  ).map((item) => (
+              <p className="text-xs text-muted-foreground">
+                点击下方卡片即可单独换新，实时预览当前组合
+              </p>
+
+              {/* 紧凑 3 卡预览缩略图 + 一键单换 */}
+              <div className="grid w-full grid-cols-3 gap-2 sm:gap-3">
+                {(
+                  [
+                    { slot: 'portrait', label: '换人像', kind: '人像', dot: '#E5A918' },
+                    { slot: 'costume', label: '换服装', kind: '服装', dot: '#19857B' },
+                    { slot: 'pose', label: '换姿势', kind: '姿势', dot: '#D9381E' },
+                  ] as const
+                ).map((item) => {
+                  const fallbackSpec = cardSpecs.find((s) => s.slotKey === item.slot)
+                  const live = recipeSlots?.[item.slot]
+                  const thumbImg = live?.img || fallbackSpec?.img || ''
+                  const thumbTitle =
+                    live?.title || slotTitleOverrides?.[item.slot] || fallbackSpec?.title || item.kind
+                  const isContain = live
+                    ? Boolean(live.contain)
+                    : Boolean(fallbackSpec && 'contain' in fallbackSpec && fallbackSpec.contain)
+                  return onRerollSlot ? (
                     <button
                       key={item.slot}
                       type="button"
                       onClick={() => onRerollSlot(item.slot)}
-                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/70 px-3 text-xs font-semibold text-foreground transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 hover:bg-secondary active:scale-[0.96]"
+                      className="group/card flex min-w-0 cursor-pointer flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform duration-150 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.97]"
                     >
-                      <DicesIcon className="size-3 text-[#D9381E]" />
-                      <span>{item.label}</span>
+                      <div className="relative aspect-[3/4] w-full max-w-[92px] overflow-hidden rounded-xl bg-muted shadow-xs ring-1 ring-transparent transition-all group-hover/card:ring-[#E5A918]/75">
+                        {thumbImg && (
+                          <img
+                            src={thumbImg}
+                            alt={thumbTitle}
+                            className={cn(
+                              'size-full',
+                              isContain
+                                ? 'bg-[#e6e4de] object-contain p-1 dark:bg-[#232328]'
+                                : 'object-cover object-top'
+                            )}
+                          />
+                        )}
+                      </div>
+                      <div className="flex w-full max-w-[92px] items-center justify-center gap-1 text-xs">
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: item.dot }}
+                        />
+                        <span className="truncate font-medium text-foreground">{thumbTitle}</span>
+                      </div>
+                      <span className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-secondary/75 px-2.5 text-xs font-semibold text-foreground transition-colors group-hover/card:border-[#E5A918]/65 group-hover/card:bg-secondary">
+                        <DicesIcon className="size-3 text-[#D9381E]" />
+                        <span>{item.label}</span>
+                      </span>
                     </button>
-                  ))}
-                </div>
-              )}
+                  ) : (
+                    <div key={item.slot} className="flex min-w-0 flex-col items-center gap-1.5 p-1">
+                      <div className="relative aspect-[3/4] w-full max-w-[92px] overflow-hidden rounded-xl bg-muted shadow-xs">
+                        {thumbImg && (
+                          <img
+                            src={thumbImg}
+                            alt={thumbTitle}
+                            className={cn(
+                              'size-full',
+                              isContain
+                                ? 'bg-[#e6e4de] object-contain p-1 dark:bg-[#232328]'
+                                : 'object-cover object-top'
+                            )}
+                          />
+                        )}
+                      </div>
+                      <div className="flex w-full max-w-[92px] items-center justify-center gap-1 text-xs">
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: item.dot }}
+                        />
+                        <span className="truncate font-medium text-foreground">{thumbTitle}</span>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
               {onGoToStudio && (
                 <button
                   type="button"
                   onClick={onGoToStudio}
-                  className="skin-accent-btn inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border-0 px-5 text-xs font-bold text-white"
+                  className="skin-accent-btn mt-0.5 inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border-0 px-5 text-xs font-bold text-white"
                 >
                   <LayersIcon className="size-3.5" />
                   <span>去创作台生成</span>
@@ -1988,7 +2155,7 @@ export function PackStage({
               <button
                 type="button"
                 onClick={onRedraw}
-                className="inline-flex h-10 items-center gap-2 rounded-full border border-black/15 bg-white px-5 text-xs font-semibold text-[#141414] shadow-sm transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-zinc-100 active:scale-[0.97] dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+                className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full border border-black/15 bg-white px-5 text-xs font-semibold text-[#141414] shadow-sm transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-zinc-100 active:scale-[0.97] dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
               >
                 <DicesIcon className="size-3.5" />
                 <span>再抽一包</span>

@@ -1,12 +1,23 @@
-# GCP 东京 VPS 连接与运维说明
+# VPS 连接与运维总表（GCP / 腾讯云 / Oracle Cloud）
 
-本文档记录项目自建上游服务（`muse2api`）所在 **Google Cloud Platform（GCP）东京 VPS** 的连接方式、服务布局与常用运维命令，方便后续开发会话或 AI 编码代理快速排查与维护。
+本文档记录项目及周边自建服务所在全部 **4 台在线 VPS** 的 SSH 连接方式、别名配置、服务布局与常用运维命令，方便任意新会话或 AI 编码代理随时免密直连与排查。
 
-> 安全约定：本文档会被 Git 跟踪，**严禁在文档中写入 API Key 明文、SSH 密码、Cookie 或 SSH 私钥正文**；相关密钥与密码分别保存在本机 `.dev.vars`、本机 `.env.vps`（Git 忽略）、Cloudflare Worker Secret（`MUSE_API_KEY`）以及 VPS 上的 `/opt/muse2api/.env`。
+> 安全约定：本文档会被 Git 跟踪，**严禁在文档中写入 API Key 明文、SSH 密码、Cookie 或 SSH 私钥正文**；相关密钥与密码分别保存在本机 `.dev.vars`、本机 `.env.vps`（Git 忽略）、Cloudflare Worker Secret（`MUSE_API_KEY`）以及各 VPS 对应服务的 `.env` / `config.yaml`。
+
+## 0. 全部 VPS 速查表（均已配置 `~/.ssh/oci_vps` 免密登录）
+
+本机 `~/.ssh/config` 已配置如下别名（私钥统一位于 `~/.ssh/oci_vps`，Windows PowerShell 对应 `"$env:USERPROFILE\.ssh\oci_vps"`），任意新会话可直接执行 `ssh -o BatchMode=yes <别名> "..."`：
+
+| SSH 别名 | 云厂商 / 地域 | 公网 IP | 主机名 | SSH 用户 | 主要服务与域名 |
+| --- | --- | --- | --- | --- | --- |
+| `gcp-tokyo` | GCP（东京） | `34.84.121.143` | `gcp` | `oci-vps-2026` | `muse2api` (`muse.geminirun.com`)、`colab-gpu-studio` (`colab.geminirun.com`)、`dreamina-bridge` (`dreamina.geminirun.com`) |
+| `tencent-tokyo` | 腾讯云（东京） | `43.167.192.126` | `VM-0-13-ubuntu` | `ubuntu` | `grok2api` + `warp` (`grok.geminirun.com`) |
+| `oci-cpa` | Oracle Cloud（春川） | `168.110.113.12` | `instance-20260511-2139` | `ubuntu` | Nginx 反代 `cpa/ctm/grok/keeper.952723333.xyz` |
+| `oci-nexusdock` | Oracle Cloud（春川） | `168.107.10.244` | `helper-ssh-fix` | `ubuntu` | `/opt/agentdock` · `nexusdock` (`nexusdock.9527233.best`) |
 
 ---
 
-## 1. 服务器与 SSH 连接信息
+## 1. GCP 东京 VPS（`gcp-tokyo`）
 
 | 项目 | 值 |
 | --- | --- |
@@ -16,19 +27,23 @@
 | 操作系统 | `Debian GNU/Linux 13 (trixie)` |
 | 规格 | 2 vCPU / 3.8 GiB 内存 + 2.0 GiB Swap |
 | SSH 用户名 | `oci-vps-2026` |
-| 本地私钥路径（Windows） | `C:\Users\xinxin\.ssh\oci_vps` |
+| 本地私钥路径（通用 / Windows） | `~/.ssh/oci_vps`（PowerShell：`"$env:USERPROFILE\.ssh\oci_vps"`） |
 | `sudo` 权限 | 支持免密或当前用户提权执行容器/Nginx 命令 |
 
 ### 快速连接命令（Windows PowerShell / CMD）
 
 ```powershell
-ssh -i C:\Users\xinxin\.ssh\oci_vps oci-vps-2026@34.84.121.143
+# 推荐：使用 ~/.ssh/config 别名
+ssh gcp-tokyo
+
+# 或显式指定私钥
+ssh -i "$env:USERPROFILE\.ssh\oci_vps" oci-vps-2026@34.84.121.143
 ```
 
 非交互探活或超时保护连接：
 
 ```powershell
-ssh -i C:\Users\xinxin\.ssh\oci_vps -o ConnectTimeout=8 oci-vps-2026@34.84.121.143 "hostname && sudo docker ps"
+ssh -o ConnectTimeout=8 -o BatchMode=yes gcp-tokyo "hostname && sudo docker ps"
 ```
 
 ---
@@ -130,14 +145,18 @@ curl -fsS http://127.0.0.1:8788/api/health
 | 操作系统 | `Ubuntu 24.04.4 LTS`（内核 `6.8.0-138-generic x86_64`） |
 | 规格 | 2 vCPU（Intel Xeon Platinum 8255C @ 2.50GHz）/ 1.9 GiB 内存 + 1.9 GiB Swap / 40 GiB 磁盘 |
 | SSH 用户名 | `ubuntu` |
-| 认证方式 | SSH 密码登录（密码保存在本机 Git 忽略文件 `.env.vps` 中的 `TENCENT_TOKYO_VPS_PASSWORD`；建议后续切换为 SSH 公钥登录） |
+| 认证方式 | SSH 公钥免密登录（已部署 `~/.ssh/oci_vps.pub`，别名 `tencent-tokyo`）；原登录密码保留在本机 Git 忽略文件 `.env.vps` 中的 `TENCENT_TOKYO_VPS_PASSWORD` 作备用 |
 | `sudo` 权限 | 支持免密 `sudo` |
 | 基础运行环境 | Docker `29.10.1` + Docker Compose `v5.8.1` + Nginx `1.24.0` + Certbot `2.9.0`（`ufw` 当前为 `inactive`，端口放行由腾讯云防火墙/安全组控制） |
 
 #### 快速连接命令（Windows PowerShell / CMD）
 
 ```powershell
-ssh ubuntu@43.167.192.126
+# 推荐：使用 ~/.ssh/config 别名（免密）
+ssh tencent-tokyo
+
+# 非交互探活
+ssh -o ConnectTimeout=8 -o BatchMode=yes tencent-tokyo "hostname && sudo docker ps"
 ```
 
 ### 4.2 已部署服务：`grok2api`
@@ -173,4 +192,38 @@ cd /opt/grok2api
 git pull
 sudo docker compose pull
 sudo docker compose up -d
+```
+
+---
+
+## 5. Oracle Cloud 春川 VPS
+
+### 5.1 `oci-cpa`（`168.110.113.12`）
+
+| 项目 | 值 |
+| --- | --- |
+| 云厂商 / 地域 | Oracle Cloud（春川） |
+| 主机名 | `instance-20260511-2139` |
+| 公网 IP | `168.110.113.12` |
+| 操作系统 | `Ubuntu 24.04.4 LTS`（2 vCPU / 954 MiB 内存 + 1.0 GiB Swap） |
+| SSH 用户名与认证 | `ubuntu` + `~/.ssh/oci_vps`（别名 `oci-cpa`） |
+| Nginx 站点 | `cpa.952723333.xyz`（`127.0.0.1:8317`）、`ctm.952723333.xyz`（`8000`）、`grok.952723333.xyz`（`8001`）、`keeper.952723333.xyz`（`8080`） |
+
+```powershell
+ssh -o ConnectTimeout=8 -o BatchMode=yes oci-cpa "hostname && sudo docker ps -a && sudo systemctl status nginx --no-pager"
+```
+
+### 5.2 `oci-nexusdock`（`168.107.10.244`）
+
+| 项目 | 值 |
+| --- | --- |
+| 云厂商 / 地域 | Oracle Cloud（春川） |
+| 主机名 | `helper-ssh-fix` |
+| 公网 IP | `168.107.10.244` |
+| 操作系统 | `Ubuntu 24.04.4 LTS`（2 vCPU / 954 MiB 内存） |
+| SSH 用户名与认证 | `ubuntu` + `~/.ssh/oci_vps`（别名 `oci-nexusdock`） |
+| 已部署服务 | `/opt/agentdock` · Docker 容器 `nexusdock`（`127.0.0.1:18777->18777/tcp`），Nginx 站点 `nexusdock.9527233.best` |
+
+```powershell
+ssh -o ConnectTimeout=8 -o BatchMode=yes oci-nexusdock "hostname && sudo docker ps"
 ```

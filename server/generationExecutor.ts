@@ -1,7 +1,10 @@
+import { handleGalleryRemixOutcome } from './communityRewards'
 import {
   JOB_HEARTBEAT_INTERVAL_MS,
   buildRecipePrompt,
   buildTextToImagePrompt,
+  compileCastGroundedPrompt,
+  compileLocalEditPrompts,
   doesChannelSupportImageToImage,
   doesChannelSupportTextToImage,
   formatUserFacingGenerationError,
@@ -22,6 +25,7 @@ import {
   type GenerationLiveState,
   type GenerationSnapshot,
   type ImageProviderId,
+  type LocalEditPayload,
   type PlatformConfig,
   type RecipeState,
   type StudioGenerationMode,
@@ -30,6 +34,7 @@ import {
 import {
   UpstreamError,
   extractRecipeSources,
+  resolveLocalEditSources,
   resolveOrTranscribeReferenceDescription,
   runServerGeneration,
   type ResolvedSource,
@@ -62,6 +67,7 @@ export interface QueuedJobPayload {
   generationMode?: StudioGenerationMode
   userPrompt?: string
   remixGalleryItemId?: string
+  localEdit?: LocalEditPayload
 }
 
 export interface PlannedGenerationStep {
@@ -247,6 +253,7 @@ export interface ExecuteGenerationJobParams {
   remixGalleryItemId?: string
   recipe: RecipeState
   extractedSources: { refs: ResolvedSource[]; stitched?: ResolvedSource }
+  nativeInpaint?: { mask: ResolvedSource; prompt: string }
   stylePreset: string
   aspectRatio: GenerationAspectRatio
   stitchedR2Key?: string
@@ -283,6 +290,7 @@ export async function executeGenerationJob(
     remixGalleryItemId,
     recipe,
     extractedSources,
+    nativeInpaint,
     stylePreset,
     aspectRatio,
     stitchedR2Key,
@@ -819,8 +827,10 @@ export async function executeGenerationJob(
               !allowZeroImages && (platform.sendStitchedSheet || targetUsesStitchedSingle)
                 ? stitchedR2Key
                 : undefined,
+            preResolvedRefs: extractedSources.refs,
             includeStitchedWithMulti: !allowZeroImages && platform.sendStitchedSheet,
             allowZeroImages,
+            nativeInpaint,
             traceContext: {
               nextAttemptIndex: () => auditTrace.attempts.length + 1,
               triggerType: step.triggerType,
@@ -934,12 +944,25 @@ export async function executeGenerationJob(
     }
 
     if (remixGalleryItemId) {
+      const remixNow = Date.now()
       await env.DB.prepare(
         `UPDATE gallery_items SET remix_count = remix_count + 1, updated_at = ? WHERE id = ? AND status = 'published'`
       )
-        .bind(Date.now(), remixGalleryItemId)
+        .bind(remixNow, remixGalleryItemId)
         .run()
         .catch(() => {})
+      const actorRow = await env.DB.prepare(
+        `SELECT display_name, username FROM users WHERE id = ?`
+      )
+        .bind(userId)
+        .first<{ display_name: string | null; username: string | null }>()
+        .catch(() => null)
+      await handleGalleryRemixOutcome(env.DB, {
+        itemId: remixGalleryItemId,
+        actorUserId: userId,
+        actorName: (actorRow?.display_name || actorRow?.username || '创作者').trim(),
+        now: remixNow,
+      })
     }
 
     const mapped = mapJobRow(updatedRow)
@@ -1040,18 +1063,43 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
   const userPrompt = (queuePayload.userPrompt ?? snapshot.userPrompt ?? '').trim()
   const remixGalleryItemId = queuePayload.remixGalleryItemId ?? snapshot.remixGalleryItemId
 
-  let extractedSources: { refs: ResolvedSource[]; stitched?: ResolvedSource }
+  const snapshotCastRefs = Array.isArray(snapshot.castRefs) ? snapshot.castRefs : []
+  const localEditPayload = queuePayload.localEdit
+  let extractedSources: {
+    refs: ResolvedSource[]
+    stitched?: ResolvedSource
+    castImageIndices: number[]
+  }
+  let nativeInpaint: { mask: ResolvedSource; prompt: string } | undefined
+  let localEditCompiled: ReturnType<typeof compileLocalEditPrompts> | null = null
   try {
-    extractedSources = extractRecipeSources(
-      snapshot.recipe,
-      job.user_id,
-      queuePayload.stitchedR2Key
-    )
-    if (generationMode === 'recipe' && extractedSources.refs.length === 0) {
-      throw new Error('缺少参考图')
-    }
-    if (generationMode === 'prompt' && !userPrompt) {
-      throw new Error('缺少文生图提示词')
+    if (localEditPayload) {
+      const resolvedLocal = resolveLocalEditSources(localEditPayload, job.user_id)
+      localEditCompiled = compileLocalEditPrompts(localEditPayload)
+      extractedSources = {
+        refs: resolvedLocal.guide ? [resolvedLocal.source, resolvedLocal.guide] : [resolvedLocal.source],
+        castImageIndices: [],
+      }
+      const hasPins = Boolean(localEditPayload.pins && localEditPayload.pins.length > 0)
+      if (resolvedLocal.alphaMask && !hasPins) {
+        nativeInpaint = {
+          mask: resolvedLocal.alphaMask,
+          prompt: localEditCompiled.nativeMaskPrompt,
+        }
+      }
+    } else {
+      extractedSources = extractRecipeSources(
+        snapshot.recipe,
+        job.user_id,
+        queuePayload.stitchedR2Key,
+        snapshotCastRefs
+      )
+      if (generationMode === 'recipe' && extractedSources.refs.length === 0) {
+        throw new Error('缺少参考图')
+      }
+      if (generationMode === 'prompt' && !userPrompt) {
+        throw new Error('缺少文生图提示词')
+      }
     }
   } catch (err) {
     await refundFailedJob(
@@ -1127,19 +1175,43 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
     !cameraDirective && !customStyleDirective ? (snapshot.directorDirectives || '').trim() : ''
   const appendLegacyDirector = (base: string) =>
     legacyDirectorDirectives ? `${base}\n\n${legacyDirectorDirectives}` : base
+  const indexedCastRefs = snapshotCastRefs
+    .map((ref, i) => ({ ...ref, imageIndex: extractedSources.castImageIndices[i] ?? -1 }))
+    .filter((ref) => ref.imageIndex > 0)
+  const applyCastGrounding = (base: string) =>
+    indexedCastRefs.length > 0 ? compileCastGroundedPrompt(base, indexedCastRefs) : base
 
-  const promptVariants =
-    generationMode === 'prompt'
+  const promptVariants = localEditCompiled
+    ? {
+        promptBuildOptions: {
+          prefix: '',
+          suffix: '',
+          negativePrompt: '',
+          promptTemplate: platform.promptTemplate,
+          poseSanitize: platform.poseSanitize,
+          sceneNote: '',
+          allowFaceStyleShift: false,
+          allowPoseStyleShift: false,
+          stylePresets: platform.stylePresets,
+          styleCategories: platform.styleCategories,
+          styleSubcategories: platform.styleSubcategories,
+        },
+        multiPrompt: localEditCompiled.visualGuidePrompt,
+        stitchedSinglePrompt: localEditCompiled.visualGuidePrompt,
+      }
+    : generationMode === 'prompt'
       ? (() => {
-          const t2iPrompt = appendLegacyDirector(
-            buildTextToImagePrompt(userPrompt, job.style_preset, {
-              stylePresets: platform.stylePresets,
-              styleCategories: platform.styleCategories,
-              styleSubcategories: platform.styleSubcategories,
-              hasReferenceImages: extractedSources.refs.length > 0,
-              cameraDirective,
-              customStyleDirective,
-            })
+          const t2iPrompt = applyCastGrounding(
+            appendLegacyDirector(
+              buildTextToImagePrompt(userPrompt, job.style_preset, {
+                stylePresets: platform.stylePresets,
+                styleCategories: platform.styleCategories,
+                styleSubcategories: platform.styleSubcategories,
+                hasReferenceImages: extractedSources.refs.length > 0,
+                cameraDirective,
+                customStyleDirective,
+              })
+            )
           )
           return {
             promptBuildOptions: {
@@ -1177,8 +1249,10 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
           })
           return {
             promptBuildOptions: built.promptBuildOptions,
-            multiPrompt: appendLegacyDirector(built.multiPrompt),
-            stitchedSinglePrompt: appendLegacyDirector(built.stitchedSinglePrompt),
+            multiPrompt: applyCastGrounding(appendLegacyDirector(built.multiPrompt)),
+            stitchedSinglePrompt: applyCastGrounding(
+              appendLegacyDirector(built.stitchedSinglePrompt)
+            ),
           }
         })()
   const { promptBuildOptions, multiPrompt, stitchedSinglePrompt } = promptVariants
@@ -1264,6 +1338,7 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
     remixGalleryItemId,
     recipe: snapshot.recipe,
     extractedSources,
+    nativeInpaint,
     stylePreset: job.style_preset,
     aspectRatio: (job.aspect_ratio as GenerationAspectRatio) || (generationMode === 'prompt' ? 'auto' : '3:4'),
     stitchedR2Key: queuePayload.stitchedR2Key,

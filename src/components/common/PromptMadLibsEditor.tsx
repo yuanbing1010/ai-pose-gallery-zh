@@ -130,14 +130,14 @@ export function PromptMadLibsEditor({
               <span>清空 ({appendedChips.length})</span>
             </button>
           ) : (
-            <span className="text-muted-foreground">点选追加到提示词</span>
+            <span className="text-muted-foreground">点选追加到画面描述</span>
           )}
         </div>
         <div className="space-y-2">
           {MADLIB_DIMENSIONS.slice(0, 4).map((dim) => (
             <div key={dim.dimension} className="flex flex-wrap items-center gap-1.5">
               <span
-                className="inline-flex h-6 shrink-0 items-center rounded-md px-1.5 font-mono text-xs font-semibold text-white"
+                className="inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-xs font-semibold text-white"
                 style={{ backgroundColor: dim.colorHex }}
               >
                 {dim.label}
@@ -287,7 +287,7 @@ export function PromptMadLibsEditor({
             <span className="text-xs font-semibold text-foreground">
               替换「{activeSlot.label}」
             </span>
-            <span className="truncate font-mono text-xs text-muted-foreground">
+            <span className="truncate text-xs text-muted-foreground">
               原词：{stripBrackets(activeSlot.originalText)}
             </span>
           </div>
@@ -297,7 +297,7 @@ export function PromptMadLibsEditor({
             onChange={(e) => updateSlotValue(activeSlot, e.target.value)}
             maxLength={120}
             placeholder={`输入新的${activeSlot.label}…`}
-            className="h-8 rounded-lg text-base sm:text-xs"
+            className="h-8 rounded-lg text-base sm:text-sm"
           />
 
           <div className="flex flex-wrap gap-1.5">

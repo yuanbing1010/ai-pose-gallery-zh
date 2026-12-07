@@ -17,11 +17,13 @@ import {
   type GrokParams,
   type ImagePassMode,
   type ImageProviderId,
+  type LocalEditPayload,
   type MoarkChannelOptions,
   type MoarkModelCapability,
   type MuseParams,
   type SeedreamParams,
   type RecipeState,
+  type ResolvedCastReference,
   type ReferenceDescriptionDTO,
   type ReferenceDescriptionKind,
   type StudioAspectRatio,
@@ -174,8 +176,13 @@ function classifySource(
 export function extractRecipeSources(
   recipe: RecipeState,
   userId: string,
-  stitchedR2Key?: string
-): { refs: ResolvedSource[]; stitched?: ResolvedSource } {
+  stitchedR2Key?: string,
+  castRefs?: readonly ResolvedCastReference[]
+): {
+  refs: ResolvedSource[]
+  stitched?: ResolvedSource
+  castImageIndices: number[]
+} {
   const refs: ResolvedSource[] = []
 
   if (recipe.pose) {
@@ -214,13 +221,61 @@ export function extractRecipeSources(
     if (src) refs.push(src)
   }
 
+  const castImageIndices: number[] = []
+  for (const cast of castRefs || []) {
+    const derivedKey =
+      cast.r2Key ||
+      (cast.imageUrl.startsWith('/api/files/') ? cast.imageUrl.slice('/api/files/'.length) : undefined)
+    const src = classifySource(cast.imageUrl, derivedKey, userId, {
+      slot: 'extra',
+      label: `演员：${cast.name}${cast.lookTitle ? ` · ${cast.lookTitle}` : ''}`,
+    })
+    if (src) {
+      refs.push(src)
+      castImageIndices.push(refs.length)
+    } else {
+      castImageIndices.push(-1)
+    }
+  }
+
   const stitched = stitchedR2Key
     ? classifySource(undefined, stitchedR2Key, userId, {
         slot: 'stitched',
         label: '三合一拼图卡片',
       }) || undefined
     : undefined
-  return { refs, stitched }
+  return { refs, stitched, castImageIndices }
+}
+
+export function resolveLocalEditSources(
+  localEdit: LocalEditPayload,
+  userId: string
+): {
+  source: ResolvedSource
+  guide?: ResolvedSource
+  alphaMask?: ResolvedSource
+} {
+  const source = classifySource(localEdit.sourceUrl, localEdit.sourceR2Key, userId, {
+    slot: 'extra',
+    label: '待修改原图',
+  })
+  if (!source) {
+    throw new Error('缺少待修改原图')
+  }
+  const guide =
+    localEdit.guideUrl || localEdit.guideR2Key
+      ? classifySource(localEdit.guideUrl, localEdit.guideR2Key, userId, {
+          slot: 'extra',
+          label: '局部位置引导图',
+        }) || undefined
+      : undefined
+  const alphaMask = localEdit.alphaMaskR2Key
+    ? classifySource(undefined, localEdit.alphaMaskR2Key, userId, {
+        slot: 'extra',
+        label: '原生局部蒙版',
+      }) || undefined
+    : undefined
+  return { source, guide, alphaMask }
 }
 
 async function readResponseImage(res: Response, maxBytes: number): Promise<LoadedImage> {
@@ -3088,10 +3143,17 @@ export async function runServerGeneration(params: {
   imagePassMode: ImagePassMode
   requestOrigin: string
   stitchedR2Key?: string
+  /** 调用方已解析好的参考图列表（含 @演员 锚点图），避免重复提取时丢失演员参考 */
+  preResolvedRefs?: readonly ResolvedSource[]
   /** 非单图拼合模式下是否也随多参考图额外附带三合一拼图（默认兼容开启，由平台 sendStitchedSheet 控制） */
   includeStitchedWithMulti?: boolean
   /** 失败兜底去图重试时允许零张参考图（全文字生图） */
   allowZeroImages?: boolean
+  /** 局部改图原生透明通道 PNG Mask（支持 OpenAI /v1/images/edits 像素级锁定，遇不支持中转站自动无感降级为视觉引导双图） */
+  nativeInpaint?: {
+    mask: ResolvedSource
+    prompt: string
+  }
   traceContext?: GenerationTraceContext
 }): Promise<{ bytes: Uint8Array; mime: string; ext: string }> {
   const {
@@ -3105,8 +3167,10 @@ export async function runServerGeneration(params: {
     imagePassMode,
     requestOrigin,
     stitchedR2Key,
+    preResolvedRefs,
     includeStitchedWithMulti = true,
     allowZeroImages = false,
+    nativeInpaint,
     traceContext,
   } = params
 
@@ -3123,7 +3187,9 @@ export async function runServerGeneration(params: {
   }
 
   const ratioPatches = buildAspectRatioPatches(aspectRatio)
-  const { refs, stitched } = extractRecipeSources(recipe, userId, stitchedR2Key)
+  const extracted = extractRecipeSources(recipe, userId, stitchedR2Key)
+  const refs = preResolvedRefs ? [...preResolvedRefs] : extracted.refs
+  const stitched = extracted.stitched
   if (!allowZeroImages && refs.length === 0) {
     throw new UpstreamError('请至少选择或上传 1 张参考图', false)
   }
@@ -3638,15 +3704,34 @@ export async function runServerGeneration(params: {
         }
       }
     } else if (gptCfg.endpointMode === 'images_edits') {
-      const buildFd = (skipInputFidelity = false) => {
+      let nativeMaskLoaded: LoadedImage | null = null
+      if (nativeInpaint && resolvedAll[0]?.loaded) {
+        try {
+          nativeMaskLoaded = await loadImageAsset(nativeInpaint.mask, env)
+        } catch {
+          nativeMaskLoaded = null
+        }
+      }
+
+      const buildFd = (skipInputFidelity = false, useNativeMask = false) => {
         const fd = new FormData()
         fd.append('model', model)
-        fd.append('prompt', gptPrompt)
-        const imgSummaries = appendMultipartImages(fd, resolvedAll, 'image[]')
+        const effectivePrompt = useNativeMask && nativeInpaint ? nativeInpaint.prompt : gptPrompt
+        fd.append('prompt', effectivePrompt)
         const summary: Record<string, unknown> = {
           model,
-          prompt: gptPrompt,
-          'image[]': imgSummaries,
+          prompt: effectivePrompt,
+        }
+        if (useNativeMask && nativeMaskLoaded && resolvedAll[0]?.loaded) {
+          const imgSummaries = appendMultipartImages(fd, [resolvedAll[0]], 'image')
+          const maskCopy = new Uint8Array(nativeMaskLoaded.bytes.byteLength)
+          maskCopy.set(nativeMaskLoaded.bytes)
+          fd.append('mask', new Blob([maskCopy], { type: 'image/png' }), 'mask.png')
+          summary.image = imgSummaries[0]
+          summary.mask = `[Multipart mask.png · image/png · ${(nativeMaskLoaded.bytes.byteLength / 1024).toFixed(1)} KB]`
+        } else {
+          const imgSummaries = appendMultipartImages(fd, resolvedAll, 'image[]')
+          summary['image[]'] = imgSummaries
         }
         if (gptCfg.size !== 'auto') {
           fd.append('size', gptCfg.size)
@@ -3679,7 +3764,9 @@ export async function runServerGeneration(params: {
         return { fd, summary }
       }
 
-      const first = buildFd(false)
+      let useNativeMaskNow = Boolean(nativeMaskLoaded && nativeInpaint)
+      let skipInputFidelityNow = false
+      const first = buildFd(skipInputFidelityNow, useNativeMaskNow)
       ;({ res, json } = await trackedFetch({
         url: `${v1}/images/edits`,
         headers: { Authorization: `Bearer ${apiKey}` },
@@ -3687,8 +3774,40 @@ export async function runServerGeneration(params: {
         auditParams: first.summary,
         timeoutMs: gptTimeoutMs,
       }))
+
+      // 若中转站不支持原生 mask 参数或蒙版维度校验失败，自动同渠道无感降级为视觉引导双图
       if (
         res.status === 400 &&
+        useNativeMaskNow &&
+        !isSafetyOrPolicyError(summarizeUpstreamError(json, res.status))
+      ) {
+        const firstErr = summarizeUpstreamError(json, res.status)
+        const rawJsonStr = JSON.stringify(json)
+        if (/mask|dimension|size|alpha|png|image/i.test(rawJsonStr)) {
+          useNativeMaskNow = false
+          if (supportsInputFidelity && gptCfg.inputFidelity && /input_fidelity/i.test(rawJsonStr)) {
+            skipInputFidelityNow = true
+          }
+          emitPendingFailure(`[HTTP 400 原生蒙版降级] ${firstErr}`, true, false)
+          const fallback = buildFd(skipInputFidelityNow, false)
+          ;({ res, json } = await trackedFetch({
+            url: `${v1}/images/edits`,
+            headers: { Authorization: `Bearer ${apiKey}` },
+            body: fallback.fd,
+            auditParams: fallback.summary,
+            timeoutMs: gptTimeoutMs,
+            triggerOverride: {
+              triggerType: 'compat_downgrade',
+              triggerReason: '上游接口不支持原生 PNG Mask 参数，已自动降级为干净原图 + 视觉引导图重试',
+              previousError: firstErr,
+            },
+          }))
+        }
+      }
+
+      if (
+        res.status === 400 &&
+        !skipInputFidelityNow &&
         supportsInputFidelity &&
         gptCfg.inputFidelity &&
         /input_fidelity/i.test(JSON.stringify(json)) &&
@@ -3696,7 +3815,7 @@ export async function runServerGeneration(params: {
       ) {
         const firstErr = summarizeUpstreamError(json, res.status)
         emitPendingFailure(`[HTTP 400 参数兼容] ${firstErr}`, true, false)
-        const second = buildFd(true)
+        const second = buildFd(true, useNativeMaskNow)
         ;({ res, json } = await trackedFetch({
           url: `${v1}/images/edits`,
           headers: { Authorization: `Bearer ${apiKey}` },

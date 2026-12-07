@@ -24,7 +24,6 @@ import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
 import { GalleryDetailDialog } from '@/components/gallery/GalleryDetailDialog'
 import { GalleryMasonryCard } from '@/components/gallery/GalleryMasonryCard'
 import { GalleryMineSection } from '@/components/gallery/GalleryMineSection'
-import { PublishToGalleryDialog } from '@/components/gallery/PublishToGalleryDialog'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -54,7 +53,7 @@ import { MOTION_SPRING_CRISP, prefersReducedMotionNow } from '@/lib/motionTokens
 import { toast } from '@/lib/notifications'
 import { playBrassDialTick, playInkStamp, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
-import { useStudio } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { GALLERY_CATEGORIES } from '../../../shared/studio'
 import type { GallerySearchParams } from '@/routes/gallery'
 import type {
@@ -62,7 +61,6 @@ import type {
   GalleryItemDTO,
   GalleryListResponse,
   GallerySortOrder,
-  GenerationHistoryItem,
 } from '@/types/gallery'
 import {
   ASPECT_OPTIONS,
@@ -76,7 +74,6 @@ import {
   SORT_OPTIONS,
   type GalleryMainTab,
   type GalleryRemixOptions,
-  type MineSubTab,
 } from './galleryUtils'
 
 const SKELETON_RATIOS = [
@@ -98,20 +95,16 @@ export function GalleryExperience() {
   const navigate = useNavigate({ from: '/gallery' })
   const search = useSearch({ from: '/gallery' })
   const queryClient = useQueryClient()
-  const {
-    user,
-    history,
-    openAuthModal,
-    applyGalleryRemix,
-    setStudioMode,
-  } = useStudio()
+  const { user } = useStudioShallow((s) => ({
+    user: s.user,
+  }))
+  const { openAuthModal, applyGalleryRemix, setStudioMode } = useStudioActions()
 
-  const mainTab: GalleryMainTab = search.tab === 'mine' ? 'mine' : 'public'
-  const mineSubTab: MineSubTab = search.sub ?? 'works'
+  const mainTab: GalleryMainTab =
+    search.tab === 'bookmarks' || search.tab === 'submissions' ? search.tab : 'public'
 
   const updateGallerySearch = (patch: {
     tab?: GalleryMainTab
-    sub?: MineSubTab
     kind?: 'all' | GalleryCreationKind
     category?: string
     sort?: GallerySortOrder
@@ -124,15 +117,16 @@ export function GalleryExperience() {
       search: (prev): GallerySearchParams => {
         const next: GallerySearchParams = { ...prev }
         if ('tab' in patch) {
-          if (patch.tab === 'mine') next.tab = 'mine'
+          if (patch.tab === 'bookmarks' || patch.tab === 'submissions') next.tab = patch.tab
           else delete next.tab
         }
-        if ('sub' in patch) {
-          if (patch.sub === 'bookmarks' || patch.sub === 'submissions') next.sub = patch.sub
-          else delete next.sub
-        }
         if ('kind' in patch) {
-          if (patch.kind === 't2i' || patch.kind === 'i2i_redraw' || patch.kind === 'visual_ref') {
+          if (
+            patch.kind === 't2i' ||
+            patch.kind === 'i2i_redraw' ||
+            patch.kind === 'recipe' ||
+            patch.kind === 'visual_ref'
+          ) {
             next.kind = patch.kind
           } else {
             delete next.kind
@@ -172,13 +166,33 @@ export function GalleryExperience() {
     })
   }
 
+  const scrollGalleryToTop = () => {
+    if (typeof window !== 'undefined' && window.scrollY > 120) {
+      window.scrollTo({ top: 0, behavior: prefersReducedMotionNow() ? 'auto' : 'smooth' })
+    }
+  }
+
   const setMainTab = (next: GalleryMainTab) => updateGallerySearch({ tab: next })
-  const setMineSubTab = (next: MineSubTab) => updateGallerySearch({ sub: next })
-  const setKindFilter = (next: 'all' | GalleryCreationKind) => updateGallerySearch({ kind: next })
-  const setCategoryFilter = (next: string) => updateGallerySearch({ category: next })
-  const setSortOrder = (next: GallerySortOrder) => updateGallerySearch({ sort: next })
-  const setAspectFilter = (next: string) => updateGallerySearch({ aspect: next })
-  const setSearchQuery = (next: string) => updateGallerySearch({ q: next })
+  const setKindFilter = (next: 'all' | GalleryCreationKind) => {
+    updateGallerySearch({ kind: next })
+    scrollGalleryToTop()
+  }
+  const setCategoryFilter = (next: string) => {
+    updateGallerySearch({ category: next })
+    scrollGalleryToTop()
+  }
+  const setSortOrder = (next: GallerySortOrder) => {
+    updateGallerySearch({ sort: next })
+    scrollGalleryToTop()
+  }
+  const setAspectFilter = (next: string) => {
+    updateGallerySearch({ aspect: next })
+    scrollGalleryToTop()
+  }
+  const setSearchQuery = (next: string) => {
+    pendingQueryRef.current = next.trim()
+    updateGallerySearch({ q: next })
+  }
 
   // 灵感画廊筛选状态（与 URL 查询参数双向同步）
   const kindFilter: 'all' | GalleryCreationKind = search.kind ?? 'all'
@@ -188,15 +202,19 @@ export function GalleryExperience() {
   const searchQuery: string = search.q ?? ''
   const [searchInput, setSearchInput] = useState(searchQuery)
   const [prevUrlQuery, setPrevUrlQuery] = useState(searchQuery)
+  const pendingQueryRef = useRef<string | null>(null)
   if (searchQuery !== prevUrlQuery) {
     setPrevUrlQuery(searchQuery)
     setSearchInput(searchQuery)
   }
+  useEffect(() => {
+    pendingQueryRef.current = null
+  }, [searchQuery])
 
   const [density, setDensity] = useGalleryDesktopCols()
   const [shuffleSeed, setShuffleSeed] = useState(() => Math.floor(Math.random() * 2_000_000_000) + 1)
-  const [viewportWidth, setViewportWidth] = useState(() =>
-    typeof window === 'undefined' ? 1280 : window.innerWidth
+  const [publicMasonryColCount, setPublicMasonryColCount] = useState(() =>
+    computeGalleryCols(typeof window === 'undefined' ? 1280 : window.innerWidth, density)
   )
   const loadMoreRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -204,7 +222,6 @@ export function GalleryExperience() {
   // 弹窗与交互状态
   const [activeItemSnapshot, setActiveItemSnapshot] = useState<GalleryItemDTO | null>(null)
   const [zoomUrl, setZoomUrl] = useState<string | null>(null)
-  const [publishJob, setPublishJob] = useState<GenerationHistoryItem | null>(null)
   const [busyMineId, setBusyMineId] = useState<string | null>(null)
   const [pendingMineAction, setPendingMineAction] = useState<{
     type: 'withdraw' | 'delete'
@@ -219,11 +236,16 @@ export function GalleryExperience() {
   }
 
   const syncDebouncedSearch = useEffectEvent((trimmed: string) => {
+    pendingQueryRef.current = trimmed
     updateGallerySearch({ q: trimmed })
   })
 
   useEffect(() => {
     const trimmed = searchInput.trim()
+    if (pendingQueryRef.current !== null && trimmed === pendingQueryRef.current) {
+      if (trimmed === searchQuery) pendingQueryRef.current = null
+      return
+    }
     if (trimmed === searchQuery) return
     const timer = window.setTimeout(() => syncDebouncedSearch(trimmed), trimmed ? 280 : 0)
     return () => window.clearTimeout(timer)
@@ -305,7 +327,7 @@ export function GalleryExperience() {
       if (lastPage.items.length === 0 || loaded >= lastPage.total) return undefined
       return loaded
     },
-    enabled: Boolean(user),
+    enabled: Boolean(user) && mainTab === 'submissions',
     staleTime: 20_000,
   })
 
@@ -318,7 +340,7 @@ export function GalleryExperience() {
       if (lastPage.items.length === 0 || loaded >= lastPage.total) return undefined
       return loaded
     },
-    enabled: Boolean(user) && mainTab === 'mine',
+    enabled: Boolean(user) && mainTab === 'bookmarks',
     staleTime: 20_000,
   })
 
@@ -335,7 +357,7 @@ export function GalleryExperience() {
     [bookmarksQuery.data?.pages]
   )
   const publicTotal = publicQuery.data?.pages[0]?.total ?? 0
-  const mySubmissionsTotal = mineQuery.data?.pages[0]?.total ?? mySubmissions.length
+  const mySubmissionsTotal = mineQuery.data?.pages[0]?.total
   const myBookmarksTotal = bookmarksQuery.data?.pages[0]?.total
   const hasMorePublic = Boolean(publicQuery.hasNextPage)
   const isFetchingMorePublic = publicQuery.isFetchingNextPage
@@ -386,10 +408,14 @@ export function GalleryExperience() {
   })
 
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth)
-    window.addEventListener('resize', onResize, { passive: true })
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
+    const syncCols = () => {
+      const next = computeGalleryCols(window.innerWidth, density)
+      setPublicMasonryColCount((prev) => (prev === next ? prev : next))
+    }
+    syncCols()
+    window.addEventListener('resize', syncCols, { passive: true })
+    return () => window.removeEventListener('resize', syncCols)
+  }, [density])
 
   useEffect(() => {
     if (mainTab !== 'public' || !hasMorePublic) return
@@ -411,11 +437,9 @@ export function GalleryExperience() {
   const browseList =
     mainTab === 'public'
       ? publicItems
-      : mineSubTab === 'bookmarks'
+      : mainTab === 'bookmarks'
         ? myBookmarks
-        : mineSubTab === 'submissions'
-          ? mySubmissions
-          : []
+        : mySubmissions
   const activeBrowseIndex = activeItem
     ? browseList.findIndex((it) => it.id === activeItem.id)
     : -1
@@ -438,7 +462,6 @@ export function GalleryExperience() {
     }
   }, [mainTab, activeBrowseIndex, browseList.length, hasMorePublic])
 
-  const publicMasonryColCount = computeGalleryCols(viewportWidth, density)
   const distributedPublicCols = useMemo(
     () => distributeMasonryCols(publicItems, publicMasonryColCount),
     [publicItems, publicMasonryColCount]
@@ -446,19 +469,6 @@ export function GalleryExperience() {
   const distributedBookmarkCols = useMemo(
     () => distributeMasonryCols(myBookmarks, publicMasonryColCount),
     [myBookmarks, publicMasonryColCount]
-  )
-
-  const submissionByJobId = useMemo(() => {
-    const map = new Map<string, GalleryItemDTO>()
-    for (const item of mySubmissions) {
-      if (item.sourceJobId) map.set(item.sourceJobId, item)
-    }
-    return map
-  }, [mySubmissions])
-
-  const succeededWorks = useMemo(
-    () => history.filter((item) => item.status === 'succeeded' && Boolean(item.imageUrl)),
-    [history]
   )
 
   const popoverFilterCount =
@@ -526,7 +536,7 @@ export function GalleryExperience() {
 
   const handleToggleBookmark = async (item: GalleryItemDTO) => {
     if (!user) {
-      toast.info('登录后即可收藏到我的空间')
+      toast.info('登录后即可收藏作品')
       openAuthModal('login')
       return
     }
@@ -547,7 +557,7 @@ export function GalleryExperience() {
         bookmarkCount: res.bookmarkCount,
       })
       void queryClient.invalidateQueries({ queryKey: ['gallery-bookmarks'] })
-      if (res.bookmarked) toast.success('已收藏到我的空间')
+      if (res.bookmarked) toast.success('已加入收藏')
     } catch (err) {
       patchItemAcrossCaches(item.id, { bookmarkedByMe: prevSaved, bookmarkCount: prevCount })
       toast.error(err instanceof Error ? err.message : '收藏失败')
@@ -576,7 +586,7 @@ export function GalleryExperience() {
     void navigate({ to: '/studio' })
   }
 
-  const handleWithdraw = async (item: GalleryItemDTO) => {
+  const handleWithdraw = async (item: GalleryItemDTO): Promise<boolean> => {
     setBusyMineId(item.id)
     try {
       await withdrawMyGalleryItemApi(item.id)
@@ -585,14 +595,16 @@ export function GalleryExperience() {
         queryClient.invalidateQueries({ queryKey: ['gallery-mine'] }),
         queryClient.invalidateQueries({ queryKey: ['gallery-public'] }),
       ])
+      return true
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '撤回失败')
+      return false
     } finally {
       setBusyMineId(null)
     }
   }
 
-  const handleDeleteSubmission = async (item: GalleryItemDTO) => {
+  const handleDeleteSubmission = async (item: GalleryItemDTO): Promise<boolean> => {
     setBusyMineId(item.id)
     try {
       await deleteMyGalleryItemApi(item.id)
@@ -602,14 +614,17 @@ export function GalleryExperience() {
         queryClient.invalidateQueries({ queryKey: ['gallery-mine'] }),
         queryClient.invalidateQueries({ queryKey: ['gallery-public'] }),
       ])
+      return true
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '删除失败')
+      return false
     } finally {
       setBusyMineId(null)
     }
   }
 
   const resetAllFilters = () => {
+    pendingQueryRef.current = ''
     setSearchInput('')
     updateGallerySearch({
       kind: 'all',
@@ -618,6 +633,7 @@ export function GalleryExperience() {
       aspect: 'all',
       q: '',
     })
+    scrollGalleryToTop()
   }
 
   const renderFilterPopover = () => (
@@ -628,7 +644,7 @@ export function GalleryExperience() {
           className={cn(
             'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
             popoverFilterCount > 0
-              ? 'border-foreground bg-foreground text-background'
+              ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
               : 'atelier-glass text-foreground hover:border-foreground/35'
           )}
         >
@@ -658,7 +674,7 @@ export function GalleryExperience() {
                 className={cn(
                   'h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-[scale,background-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.96]',
                   kindFilter === opt.value
-                    ? 'bg-foreground text-background'
+                    ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
                     : 'bg-muted text-foreground hover:bg-accent'
                 )}
               >
@@ -686,7 +702,7 @@ export function GalleryExperience() {
                 className={cn(
                   'h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-[scale,background-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.96]',
                   sortOrder === opt.value
-                    ? 'bg-foreground text-background'
+                    ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
                     : 'bg-muted text-foreground hover:bg-accent'
                 )}
               >
@@ -708,9 +724,10 @@ export function GalleryExperience() {
                   setAspectFilter(r)
                 }}
                 className={cn(
-                  'h-7 cursor-pointer rounded-full px-2.5 font-mono text-xs font-medium transition-[scale,background-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.96]',
+                  'h-7 cursor-pointer rounded-full px-2.5 text-xs font-medium transition-[scale,background-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.96]',
+                  r !== 'all' && 'font-mono',
                   aspectFilter === r
-                    ? 'bg-foreground text-background'
+                    ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
                     : 'bg-muted text-foreground hover:bg-accent'
                 )}
               >
@@ -723,7 +740,10 @@ export function GalleryExperience() {
         {popoverFilterCount > 0 && (
           <button
             type="button"
-            onClick={() => updateGallerySearch({ kind: 'all', sort: 'featured', aspect: 'all' })}
+            onClick={() => {
+              updateGallerySearch({ kind: 'all', sort: 'featured', aspect: 'all' })
+              scrollGalleryToTop()
+            }}
             className="w-full cursor-pointer border-t border-border pt-2.5 text-center text-xs font-medium text-muted-foreground hover:text-foreground"
           >
             重置筛选
@@ -739,24 +759,34 @@ export function GalleryExperience() {
       <header className="relative w-full border-b border-border/75 py-3.5 sm:py-4">
         <div className="mx-auto flex w-full max-w-[1476px] flex-wrap items-center justify-between gap-3 px-3 sm:px-5 lg:px-7">
           <div className="flex items-center gap-3">
-            <h1 className="ed-display-serif text-2xl text-foreground sm:text-[32px]">
-              灵感画廊
+            <h1 className="ed-display-serif text-2xl text-foreground sm:text-[38px]">
+              画廊
             </h1>
-            {mainTab === 'public' && publicTotal > 0 && (
-              <span className="ed-oval-stamp text-[#855B00] dark:text-[#F5C443]">
-                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
-                <span>{publicTotal.toLocaleString('zh-CN')} 件</span>
-              </span>
-            )}
+            {(() => {
+              const activeTotal =
+                mainTab === 'public'
+                  ? publicTotal
+                  : mainTab === 'bookmarks'
+                    ? (myBookmarksTotal ?? 0)
+                    : (mySubmissionsTotal ?? 0)
+              if (activeTotal <= 0) return null
+              return (
+                <span className="ed-oval-stamp text-[#855B00] dark:text-[#F5C443]">
+                  <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
+                  <span>{activeTotal.toLocaleString('zh-CN')} 件</span>
+                </span>
+              )
+            })()}
           </div>
 
-          <div role="tablist" aria-label="画廊主分区" className="ks-recess flex shrink-0 items-center gap-1 rounded-full p-1">
+          <div role="tablist" aria-label="画廊分区" className="ks-recess flex shrink-0 items-center gap-1 rounded-full p-1">
             {(
               [
-                ['public', '全部作品'],
-                ['mine', '我的空间'],
+                ['public', '广场'],
+                ['bookmarks', '收藏'],
+                ['submissions', '投稿'],
               ] as const
-            ).map(([key, label]) => {
+            ).map(([key, label], idx) => {
               const active = mainTab === key
               return (
                 <button
@@ -766,12 +796,12 @@ export function GalleryExperience() {
                   aria-selected={active}
                   onClick={() => {
                     if (!active) {
-                      playMechanicalSwitch(key === 'public' ? 0.96 : 1.06)
+                      playMechanicalSwitch(0.96 + idx * 0.05)
                       setMainTab(key)
                     }
                   }}
                   className={cn(
-                    'relative inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs transition-colors sm:px-3.5',
+                    'relative inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs transition-colors sm:px-4',
                     active
                       ? 'font-semibold text-background dark:text-[#F5C443]'
                       : 'font-medium text-muted-foreground hover:text-foreground'
@@ -797,7 +827,7 @@ export function GalleryExperience() {
       {mainTab === 'public' ? (
         <>
           {/* 通栏吸顶工具栏：分类 + 搜索 + 换一批 + 筛选 + 列数（无缝贴合顶栏底部，滚动不夹缝露图） */}
-          <div className="w-full border-b border-border/60 bg-background/94 backdrop-blur-md lg:sticky lg:top-[3.5rem] lg:z-20">
+          <div className="w-full border-b border-border/60 bg-background/94 backdrop-blur-md lg:sticky lg:top-[4.5rem] lg:z-20">
             <div className="mx-auto flex w-full max-w-[1476px] flex-col gap-3 px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 lg:px-7 lg:pt-3.5 lg:pb-3">
               <div className="ed-fade-mask-x no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overscroll-x-contain pr-10">
                 {(['全部', ...GALLERY_CATEGORIES] as const).map((cat) => {
@@ -899,9 +929,33 @@ export function GalleryExperience() {
 
           <div className="mx-auto w-full max-w-[1476px] space-y-4 px-3 pt-4 pb-28 sm:px-5 lg:px-7">
 
-          {/* 当前生效的高级筛选胶囊（类型/排序/画幅一目了然，可一键清除） */}
-          {popoverFilterCount > 0 && (
+          {/* 当前生效的高级筛选胶囊（分类/搜索/类型/排序/画幅一目了然，可一键清除） */}
+          {hasAnyFilter && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {categoryFilter !== '全部' && (
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter('全部')}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/70 px-2.5 text-foreground transition-colors hover:bg-secondary"
+                >
+                  <span>分类：{categoryFilter}</span>
+                  <XIcon className="size-3 text-muted-foreground" />
+                </button>
+              )}
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    pendingQueryRef.current = ''
+                    setSearchInput('')
+                    setSearchQuery('')
+                  }}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/70 px-2.5 text-foreground transition-colors hover:bg-secondary"
+                >
+                  <span>搜索：{searchQuery}</span>
+                  <XIcon className="size-3 text-muted-foreground" />
+                </button>
+              )}
               {kindFilter !== 'all' && activeKindLabel && (
                 <button
                   type="button"
@@ -926,21 +980,21 @@ export function GalleryExperience() {
                 <button
                   type="button"
                   onClick={() => setAspectFilter('all')}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/70 px-2.5 font-mono text-foreground transition-colors hover:bg-secondary"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/70 px-2.5 text-foreground transition-colors hover:bg-secondary"
                 >
-                  <span>比例：{aspectFilter}</span>
+                  <span>
+                    比例：<span className="font-mono">{aspectFilter}</span>
+                  </span>
                   <XIcon className="size-3 text-muted-foreground" />
                 </button>
               )}
-              {hasAnyFilter && (
-                <button
-                  type="button"
-                  onClick={resetAllFilters}
-                  className="ml-1 cursor-pointer text-xs text-muted-foreground hover:text-foreground hover:underline"
-                >
-                  清空全部
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="ml-1 cursor-pointer text-xs text-muted-foreground hover:text-foreground hover:underline"
+              >
+                清空全部
+              </button>
             </div>
           )}
 
@@ -968,7 +1022,7 @@ export function GalleryExperience() {
             />
           ) : publicQuery.isLoading && publicItems.length === 0 ? (
             <div
-              aria-label="加载灵感画廊"
+              aria-label="加载画廊"
               className={cn('grid items-start', density === 5 ? 'gap-4' : 'gap-5')}
               style={{ gridTemplateColumns: `repeat(${publicMasonryColCount}, minmax(0, 1fr))` }}
             >
@@ -1064,8 +1118,8 @@ export function GalleryExperience() {
                     <span>加载更多作品…</span>
                   </div>
                 ) : !hasMorePublic && publicItems.length > 0 ? (
-                  <span className="font-mono text-xs text-muted-foreground">
-                    已浏览全部 {publicTotal.toLocaleString('zh-CN')} 件作品
+                  <span className="text-xs text-muted-foreground">
+                    已浏览全部 <span className="font-mono tabular-nums">{publicTotal.toLocaleString('zh-CN')}</span> 件作品
                   </span>
                 ) : null}
               </div>
@@ -1076,9 +1130,7 @@ export function GalleryExperience() {
       ) : (
         <GalleryMineSection
           user={user}
-          mineSubTab={mineSubTab}
-          succeededWorks={succeededWorks}
-          submissionByJobId={submissionByJobId}
+          activeTab={mainTab}
           myBookmarks={myBookmarks}
           myBookmarksTotal={myBookmarksTotal}
           distributedBookmarkCols={distributedBookmarkCols}
@@ -1095,11 +1147,12 @@ export function GalleryExperience() {
           submissionsHasNextPage={Boolean(mineQuery.hasNextPage)}
           submissionsFetchingNextPage={mineQuery.isFetchingNextPage}
           busyMineId={busyMineId}
-          onChangeSubTab={setMineSubTab}
+          onChangeDensity={(cols) => {
+            playBrassDialTick()
+            setDensity(cols)
+          }}
           onSwitchToPublic={() => setMainTab('public')}
           onOpenAuth={() => openAuthModal('login')}
-          onZoom={setZoomUrl}
-          onPublishJob={setPublishJob}
           onOpenDetail={handleOpenDetail}
           onToggleLike={(it) => void handleToggleLike(it)}
           onToggleBookmark={(it) => void handleToggleBookmark(it)}
@@ -1132,27 +1185,45 @@ export function GalleryExperience() {
         onPatchItem={patchItemAcrossCaches}
         onFilterByAuthor={(authorQuery) => {
           setActiveItemSnapshot(null)
+          pendingQueryRef.current = authorQuery.trim()
           setSearchInput(authorQuery)
-          updateGallerySearch({ tab: 'public', q: authorQuery, item: undefined })
+          updateGallerySearch({
+            tab: 'public',
+            kind: 'all',
+            category: '全部',
+            aspect: 'all',
+            q: authorQuery,
+            item: undefined,
+          })
+          scrollGalleryToTop()
         }}
         onFilterByCategory={(cat) => {
           setActiveItemSnapshot(null)
-          updateGallerySearch({ tab: 'public', category: cat, item: undefined })
+          pendingQueryRef.current = ''
+          setSearchInput('')
+          updateGallerySearch({
+            tab: 'public',
+            kind: 'all',
+            category: cat,
+            aspect: 'all',
+            q: '',
+            item: undefined,
+          })
+          scrollGalleryToTop()
         }}
         onFilterByAspect={(aspect) => {
           setActiveItemSnapshot(null)
-          updateGallerySearch({ tab: 'public', aspect, item: undefined })
-        }}
-      />
-
-      <PublishToGalleryDialog
-        job={publishJob}
-        open={publishJob !== null}
-        onOpenChange={(open) => {
-          if (!open) setPublishJob(null)
-        }}
-        onPublished={() => {
-          void queryClient.invalidateQueries({ queryKey: ['gallery-mine'] })
+          pendingQueryRef.current = ''
+          setSearchInput('')
+          updateGallerySearch({
+            tab: 'public',
+            kind: 'all',
+            category: '全部',
+            aspect,
+            q: '',
+            item: undefined,
+          })
+          scrollGalleryToTop()
         }}
       />
 
@@ -1169,7 +1240,7 @@ export function GalleryExperience() {
             </AlertDialogTitle>
             <AlertDialogDescription className="text-xs leading-relaxed">
               {pendingMineAction?.type === 'withdraw'
-                ? `撤回后「${cleanGalleryTitle(pendingMineAction.item.title)}」将从灵感画廊下架（你的云端原始作品仍会保留）。`
+                ? `撤回后「${cleanGalleryTitle(pendingMineAction.item.title)}」将从画廊下架（你的云端原始作品仍会保留）。`
                 : `将永久删除投稿「${cleanGalleryTitle(pendingMineAction?.item.title)}」及其点赞、评论记录，删除后不可恢复。`}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -1178,18 +1249,26 @@ export function GalleryExperience() {
             <AlertDialogAction
               variant={pendingMineAction?.type === 'delete' ? 'destructive' : 'default'}
               disabled={busyMineId !== null}
-              onClick={() => {
-                if (!pendingMineAction) return
+              onClick={(e) => {
+                e.preventDefault()
+                if (!pendingMineAction || busyMineId !== null) return
                 const current = pendingMineAction
-                setPendingMineAction(null)
-                if (current.type === 'withdraw') {
-                  void handleWithdraw(current.item)
-                } else {
-                  void handleDeleteSubmission(current.item)
-                }
+                void (async () => {
+                  const ok =
+                    current.type === 'withdraw'
+                      ? await handleWithdraw(current.item)
+                      : await handleDeleteSubmission(current.item)
+                  if (ok) setPendingMineAction(null)
+                })()
               }}
             >
-              {pendingMineAction?.type === 'withdraw' ? '确认撤回' : '确认删除'}
+              {busyMineId !== null
+                ? pendingMineAction?.type === 'withdraw'
+                  ? '撤回中…'
+                  : '删除中…'
+                : pendingMineAction?.type === 'withdraw'
+                  ? '确认撤回'
+                  : '确认删除'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

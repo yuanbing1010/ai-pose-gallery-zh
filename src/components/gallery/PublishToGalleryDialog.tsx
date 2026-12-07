@@ -19,10 +19,14 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
 import { publishToGalleryApi } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
-import { formatAspectRatioLabel, GALLERY_CATEGORIES } from '../../../shared/studio'
+import { useStudioShallow } from '@/store/studioStore'
+import {
+  formatAspectRatioLabel,
+  GALLERY_CATEGORIES,
+  prepareCastWorkForGallery,
+} from '../../../shared/studio'
 import type { GalleryItemDTO, GenerationHistoryItem } from '@/types/gallery'
 
 export interface PublishToGalleryDialogProps {
@@ -41,34 +45,64 @@ function PublishFormContent({
   onOpenChange: (open: boolean) => void
   onPublished?: (item: GalleryItemDTO) => void
 }) {
-  const isPromptMode = job.snapshot?.generationMode === 'prompt'
+  const isKitWork = job.snapshot?.sourceKind === 'kit'
+  const isPromptMode = job.snapshot?.generationMode === 'prompt' && !isKitWork
+  const hasExtraRefs = (job.snapshot?.recipe?.extraImages?.length ?? 0) > 0
   const hasPublicRecipe = Boolean(
     job.snapshot?.recipe?.pose || job.snapshot?.recipe?.costume || job.snapshot?.recipe?.portrait
   )
+  const castPrep = isPromptMode
+    ? prepareCastWorkForGallery(job.snapshot?.userPrompt, job.snapshot?.castRefs)
+    : null
+  const hasCastRefs = Boolean(castPrep?.hasCastRefs)
+  const hasAnyRefs = hasPublicRecipe || hasExtraRefs || hasCastRefs
   const userPrompt = (job.snapshot?.userPrompt || '').trim()
-  const workKindLabel = isPromptMode ? '文生图作品' : hasPublicRecipe ? '素材创作' : '参考生成作品'
-  const defaultTitle = isPromptMode
-    ? userPrompt.replace(/\s+/g, ' ').slice(0, 32)
-    : (job.recipeSummary || '灵感作品').split(/\s*\+\s*/)[0]?.trim().slice(0, 32) || '灵感作品'
+  const shareablePrompt = hasCastRefs ? castPrep?.reusablePrompt || '' : userPrompt
+  const canSharePrompt = isPromptMode && Boolean(shareablePrompt)
+
+  const workKindLabel = isKitWork
+    ? '套组工具作品'
+    : isPromptMode
+      ? hasCastRefs && !canSharePrompt
+        ? '纯图参考'
+        : hasExtraRefs
+          ? '参考转绘作品'
+          : '文生图作品'
+      : hasPublicRecipe
+        ? '参考组合作品'
+        : '参考转绘作品'
+
+  const summaryFallback =
+    (job.recipeSummary || '').split(/\s*\+\s*/)[0]?.trim().slice(0, 32) || '灵感作品'
+  const defaultTitle = isKitWork
+    ? summaryFallback
+    : isPromptMode && (castPrep?.suggestedTitle || userPrompt)
+      ? (castPrep?.suggestedTitle || userPrompt.replace(/\s+/g, ' ').slice(0, 32))
+      : summaryFallback
 
   const [title, setTitle] = useState(defaultTitle)
   const [category, setCategory] = useState<string>('时尚写真')
   const [promptPublic, setPromptPublic] = useState(true)
-  const [promptZh, setPromptZh] = useState('')
   const [submitting, setSubmitting] = useState(false)
+
+  const trimmedTitle = title.trim()
+  const titleEmpty = trimmedTitle.length === 0
 
   const handleSubmit = async () => {
     if (submitting) return
+    if (!trimmedTitle) {
+      toast.error('请填写作品标题')
+      return
+    }
     setSubmitting(true)
     try {
       const res = await publishToGalleryApi({
         jobId: job.id,
-        title: title.trim() || undefined,
+        title: trimmedTitle,
         category,
-        promptPublic: isPromptMode ? promptPublic : false,
-        promptZh: isPromptMode ? promptZh.trim() : undefined,
+        promptPublic: canSharePrompt ? promptPublic : false,
       })
-      toast.success('已提交至灵感画廊审核队列，审核通过后即可公开展示')
+      toast.success('已提交审核，审核通过后将在画廊展示')
       if (res.item) {
         onPublished?.(res.item)
       }
@@ -100,7 +134,7 @@ function PublishFormContent({
               )}
             </div>
             <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-              {isPromptMode ? userPrompt || defaultTitle : defaultTitle}
+              {canSharePrompt ? shareablePrompt : defaultTitle}
             </p>
           </div>
         </div>
@@ -114,9 +148,13 @@ function PublishFormContent({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             maxLength={80}
+            aria-invalid={titleEmpty}
             placeholder="给作品起一个简洁直观的名字…"
             className="h-10 rounded-xl border-border bg-secondary/40 text-base sm:h-9 sm:text-xs dark:border-border dark:bg-secondary/40"
           />
+          {titleEmpty && (
+            <p className="text-xs text-destructive">请填写作品标题</p>
+          )}
         </div>
 
         <div className="space-y-1.5">
@@ -135,39 +173,29 @@ function PublishFormContent({
           </Select>
         </div>
 
-        {isPromptMode ? (
+        {canSharePrompt && (
           <div className="space-y-3 rounded-2xl border border-border/80 bg-secondary/50 p-3.5">
             <div className="flex items-center justify-between gap-3">
               <div className="space-y-0.5">
-                <div className="text-xs font-semibold text-foreground">公开我的提示词</div>
+                <div className="text-xs font-semibold text-foreground">公开我的画面描述</div>
                 <div className="text-xs text-muted-foreground">
-                  开启后，其他用户可查看你的提示词并一键「做同款」
+                  开启后，其他用户可查看你的画面描述并一键「做同款」
                 </div>
               </div>
               <Switch checked={promptPublic} onCheckedChange={setPromptPublic} />
             </div>
-            {promptPublic && (
-              <div className="space-y-1.5">
-                <Label htmlFor="gallery-pub-zh" className="text-xs font-semibold">
-                  中文说明 / 译文（可选）
-                </Label>
-                <Textarea
-                  id="gallery-pub-zh"
-                  value={promptZh}
-                  onChange={(e) => setPromptZh(e.target.value)}
-                  rows={2}
-                  maxLength={800}
-                  placeholder="若原提示词为英文，可补充一句中文说明方便大家理解…"
-                  className="min-h-[64px] rounded-xl border-border bg-background/60 text-base sm:text-xs dark:border-border"
-                />
-              </div>
-            )}
           </div>
-        ) : (
+        )}
+
+        {(hasAnyRefs || isKitWork || !isPromptMode) && (
           <div className="flex items-start gap-2 rounded-2xl border border-border/80 bg-secondary/50 p-3 text-xs leading-relaxed text-muted-foreground">
             <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-[#19857B]" />
             <span>
-              仅公开展示成图与本站公开素材信息，您自行上传的私人参考图不会对外公开。
+              {hasCastRefs && !canSharePrompt
+                ? '将以纯图参考发布，私有演员与参考图不会公开，他人可「以此图转绘」换上自己的演员创作同款。'
+                : hasCastRefs
+                  ? '私有演员与参考图不会公开，公开的画面描述会自动将 @演员 替换为通用称呼。'
+                  : '仅公开展示成图与公开素材信息，您自行上传的私人参考图不会对外公开。'}
             </span>
           </div>
         )}
@@ -186,7 +214,7 @@ function PublishFormContent({
         <Button
           type="button"
           onClick={() => void handleSubmit()}
-          disabled={submitting}
+          disabled={submitting || titleEmpty}
           className="skin-accent-btn h-9 rounded-xl border-0 text-xs font-bold"
         >
           {submitting ? (
@@ -207,10 +235,27 @@ export function PublishToGalleryDialog({
   onOpenChange,
   onPublished,
 }: PublishToGalleryDialogProps) {
+  const { publishReward, remixStep, remixReward } = useStudioShallow((s) => ({
+    publishReward: s.platform.galleryPublishRewardCredits ?? 2,
+    remixStep: s.platform.galleryRemixMilestoneStep ?? 3,
+    remixReward: s.platform.galleryRemixRewardCredits ?? 1,
+  }))
   const [lastJob, setLastJob] = useState<GenerationHistoryItem | null>(null)
   if (job && job !== lastJob) setLastJob(job)
   const renderJob = job ?? lastJob
   if (!renderJob) return null
+
+  const rewardParts: string[] = []
+  if (publishReward > 0) {
+    rewardParts.push(`过审奖励 +${publishReward} 积分`)
+  }
+  if (remixReward > 0 && remixStep > 0) {
+    rewardParts.push(`每被他人做同款满 ${remixStep} 次再返 +${remixReward} 积分`)
+  }
+  const rewardDescription =
+    rewardParts.length > 0
+      ? `审核通过后在画廊公开展示，${rewardParts.join('，')}。`
+      : '审核通过后将在画廊公开展示，供其他创作者浏览与做同款。'
 
   return (
     <Dialog open={open && Boolean(job)} onOpenChange={onOpenChange}>
@@ -218,10 +263,10 @@ export function PublishToGalleryDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base font-bold">
             <SparklesIcon className="size-4 text-[var(--skin-accent)]" />
-            <span>分享作品到灵感画廊</span>
+            <span>投稿到画廊</span>
           </DialogTitle>
           <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
-            为保证社区内容安全，投稿将先进入审核队列，审核通过后会在灵感画廊公开展示并开放「做同款」。
+            {rewardDescription}
           </DialogDescription>
         </DialogHeader>
         <PublishFormContent

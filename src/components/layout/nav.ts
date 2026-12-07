@@ -1,10 +1,14 @@
 import type { LinkProps } from '@tanstack/react-router'
 import {
   ActivityIcon,
+  ContactRoundIcon,
   DicesIcon,
+  FolderHeartIcon,
   HomeIcon,
+  ImageIcon,
   ImagesIcon,
   LayoutGridIcon,
+  Paintbrush2Icon,
   PersonStandingIcon,
   ScissorsIcon,
   ShirtIcon,
@@ -19,25 +23,34 @@ import {
 export interface NavItem {
   code: string
   title: string
+  description: string
   to: NonNullable<LinkProps['to']>
   icon: LucideIcon
 }
 
 export const NAV_ITEMS: NavItem[] = [
-  { code: '00', title: '首页', to: '/', icon: HomeIcon },
-  { code: '01', title: '灵感画廊', to: '/gallery', icon: ImagesIcon },
-  { code: '02', title: '创作台', to: '/studio', icon: SparklesIcon },
-  { code: '03', title: '无限画布', to: '/canvas', icon: LayoutGridIcon },
-  { code: '04', title: '灵感拆图', to: '/extract', icon: ScissorsIcon },
-  { code: '05', title: '角色设定', to: '/character-sheet', icon: UsersIcon },
-  { code: '06', title: '表情包', to: '/stickers', icon: SmileIcon },
-  { code: '07', title: '多人合影', to: '/two-shot', icon: UsersRoundIcon },
-  { code: '08', title: '姿势库', to: '/poses', icon: PersonStandingIcon },
-  { code: '09', title: '服装库', to: '/costumes', icon: ShirtIcon },
-  { code: '10', title: '人像库', to: '/portraits', icon: UserRoundIcon },
-  { code: '11', title: '盲盒抽卡', to: '/blindbox', icon: DicesIcon },
-  { code: '12', title: '服务状态', to: '/status', icon: ActivityIcon },
+  { code: '00', title: '首页', description: '探索社区画廊与视觉创作入口', to: '/', icon: HomeIcon },
+  { code: '01', title: '画廊', description: '浏览社区作品、发现佳作并一键同款', to: '/gallery', icon: ImagesIcon },
+  { code: '02', title: '创作台', description: '文生图、参考转绘与角色组合创作', to: '/studio', icon: SparklesIcon },
+  { code: '03', title: '逆向拆图', description: '按维度拆出姿势、服装、人像与场景', to: '/extract', icon: ScissorsIcon },
+  { code: '04', title: '局部改图', description: '涂抹或打图钉，原地精准修改局部细节', to: '/inpaint', icon: Paintbrush2Icon },
+  { code: '05', title: '角色设定', description: '多视角设定图、特写排版与色卡导出', to: '/character-sheet', icon: UsersIcon },
+  { code: '06', title: '表情包', description: '表情网格生成、去底裁切与配字打包', to: '/stickers', icon: SmileIcon },
+  { code: '07', title: '多人合影', description: '2～4 角色同框、分屏与连拍', to: '/group-shot', icon: UsersRoundIcon },
+  { code: '08', title: '无限画布', description: '自由连线、多图延展与分支对比', to: '/canvas', icon: LayoutGridIcon },
+  { code: '09', title: '姿势库', description: '多视角人物动作与构图参考', to: '/poses', icon: PersonStandingIcon },
+  { code: '10', title: '服装库', description: '写实、二次元与历代穿搭参考', to: '/costumes', icon: ShirtIcon },
+  { code: '11', title: '人像库', description: '多风格发型、发色与造型参考', to: '/portraits', icon: UserRoundIcon },
+  { code: '12', title: '盲盒抽卡', description: '随机抽取姿势、服装与人像组合', to: '/blindbox', icon: DicesIcon },
+  { code: '13', title: '我的作品', description: '集中浏览、筛选与管理全站云端成图', to: '/works', icon: ImageIcon },
+  { code: '14', title: '我的演员卡', description: '管理常用角色与设定图，在创作台和画布 @ 引用', to: '/cast', icon: ContactRoundIcon },
+  { code: '15', title: '我的素材', description: '统一管理姿势、服装、人像与场景私有素材', to: '/vault', icon: FolderHeartIcon },
+  { code: '16', title: '服务状态', description: '实时查看生图成功率与队列负载', to: '/status', icon: ActivityIcon },
 ]
+
+export const NAV_ITEM_BY_PATH = Object.fromEntries(
+  NAV_ITEMS.map((item) => [item.to, item])
+) as Record<NavItem['to'], NavItem>
 
 export function activeNavTo(pathname: string): string | undefined {
   let best: string | undefined

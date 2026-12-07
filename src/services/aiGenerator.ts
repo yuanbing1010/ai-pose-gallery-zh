@@ -41,6 +41,52 @@ export function dataUrlToBlob(dataUrl: string): Blob {
   return new Blob([arr], { type: mime })
 }
 
+/** 上传前将超大参考图压缩至长边 1440px JPEG，降低上游生图超时率 */
+export async function compressReferenceBlob(
+  blob: Blob,
+  filename: string
+): Promise<{ file: Blob; filename: string; width?: number; height?: number }> {
+  if (blob.size <= 600 * 1024 && blob.type === 'image/jpeg') {
+    return { file: blob, filename }
+  }
+  const objUrl = URL.createObjectURL(blob)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('图片解码失败'))
+      el.src = objUrl
+    })
+    const maxEdge = 1440
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1))
+    const w = Math.max(64, Math.round((img.naturalWidth || 1024) * scale))
+    const h = Math.max(64, Math.round((img.naturalHeight || 1024) * scale))
+    if (scale === 1 && blob.size <= 600 * 1024) {
+      return { file: blob, filename, width: w, height: h }
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return { file: blob, filename, width: w, height: h }
+    ctx.fillStyle = '#FFFFFF'
+    ctx.fillRect(0, 0, w, h)
+    ctx.drawImage(img, 0, 0, w, h)
+    const compressed = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88)
+    )
+    if (!compressed || compressed.size >= blob.size) {
+      return { file: blob, filename, width: img.naturalWidth || w, height: img.naturalHeight || h }
+    }
+    const nextName = filename.replace(/\.[^.]+$/, '') + '.jpg'
+    return { file: compressed, filename: nextName, width: w, height: h }
+  } catch {
+    return { file: blob, filename }
+  } finally {
+    URL.revokeObjectURL(objUrl)
+  }
+}
+
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image()

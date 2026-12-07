@@ -1,17 +1,18 @@
-import { useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { getNodeDimensions } from './canvasEngine'
 import type { CanvasEdge, CanvasNode } from './types'
 
 const MAP_W = 196
 const MAP_H = 122
 
-export function CanvasMiniMap({
+export const CanvasMiniMap = memo(function CanvasMiniMap({
   nodes,
   edges,
   pan,
   zoom,
   viewportSize,
   selectedIds,
+  measuredHeights,
   onJumpToWorldCenter,
 }: {
   nodes: CanvasNode[]
@@ -20,6 +21,7 @@ export function CanvasMiniMap({
   zoom: number
   viewportSize: { width: number; height: number }
   selectedIds: Set<string>
+  measuredHeights?: ReadonlyMap<string, number>
   onJumpToWorldCenter: (worldX: number, worldY: number) => void
 }) {
   const svgRef = useRef<SVGSVGElement | null>(null)
@@ -37,7 +39,7 @@ export function CanvasMiniMap({
     let maxY = viewBottom
 
     for (const n of nodes) {
-      const dims = getNodeDimensions(n)
+      const dims = getNodeDimensions(n, measuredHeights)
       minX = Math.min(minX, n.x)
       minY = Math.min(minY, n.y)
       maxX = Math.max(maxX, n.x + dims.width)
@@ -69,7 +71,7 @@ export function CanvasMiniMap({
         h: Math.max(10, (viewBottom - viewTop) * scale),
       },
     }
-  }, [nodes, pan, zoom, viewportSize])
+  }, [nodes, pan, zoom, viewportSize, measuredHeights])
 
   const jumpFromPointer = (clientX: number, clientY: number) => {
     const svg = svgRef.current
@@ -95,6 +97,8 @@ export function CanvasMiniMap({
       </div>
       <svg
         ref={svgRef}
+        role="img"
+        aria-label="画布小地图，点击或拖动可快速跳转视口"
         width={MAP_W}
         height={MAP_H}
         onPointerDown={(e: ReactPointerEvent<SVGSVGElement>) => {
@@ -113,15 +117,15 @@ export function CanvasMiniMap({
         onPointerCancel={() => {
           draggingRef.current = false
         }}
-        className="block cursor-crosshair rounded-xl bg-[#E8E3D9] dark:bg-[#131318]"
+        className="block cursor-crosshair rounded-xl bg-[#EAE5DC] dark:bg-[#161513]"
       >
         {/* 连线缩略 */}
         {edges.map((edge) => {
           const from = nodeMap.get(edge.fromId)
           const to = nodeMap.get(edge.toId)
           if (!from || !to) return null
-          const fd = getNodeDimensions(from)
-          const td = getNodeDimensions(to)
+          const fd = getNodeDimensions(from, measuredHeights)
+          const td = getNodeDimensions(to, measuredHeights)
           const x1 = bounds.offsetX + (from.x + fd.width - bounds.minX) * bounds.scale
           const y1 = bounds.offsetY + (from.y + fd.height * 0.4 - bounds.minY) * bounds.scale
           const x2 = bounds.offsetX + (to.x - bounds.minX) * bounds.scale
@@ -141,7 +145,7 @@ export function CanvasMiniMap({
 
         {/* 节点缩略块 */}
         {nodes.map((node) => {
-          const dims = getNodeDimensions(node)
+          const dims = getNodeDimensions(node, measuredHeights)
           const x = bounds.offsetX + (node.x - bounds.minX) * bounds.scale
           const y = bounds.offsetY + (node.y - bounds.minY) * bounds.scale
           const w = Math.max(6, dims.width * bounds.scale)
@@ -188,4 +192,4 @@ export function CanvasMiniMap({
       </svg>
     </div>
   )
-}
+})

@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -12,7 +13,7 @@ import {
   type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
+import { BanIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ArtistMesh3D, type SpriteMood, type SpritePoseTarget } from '@/components/studio/ArtistMesh3D'
 import { ArtistPaintbrush } from '@/components/studio/ArtistPaintbrush'
@@ -140,7 +141,7 @@ const POKE_LINES: Record<ImageProviderId, string[]> = {
   gpt: ['核心校准完成', '咔哒！灵感 +1', '六瓣全开运转中', '别戳花心啦 > <', '随时准备出图 ✦'],
   grok: ['黑洞视界已锁定', '吸积光流加速中', '小心被吸进去啦', '别戳事件视界 > <', '随时跃迁出图 ✦'],
   gemini: ['棱镜星芒充能中', '灵感色彩流动起来了', '捕捉到高光灵犀', '呀、好痒 > <', '幻彩魔法就绪 ✦'],
-  muse: ['灵感波浪同频中', '灵犀笔触流动起来啦', '捕捉到一缕灵犀', '轻点！波纹会痒 > <', '随时织梦出图 ✦'],
+  muse: ['灵感波浪同频中', '灵犀笔触流动起来啦', '捕捉到一缕灵犀', '轻点！波纹会痒 > <', '灵感就绪，随时生成 ✦'],
   seedream: ['四重音浪同频中 ♪', '咚咚！灵感字节跳起来啦', '四重幻境，节奏拉满！', '别戳音柱啦，会跑调的 > <', '随时为你跃动出图 ✦'],
 }
 
@@ -835,7 +836,7 @@ function AmbientSpriteParticles({
   )
 }
 
-export function ArtistSprite3D({
+export const ArtistSprite3D = memo(function ArtistSprite3D({
   providerId,
   selected = false,
   hovered = false,
@@ -863,9 +864,10 @@ export function ArtistSprite3D({
   const prefersReducedMotion = useReducedMotion()
   const spriteRootRef = useRef<HTMLDivElement | null>(null)
   const brushWrapperRef = useRef<HTMLDivElement | null>(null)
-  const [isBlinking, setIsBlinking] = useState(false)
+  // 眨眼与自主编舞改由 Ref 驱动并叠加视口检测，保持 100% 视觉动作同时彻底消除待机 React 重渲染
+  const isBlinkingRef = useRef(false)
+  const inViewRef = useRef(true)
   const [settledReactionTick, setSettledReactionTick] = useState(0)
-  const [choreoStep, setChoreoStep] = useState(0)
   const choreoIdxRef = useRef(0)
   const watchPoseRef = useRef<SpritePoseTarget>({
     yawDeg: 38,
@@ -876,9 +878,26 @@ export function ArtistSprite3D({
     liftY: 0,
   })
 
-  // 错峰自然眨眼，让三个小精灵各有呼吸感（后台页签自动休眠，零无用重渲染）
   useEffect(() => {
-    if (disabled) return
+    const el = spriteRootRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0]
+        if (entry) inViewRef.current = entry.isIntersecting
+      },
+      { threshold: 0.01 }
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [])
+
+  // 错峰自然眨眼（离屏与后台页签自动休眠，零 React 重渲染）
+  useEffect(() => {
+    if (disabled) {
+      isBlinkingRef.current = false
+      return
+    }
     const baseDelay =
       providerId === 'gpt'
         ? 3400
@@ -908,9 +927,13 @@ export function ArtistSprite3D({
       const jitter = Math.random() * 1400
       nextTimer = window.setTimeout(() => {
         if (document.visibilityState === 'hidden') return
-        setIsBlinking(true)
+        if (!inViewRef.current) {
+          scheduleBlink()
+          return
+        }
+        isBlinkingRef.current = true
         blinkTimer = window.setTimeout(() => {
-          setIsBlinking(false)
+          isBlinkingRef.current = false
           scheduleBlink()
         }, 125)
       }, baseDelay + jitter)
@@ -921,7 +944,7 @@ export function ArtistSprite3D({
       if (document.visibilityState === 'visible') {
         scheduleBlink()
       } else {
-        setIsBlinking(false)
+        isBlinkingRef.current = false
       }
     }
 
@@ -930,6 +953,7 @@ export function ArtistSprite3D({
 
     return () => {
       clearTimers()
+      isBlinkingRef.current = false
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [providerId, disabled])
@@ -996,10 +1020,16 @@ export function ArtistSprite3D({
       if (document.visibilityState === 'hidden') return
       stepTimer = window.setTimeout(() => {
         if (document.visibilityState === 'hidden') return
+        if (!inViewRef.current) {
+          advance(1800)
+          return
+        }
         const nextIdx = (choreoIdxRef.current + 1) % script.length
         choreoIdxRef.current = nextIdx
         const nextPose = script[nextIdx]
-        setChoreoStep(nextIdx)
+        if (spriteRootRef.current) {
+          spriteRootRef.current.dataset.idleAction = nextPose.id
+        }
         advance(nextPose.durationMs + Math.round(Math.random() * 550))
       }, waitMs)
     }
@@ -1029,7 +1059,6 @@ export function ArtistSprite3D({
     return () => window.clearTimeout(timer)
   }, [reactionTick])
 
-  const blinkingActive = !disabled && isBlinking
   const justReacted = reactionTick > 0 && reactionTick !== settledReactionTick
 
   const mood: SpriteMood = disabled
@@ -1051,13 +1080,6 @@ export function ArtistSprite3D({
                   : 'idle'
 
   const activeScript = IDLE_CHOREO_SCRIPTS[providerId]
-  const rawIdlePose =
-    disabled || generating || cheering || frustrated || prefersReducedMotion
-      ? CENTER_POSE
-      : isPeerWatching || hovered
-        ? CENTER_POSE
-        : activeScript[choreoStep % activeScript.length] ?? CENTER_POSE
-
   const accentGlow = brushColorHex || getArtistGlowColor(providerId)
   const isLg = size === 'lg'
   const sizePx = isLg ? 112 : 84
@@ -1097,6 +1119,10 @@ export function ArtistSprite3D({
       }
       return { yawDeg: 0, pitchDeg: 0, rollDeg: 0, lookX: 0, lookY: 0, liftY: 0 }
     }
+    const rawIdlePose =
+      prefersReducedMotion
+        ? CENTER_POSE
+        : activeScript[choreoIdxRef.current % activeScript.length] ?? CENTER_POSE
     return {
       yawDeg: rawIdlePose.rotateY,
       pitchDeg: rawIdlePose.rotateX,
@@ -1114,7 +1140,8 @@ export function ArtistSprite3D({
     isPeerWatching,
     hovered,
     pointerTiltRef,
-    rawIdlePose,
+    prefersReducedMotion,
+    activeScript,
   ])
 
   const getGlareOffset = useCallback(() => {
@@ -1157,7 +1184,7 @@ export function ArtistSprite3D({
     <div
       ref={spriteRootRef}
       data-watching-painter={isPeerWatching ? 'true' : 'false'}
-      data-idle-action={isPeerWatching ? 'watch-target' : hovered ? 'hover-track' : rawIdlePose.id}
+      data-idle-action={isPeerWatching ? 'watch-target' : hovered ? 'hover-track' : CENTER_POSE.id}
       className={cn(
         'st-sprite-perspective relative flex items-center justify-center select-none',
         isLg ? 'size-28' : 'size-[84px]',
@@ -1218,7 +1245,8 @@ export function ArtistSprite3D({
         <ArtistMesh3D
           providerId={providerId}
           mood={mood}
-          isBlinking={blinkingActive}
+          isBlinking={false}
+          isBlinkingRef={isBlinkingRef}
           selected={selected}
           hovered={hovered}
           disabled={disabled}
@@ -1391,7 +1419,7 @@ export function ArtistSprite3D({
       )}
     </div>
   )
-}
+})
 
 /**
  * 右侧生成监视器专属「画师作画 + 静止画纸」舞台：
@@ -1767,15 +1795,7 @@ export function ArtistStageSelector({
   }
 
   const activeProviderInfo = providers.find((p) => p.providerId === selectedProvider)
-  const allActiveEnabledModels = (activeProviderInfo?.models ?? []).filter((m) => m.enabled)
-  const activeCompatibleModels = studioMode
-    ? allActiveEnabledModels.filter(
-        (m) =>
-          getProfileModeCompatibility(m, studioMode, { textFallbackEnabled }).compatible
-      )
-    : allActiveEnabledModels
-  const activeEnabledModels =
-    activeCompatibleModels.length > 0 ? activeCompatibleModels : allActiveEnabledModels
+  const activeEnabledModels = (activeProviderInfo?.models ?? []).filter((m) => m.enabled)
   const activeArtistReady =
     providersLoaded &&
     Boolean(activeProviderInfo?.enabled) &&
@@ -1790,6 +1810,22 @@ export function ArtistStageSelector({
   const handlePickBrush = useCallback(
     (modelOpt: ProviderModelPublicInfo, idx: number, sourceEl?: HTMLElement | null) => {
       unlockStudioAudio()
+      if (!modelOpt.configured) {
+        toast.info(`「${modelOpt.displayName || modelOpt.profileId}」暂未配置，请选择其他画笔`)
+        return
+      }
+      if (studioMode) {
+        const compat = getProfileModeCompatibility(modelOpt, studioMode, {
+          textFallbackEnabled,
+        })
+        if (!compat.compatible) {
+          toast.info(
+            compat.incompatibleReason ||
+              `「${modelOpt.displayName || modelOpt.profileId}」暂不支持当前创作方式，请选择其他画笔`
+          )
+          return
+        }
+      }
       playBrushSelect(idx)
       onSelectProfile?.(selectedProvider, modelOpt.profileId)
 
@@ -1878,7 +1914,7 @@ export function ArtistStageSelector({
         }, 420)
       })
     },
-    [awayProviderIds, brushViewWidth, onSelectProfile, prefersReducedMotion, selectedProvider, stageContainerRef, uniformBrushWidth]
+    [awayProviderIds, brushViewWidth, onSelectProfile, prefersReducedMotion, selectedProvider, stageContainerRef, studioMode, textFallbackEnabled, uniformBrushWidth]
   )
 
   return (
@@ -1901,7 +1937,7 @@ export function ArtistStageSelector({
       <div
         role="radiogroup"
         aria-label="选择生图模型"
-        className="max-@[460px]/controls:ed-fade-mask-x no-scrollbar flex snap-x gap-1.5 overflow-x-auto overscroll-x-contain pt-4 pr-6 pb-0.5 @[460px]/controls:grid @[460px]/controls:grid-cols-5 @[460px]/controls:overflow-visible @[460px]/controls:pt-2 @[460px]/controls:pr-0 @[460px]/controls:pb-0"
+        className="max-@[460px]/controls:ed-fade-mask-x no-scrollbar flex snap-x gap-1.5 overflow-x-auto overscroll-x-contain pt-7 pr-6 pb-0.5 @[460px]/controls:grid @[460px]/controls:grid-cols-5 @[460px]/controls:overflow-visible @[460px]/controls:pt-7 @[460px]/controls:pr-0 @[460px]/controls:pb-0"
       >
         {artists.map((artist, artistIdx) => {
           const pInfo = providers.find((p) => p.providerId === artist.id)
@@ -2049,6 +2085,12 @@ export function ArtistStageSelector({
   )
 }
 
+function formatBrushModeTag(modeTag: '双模' | '仅文生图' | '仅图生图'): string {
+  if (modeTag === '仅文生图') return '仅纯文字描述'
+  if (modeTag === '仅图生图') return '仅支持参考图'
+  return '支持参考图与文字'
+}
+
 function ArtistBrushRack({
   providerId,
   models,
@@ -2146,18 +2188,23 @@ function ArtistBrushRack({
     if (delta === 0) return
 
     e.preventDefault()
-    const nextIdx = (activeIdx + delta + models.length) % models.length
-    const nextModel = models[nextIdx]
-    if (!nextModel) return
-    const btn = buttonRefs.current[nextIdx]
-    onPickBrush(nextModel, nextIdx, btn)
-    btn?.focus()
-    btn?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+    for (let step = 1; step <= models.length; step++) {
+      const nextIdx = (activeIdx + delta * step + models.length) % models.length
+      const nextModel = models[nextIdx]
+      if (!nextModel) continue
+      const compat = studioMode
+        ? getProfileModeCompatibility(nextModel, studioMode, { textFallbackEnabled })
+        : null
+      if (!nextModel.configured || (compat && !compat.compatible)) {
+        if (step < models.length) continue
+      }
+      const btn = buttonRefs.current[nextIdx]
+      onPickBrush(nextModel, nextIdx, btn)
+      btn?.focus()
+      btn?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+      return
+    }
   }
-
-  const showStatusRow = Boolean(
-    (activeCompat && activeCompat.modeTag !== '双模') || activeTagline
-  )
 
   return (
     <div
@@ -2165,9 +2212,22 @@ function ArtistBrushRack({
       data-brush-count={models.length}
       className="space-y-1.5 pt-1"
     >
-      {showStatusRow && (
-        <div className="flex min-h-[18px] items-center justify-end gap-1.5 px-1">
-          {activeCompat && activeCompat.modeTag !== '双模' ? (
+      {activeModel && (
+        <div className="flex min-h-[20px] flex-wrap items-center justify-between gap-1.5 px-1">
+          <span className="min-w-0 truncate text-xs text-muted-foreground">
+            <span className="font-semibold text-foreground">
+              {getProviderModelFamilyName(providerId)}
+            </span>
+            <span className="mx-1 text-muted-foreground/60">·</span>
+            <span>{activeModel.displayName?.trim() || activeModel.profileId}</span>
+            {activeTagline && (
+              <>
+                <span className="mx-1 text-muted-foreground/60">·</span>
+                <span>{activeTagline}</span>
+              </>
+            )}
+          </span>
+          {activeCompat && activeCompat.modeTag !== '双模' && (
             <span
               className={cn(
                 'shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold leading-none',
@@ -2179,16 +2239,12 @@ function ArtistBrushRack({
               )}
             >
               {!activeCompat.compatible
-                ? `${activeCompat.modeTag} · 不适配`
+                ? `${formatBrushModeTag(activeCompat.modeTag)} · 不适配`
                 : activeCompat.requiresTextFallback
-                  ? `${activeCompat.modeTag} · 自动图转文`
-                  : activeCompat.modeTag}
+                  ? `${formatBrushModeTag(activeCompat.modeTag)} · 自动文字还原`
+                  : formatBrushModeTag(activeCompat.modeTag)}
             </span>
-          ) : activeTagline ? (
-            <span className="truncate text-xs text-muted-foreground">
-              {activeTagline}
-            </span>
-          ) : null}
+          )}
         </div>
       )}
 
@@ -2210,10 +2266,16 @@ function ArtistBrushRack({
           const compat = studioMode
             ? getProfileModeCompatibility(modelOpt, studioMode, { textFallbackEnabled })
             : null
+          const isUnconfigured = !modelOpt.configured
           const isIncompatible = Boolean(compat && !compat.compatible)
-          const tooltipText = modelOpt.tagline?.trim()
-            ? `${label} · ${modelOpt.tagline.trim()}`
-            : label
+          const isBlocked = isUnconfigured || isIncompatible
+          const tooltipText = isUnconfigured
+            ? `${label} · 暂未配置`
+            : isIncompatible && compat
+              ? `${label} · ${formatBrushModeTag(compat.modeTag)}，当前不适配`
+              : modelOpt.tagline?.trim()
+                ? `${label} · ${modelOpt.tagline.trim()}`
+                : label
 
           return (
             <button
@@ -2224,6 +2286,7 @@ function ArtistBrushRack({
               type="button"
               role="radio"
               aria-checked={isActive}
+              aria-disabled={isBlocked}
               aria-label={tooltipText}
               title={tooltipText}
               data-brush-option={modelOpt.profileId}
@@ -2232,18 +2295,20 @@ function ArtistBrushRack({
               data-pen-rest-brush={isActive ? 'true' : undefined}
               onClick={(e) => {
                 onPickBrush(modelOpt, idx, e.currentTarget)
-                e.currentTarget.scrollIntoView({
-                  behavior: prefersReducedMotion ? 'auto' : 'smooth',
-                  inline: 'center',
-                  block: 'nearest',
-                })
+                if (!isBlocked) {
+                  e.currentTarget.scrollIntoView({
+                    behavior: prefersReducedMotion ? 'auto' : 'smooth',
+                    inline: 'center',
+                    block: 'nearest',
+                  })
+                }
               }}
               className={cn(
                 'group relative inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs whitespace-nowrap transition-[transform,color,opacity] duration-150 ease-[var(--ease-out)] select-none active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring',
                 isActive
                   ? 'font-semibold text-foreground dark:text-white'
-                  : isIncompatible
-                    ? 'font-medium text-muted-foreground/60 hover:text-muted-foreground'
+                  : isBlocked
+                    ? 'font-medium text-muted-foreground/60 opacity-65 hover:text-muted-foreground'
                     : 'font-medium text-muted-foreground hover:text-foreground'
               )}
             >
@@ -2266,6 +2331,12 @@ function ArtistBrushRack({
                 }}
               />
               <span className="relative z-10">{label}</span>
+              {isBlocked && (
+                <BanIcon
+                  aria-hidden="true"
+                  className="relative z-10 size-3 shrink-0 text-destructive/75"
+                />
+              )}
             </button>
           )
         })}
@@ -2388,9 +2459,13 @@ function ArtistPedestalCard({
 
   const handleArtistClick = () => {
     unlockStudioAudio()
-    if (!enabled) {
+    if (!providersLoaded) {
+      toast.info(`${modelFamilyName} 正在加载配置，请稍候`)
+      return
+    }
+    if (!enabled || !available) {
       setLocalReactionTick((n) => n + 1)
-      toast.info(`${modelFamilyName} 暂未开放，换个模型试试！`)
+      toast.info(`${modelFamilyName} 暂未开放，换个模型试试`)
       return
     }
     onInteract?.()
@@ -2403,7 +2478,7 @@ function ArtistPedestalCard({
       const lines = POKE_LINES[artist.id]
       const msg = away
         ? awayFrustrated
-          ? '在画布那边沮丧中…'
+          ? '在预览区那边沮丧中…'
           : '努力创作中，马上好 ✦'
         : nextCombo >= 3
           ? lines[3]
@@ -2415,8 +2490,8 @@ function ArtistPedestalCard({
       showBubble(
         away
           ? awayFrustrated
-            ? '在画布那边等你重试'
-            : '正在出勤作画中 ✦'
+            ? '在预览区那边等你重试'
+            : '正在出勤生成中 ✦'
           : POKE_LINES[artist.id][4]
       )
       onSelect()
@@ -2469,7 +2544,7 @@ function ArtistPedestalCard({
       }}
       className={cn(
         'ks-paper-keycap group relative flex min-h-[118px] min-w-[78px] shrink-0 snap-start flex-col items-center justify-between overflow-visible rounded-xl border px-1.5 pt-1 pb-2 text-center transition-[transform,scale,translate,border-color,background-color] duration-150 ease-[var(--ease-out)] @[320px]/controls:min-h-[124px] @[460px]/controls:min-w-0',
-        !enabled && 'opacity-55',
+        (!enabled || (providersLoaded && !available)) && 'opacity-55',
         selected
           ? 'z-20 -translate-y-0.5 bg-white text-foreground dark:bg-[#23211E] dark:text-white'
           : 'border-border/80 bg-[#FAF8F4] text-foreground hover:z-10 hover:-translate-y-0.5 hover:border-foreground/45 dark:bg-muted/35'
@@ -2595,7 +2670,7 @@ function ArtistPedestalCard({
             providerId={artist.id}
             selected={selected}
             hovered={hovered}
-            disabled={!enabled}
+            disabled={!enabled || (providersLoaded && !available)}
             generating={generating}
             watchingPainter={watchingPainter}
             pointerTiltRef={pointerTiltRef}
@@ -2617,7 +2692,7 @@ function ArtistPedestalCard({
         <span
           aria-hidden="true"
           className={cn(
-            'max-w-full truncate px-0.5 font-mono text-xs leading-tight tracking-tight transition-colors duration-150',
+            'max-w-full truncate px-0.5 text-xs leading-tight tracking-tight transition-colors duration-150',
             selected
               ? 'font-bold text-foreground dark:text-white'
               : 'font-medium text-muted-foreground group-hover:text-foreground'
@@ -2663,7 +2738,7 @@ function ArtistPedestalCard({
         {statusFallback && (
           <span
             className={cn(
-              'shrink-0 rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold leading-none',
+              'shrink-0 rounded-md px-1.5 py-0.5 text-xs font-semibold leading-none',
               selected
                 ? 'bg-foreground/10 text-foreground dark:bg-white/15 dark:text-white'
                 : 'bg-muted text-muted-foreground'

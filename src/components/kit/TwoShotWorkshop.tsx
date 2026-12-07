@@ -25,25 +25,26 @@ import {
   useSortable,
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { useNavigate } from '@tanstack/react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useReducedMotion } from 'motion/react'
 import {
   ArrowLeftRightIcon,
   BookmarkCheckIcon,
   BookmarkPlusIcon,
+  CircleAlertIcon,
   Columns2Icon,
   DownloadIcon,
-  FolderHeartIcon,
   GripVerticalIcon,
-  ImagePlusIcon,
+  ImagesIcon,
   LoaderCircleIcon,
   LogInIcon,
   MountainIcon,
   PersonStandingIcon,
   PlusIcon,
+  RefreshCwIcon,
   RotateCcwIcon,
   SendIcon,
-  SmileIcon,
   SparklesIcon,
   Trash2Icon,
   UploadIcon,
@@ -66,6 +67,7 @@ import { BrushPickerDock } from '@/components/studio/BrushPickerDock'
 import { Button } from '@/components/ui/button'
 import {
   createUserAssetApi,
+  fetchCharactersApi,
   fetchGenerationByIdApi,
   startGenerationStreamApi,
   uploadReferenceFileApi,
@@ -78,7 +80,7 @@ import {
   playInkStamp,
   playMechanicalSwitch,
 } from '@/lib/tactileFoley'
-import { cn } from '@/lib/utils'
+import { cn, formatShortcut } from '@/lib/utils'
 import { useStudio } from '@/store/studioStore'
 import type { KitGenerationPayload } from '../../../shared/characterKit'
 import {
@@ -130,7 +132,18 @@ interface SessionShot {
   castPreviews: Array<{ seat: CastSeatId; url: string }>
 }
 
+interface PendingTwoShotJob {
+  jobId: string
+  summary: string
+  layoutLabel: string
+  aspectRatio: TwoShotAspectRatioId
+  castPreviews: Array<{ seat: CastSeatId; url: string }>
+  progressMsg?: string
+}
+
 interface PersistedDraft {
+  userId?: string | null
+  activeShotId?: string | null
   castCount?: number
   castBySeat?: Partial<Record<CastSeatId, Omit<RoleDraft, 'file'> | null>>
   compRef?: Omit<RoleDraft, 'file'> | null
@@ -139,6 +152,8 @@ interface PersistedDraft {
   aspectRatio?: TwoShotAspectRatioId
   styleMode?: TwoShotStyleModeId
   storyPrompt?: string
+  sessionShots?: SessionShot[]
+  pendingJob?: PendingTwoShotJob | null
 }
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024
@@ -191,9 +206,16 @@ const RATIO_ICON_BOX: Record<TwoShotAspectRatioId, string> = {
 }
 
 function toPersistableDraft(draft: RoleDraft | null | undefined): Omit<RoleDraft, 'file'> | null {
-  if (!draft || !draft.previewUrl || draft.previewUrl.startsWith('blob:')) return null
+  if (!draft) return null
+  const url =
+    draft.uploadedUrl && !draft.uploadedUrl.startsWith('blob:')
+      ? draft.uploadedUrl
+      : draft.previewUrl && !draft.previewUrl.startsWith('blob:')
+        ? draft.previewUrl
+        : null
+  if (!url) return null
   return {
-    previewUrl: draft.previewUrl,
+    previewUrl: url,
     uploadedUrl: draft.uploadedUrl,
     r2Key: draft.r2Key,
     filename: draft.filename,
@@ -210,6 +232,15 @@ function readSavedDraft(): PersistedDraft | null {
     return parsed && typeof parsed === 'object' ? parsed : null
   } catch {
     return null
+  }
+}
+
+function patchTwoShotDraft(updater: (prev: PersistedDraft) => PersistedDraft): void {
+  try {
+    const base = readSavedDraft() ?? {}
+    window.sessionStorage.setItem(TWO_SHOT_DRAFT_KEY, JSON.stringify(updater(base)))
+  } catch {
+    // 存储受限时忽略
   }
 }
 
@@ -277,6 +308,8 @@ interface SortableSeatCardProps {
   castCount: number
   canRemove: boolean
   draft: RoleDraft | null
+  isBroken: boolean
+  retrySeq: number
   running: boolean
   isFileDragOver: boolean
   isPulsing: boolean
@@ -291,6 +324,7 @@ interface SortableSeatCardProps {
   onRemoveSeat: () => void
   onZoomDraft: (url: string, title: string) => void
   onBrokenImage: () => void
+  onRetryImage: () => void
   onTriggerUpload: () => void
   onOpenPicker: () => void
 }
@@ -300,6 +334,8 @@ function SortableSeatCard({
   castCount,
   canRemove,
   draft,
+  isBroken,
+  retrySeq,
   running,
   isFileDragOver,
   isPulsing,
@@ -314,6 +350,7 @@ function SortableSeatCard({
   onRemoveSeat,
   onZoomDraft,
   onBrokenImage,
+  onRetryImage,
   onTriggerUpload,
   onOpenPicker,
 }: SortableSeatCardProps) {
@@ -342,9 +379,9 @@ function SortableSeatCard({
         isDragging
           ? 'z-30 border-[#E5A918] bg-card shadow-xl ring-2 ring-[#E5A918]/35'
           : isFileDragOver
-            ? 'border-[#D9381E] bg-[#D9381E]/5'
+            ? 'border-[#E5A918] bg-[#E5A918]/[0.06] ring-2 ring-[#E5A918]/30'
             : isPulsing
-              ? 'border-[#D9381E] bg-[#D9381E]/5 ring-2 ring-[#D9381E]/25'
+              ? 'border-[#E5A918] bg-[#E5A918]/[0.06] ring-2 ring-[#E5A918]/30'
               : 'border-border/80 bg-card/85'
       )}
     >
@@ -403,58 +440,82 @@ function SortableSeatCard({
 
       {draft ? (
         <div className="flex flex-1 flex-col justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => onZoomDraft(draft.previewUrl, draft.label)}
-            title="点击查看大图"
-            className={cn(
-              'group relative w-full cursor-zoom-in overflow-hidden rounded-xl border border-border/80 bg-secondary',
-              castCount >= 3 ? 'aspect-square' : 'aspect-[4/5]'
-            )}
-          >
-            <img
-              src={draft.previewUrl}
-              alt={draft.label}
-              onError={onBrokenImage}
-              className="size-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.03]"
-            />
-            {draft.sourceBadge && (
-              <span className="absolute top-1.5 left-1.5 rounded-full bg-black/70 px-2 py-0.5 text-xs text-white">
-                {draft.sourceBadge}
-              </span>
-            )}
-            <span
-              aria-hidden="true"
-              className="absolute right-1.5 bottom-1.5 flex size-6 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+          {isBroken ? (
+            <div
+              className={cn(
+                'flex w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-destructive/40 bg-secondary/45 p-2 text-center',
+                castCount >= 3 ? 'aspect-square' : 'aspect-[4/5]'
+              )}
             >
-              <ZoomInIcon className="size-3.5" />
-            </span>
-          </button>
+              <CircleAlertIcon className="size-5 text-destructive" />
+              <span className="text-xs font-medium text-foreground">图片加载失败</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onRetryImage()
+                }}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-secondary"
+              >
+                <RotateCcwIcon className="size-3" />
+                <span>重试</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onZoomDraft(draft.previewUrl, draft.label)}
+              title="点击查看大图"
+              className={cn(
+                'group relative w-full cursor-zoom-in overflow-hidden rounded-xl border border-border/80 bg-secondary',
+                castCount >= 3 ? 'aspect-square' : 'aspect-[4/5]'
+              )}
+            >
+              <img
+                key={`${draft.previewUrl}-${retrySeq}`}
+                src={draft.previewUrl}
+                alt={draft.label}
+                onError={onBrokenImage}
+                className="size-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.03]"
+              />
+              {draft.sourceBadge && (
+                <span className="absolute top-1.5 left-1.5 rounded-full bg-black/70 px-2 py-0.5 text-xs text-white">
+                  {draft.sourceBadge}
+                </span>
+              )}
+              <span
+                aria-hidden="true"
+                className="absolute right-1.5 bottom-1.5 flex size-6 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+              >
+                <ZoomInIcon className="size-3.5" />
+              </span>
+            </button>
+          )}
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               disabled={running}
               onClick={onTriggerUpload}
-              className="inline-flex h-7.5 cursor-pointer items-center justify-center gap-1 rounded-xl border border-border bg-secondary/50 px-1.5 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:bg-secondary disabled:pointer-events-none disabled:opacity-45"
+              className="group inline-flex h-7.5 cursor-pointer items-center justify-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:pointer-events-none disabled:opacity-45"
             >
-              <UploadIcon className="hidden size-3 shrink-0 sm:inline-block" />
-              <span>重传</span>
+              <UploadIcon className="hidden size-3 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground sm:inline-block" />
+              <span>本地</span>
             </button>
             <button
               type="button"
               disabled={running}
               onClick={onOpenPicker}
-              className="inline-flex h-7.5 cursor-pointer items-center justify-center gap-1 rounded-xl border border-border bg-secondary/50 px-1.5 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:bg-secondary disabled:pointer-events-none disabled:opacity-45"
+              className="group inline-flex h-7.5 cursor-pointer items-center justify-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:pointer-events-none disabled:opacity-45"
             >
-              <FolderHeartIcon className="hidden size-3 shrink-0 text-[#D9381E] sm:inline-block dark:text-[#FF7A63]" />
-              <span>换图</span>
+              <ImagesIcon className="hidden size-3 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground sm:inline-block" />
+              <span>选图</span>
             </button>
           </div>
         </div>
       ) : (
         <div
           className={cn(
-            'flex flex-1 flex-col items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-secondary/35 p-2.5 text-center',
+            'flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-secondary/35 p-3 text-center',
             castCount >= 3 ? 'min-h-[146px] sm:aspect-square' : 'min-h-[180px] sm:aspect-[4/5]'
           )}
         >
@@ -462,23 +523,19 @@ function SortableSeatCard({
             type="button"
             disabled={running}
             onClick={onTriggerUpload}
-            className="group flex w-full flex-1 cursor-pointer flex-col items-center justify-center gap-1.5 focus:outline-none disabled:pointer-events-none disabled:opacity-50"
+            className="group inline-flex h-8 w-full max-w-[124px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/85 bg-card px-3 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:pointer-events-none disabled:opacity-45"
           >
-            <span className="flex size-9 items-center justify-center rounded-full border border-border/80 bg-card text-muted-foreground transition-colors group-hover:border-[#E5A918]/65 group-hover:text-foreground">
-              <ImagePlusIcon className="size-4" />
-            </span>
-            <span className="text-xs font-medium text-muted-foreground group-hover:text-foreground">
-              上传本地图
-            </span>
+            <UploadIcon className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+            <span>本地上传</span>
           </button>
           <button
             type="button"
             disabled={running}
             onClick={onOpenPicker}
-            className="inline-flex h-7.5 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full bg-foreground px-2.5 text-xs font-semibold whitespace-nowrap text-background transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-45"
+            className="group inline-flex h-8 w-full max-w-[124px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/85 bg-card px-3 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:pointer-events-none disabled:opacity-45"
           >
-            <FolderHeartIcon className="size-3.5 shrink-0" />
-            <span>从素材选</span>
+            <ImagesIcon className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+            <span>站内选图</span>
           </button>
         </div>
       )}
@@ -496,6 +553,7 @@ export function TwoShotWorkshop({
   initialCompRefLabel?: string
 }) {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const prefersReduced = useReducedMotion()
   const {
     user,
@@ -514,16 +572,25 @@ export function TwoShotWorkshop({
     addExtraImage,
     setStudioMode,
     setUserPrompt,
+    setSceneNote,
+    setRemixGallerySource,
     refreshBootstrap,
     refreshHistory,
   } = useStudio()
 
   const savedDraft = useMemo(() => readSavedDraft(), [])
+  const restoredUserIdRef = useRef<string | null>(
+    typeof savedDraft?.userId === 'string' ? savedDraft.userId : null
+  )
+  const prevUserIdRef = useRef<string | null>(user?.id ?? null)
 
-  const [castCount, setCastCount] = useState<number>(() => {
-    const n = savedDraft?.castCount
-    return typeof n === 'number' && n >= 2 && n <= 4 ? Math.round(n) : 2
-  })
+  const initialCastCount =
+    typeof savedDraft?.castCount === 'number' &&
+    savedDraft.castCount >= 2 &&
+    savedDraft.castCount <= 4
+      ? Math.round(savedDraft.castCount)
+      : 2
+  const [castCount, setCastCount] = useState<number>(initialCastCount)
   const [castBySeat, setCastBySeat] = useState<Record<CastSeatId, RoleDraft | null>>(() => {
     const base: Record<CastSeatId, RoleDraft | null> = {
       A: savedDraft?.castBySeat?.A ?? null,
@@ -532,7 +599,14 @@ export function TwoShotWorkshop({
       D: savedDraft?.castBySeat?.D ?? null,
     }
     if (initialSourceUrl) {
-      base.A = makeDraftFromUrl(initialSourceUrl, '角色 A', '传入参考')
+      const activeInitSeats = CAST_SEAT_ORDER.slice(0, initialCastCount)
+      const alreadyPresent = activeInitSeats.some(
+        (s) => base[s]?.previewUrl === initialSourceUrl
+      )
+      if (!alreadyPresent) {
+        const emptySeat = activeInitSeats.find((s) => !base[s]) ?? 'A'
+        base[emptySeat] = makeDraftFromUrl(initialSourceUrl, `角色 ${emptySeat}`, '站内带入')
+      }
     }
     return base
   })
@@ -575,13 +649,32 @@ export function TwoShotWorkshop({
   const [brushDrawerOpen, setBrushDrawerOpen] = useState(false)
   const [compareRefsOpen, setCompareRefsOpen] = useState(false)
 
-  const [running, setRunning] = useState(false)
-  const [progressMsg, setProgressMsg] = useState('')
+  const initialPendingJob: PendingTwoShotJob | null =
+    savedDraft?.pendingJob &&
+    typeof savedDraft.pendingJob.jobId === 'string' &&
+    savedDraft.pendingJob.jobId.trim()
+      ? savedDraft.pendingJob
+      : null
+  const [pendingJob, setPendingJob] = useState<PendingTwoShotJob | null>(() => initialPendingJob)
+  const [running, setRunning] = useState(() => Boolean(initialPendingJob))
+  const [progressMsg, setProgressMsg] = useState(
+    () => initialPendingJob?.progressMsg || (initialPendingJob ? '正在恢复合影生成进度…' : '')
+  )
   const [errorMessage, setErrorMessage] = useState('')
-  const [sessionShots, setSessionShots] = useState<SessionShot[]>([])
-  const [activeShotId, setActiveShotId] = useState<string | null>(null)
+  const [sessionShots, setSessionShots] = useState<SessionShot[]>(() =>
+    Array.isArray(savedDraft?.sessionShots)
+      ? savedDraft.sessionShots.filter((s) => Boolean(s?.job?.id && s?.job?.imageUrl)).slice(0, 8)
+      : []
+  )
+  const [activeShotId, setActiveShotId] = useState<string | null>(() =>
+    typeof savedDraft?.activeShotId === 'string' ? savedDraft.activeShotId : null
+  )
   const [savingVaultJobId, setSavingVaultJobId] = useState<string | null>(null)
   const [savedVaultJobIds, setSavedVaultJobIds] = useState<Record<string, boolean>>({})
+  const [brokenSlotUrls, setBrokenSlotUrls] = useState<Partial<Record<SlotTarget, string>>>({})
+  const [slotRetrySeq, setSlotRetrySeq] = useState<Partial<Record<SlotTarget, number>>>({})
+  const [resultImgBroken, setResultImgBroken] = useState(false)
+  const [resultRetrySeq, setResultRetrySeq] = useState(0)
 
   const [zoomUrl, setZoomUrl] = useState<{ url: string; title: string } | null>(null)
   const [publishJob, setPublishJob] = useState<GenerationHistoryItem | null>(null)
@@ -592,48 +685,139 @@ export function TwoShotWorkshop({
   const createdObjectUrlsRef = useRef<Set<string>>(new Set())
   const lastFocusedSeatRef = useRef<CastSeatId>('A')
   const abortRef = useRef<AbortController | null>(null)
+  const pollTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+  const resumedJobIdRef = useRef<string | null>(null)
+  const aspectRatioRef = useRef(aspectRatio)
+  aspectRatioRef.current = aspectRatio
+  const syncedInitialSourceRef = useRef<string | undefined>(initialSourceUrl)
+  const syncedInitialCompRef = useRef<string | undefined>(initialCompRefUrl)
 
   const activeSeats = useMemo(() => CAST_SEAT_ORDER.slice(0, castCount), [castCount])
 
-  const syncAspectRatioFromUrl = useCallback((url: string) => {
+  const userCharactersQuery = useQuery({
+    queryKey: ['user-characters', Boolean(user)],
+    enabled: Boolean(user),
+    staleTime: 30_000,
+    queryFn: () => fetchCharactersApi(),
+  })
+  const userCharacters = useMemo(
+    () => userCharactersQuery.data?.characters ?? [],
+    [userCharactersQuery.data?.characters]
+  )
+
+  const handleQuickSeatCharacter = (char: (typeof userCharacters)[number]) => {
+    if (running) return
+    const targetUrl = char.anchorUrl || char.coverUrl
+    const alreadySeat = activeSeats.find((s) => castBySeat[s]?.previewUrl === targetUrl)
+    if (alreadySeat) {
+      toast.info(`@${char.name} 已在席位 ${alreadySeat}`)
+      return
+    }
+    const emptySeat = activeSeats.find((s) => !castBySeat[s])
+    const targetSeat = emptySeat ?? lastFocusedSeatRef.current ?? 'A'
+    playBrassDialTick()
+    setCastBySeat((prev) => ({
+      ...prev,
+      [targetSeat]: makeDraftFromUrl(
+        targetUrl,
+        char.name.slice(0, 14),
+        char.hasSheetAnchor ? '设定图' : '演员卡'
+      ),
+    }))
+    lastFocusedSeatRef.current = targetSeat
+    setPulseSeat(targetSeat)
+    window.setTimeout(() => setPulseSeat((curr) => (curr === targetSeat ? null : curr)), 450)
+  }
+
+  const syncAspectRatioFromUrl = useCallback((url: string, notifyOnChange = true) => {
     const img = new Image()
     img.onload = () => {
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        setAspectRatio(pickClosestTwoShotAspectRatio(img.naturalWidth, img.naturalHeight))
+        const matched = pickClosestTwoShotAspectRatio(img.naturalWidth, img.naturalHeight)
+        if (matched !== aspectRatioRef.current) {
+          setAspectRatio(matched)
+          if (notifyOnChange) {
+            toast.info(`已按构图参考自动匹配画幅 ${matched}`)
+          }
+        }
       }
     }
     img.src = url
   }, [])
 
-  // 路由 ?source= / ?compRef= 变化时在渲染期同步
-  const [prevInitialSourceUrl, setPrevInitialSourceUrl] = useState(initialSourceUrl)
-  if (initialSourceUrl && initialSourceUrl !== prevInitialSourceUrl) {
-    setPrevInitialSourceUrl(initialSourceUrl)
-    const emptySeat = CAST_SEAT_ORDER.slice(0, castCount).find((s) => !castBySeat[s]) ?? 'A'
-    setCastBySeat((prev) => ({
-      ...prev,
-      [emptySeat]: makeDraftFromUrl(initialSourceUrl, `角色 ${emptySeat}`, '传入参考'),
-    }))
-  }
-
-  const [prevInitialCompRefUrl, setPrevInitialCompRefUrl] = useState(initialCompRefUrl)
-  if (initialCompRefUrl && initialCompRefUrl !== prevInitialCompRefUrl) {
-    setPrevInitialCompRefUrl(initialCompRefUrl)
-    setCompRef(
-      makeDraftFromUrl(
-        initialCompRefUrl,
-        (initialCompRefLabel || '构图参考').slice(0, 18),
-        '姿势库'
-      )
-    )
-    setLayout('single')
-  }
+  // 路由 ?source= / ?compRef= 变化时同步
+  useEffect(() => {
+    if (!initialSourceUrl || initialSourceUrl === syncedInitialSourceRef.current) return
+    syncedInitialSourceRef.current = initialSourceUrl
+    setCastBySeat((prev) => {
+      const seats = CAST_SEAT_ORDER.slice(0, castCount)
+      if (seats.some((s) => prev[s]?.previewUrl === initialSourceUrl)) return prev
+      const emptySeat = seats.find((s) => !prev[s]) ?? 'A'
+      return {
+        ...prev,
+        [emptySeat]: makeDraftFromUrl(initialSourceUrl, `角色 ${emptySeat}`, '传入参考'),
+      }
+    })
+  }, [initialSourceUrl, castCount])
 
   useEffect(() => {
-    if (initialCompRefUrl) {
-      syncAspectRatioFromUrl(initialCompRefUrl)
+    if (!initialCompRefUrl) return
+    if (initialCompRefUrl !== syncedInitialCompRef.current) {
+      syncedInitialCompRef.current = initialCompRefUrl
+      setCompRef(
+        makeDraftFromUrl(
+          initialCompRefUrl,
+          (initialCompRefLabel || '构图参考').slice(0, 18),
+          '姿势库'
+        )
+      )
+      setLayout('single')
     }
-  }, [initialCompRefUrl, syncAspectRatioFromUrl])
+    syncAspectRatioFromUrl(initialCompRefUrl, true)
+  }, [initialCompRefUrl, initialCompRefLabel, syncAspectRatioFromUrl])
+
+  // 账号切换或退出登录时清理草稿缓存与上一用户的现场
+  useEffect(() => {
+    const curUserId = user?.id ?? null
+    const prevUserId = prevUserIdRef.current
+    prevUserIdRef.current = curUserId
+    const switchedAccount =
+      (curUserId !== null &&
+        restoredUserIdRef.current !== null &&
+        restoredUserIdRef.current !== curUserId) ||
+      (prevUserId !== null && curUserId === null)
+    if (switchedAccount) {
+      restoredUserIdRef.current = curUserId
+      try {
+        window.sessionStorage.removeItem(TWO_SHOT_DRAFT_KEY)
+      } catch {
+        // ignore storage errors
+      }
+      abortRef.current?.abort()
+      abortRef.current = null
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current)
+        pollTimerRef.current = null
+      }
+      setPendingJob(null)
+      setRunning(false)
+      setProgressMsg('')
+      setErrorMessage('')
+      setCastCount(2)
+      setCastBySeat({ A: null, B: null, C: null, D: null })
+      setCompRef(null)
+      setSceneRef(null)
+      setStoryPrompt('')
+      setSessionShots([])
+      setActiveShotId(null)
+      setSavedVaultJobIds({})
+      setBrokenSlotUrls({})
+      lastFocusedSeatRef.current = 'A'
+    } else if (curUserId !== null && restoredUserIdRef.current === null) {
+      restoredUserIdRef.current = curUserId
+    }
+  }, [user?.id])
 
   // 自动回收已被替换或清空的本地 ObjectURL
   useEffect(() => {
@@ -661,37 +845,145 @@ export function TwoShotWorkshop({
   ])
 
   useEffect(() => {
+    mountedRef.current = true
     const urls = createdObjectUrlsRef.current
     return () => {
-      abortRef.current?.abort()
+      mountedRef.current = false
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current)
+        pollTimerRef.current = null
+      }
+      // 切页时不中断云端生成流，由 sessionStorage 承接任务进度与成图回写
       urls.forEach((u) => URL.revokeObjectURL(u))
       urls.clear()
     }
   }, [])
 
-  // 草稿自动同步 sessionStorage
+  // 草稿与当前预览 ID 防抖同步 sessionStorage
   useEffect(() => {
-    try {
-      const payload: PersistedDraft = {
-        castCount,
-        castBySeat: {
-          A: toPersistableDraft(castBySeat.A),
-          B: toPersistableDraft(castBySeat.B),
-          C: toPersistableDraft(castBySeat.C),
-          D: toPersistableDraft(castBySeat.D),
-        },
-        compRef: toPersistableDraft(compRef),
-        sceneRef: toPersistableDraft(sceneRef),
-        layout,
-        aspectRatio,
-        styleMode,
-        storyPrompt,
+    const timer = window.setTimeout(() => {
+      try {
+        const payload: PersistedDraft = {
+          userId: user?.id ?? restoredUserIdRef.current,
+          activeShotId,
+          castCount,
+          castBySeat: {
+            A: toPersistableDraft(castBySeat.A),
+            B: toPersistableDraft(castBySeat.B),
+            C: toPersistableDraft(castBySeat.C),
+            D: toPersistableDraft(castBySeat.D),
+          },
+          compRef: toPersistableDraft(compRef),
+          sceneRef: toPersistableDraft(sceneRef),
+          layout,
+          aspectRatio,
+          styleMode,
+          storyPrompt,
+          sessionShots: sessionShots.slice(0, 8),
+          pendingJob,
+        }
+        window.sessionStorage.setItem(TWO_SHOT_DRAFT_KEY, JSON.stringify(payload))
+      } catch {
+        // 存储受限时忽略
       }
-      window.sessionStorage.setItem(TWO_SHOT_DRAFT_KEY, JSON.stringify(payload))
-    } catch {
-      // 存储受限时忽略
+    }, 280)
+    return () => window.clearTimeout(timer)
+  }, [
+    user?.id,
+    activeShotId,
+    castCount,
+    castBySeat,
+    compRef,
+    sceneRef,
+    layout,
+    aspectRatio,
+    styleMode,
+    storyPrompt,
+    sessionShots,
+    pendingJob,
+  ])
+
+  // 切回页面或刷新后自动恢复仍在云端运行/排队的多人合影任务轮询
+  useEffect(() => {
+    if (!user?.id || !pendingJob?.jobId) return
+    if (resumedJobIdRef.current === pendingJob.jobId) return
+    resumedJobIdRef.current = pendingJob.jobId
+    const target = pendingJob
+    let cancelled = false
+    let round = 0
+
+    const poll = async () => {
+      if (cancelled || !mountedRef.current) return
+      round += 1
+      if (round > 90) {
+        patchTwoShotDraft((prev) => ({ ...prev, pendingJob: null }))
+        setPendingJob(null)
+        setRunning(false)
+        setProgressMsg('')
+        toast.info('等待超时，可稍后到「我的作品」查看成图')
+        return
+      }
+      try {
+        const { job } = await fetchGenerationByIdApi(target.jobId)
+        if (cancelled || !mountedRef.current) return
+        if (job.status === 'succeeded' && job.imageUrl) {
+          const shot: SessionShot = {
+            job,
+            summary: target.summary,
+            layoutLabel: target.layoutLabel,
+            aspectRatio: target.aspectRatio,
+            castPreviews: target.castPreviews,
+          }
+          patchTwoShotDraft((prev) => ({
+            ...prev,
+            pendingJob: null,
+            activeShotId: job.id,
+            sessionShots: [
+              shot,
+              ...(prev.sessionShots ?? []).filter((s) => s.job.id !== job.id),
+            ].slice(0, 8),
+          }))
+          setPendingJob(null)
+          setRunning(false)
+          setProgressMsg('')
+          setSessionShots((prev) => [shot, ...prev.filter((s) => s.job.id !== job.id)].slice(0, 8))
+          setActiveShotId(job.id)
+          playInkStamp()
+          toast.success('多人合影已生成')
+          void refreshHistory()
+          void refreshBootstrap()
+          return
+        }
+        if (job.status === 'failed' || job.status === 'cancelled') {
+          patchTwoShotDraft((prev) => ({ ...prev, pendingJob: null }))
+          const msg =
+            job.errorMessage ||
+            (job.status === 'cancelled' ? '任务已取消' : '合影生成失败，积分已全额退还')
+          setPendingJob(null)
+          setRunning(false)
+          setProgressMsg('')
+          setErrorMessage(msg)
+          toast.error(msg)
+          void refreshBootstrap()
+          return
+        }
+        setProgressMsg(job.status === 'queued' ? '云端排队中…' : '正在绘制多人合影…')
+        pollTimerRef.current = window.setTimeout(() => void poll(), 2500)
+      } catch {
+        if (cancelled || !mountedRef.current) return
+        pollTimerRef.current = window.setTimeout(() => void poll(), 3500)
+      }
     }
-  }, [castCount, castBySeat, compRef, sceneRef, layout, aspectRatio, styleMode, storyPrompt])
+
+    void poll()
+    return () => {
+      cancelled = true
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current)
+        pollTimerRef.current = null
+      }
+    }
+  }, [pendingJob, refreshBootstrap, refreshHistory, user?.id])
 
   // 拦截整页意外拖放
   useEffect(() => {
@@ -784,7 +1076,7 @@ export function TwoShotWorkshop({
         aspectRatio: h.aspectRatio || '3:4',
         castPreviews,
       })
-      if (merged.length >= 8) break
+      if (merged.length >= 24) break
     }
     return merged
   }, [sessionShots, recentSucceededWorks])
@@ -794,6 +1086,10 @@ export function TwoShotWorkshop({
     [filmstripShots, activeShotId]
   )
   const resultJob = activeShot?.job ?? null
+  useEffect(() => {
+    setResultImgBroken(false)
+  }, [resultJob?.id, resultJob?.imageUrl])
+
   const supportsCustomRatio = layout === 'single' || layout === 'split'
   const effectiveRatio: TwoShotAspectRatioId = supportsCustomRatio ? aspectRatio : '3:4'
   const activeLayoutSpec = TWO_SHOT_LAYOUTS.find((l) => l.id === layout) ?? TWO_SHOT_LAYOUTS[0]!
@@ -806,26 +1102,39 @@ export function TwoShotWorkshop({
   // shortcut: 前端按当前后端硬上限（Grok 5 / Seedream 6）提示，若后续后台透出单画笔 maxImages 可改为直接读取
   const providerMaxRefs =
     activeBrush?.providerId === 'grok' ? 5 : activeBrush?.providerId === 'seedream' ? 6 : 10
+  const exceedsBrushRefCap = Boolean(activeBrush && totalRefCount > providerMaxRefs)
   const refLimitNotice =
-    activeBrush && activeBrush.profile.needsStitchedSheet
-      ? '当前画笔对多图支持较弱，建议切换其他画笔'
-      : activeBrush && totalRefCount > providerMaxRefs
-        ? `当前画笔最多接收 ${providerMaxRefs} 张参考图，已装入 ${totalRefCount} 张，建议减少参考图或切换画笔`
+    activeBrush && exceedsBrushRefCap
+      ? `当前画笔最多接收 ${providerMaxRefs} 张参考图，已装入 ${totalRefCount} 张，请移除多余参考或切换画笔`
+      : activeBrush && activeBrush.profile.needsStitchedSheet
+        ? '当前画笔对多图支持较弱，建议切换其他画笔'
         : ''
 
   const setDraftForSlot = useCallback((slot: SlotTarget, draft: RoleDraft | null) => {
+    setBrokenSlotUrls((prev) => {
+      if (!(slot in prev)) return prev
+      const next = { ...prev }
+      delete next[slot]
+      return next
+    })
     if (slot === 'scene') setSceneRef(draft)
     else if (slot === 'compRef') setCompRef(draft)
     else setCastBySeat((prev) => ({ ...prev, [slot]: draft }))
   }, [])
 
-  const handleBrokenSlotImage = useCallback(
-    (slot: SlotTarget) => {
-      setDraftForSlot(slot, null)
-      toast.info('已清理失效的参考图缓存')
-    },
-    [setDraftForSlot]
-  )
+  const handleBrokenSlotImage = useCallback((slot: SlotTarget, url: string) => {
+    setBrokenSlotUrls((prev) => (prev[slot] === url ? prev : { ...prev, [slot]: url }))
+  }, [])
+
+  const handleRetrySlotImage = useCallback((slot: SlotTarget) => {
+    setBrokenSlotUrls((prev) => {
+      if (!(slot in prev)) return prev
+      const next = { ...prev }
+      delete next[slot]
+      return next
+    })
+    setSlotRetrySeq((prev) => ({ ...prev, [slot]: (prev[slot] ?? 0) + 1 }))
+  }, [])
 
   const openPickerForSlot = useCallback(
     (slot: SlotTarget) => {
@@ -881,9 +1190,25 @@ export function TwoShotWorkshop({
   // 全局 Ctrl+V 粘贴图片：按首个空席位 → 最近焦点席位装入
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (running || pickerTarget !== null) return
+      if (
+        running ||
+        pickerTarget !== null ||
+        Boolean(zoomUrl) ||
+        Boolean(publishJob) ||
+        compareRefsOpen
+      ) {
+        return
+      }
       const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          Boolean(target.closest('[role="dialog"]')))
+      ) {
+        return
+      }
       const items = e.clipboardData?.items
       if (!items) return
       for (const item of items) {
@@ -891,8 +1216,10 @@ export function TwoShotWorkshop({
           const file = item.getAsFile()
           if (file) {
             e.preventDefault()
-            const targetSeat =
-              activeSeats.find((s) => !castBySeat[s]) ?? lastFocusedSeatRef.current
+            const focusedSeat = activeSeats.includes(lastFocusedSeatRef.current)
+              ? lastFocusedSeatRef.current
+              : 'A'
+            const targetSeat = activeSeats.find((s) => !castBySeat[s]) ?? focusedSeat
             applyLocalFileToSlot(targetSeat, file)
             toast.success(`已粘贴到角色 ${targetSeat}`)
             return
@@ -902,7 +1229,16 @@ export function TwoShotWorkshop({
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [running, pickerTarget, activeSeats, castBySeat, applyLocalFileToSlot])
+  }, [
+    running,
+    pickerTarget,
+    zoomUrl,
+    publishJob,
+    compareRefsOpen,
+    activeSeats,
+    castBySeat,
+    applyLocalFileToSlot,
+  ])
 
   const handleFileChange = (slot: SlotTarget) => (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -964,6 +1300,9 @@ export function TwoShotWorkshop({
   const handleRemoveSeat = (seat: CastSeatId) => {
     if (running || castCount <= 2) return
     playMechanicalSwitch(0.95)
+    const nextCount = castCount - 1
+    const nextActiveSeats = CAST_SEAT_ORDER.slice(0, nextCount)
+    const removedIdx = activeSeats.indexOf(seat)
     const remaining = activeSeats.filter((s) => s !== seat).map((s) => castBySeat[s])
     setCastBySeat({
       A: normalizeDefaultSeatLabel(remaining[0], 'A'),
@@ -971,7 +1310,14 @@ export function TwoShotWorkshop({
       C: normalizeDefaultSeatLabel(remaining[2], 'C'),
       D: null,
     })
-    setCastCount(castCount - 1)
+    setCastCount(nextCount)
+    if (
+      lastFocusedSeatRef.current === seat ||
+      !nextActiveSeats.includes(lastFocusedSeatRef.current)
+    ) {
+      lastFocusedSeatRef.current =
+        nextActiveSeats[Math.min(Math.max(0, removedIdx), nextActiveSeats.length - 1)] ?? 'A'
+    }
   }
 
   const handleDropOnSlot = (slot: SlotTarget) => (e: DragEvent<HTMLDivElement>) => {
@@ -1036,9 +1382,17 @@ export function TwoShotWorkshop({
       if (draft.file) {
         rawBlob = draft.file
       } else {
-        const res = await fetch(draft.previewUrl, { credentials: 'include' })
-        if (!res.ok) throw new Error(`读取参考图「${draft.label}」失败`)
-        rawBlob = await res.blob()
+        try {
+          const res = await fetch(draft.previewUrl, { credentials: 'include' })
+          if (!res.ok) throw new Error(`读取参考图「${draft.label}」失败`)
+          rawBlob = await res.blob()
+        } catch (err) {
+          // 外部公网图片受浏览器 CORS 限制时，交由服务端直接抓取
+          if (/^https:\/\//i.test(draft.previewUrl)) {
+            return { url: draft.previewUrl }
+          }
+          throw err
+        }
       }
       const compressed = await compressReferenceBlob(rawBlob, draft.filename)
       const uploaded = await uploadReferenceFileApi({
@@ -1075,9 +1429,15 @@ export function TwoShotWorkshop({
     if (!running) return
     abortRef.current?.abort()
     abortRef.current = null
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+    patchTwoShotDraft((prev) => ({ ...prev, pendingJob: null }))
+    setPendingJob(null)
     setRunning(false)
     setProgressMsg('')
-    toast.info('已停止等待，若云端任务已开始稍后可在作品集查看')
+    toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
   }
 
   const handleGenerate = async () => {
@@ -1094,6 +1454,11 @@ export function TwoShotWorkshop({
     }
     if (!activeBrush) {
       toast.error('当前暂无可用画笔，请稍后再试')
+      return
+    }
+    if (exceedsBrushRefCap) {
+      toast.info(`当前画笔最多接收 ${providerMaxRefs} 张参考图，请移除多余参考或切换画笔`)
+      setBrushDrawerOpen(true)
       return
     }
     if (user.role !== 'admin' && creditCost > user.creditBalance) {
@@ -1191,6 +1556,13 @@ export function TwoShotWorkshop({
           : []),
       ]
 
+      const layoutLabel =
+        TWO_SHOT_LAYOUTS.find((l) => l.id === chosenLayout)?.label ?? '单张合影'
+      const castPreviews = activeSeats.map((seat, idx) => ({
+        seat,
+        url: castUploaded[idx]!.url,
+      }))
+
       setProgressMsg('正在绘制多人合影…')
       const res = await startGenerationStreamApi(
         {
@@ -1210,7 +1582,21 @@ export function TwoShotWorkshop({
         {
           signal: controller.signal,
           onProgress: (p) => {
-            setProgressMsg(p.message || '正在绘制多人合影…')
+            const nextMsg = p.message || '正在绘制多人合影…'
+            if (p.jobId) {
+              resumedJobIdRef.current = p.jobId
+              const nextPending: PendingTwoShotJob = {
+                jobId: p.jobId,
+                summary,
+                layoutLabel,
+                aspectRatio: chosenRatio,
+                castPreviews,
+                progressMsg: nextMsg,
+              }
+              patchTwoShotDraft((prev) => ({ ...prev, pendingJob: nextPending }))
+              if (mountedRef.current) setPendingJob(nextPending)
+            }
+            if (mountedRef.current) setProgressMsg(nextMsg)
           },
         }
       )
@@ -1218,11 +1604,25 @@ export function TwoShotWorkshop({
       let finalJob: GenerationHistoryItem | null = res.kind === 'done' ? res.job : null
       if (res.kind === 'queued') {
         const ahead = Math.max(0, res.queueInfo.aheadCount)
-        setProgressMsg(ahead > 0 ? `云端排队中（前方 ${ahead} 项）…` : '云端排队中…')
+        const queuedMsg = ahead > 0 ? `云端排队中（前方 ${ahead} 项）…` : '云端排队中…'
+        resumedJobIdRef.current = res.job.id
+        const nextPending: PendingTwoShotJob = {
+          jobId: res.job.id,
+          summary,
+          layoutLabel,
+          aspectRatio: chosenRatio,
+          castPreviews,
+          progressMsg: queuedMsg,
+        }
+        patchTwoShotDraft((prev) => ({ ...prev, pendingJob: nextPending }))
+        if (mountedRef.current) {
+          setPendingJob(nextPending)
+          setProgressMsg(queuedMsg)
+        }
         for (let round = 0; round < 90; round++) {
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted || !mountedRef.current) return
           await new Promise((r) => window.setTimeout(r, 2500))
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted || !mountedRef.current) return
           const { job } = await fetchGenerationByIdApi(res.job.id)
           if (job.status === 'succeeded' && job.imageUrl) {
             finalJob = job
@@ -1243,31 +1643,45 @@ export function TwoShotWorkshop({
       const shot: SessionShot = {
         job: finalJob,
         summary,
-        layoutLabel:
-          TWO_SHOT_LAYOUTS.find((l) => l.id === chosenLayout)?.label ?? '单张合影',
+        layoutLabel,
         aspectRatio: chosenRatio,
-        castPreviews: activeSeats.map((seat, idx) => ({
-          seat,
-          url: castUploaded[idx]!.url,
-        })),
+        castPreviews,
       }
-      setSessionShots((prev) => [shot, ...prev.filter((s) => s.job.id !== finalJob.id)].slice(0, 8))
-      setActiveShotId(finalJob.id)
-      playInkStamp()
-      toast.success('多人合影已生成')
+      patchTwoShotDraft((prev) => ({
+        ...prev,
+        pendingJob: null,
+        activeShotId: finalJob.id,
+        sessionShots: [
+          shot,
+          ...(prev.sessionShots ?? []).filter((s) => s.job.id !== finalJob.id),
+        ].slice(0, 8),
+      }))
+      if (mountedRef.current) {
+        setPendingJob(null)
+        setSessionShots((prev) => [shot, ...prev.filter((s) => s.job.id !== finalJob.id)].slice(0, 8))
+        setActiveShotId(finalJob.id)
+        playInkStamp()
+        toast.success('多人合影已生成')
+      }
       void refreshHistory()
       void refreshBootstrap()
     } catch (err) {
       if (controller.signal.aborted) return
-      const msg = err instanceof Error ? err.message : '合影生成失败'
-      setErrorMessage(msg)
-      toast.error(msg)
+      patchTwoShotDraft((prev) => ({ ...prev, pendingJob: null }))
+      if (mountedRef.current) {
+        setPendingJob(null)
+        const msg = err instanceof Error ? err.message : '合影生成失败'
+        setErrorMessage(msg)
+        toast.error(msg)
+      }
       void refreshBootstrap()
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null
-        setRunning(false)
-        setProgressMsg('')
+        if (mountedRef.current) {
+          setRunning(false)
+          setProgressMsg('')
+        }
       }
     }
   }
@@ -1320,6 +1734,7 @@ export function TwoShotWorkshop({
         sourceJobId: resultJob.id,
       })
       setSavedVaultJobIds((prev) => ({ ...prev, [resultJob.id]: true }))
+      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
       playInkStamp()
       toast.success('已存入我的素材')
     } catch (err) {
@@ -1331,9 +1746,11 @@ export function TwoShotWorkshop({
 
   const handleSendToStudio = () => {
     if (!resultJob?.imageUrl || !activeShot) return
-    clearRecipe()
+    clearRecipe({ silent: true })
     setStudioMode('prompt')
     setUserPrompt('')
+    setSceneNote('')
+    setRemixGallerySource(null)
     const r2Key = resultJob.imageUrl.startsWith('/api/files/')
       ? resultJob.imageUrl.slice('/api/files/'.length)
       : undefined
@@ -1341,6 +1758,7 @@ export function TwoShotWorkshop({
       name: activeShot.summary,
       url: resultJob.imageUrl,
       r2Key,
+      silent: true,
     })
     playInkStamp()
     toast.success('已带入创作台继续精修')
@@ -1368,7 +1786,7 @@ export function TwoShotWorkshop({
         className={cn(
           'min-w-0 flex-1 rounded-xl border transition-colors',
           isDropOver
-            ? 'border-[#D9381E] bg-[#D9381E]/6'
+            ? 'border-[#E5A918] bg-[#E5A918]/[0.06]'
             : draft
               ? 'border-[#E5A918]/55 bg-card/90 p-1.5'
               : 'border-dashed border-border/85 bg-secondary/25 p-1.5'
@@ -1385,21 +1803,37 @@ export function TwoShotWorkshop({
         />
         {draft ? (
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setZoomUrl({ url: draft.previewUrl, title: draft.label })}
-              className="size-9 shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-border/80 bg-secondary"
-            >
-              <img
-                src={draft.previewUrl}
-                alt={draft.label}
-                onError={() => handleBrokenSlotImage(slot)}
-                className="size-full object-cover object-top"
-              />
-            </button>
+            {brokenSlotUrls[slot] && brokenSlotUrls[slot] === draft.previewUrl ? (
+              <button
+                type="button"
+                onClick={() => handleRetrySlotImage(slot)}
+                title="点击重试加载"
+                className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-dashed border-destructive/50 bg-destructive/5 text-destructive hover:bg-destructive/10"
+              >
+                <RotateCcwIcon className="size-3.5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setZoomUrl({ url: draft.previewUrl, title: draft.label })}
+                className="size-9 shrink-0 cursor-zoom-in overflow-hidden rounded-lg border border-border/80 bg-secondary"
+              >
+                <img
+                  key={`${draft.previewUrl}-${slotRetrySeq[slot] ?? 0}`}
+                  src={draft.previewUrl}
+                  alt={draft.label}
+                  onError={() => handleBrokenSlotImage(slot, draft.previewUrl)}
+                  className="size-full object-cover object-top"
+                />
+              </button>
+            )}
             <div className="min-w-0 flex-1">
               <div className="truncate text-xs font-semibold text-foreground">{label}</div>
-              <div className="truncate text-xs text-muted-foreground">{draft.label}</div>
+              <div className="truncate text-xs text-muted-foreground">
+                {brokenSlotUrls[slot] && brokenSlotUrls[slot] === draft.previewUrl
+                  ? '加载失败，点左侧重试'
+                  : draft.label}
+              </div>
             </div>
             <button
               type="button"
@@ -1407,7 +1841,7 @@ export function TwoShotWorkshop({
               onClick={() => openPickerForSlot(slot)}
               className="inline-flex h-6.5 shrink-0 cursor-pointer items-center rounded-full border border-border bg-secondary/60 px-2 text-xs font-medium text-foreground hover:bg-secondary"
             >
-              换
+              换图
             </button>
             <button
               type="button"
@@ -1449,26 +1883,33 @@ export function TwoShotWorkshop({
   const isSavedCurrentShot = Boolean(resultJob && savedVaultJobIds[resultJob.id])
   const isSavingCurrentShot = Boolean(resultJob && savingVaultJobId === resultJob.id)
   const loadedCount = activeSeats.filter((s) => Boolean(castBySeat[s])).length
-  const compareList =
-    activeShot?.castPreviews.length
-      ? activeShot.castPreviews
-      : activeSeats
-          .filter((s) => Boolean(castBySeat[s]?.previewUrl))
-          .map((s) => ({ seat: s, url: castBySeat[s]!.previewUrl }))
+  const compareList = activeShot?.castPreviews ?? []
 
   return (
-    <div className="flex w-full flex-1 flex-col gap-5 pb-6">
-      {/* 极简编辑部页头 */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/75 pb-4">
-        <h1 className="ed-display-serif text-3xl text-foreground sm:text-[36px]">
+    <div className="flex w-full flex-1 flex-col gap-5">
+      {/* 极简编辑部页头：左标题、右实时状态 */}
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border/75 pb-4">
+        <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
           <EditorialTextEffect text="多人合影" stagger={0.04} />
         </h1>
+        {(running || resultJob) && (
+          <span className="ed-oval-stamp bg-card/85 text-foreground">
+            <span
+              aria-hidden="true"
+              className={cn(
+                'size-1.5 rounded-full',
+                running ? 'animate-pulse bg-[#E5A918] motion-reduce:animate-none' : 'bg-[#19857B]'
+              )}
+            />
+            <span>{running ? '生成中…' : '已完成'}</span>
+          </span>
+        )}
       </header>
 
-      {/* 主工作区：左 4 项正交控制台 + 右实时预览/成片 */}
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,510px)_1fr]">
-        {/* 左栏 */}
-        <section className="atelier-glass relative flex flex-col gap-5 rounded-[22px] p-4 sm:p-5">
+      {/* 主工作区：与其余 AI 工具统一 12 列和纸玻璃双栏（左 5 列控台 + 右 7 列实时取景/成片台） */}
+      <div className="grid items-start gap-5 lg:grid-cols-12 lg:gap-6">
+        {/* 左栏（5 列） */}
+        <section className="atelier-glass relative flex flex-col gap-5 rounded-[22px] p-4 sm:p-5 lg:col-span-5">
           <span
             aria-hidden="true"
             className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px] rounded-t-[22px]"
@@ -1477,13 +1918,8 @@ export function TwoShotWorkshop({
           {/* 1. 出场角色（2～4 人） */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-semibold text-foreground">出场角色</span>
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {loadedCount}/{castCount}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
                 {castCount < 4 && (
                   <button
                     type="button"
@@ -1491,7 +1927,7 @@ export function TwoShotWorkshop({
                     onClick={handleAddSeat}
                     className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:pointer-events-none disabled:opacity-40"
                   >
-                    <PlusIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                    <PlusIcon className="size-3.5 text-muted-foreground" />
                     <span>加角色</span>
                   </button>
                 )}
@@ -1502,12 +1938,55 @@ export function TwoShotWorkshop({
                     onClick={handleSwapPair}
                     className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/55 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <ArrowLeftRightIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                    <ArrowLeftRightIcon className="size-3.5 text-muted-foreground" />
                     <span>互换左右</span>
                   </button>
                 )}
               </div>
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="hidden sm:inline">支持拖放或 {formatShortcut('V')}</span>
+                <span className="font-mono tabular-nums">
+                  {loadedCount}/{castCount}
+                </span>
+              </div>
             </div>
+
+            {user && userCharacters.length > 0 && (
+              <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <span className="shrink-0 text-xs font-medium text-muted-foreground">我的演员</span>
+                {userCharacters.slice(0, 12).map((char) => {
+                  const seatUrl = char.anchorUrl || char.coverUrl
+                  const assignedSeat = activeSeats.find((s) => castBySeat[s]?.previewUrl === seatUrl)
+                  return (
+                    <button
+                      key={char.id}
+                      type="button"
+                      disabled={running}
+                      onClick={() => handleQuickSeatCharacter(char)}
+                      title={`将 @${char.name} 放入空席位`}
+                      className={cn(
+                        'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border pr-2.5 pl-1 text-xs font-medium transition-colors disabled:opacity-50',
+                        assignedSeat
+                          ? 'border-[#E5A918]/70 bg-[#E5A918]/15 text-[#7A5200] dark:text-[#F5C443]'
+                          : 'border-border/80 bg-card text-foreground hover:border-[#E5A918]/65'
+                      )}
+                    >
+                      <img
+                        src={char.coverUrl}
+                        alt={char.name}
+                        className="size-6 rounded-full object-cover object-top"
+                      />
+                      <span className="max-w-[72px] truncate">{char.name}</span>
+                      {assignedSeat && (
+                        <span className="rounded-full bg-foreground/10 px-1 font-mono text-xs font-bold">
+                          {assignedSeat}
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
 
             <DndContext
               sensors={seatSensors}
@@ -1516,13 +1995,17 @@ export function TwoShotWorkshop({
             >
               <SortableContext items={[...activeSeats]} strategy={rectSortingStrategy}>
                 <div className="grid grid-cols-2 gap-2.5">
-                  {activeSeats.map((seat, idx) => (
+                  {activeSeats.map((seat) => (
                     <SortableSeatCard
                       key={seat}
                       seat={seat}
                       castCount={castCount}
-                      canRemove={castCount > 2 && idx >= 2}
+                      canRemove={castCount > 2}
                       draft={castBySeat[seat]}
+                      isBroken={Boolean(
+                        castBySeat[seat] && brokenSlotUrls[seat] === castBySeat[seat]!.previewUrl
+                      )}
+                      retrySeq={slotRetrySeq[seat] ?? 0}
                       running={running}
                       isFileDragOver={dragTarget === seat}
                       isPulsing={pulseSeat === seat}
@@ -1548,7 +2031,11 @@ export function TwoShotWorkshop({
                       onClearDraft={() => setDraftForSlot(seat, null)}
                       onRemoveSeat={() => handleRemoveSeat(seat)}
                       onZoomDraft={(url, title) => setZoomUrl({ url, title })}
-                      onBrokenImage={() => handleBrokenSlotImage(seat)}
+                      onBrokenImage={() => {
+                        const url = castBySeat[seat]?.previewUrl
+                        if (url) handleBrokenSlotImage(seat, url)
+                      }}
+                      onRetryImage={() => handleRetrySlotImage(seat)}
                       onTriggerUpload={() => fileInputsRef.current[seat]?.click()}
                       onOpenPicker={() => openPickerForSlot(seat)}
                     />
@@ -1670,7 +2157,7 @@ export function TwoShotWorkshop({
                         ? '描述互动动作、景别、服装、场景或画面文字，留空则自然合影，例如：微雨街头共撑透明雨伞，半身微笑看向镜头…'
                         : `描述 ${castCount} 人的互动、景别、场景或画面文字，留空则自然合影，例如：落日天台并肩举杯大笑，中景电影感逆光…`
               }
-              className="w-full resize-none rounded-xl border border-border/85 bg-secondary/35 px-3 py-2.5 text-base text-foreground placeholder:text-muted-foreground transition-colors focus:border-[#E5A918]/70 focus:bg-card focus:outline-none disabled:opacity-55 sm:text-xs"
+              className="w-full resize-none rounded-xl border border-border/85 bg-card/85 px-3 py-2.5 text-base text-foreground placeholder:text-muted-foreground transition-colors focus:border-[#E5A918]/70 focus:bg-card focus:outline-none disabled:opacity-55 sm:text-xs"
             />
 
             {layout === 'single' ? (
@@ -1680,14 +2167,14 @@ export function TwoShotWorkshop({
                   compRef,
                   '构图参考',
                   PersonStandingIcon,
-                  'text-[#855B00] dark:text-[#F5C443]'
+                  'text-muted-foreground'
                 )}
                 {renderOptionalRefChip(
                   'scene',
                   sceneRef,
                   '场景参考',
                   MountainIcon,
-                  'text-[#19857B] dark:text-[#4FD1C5]'
+                  'text-muted-foreground'
                 )}
               </div>
             ) : layout === 'split' || layout === 'triptych' ? (
@@ -1697,7 +2184,7 @@ export function TwoShotWorkshop({
                   sceneRef,
                   '场景参考',
                   MountainIcon,
-                  'text-[#19857B] dark:text-[#4FD1C5]'
+                  'text-muted-foreground'
                 )}
               </div>
             ) : null}
@@ -1790,9 +2277,16 @@ export function TwoShotWorkshop({
           {/* 无缝吸底发令栏（共用 BrushPickerDock） */}
           <div className="sticky bottom-0 z-30 -mx-4 -mb-4 rounded-b-[22px] border-t border-border/80 bg-card/94 px-4 py-3 backdrop-blur-xl sm:-mx-5 sm:-mb-5 sm:px-5 dark:bg-[#181715]/94">
             {refLimitNotice && !running && (
-              <p className="mb-2 rounded-xl border border-[#E5A918]/45 bg-[#E5A918]/10 px-3 py-1.5 text-xs text-[#855B00] dark:text-[#F5C443]">
-                {refLimitNotice}
-              </p>
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[#E5A918]/45 bg-[#E5A918]/10 px-3 py-1.5 text-xs text-[#855B00] dark:text-[#F5C443]">
+                <span className="min-w-0 flex-1">{refLimitNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setBrushDrawerOpen(true)}
+                  className="shrink-0 cursor-pointer rounded-full border border-[#855B00]/30 bg-card/85 px-2.5 py-0.5 text-xs font-semibold text-[#855B00] transition-colors hover:bg-card dark:border-[#F5C443]/35 dark:text-[#F5C443]"
+                >
+                  切换画笔
+                </button>
+              </div>
             )}
             <BrushPickerDock
               providers={providers}
@@ -1825,10 +2319,10 @@ export function TwoShotWorkshop({
                   <ViewfinderButton
                     type="button"
                     tone="vermilion"
-                    size="md"
+                    size="lg"
                     foley="none"
                     onClick={() => openAuthModal('login')}
-                    className="flex-1 px-5 sm:flex-initial"
+                    className="h-11 w-full px-6 @[500px]/dock:w-auto @[500px]/dock:shrink-0"
                   >
                     <LogInIcon className="size-4 shrink-0" />
                     <span>登录后生成</span>
@@ -1837,17 +2331,21 @@ export function TwoShotWorkshop({
                   <ViewfinderButton
                     type="button"
                     tone="vermilion"
-                    size="md"
+                    size="lg"
                     foley="none"
-                    disabled={running || !activeBrush}
+                    disabled={running || !activeBrush || exceedsBrushRefCap}
                     onClick={() => void handleGenerate()}
-                    className="flex-1 px-5 sm:flex-initial"
+                    className="h-11 w-full px-6 @[500px]/dock:w-auto @[500px]/dock:shrink-0"
                   >
                     {running ? (
                       <>
                         <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
-                        <span>绘制中…</span>
+                        <span>生成中…</span>
                       </>
+                    ) : !activeBrush ? (
+                      <span>{providersLoaded ? '暂无可用画笔' : '加载画笔中…'}</span>
+                    ) : exceedsBrushRefCap ? (
+                      <span>参考图超出上限</span>
                     ) : (
                       <>
                         <SparklesIcon className="size-4 shrink-0" />
@@ -1863,17 +2361,17 @@ export function TwoShotWorkshop({
           </div>
         </section>
 
-        {/* 右栏：安静的实时取景预览 / 成片台 */}
+        {/* 右栏（7 列）：通栏顶条 + 实时取景预览 / 成片台（首屏饱满 + 吸顶跟随） */}
         <section
           ref={stageSectionRef}
-          className="atelier-glass relative flex min-h-[340px] flex-col overflow-hidden rounded-[22px] p-4 sm:p-5 lg:sticky lg:top-20 lg:min-h-[540px]"
+          className="atelier-glass relative flex min-h-[360px] flex-col overflow-hidden rounded-[22px] lg:sticky lg:top-20 lg:col-span-7 lg:min-h-[600px]"
         >
           <span
             aria-hidden="true"
             className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px]"
           />
 
-          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-border/75 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-semibold text-foreground">
                 {resultJob?.imageUrl && !running ? '合影成片' : '取景预览'}
@@ -1928,30 +2426,31 @@ export function TwoShotWorkshop({
             </span>
           </div>
 
-          {errorMessage && !running && (
-            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-xs text-destructive">
-              <span className="min-w-0 flex-1">{errorMessage}</span>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={loadedCount < castCount || !activeBrush}
-                onClick={() => void handleGenerate()}
-                className="h-7.5 shrink-0 rounded-full border-destructive/40 px-3 text-xs font-semibold text-destructive hover:bg-destructive/10"
-              >
-                <RotateCcwIcon className="size-3.5" />
-                <span>重新生成</span>
-              </Button>
-            </div>
-          )}
+          <div className="flex flex-1 flex-col p-4 sm:p-5">
+            {errorMessage && !running && (
+              <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-xs text-destructive">
+                <span className="min-w-0 flex-1">{errorMessage}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loadedCount < castCount || !activeBrush || exceedsBrushRefCap}
+                  onClick={() => void handleGenerate()}
+                  className="h-7.5 shrink-0 rounded-full border-destructive/40 px-3 text-xs font-semibold text-destructive hover:bg-destructive/10"
+                >
+                  <RotateCcwIcon className="size-3.5" />
+                  <span>重新生成</span>
+                </Button>
+              </div>
+            )}
 
-          <div className="ed-mat relative flex flex-1 flex-col items-center justify-center overflow-hidden rounded-2xl p-4 sm:p-6">
-            {running ? (
-              <div className="flex flex-col items-center gap-3.5 py-16 text-center">
-                <LoaderCircleIcon className="size-8 animate-spin text-[#D9381E] dark:text-[#F5C443]" />
-                <div className="text-sm font-semibold text-foreground">
-                  {progressMsg || '正在绘制多人合影…'}
-                </div>
+            <div className="ed-mat relative flex flex-1 flex-col items-center justify-center overflow-hidden rounded-2xl p-4 sm:p-6">
+              {running ? (
+                <div className="flex flex-col items-center gap-3.5 py-16 text-center">
+                  <LoaderCircleIcon className="size-8 animate-spin text-[#D9381E] dark:text-[#F5C443]" />
+                  <div className="text-sm font-semibold text-foreground">
+                    {progressMsg || '正在生成多人合影…'}
+                  </div>
                 <Button
                   type="button"
                   size="sm"
@@ -1964,28 +2463,50 @@ export function TwoShotWorkshop({
               </div>
             ) : resultJob?.imageUrl ? (
               <div className="flex w-full flex-col items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setZoomUrl({
-                      url: resultJob.imageUrl,
-                      title: activeShot?.summary || resultJob.recipeSummary || '多人合影',
-                    })
-                  }
-                  className="group relative flex max-w-full cursor-zoom-in items-center justify-center overflow-hidden rounded-xl"
-                >
-                  <img
-                    src={resultJob.imageUrl}
-                    alt={activeShot?.summary || '多人合影'}
-                    className="max-h-[60dvh] max-w-full rounded-xl border border-border/70 object-contain shadow-lg"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="absolute right-2.5 bottom-2.5 flex size-8 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                {resultImgBroken ? (
+                  <div className="flex w-full max-w-md flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-destructive/40 bg-secondary/45 px-6 py-12 text-center">
+                    <CircleAlertIcon className="size-7 text-destructive" />
+                    <div className="text-sm font-medium text-foreground">成片加载失败</div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setResultImgBroken(false)
+                        setResultRetrySeq((s) => s + 1)
+                      }}
+                      className="h-8 rounded-full px-3.5 text-xs"
+                    >
+                      <RotateCcwIcon className="size-3.5" />
+                      <span>重试加载</span>
+                    </Button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setZoomUrl({
+                        url: resultJob.imageUrl,
+                        title: activeShot?.summary || resultJob.recipeSummary || '多人合影',
+                      })
+                    }
+                    className="group relative flex max-w-full cursor-zoom-in items-center justify-center overflow-hidden rounded-xl"
                   >
-                    <ZoomInIcon className="size-4" />
-                  </span>
-                </button>
+                    <img
+                      key={`${resultJob.imageUrl}-${resultRetrySeq}`}
+                      src={resultJob.imageUrl}
+                      alt={activeShot?.summary || '多人合影'}
+                      onError={() => setResultImgBroken(true)}
+                      className="max-h-[60dvh] max-w-full rounded-xl border border-border/70 object-contain shadow-lg"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-2.5 bottom-2.5 flex size-8 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                    >
+                      <ZoomInIcon className="size-4" />
+                    </span>
+                  </button>
+                )}
 
                 {compareRefsOpen && compareList.length > 0 && (
                   <div className="flex w-full max-w-lg flex-wrap items-center justify-center gap-2 rounded-xl border border-border/80 bg-card/90 p-2 backdrop-blur-md">
@@ -2064,219 +2585,166 @@ export function TwoShotWorkshop({
                         : effectiveRatio}
                   </span>
 
-                  {layout === 'photobooth' ? (
-                    <div className="relative z-10 grid size-full grid-cols-2 grid-rows-2 gap-1.5 bg-white/85 p-3 dark:bg-[#1E1D1A]">
-                      {['01', '02', '03', '04'].map((idxLabel) => (
-                        <div
-                          key={idxLabel}
-                          className="relative flex items-center justify-center overflow-hidden rounded-lg border border-border/75 bg-secondary/50 p-1.5"
+                  {(() => {
+                    const renderSeatToken = (seat: CastSeatId, sizeClass: string) => {
+                      const draft = castBySeat[seat]
+                      const style = SEAT_STYLE[seat]
+                      return (
+                        <button
+                          key={seat}
+                          type="button"
+                          disabled={running}
+                          onClick={() => openPickerForSlot(seat)}
+                          title={draft ? `更换${style.label}` : `装入${style.label}`}
+                          className={cn(
+                            'flex shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 bg-card font-mono text-xs font-bold text-foreground shadow-xs transition-transform hover:scale-105 disabled:pointer-events-none',
+                            sizeClass,
+                            style.ring
+                          )}
                         >
-                          <span className="absolute top-1 left-1.5 font-mono text-xs text-muted-foreground/75">
-                            {idxLabel}
-                          </span>
-                          <div className="flex items-center -space-x-2">
-                            {activeSeats.map((seat) => {
-                              const draft = castBySeat[seat]
-                              return (
-                                <span
-                                  key={seat}
-                                  className={cn(
-                                    'flex items-center justify-center overflow-hidden rounded-full border-2 bg-card text-xs font-bold shadow-xs',
-                                    castCount >= 4 ? 'size-8' : 'size-10',
-                                    SEAT_STYLE[seat].ring
-                                  )}
-                                >
-                                  {draft?.previewUrl ? (
+                          {draft?.previewUrl ? (
+                            <img
+                              src={draft.previewUrl}
+                              alt={draft.label}
+                              className="size-full object-cover object-top"
+                            />
+                          ) : (
+                            <span>{seat}</span>
+                          )}
+                        </button>
+                      )
+                    }
+
+                    if (layout === 'photobooth') {
+                      return (
+                        <div className="relative z-10 grid size-full grid-cols-2 grid-rows-2 gap-1.5 bg-secondary/55 p-3 dark:bg-[#161513]/90">
+                          {[0, 1, 2, 3].map((cellIdx) => (
+                            <div
+                              key={cellIdx}
+                              className="relative flex items-center justify-center overflow-hidden rounded-lg border border-border/75 bg-card/85 p-1.5 dark:border-white/10 dark:bg-white/6"
+                            >
+                              <div className="flex items-center -space-x-2">
+                                {activeSeats.map((seat) =>
+                                  renderSeatToken(seat, castCount >= 4 ? 'size-8' : 'size-10')
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    }
+
+                    if (layout === 'triptych') {
+                      return (
+                        <div className="relative z-10 grid size-full grid-rows-3 gap-1.5 bg-secondary/55 p-2.5 dark:bg-[#161513]/90">
+                          {[0, 1, 2].map((cellIdx) => (
+                            <div
+                              key={cellIdx}
+                              className="relative flex items-center justify-center overflow-hidden rounded-lg border border-border/75 bg-card/85 px-3 dark:border-white/10 dark:bg-white/6"
+                            >
+                              <div className="flex items-center gap-2">
+                                {activeSeats.map((seat) =>
+                                  renderSeatToken(seat, castCount >= 4 ? 'size-8' : 'size-9')
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    }
+
+                    if (layout === 'split') {
+                      return (
+                        <div
+                          className={cn(
+                            'relative z-10 grid size-full gap-[2px] bg-foreground/20 p-[2px] dark:bg-white/20',
+                            castCount === 2
+                              ? effectiveRatio === '9:16'
+                                ? 'grid-rows-2'
+                                : 'grid-cols-2'
+                              : castCount === 3
+                                ? effectiveRatio === '9:16'
+                                  ? 'grid-rows-3'
+                                  : 'grid-cols-3'
+                                : effectiveRatio === '9:16'
+                                  ? 'grid-rows-4'
+                                  : effectiveRatio === '16:9' || effectiveRatio === '4:3'
+                                    ? 'grid-cols-4'
+                                    : 'grid-cols-2 grid-rows-2'
+                          )}
+                        >
+                          {activeSeats.map((seat) => {
+                            const draft = castBySeat[seat]
+                            const style = SEAT_STYLE[seat]
+                            return (
+                              <button
+                                key={seat}
+                                type="button"
+                                disabled={running}
+                                onClick={() => openPickerForSlot(seat)}
+                                title={draft ? `更换${style.label}` : `装入${style.label}`}
+                                className="relative flex size-full min-h-0 min-w-0 cursor-pointer items-center justify-center overflow-hidden bg-card/85 transition-opacity hover:opacity-95"
+                              >
+                                {draft?.previewUrl ? (
+                                  <>
                                     <img
                                       src={draft.previewUrl}
                                       alt={draft.label}
                                       className="size-full object-cover object-top"
                                     />
-                                  ) : (
-                                    <span className="font-mono">{seat}</span>
-                                  )}
-                                </span>
-                              )
-                            })}
-                          </div>
+                                    <span
+                                      aria-hidden="true"
+                                      className={cn(
+                                        'pointer-events-none absolute top-1.5 left-1.5 flex size-5 items-center justify-center rounded-full border-2 bg-card font-mono text-xs font-bold text-foreground shadow-xs',
+                                        style.ring
+                                      )}
+                                    >
+                                      {seat}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span
+                                    className={cn(
+                                      'flex size-11 items-center justify-center rounded-full border-2 bg-card font-mono text-xs font-bold text-foreground shadow-xs',
+                                      style.ring
+                                    )}
+                                  >
+                                    {seat}
+                                  </span>
+                                )}
+                              </button>
+                            )
+                          })}
                         </div>
-                      ))}
-                    </div>
-                  ) : layout === 'triptych' ? (
-                    <div className="relative z-10 grid size-full grid-rows-3 gap-1.5 bg-[#161513]/92 p-2.5">
-                      {['01', '02', '03'].map((idxLabel) => (
-                        <div
-                          key={idxLabel}
-                          className="relative flex items-center justify-center overflow-hidden rounded-md border border-white/10 bg-white/6 px-3"
-                        >
-                          <span className="absolute top-1 left-2 font-mono text-xs text-white/45">
-                            {idxLabel}
-                          </span>
+                      )
+                    }
+
+                    if (compRef?.previewUrl) {
+                      return (
+                        <div className="relative z-10 flex size-full flex-col items-center justify-center gap-2.5 p-4 pt-8">
+                          <img
+                            src={compRef.previewUrl}
+                            alt={compRef.label}
+                            className="min-h-0 flex-1 rounded-xl border border-border/70 object-contain shadow-sm"
+                          />
                           <div className="flex items-center gap-2">
-                            {activeSeats.map((seat) => {
-                              const draft = castBySeat[seat]
-                              return (
-                                <span
-                                  key={seat}
-                                  className={cn(
-                                    'flex items-center justify-center overflow-hidden rounded-full border-2 bg-card text-xs font-bold shadow-xs',
-                                    castCount >= 4 ? 'size-8' : 'size-9',
-                                    SEAT_STYLE[seat].ring
-                                  )}
-                                >
-                                  {draft?.previewUrl ? (
-                                    <img
-                                      src={draft.previewUrl}
-                                      alt={draft.label}
-                                      className="size-full object-cover object-top"
-                                    />
-                                  ) : (
-                                    <span className="font-mono">{seat}</span>
-                                  )}
-                                </span>
-                              )
-                            })}
+                            {activeSeats.map((seat) => renderSeatToken(seat, 'size-9'))}
                           </div>
                         </div>
-                      ))}
-                    </div>
-                  ) : layout === 'split' ? (
-                    <div
-                      className={cn(
-                        'relative z-10 grid size-full gap-[2px] bg-foreground/20 p-[2px] dark:bg-white/20',
-                        castCount === 2
-                          ? effectiveRatio === '9:16'
-                            ? 'grid-rows-2'
-                            : 'grid-cols-2'
-                          : castCount === 3
-                            ? effectiveRatio === '9:16'
-                              ? 'grid-rows-3'
-                              : 'grid-cols-3'
-                            : effectiveRatio === '16:9' || effectiveRatio === '4:3'
-                              ? 'grid-cols-4'
-                              : 'grid-cols-2 grid-rows-2'
-                      )}
-                    >
-                      {activeSeats.map((seat) => {
-                        const draft = castBySeat[seat]
-                        const style = SEAT_STYLE[seat]
-                        return (
-                          <button
-                            key={seat}
-                            type="button"
-                            disabled={running}
-                            onClick={() => openPickerForSlot(seat)}
-                            title={draft ? `更换${style.label}` : `装入${style.label}`}
-                            className="relative flex size-full cursor-pointer items-center justify-center overflow-hidden bg-card/85 transition-opacity hover:opacity-95"
-                          >
-                            {draft?.previewUrl ? (
-                              <img
-                                src={draft.previewUrl}
-                                alt={draft.label}
-                                className="size-full object-cover object-top"
-                              />
-                            ) : (
-                              <span className="flex flex-col items-center gap-1 text-muted-foreground">
-                                <ImagePlusIcon className="size-4" />
-                                <span className="font-mono text-xs font-bold text-foreground">
-                                  {seat}
-                                </span>
-                              </span>
-                            )}
-                            <span
-                              aria-hidden="true"
-                              className={cn(
-                                'pointer-events-none absolute top-1.5 left-1.5 flex size-4.5 items-center justify-center rounded-full font-mono text-xs font-bold text-white shadow-xs',
-                                style.dot
-                              )}
-                            >
-                              {seat}
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  ) : compRef?.previewUrl ? (
-                    <div className="relative z-10 flex size-full flex-col items-center justify-center gap-2.5 p-4 pt-8">
-                      <img
-                        src={compRef.previewUrl}
-                        alt={compRef.label}
-                        className="min-h-0 flex-1 rounded-xl border border-border/70 object-contain shadow-sm"
-                      />
-                      <div className="flex items-center gap-1.5">
-                        {activeSeats.map((seat) => {
-                          const draft = castBySeat[seat]
-                          return (
-                            <button
-                              key={seat}
-                              type="button"
-                              disabled={running}
-                              onClick={() => openPickerForSlot(seat)}
-                              className={cn(
-                                'flex size-8 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 bg-card text-xs font-bold shadow-xs transition-transform hover:scale-105',
-                                SEAT_STYLE[seat].ring
-                              )}
-                            >
-                              {draft?.previewUrl ? (
-                                <img
-                                  src={draft.previewUrl}
-                                  alt={draft.label}
-                                  className="size-full object-cover object-top"
-                                />
-                              ) : (
-                                <span className="font-mono">{seat}</span>
-                              )}
-                            </button>
+                      )
+                    }
+
+                    return (
+                      <div className="relative z-10 flex w-full items-center justify-center gap-3 px-5 py-8 sm:gap-4">
+                        {activeSeats.map((seat) =>
+                          renderSeatToken(
+                            seat,
+                            castCount === 2 ? 'size-16' : castCount === 3 ? 'size-14' : 'size-12'
                           )
-                        })}
+                        )}
                       </div>
-                    </div>
-                  ) : (
-                    <div className="relative z-10 flex w-full items-center justify-center gap-2 px-5 py-8 sm:gap-3">
-                      {activeSeats.map((seat) => {
-                        const draft = castBySeat[seat]
-                        const style = SEAT_STYLE[seat]
-                        return (
-                          <button
-                            key={seat}
-                            type="button"
-                            disabled={running}
-                            onClick={() => openPickerForSlot(seat)}
-                            title={draft ? `更换${style.label}` : `装入${style.label}`}
-                            className={cn(
-                              'relative flex aspect-[3/4] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-xl border-2 bg-card/90 shadow-sm transition-transform duration-150 hover:-translate-y-0.5',
-                              castCount === 2 ? 'max-w-[110px]' : castCount === 3 ? 'max-w-[92px]' : 'max-w-[78px]',
-                              style.ring
-                            )}
-                          >
-                            {draft?.previewUrl ? (
-                              <img
-                                src={draft.previewUrl}
-                                alt={draft.label}
-                                className="size-full object-cover object-top"
-                              />
-                            ) : (
-                              <span className="flex flex-col items-center gap-1 text-muted-foreground">
-                                <ImagePlusIcon className="size-4" />
-                                <span className="font-mono text-xs font-bold text-foreground">
-                                  {seat}
-                                </span>
-                              </span>
-                            )}
-                            <span
-                              aria-hidden="true"
-                              className={cn(
-                                'pointer-events-none absolute top-1 left-1 flex size-4.5 items-center justify-center rounded-full font-mono text-xs font-bold text-white shadow-xs',
-                                style.dot
-                              )}
-                            >
-                              {seat}
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
+                    )
+                  })()}
 
                   {sceneRef && layout !== 'photobooth' && (
                     <span className="pointer-events-none absolute bottom-2.5 left-1/2 z-20 max-w-[75%] -translate-x-1/2 truncate rounded-full bg-background/85 px-2.5 py-0.5 text-xs text-muted-foreground backdrop-blur-xs">
@@ -2322,7 +2790,7 @@ export function TwoShotWorkshop({
               </div>
             )}
 
-          {/* 成片底部 5 颗高频操作 */}
+          {/* 成片底部高频操作 */}
           {resultJob?.imageUrl && !running && (
             <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/75 pt-3.5">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -2334,7 +2802,7 @@ export function TwoShotWorkshop({
                   className="h-8.5 rounded-full px-3 text-xs font-medium"
                 >
                   <DownloadIcon className="size-3.5" />
-                  <span>下载</span>
+                  <span>下载原图</span>
                 </Button>
                 <Button
                   type="button"
@@ -2353,7 +2821,7 @@ export function TwoShotWorkshop({
                   ) : isSavedCurrentShot ? (
                     <BookmarkCheckIcon className="size-3.5" />
                   ) : (
-                    <BookmarkPlusIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                    <BookmarkPlusIcon className="size-3.5 text-muted-foreground" />
                   )}
                   <span>{isSavedCurrentShot ? '已存素材' : '存为素材'}</span>
                 </Button>
@@ -2364,12 +2832,26 @@ export function TwoShotWorkshop({
                   onClick={() => setPublishJob(resultJob)}
                   className="h-8.5 rounded-full px-3 text-xs font-medium"
                 >
-                  <SendIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                  <SendIcon className="size-3.5 text-muted-foreground" />
                   <span>投稿画廊</span>
                 </Button>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loadedCount < castCount || !activeBrush || exceedsBrushRefCap}
+                  onClick={() => {
+                    playBrassDialTick()
+                    void handleGenerate()
+                  }}
+                  className="h-8.5 rounded-full px-3 text-xs font-semibold"
+                >
+                  <RefreshCwIcon className="size-3.5 text-muted-foreground" />
+                  <span>重新生成</span>
+                </Button>
                 <Button
                   type="button"
                   size="sm"
@@ -2380,17 +2862,10 @@ export function TwoShotWorkshop({
                   <WandSparklesIcon className="size-3.5" />
                   <span>发创作台</span>
                 </Button>
-                <Link
-                  to="/stickers"
-                  search={{ source: resultJob.imageUrl }}
-                  className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-border bg-secondary/45 px-3 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
-                >
-                  <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                  <span>做表情包</span>
-                </Link>
               </div>
             </div>
           )}
+          </div>
         </section>
       </div>
 

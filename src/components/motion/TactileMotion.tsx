@@ -199,18 +199,18 @@ export function InteractiveRecipeFan({
             <div className="pointer-events-none absolute inset-x-1.5 bottom-1.5 flex items-center justify-between gap-1">
               <span
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-full py-0.5 text-xs font-semibold backdrop-blur-md',
+                  'inline-flex min-w-0 max-w-full items-center gap-1 rounded-full py-0.5 text-xs font-semibold backdrop-blur-md',
                   size === 'sm' ? 'px-1.5' : 'px-2',
                   card.imageUrl
                     ? 'bg-black/65 text-white'
                     : 'bg-background/85 text-muted-foreground'
                 )}
               >
-                {card.imageUrl && size !== 'sm' && <CheckCircle2Icon className="size-3 text-emerald-400" />}
-                <span>{card.label}</span>
+                {card.imageUrl && size !== 'sm' && <CheckCircle2Icon className="size-3 shrink-0 text-emerald-400" />}
+                <span className="truncate">{card.label}</span>
               </span>
               {card.imageUrl && size !== 'sm' && (
-                <span className="flex size-5 items-center justify-center rounded-full bg-black/55 text-white opacity-0 transition-opacity group-hover:opacity-100">
+                <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-black/55 text-white opacity-0 transition-opacity group-hover:opacity-100">
                   <ZoomInIcon className="size-3" />
                 </span>
               )}
@@ -395,6 +395,11 @@ export function DarkroomDotMatrixField({
     ro.observe(canvas)
 
     const start = performance.now()
+    // 预生成 8 档金箔 + 4 档朱砂色阶桶，将每帧数千次 rgba 字符串拼接与独立 fill() 合并为最多 12 次批量绘制
+    const GOLD_STYLES = Array.from({ length: 8 }, (_, i) => `rgba(229, 169, 24, ${(0.09 + (i / 7) * 0.36).toFixed(3)})`)
+    const VERMILION_STYLES = Array.from({ length: 4 }, (_, i) => `rgba(217, 56, 30, ${(0.24 + (i / 3) * 0.21).toFixed(3)})`)
+    const goldBuckets: number[][] = Array.from({ length: 8 }, () => [])
+    const vermilionBuckets: number[][] = Array.from({ length: 4 }, () => [])
 
     const drawFrame = (now: number) => {
       if (!width || !height) return
@@ -409,14 +414,21 @@ export function DarkroomDotMatrixField({
       const cx = width * 0.5
       const cy = height * 0.46
       const maxDist = Math.hypot(cx, cy) || 1
+      const invW = 4.2 / width
+      const invH = 4.2 / height
+
+      for (let i = 0; i < 8; i++) goldBuckets[i]!.length = 0
+      for (let i = 0; i < 4; i++) vermilionBuckets[i]!.length = 0
 
       for (let r = 0; r < rows; r++) {
         const y = offsetY + r * pitch
+        const dy = y - cy
+        const ny = y * invH
+        const warpX = mode === 'ripple' ? 0 : Math.sin(ny * 1.35 + t * 0.85) * 0.85
         for (let c = 0; c < cols; c++) {
           const x = offsetX + c * pitch
           const dx = x - cx
-          const dy = y - cy
-          const normDist = Math.hypot(dx, dy) / maxDist
+          const normDist = Math.sqrt(dx * dx + dy * dy) / maxDist
 
           // 中央给 3D 小画家舞台留出清晰视觉空间，中环区点阵呼吸最丰盈，边缘柔和收束
           const centerClear = Math.min(1, Math.max(0.16, (normDist - 0.14) / 0.34))
@@ -427,9 +439,7 @@ export function DarkroomDotMatrixField({
           if (mode === 'ripple') {
             wave = 0.5 + 0.5 * Math.sin(normDist * 14 - t * 2.6)
           } else {
-            const nx = (x / width) * 4.2
-            const ny = (y / height) * 4.2
-            const warpX = Math.sin(ny * 1.35 + t * 0.85) * 0.85
+            const nx = x * invW
             const warpY = Math.cos(nx * 1.25 - t * 0.72) * 0.85
             wave =
               0.5 +
@@ -445,16 +455,44 @@ export function DarkroomDotMatrixField({
           if (intensity < 0.06) continue
 
           const radius = 0.9 + intensity * 1.85
-          const isVermilionAccent = wave > 0.88 && (r + c) % 5 === 0
-          const alpha = (0.09 + intensity * 0.36).toFixed(3)
-
-          ctx.fillStyle = isVermilionAccent
-            ? `rgba(217, 56, 30, ${alpha})`
-            : `rgba(229, 169, 24, ${alpha})`
-          ctx.beginPath()
-          ctx.arc(x, y, radius, 0, Math.PI * 2)
-          ctx.fill()
+          if (wave > 0.88 && (r + c) % 5 === 0) {
+            const bIdx = Math.min(3, Math.floor(intensity * 4))
+            vermilionBuckets[bIdx]!.push(x, y, radius)
+          } else {
+            const bIdx = Math.min(7, Math.floor(intensity * 8))
+            goldBuckets[bIdx]!.push(x, y, radius)
+          }
         }
+      }
+
+      const TWO_PI = Math.PI * 2
+      for (let i = 0; i < 8; i++) {
+        const pts = goldBuckets[i]!
+        if (pts.length === 0) continue
+        ctx.fillStyle = GOLD_STYLES[i]!
+        ctx.beginPath()
+        for (let j = 0; j < pts.length; j += 3) {
+          const px = pts[j]!
+          const py = pts[j + 1]!
+          const pr = pts[j + 2]!
+          ctx.moveTo(px + pr, py)
+          ctx.arc(px, py, pr, 0, TWO_PI)
+        }
+        ctx.fill()
+      }
+      for (let i = 0; i < 4; i++) {
+        const pts = vermilionBuckets[i]!
+        if (pts.length === 0) continue
+        ctx.fillStyle = VERMILION_STYLES[i]!
+        ctx.beginPath()
+        for (let j = 0; j < pts.length; j += 3) {
+          const px = pts[j]!
+          const py = pts[j + 1]!
+          const pr = pts[j + 2]!
+          ctx.moveTo(px + pr, py)
+          ctx.arc(px, py, pr, 0, TWO_PI)
+        }
+        ctx.fill()
       }
     }
 
@@ -466,6 +504,7 @@ export function DarkroomDotMatrixField({
 
     let inView = true
     let disposed = false
+    let lastDrawAt = 0
 
     const stopLoop = () => {
       if (rafId) {
@@ -481,7 +520,10 @@ export function DarkroomDotMatrixField({
         canvas.dataset.animationActive = 'false'
         return
       }
-      drawFrame(now)
+      if (now - lastDrawAt >= 33) {
+        lastDrawAt = now
+        drawFrame(now)
+      }
       rafId = requestAnimationFrame(loop)
     }
 

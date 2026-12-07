@@ -3,23 +3,15 @@ import {
   ActivityIcon,
   ChevronDownIcon,
   CoinsIcon,
-  DicesIcon,
   HomeIcon,
   ImagesIcon,
-  LayoutGridIcon,
   LogInIcon,
   MenuIcon,
-  PersonStandingIcon,
-  ScissorsIcon,
-  ShirtIcon,
-  SmileIcon,
   SparklesIcon,
   TerminalSquareIcon,
   UserRoundIcon,
-  UsersIcon,
-  UsersRoundIcon,
 } from 'lucide-react'
-import { useRef, useState, type MouseEvent } from 'react'
+import { Fragment, useRef, useState, type MouseEvent } from 'react'
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import { useTheme } from '@/components/theme/ThemeProvider'
 import { BrandMark } from '@/components/common/BrandMark'
@@ -33,36 +25,61 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { cn, formatShortcut } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
-import { openGlobalCommandPalette } from './nav'
+import { NAV_ITEM_BY_PATH, openGlobalCommandPalette } from './nav'
 import { NotificationCenter } from './NotificationCenter'
 
-const AI_TOOL_ITEMS = [
-  { to: '/extract' as const, title: '灵感拆图', desc: '从参考图拆出姿势、服装、人像与场景', icon: ScissorsIcon },
-  { to: '/character-sheet' as const, title: '角色设定', desc: '多视角设定图、特写排版与色卡导出', icon: UsersIcon },
-  { to: '/stickers' as const, title: '表情包', desc: '表情网格生成、去底裁切与配字打包', icon: SmileIcon },
-  { to: '/two-shot' as const, title: '多人合影', desc: '2～4 角色同框、分屏与连拍', icon: UsersRoundIcon },
-]
+const WORKSHOP_ITEMS = [
+  { to: '/extract' as const, dividerBefore: false },
+  { to: '/inpaint' as const, dividerBefore: false },
+  { to: '/character-sheet' as const, dividerBefore: false },
+  { to: '/stickers' as const, dividerBefore: false },
+  { to: '/group-shot' as const, dividerBefore: false },
+  { to: '/canvas' as const, dividerBefore: true },
+].map(({ to, dividerBefore }) => ({
+  to,
+  dividerBefore,
+  title: NAV_ITEM_BY_PATH[to].title,
+  desc: NAV_ITEM_BY_PATH[to].description,
+  icon: NAV_ITEM_BY_PATH[to].icon,
+}))
 
-const REFERENCE_ASSET_ITEMS = [
-  { to: '/poses' as const, title: '姿势库', desc: '1,439 套多角度人物动作姿势参考', icon: PersonStandingIcon },
-  { to: '/costumes' as const, title: '服装库', desc: '写实、二次元与历代服装参考', icon: ShirtIcon },
-  { to: '/portraits' as const, title: '人像库', desc: '多风格发型与人像光影参考', icon: UserRoundIcon },
-  { to: '/blindbox' as const, title: '盲盒抽卡', desc: '手撕烫金箔袋随机开出整套参考', icon: DicesIcon },
-]
+const ASSET_LIBRARY_ITEMS = [
+  { to: '/poses' as const, dividerBefore: false },
+  { to: '/costumes' as const, dividerBefore: false },
+  { to: '/portraits' as const, dividerBefore: false },
+  { to: '/blindbox' as const, dividerBefore: true },
+].map(({ to, dividerBefore }) => ({
+  to,
+  dividerBefore,
+  title: NAV_ITEM_BY_PATH[to].title,
+  desc: NAV_ITEM_BY_PATH[to].description,
+  icon: NAV_ITEM_BY_PATH[to].icon,
+}))
+
+const MY_SPACE_ITEMS = [
+  { to: '/works' as const, dividerBefore: false },
+  { to: '/cast' as const, dividerBefore: false },
+  { to: '/vault' as const, dividerBefore: false },
+].map(({ to, dividerBefore }) => ({
+  to,
+  dividerBefore,
+  title: NAV_ITEM_BY_PATH[to].title,
+  desc: NAV_ITEM_BY_PATH[to].description,
+  icon: NAV_ITEM_BY_PATH[to].icon,
+}))
 
 export function ShowcaseNavbar() {
   const pathname = useLocation({ select: (l) => l.pathname })
-  const { user, allowRegistration, selectedCount, hasRunningJob } = useStudioShallow((s) => ({
+  const { user, allowRegistration, hasRunningJob } = useStudioShallow((s) => ({
     user: s.user,
     allowRegistration: s.platform.allowRegistration,
-    selectedCount:
-      (s.recipe.portrait ? 1 : 0) + (s.recipe.costume ? 1 : 0) + (s.recipe.pose ? 1 : 0),
     hasRunningJob:
       s.isSubmitting ||
       s.history.some((item) => item.status === 'processing' || item.status === 'queued'),
@@ -79,11 +96,15 @@ export function ShowcaseNavbar() {
   const isStudio = pathname.startsWith('/studio')
   const isGallery = pathname.startsWith('/gallery')
   const isCanvas = pathname.startsWith('/canvas')
+  const isStatus = pathname.startsWith('/status')
+  const isAdminRoute = pathname.startsWith('/admin')
   const isDark = resolvedTheme === 'dark'
-  const activeAiTool = AI_TOOL_ITEMS.find((item) => pathname.startsWith(item.to))
-  const isAiToolGroupActive = Boolean(activeAiTool)
-  const activeReference = REFERENCE_ASSET_ITEMS.find((item) => pathname.startsWith(item.to))
-  const isReferenceGroupActive = Boolean(activeReference)
+  const activeWorkshop = WORKSHOP_ITEMS.find((item) => pathname.startsWith(item.to))
+  const isWorkshopGroupActive = Boolean(activeWorkshop)
+  const activeLibrary = ASSET_LIBRARY_ITEMS.find((item) => pathname.startsWith(item.to))
+  const isLibraryGroupActive = Boolean(activeLibrary)
+  const activeMySpace = MY_SPACE_ITEMS.find((item) => pathname.startsWith(item.to))
+  const isMySpaceGroupActive = Boolean(activeMySpace)
 
   const handleToggleTheme = (e: MouseEvent<HTMLButtonElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -98,7 +119,7 @@ export function ShowcaseNavbar() {
       <div
         data-frosted-surface
         className={cn(
-          'atelier-nav-pill mx-auto grid h-13 w-full grid-cols-[auto_1fr] items-center gap-2 rounded-full px-3 sm:h-14 sm:gap-3 sm:px-5 lg:grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)] lg:gap-2 lg:px-4 xl:gap-3 xl:px-6',
+          'atelier-nav-pill mx-auto grid h-13 w-full grid-cols-[auto_1fr] items-center gap-2 rounded-full px-3 sm:h-14 sm:gap-3 sm:px-5 lg:grid-cols-[auto_1fr_auto] lg:gap-2 lg:px-4 xl:grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)] xl:gap-3 xl:px-6',
           isCanvas ? 'max-w-none' : 'max-w-[1420px]'
         )}
       >
@@ -119,7 +140,7 @@ export function ShowcaseNavbar() {
                 <SheetTitle className="flex items-center gap-2.5 text-left">
                   <BrandMark />
                   <span className="flex flex-col gap-0.5 leading-none">
-                    <span className="font-mono text-sm font-bold tracking-tight">
+                    <span className="text-sm font-bold tracking-tight">
                       CASTDECK<span className="text-[#D9381E]">.</span>
                     </span>
                     <span className="text-xs font-medium text-muted-foreground">
@@ -149,47 +170,24 @@ export function ShowcaseNavbar() {
                   )}
                 >
                   <ImagesIcon className="size-4" />
-                  <span>灵感画廊</span>
+                  <span>画廊</span>
                 </Link>
                 <Link
                   to="/studio"
                   onClick={() => setMobileOpen(false)}
                   className={cn(
-                    'flex min-h-11 items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors',
-                    isStudio ? 'bg-[#C42F16] text-white' : 'text-foreground hover:bg-muted/70'
-                  )}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <SparklesIcon className="size-4" />
-                    <span>创作台</span>
-                  </span>
-                  {selectedCount > 0 && (
-                    <span
-                      className={cn(
-                        'rounded-full px-2 py-0.5 font-mono text-xs font-semibold',
-                        isStudio ? 'bg-white/20 text-white' : 'bg-[#C42F16] text-white'
-                      )}
-                    >
-                      {selectedCount}
-                    </span>
-                  )}
-                </Link>
-                <Link
-                  to="/canvas"
-                  onClick={() => setMobileOpen(false)}
-                  className={cn(
                     'flex min-h-11 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors',
-                    isCanvas ? 'bg-foreground text-background' : 'text-foreground hover:bg-muted/70'
+                    isStudio ? 'bg-foreground text-background' : 'text-foreground hover:bg-muted/70'
                   )}
                 >
-                  <LayoutGridIcon className="size-4" />
-                  <span>无限画布</span>
+                  <SparklesIcon className="size-4" />
+                  <span>创作台</span>
                 </Link>
                 <div className="my-1.5 border-t border-border/80" />
                 <div className="px-3.5 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">
-                  AI 工具
+                  工坊
                 </div>
-                {AI_TOOL_ITEMS.map((item) => {
+                {WORKSHOP_ITEMS.map((item) => {
                   const Icon = item.icon
                   const isAct = pathname.startsWith(item.to)
                   return (
@@ -209,9 +207,31 @@ export function ShowcaseNavbar() {
                 })}
                 <div className="my-1.5 border-t border-border/80" />
                 <div className="px-3.5 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">
-                  参考素材
+                  素材库
                 </div>
-                {REFERENCE_ASSET_ITEMS.map((item) => {
+                {ASSET_LIBRARY_ITEMS.map((item) => {
+                  const Icon = item.icon
+                  const isAct = pathname.startsWith(item.to)
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      onClick={() => setMobileOpen(false)}
+                      className={cn(
+                        'flex min-h-11 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors',
+                        isAct ? 'bg-foreground text-background' : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                      )}
+                    >
+                      <Icon className="size-4" />
+                      <span>{item.title}</span>
+                    </Link>
+                  )
+                })}
+                <div className="my-1.5 border-t border-border/80" />
+                <div className="px-3.5 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">
+                  我的
+                </div>
+                {MY_SPACE_ITEMS.map((item) => {
                   const Icon = item.icon
                   const isAct = pathname.startsWith(item.to)
                   return (
@@ -235,15 +255,26 @@ export function ShowcaseNavbar() {
                 <Link
                   to="/status"
                   onClick={() => setMobileOpen(false)}
-                  className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs font-semibold text-foreground transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97]"
+                  className={cn(
+                    'flex min-h-11 w-full items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
+                    isStatus
+                      ? 'border-foreground bg-foreground text-background'
+                      : 'border-border bg-card text-foreground hover:bg-muted'
+                  )}
                 >
-                  <ActivityIcon className="size-4 text-[#116E65] dark:text-[#4FD1C5]" />
+                  <ActivityIcon
+                    className={cn(
+                      'size-4',
+                      isStatus ? 'text-background' : 'text-[#116E65] dark:text-[#4FD1C5]'
+                    )}
+                  />
                   <span>服务状态</span>
                 </Link>
                 {user ? (
                   <>
                     <button
                       type="button"
+                      aria-label={`${user.displayName}，当前积分 ${user.creditBalance.toLocaleString('zh-CN')}`}
                       onClick={() => {
                         setMobileOpen(false)
                         openAccountModal('overview')
@@ -252,14 +283,19 @@ export function ShowcaseNavbar() {
                     >
                       <span className="truncate">{user.displayName}</span>
                       <span className="font-mono tabular-nums text-[#7A5200] dark:text-[#E5A918]">
-                        {user.creditBalance} 积分
+                        {user.creditBalance.toLocaleString('zh-CN')} 积分
                       </span>
                     </button>
                     {user.role === 'admin' && (
                       <Link
                         to="/admin"
                         onClick={() => setMobileOpen(false)}
-                        className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs font-semibold text-foreground transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97]"
+                        className={cn(
+                          'flex min-h-11 w-full items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
+                          isAdminRoute
+                            ? 'border-foreground bg-foreground text-background'
+                            : 'border-border bg-card text-foreground hover:bg-muted'
+                        )}
                       >
                         <TerminalSquareIcon className="size-4" />
                         <span>管理控制台</span>
@@ -276,7 +312,7 @@ export function ShowcaseNavbar() {
                     className="flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-primary px-3.5 py-2.5 text-xs font-semibold text-primary-foreground transition-[transform,scale,translate,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97]"
                   >
                     <LogInIcon className="size-3.5" />
-                    <span>{allowRegistration ? '登录 / 注册' : '登录账号'}</span>
+                    <span>{allowRegistration ? '登录 / 注册' : '登录'}</span>
                   </button>
                 )}
               </div>
@@ -289,7 +325,7 @@ export function ShowcaseNavbar() {
             className="group flex size-11 shrink-0 items-center justify-center gap-2.5 rounded-full sm:h-9 sm:w-auto sm:justify-start"
           >
             <BrandMark className="transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-105 group-active:scale-95 motion-reduce:transform-none" />
-            <span className="hidden items-baseline gap-0.5 font-mono text-sm font-bold tracking-[0.06em] whitespace-nowrap text-foreground sm:flex">
+            <span className="hidden items-baseline gap-0.5 text-sm font-bold tracking-[0.06em] whitespace-nowrap text-foreground sm:flex">
               <span>CASTDECK</span>
               <span aria-hidden="true" className="text-base leading-none text-[#D9381E]">
                 .
@@ -302,7 +338,7 @@ export function ShowcaseNavbar() {
         <LayoutGroup id="main-navbar">
         <nav
           aria-label="主导航"
-          className="hidden items-center justify-center gap-0.5 rounded-full bg-black/[0.045] p-1 ring-1 ring-black/[0.06] lg:flex dark:bg-white/[0.05] dark:ring-white/[0.08]"
+          className="hidden items-center justify-center gap-0.5 rounded-full bg-black/[0.045] p-1 ring-1 ring-black/[0.06] lg:flex lg:justify-self-center dark:bg-white/[0.05] dark:ring-white/[0.08]"
         >
           <Link
             to="/gallery"
@@ -322,7 +358,7 @@ export function ShowcaseNavbar() {
             {isGallery && (
               <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
             )}
-            <span className="relative z-10">灵感画廊</span>
+            <span className="relative z-10">画廊</span>
           </Link>
 
           <Link
@@ -350,44 +386,19 @@ export function ShowcaseNavbar() {
               />
             )}
             <span className="relative z-10">创作台</span>
-            {selectedCount > 0 && (
-              <span className="relative z-10 font-mono text-xs font-bold text-[#C42F16] dark:text-[#F5C443]">
-                ({selectedCount})
-              </span>
-            )}
-          </Link>
-
-          <Link
-            to="/canvas"
-            className={cn(
-              'relative inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-sm whitespace-nowrap transition-colors xl:px-4',
-              isCanvas ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
-            )}
-          >
-            {isCanvas && (
-              <motion.span
-                layoutId="navbar-active-keycap"
-                transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 rounded-full bg-white shadow-xs ring-1 ring-black/[0.06] dark:bg-white/[0.12] dark:ring-[#E5A918]/25"
-              />
-            )}
-            {isCanvas && (
-              <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
-            )}
-            <span className="relative z-10">无限画布</span>
           </Link>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                aria-label={activeWorkshop ? `工坊：${activeWorkshop.title}` : '工坊菜单'}
                 className={cn(
                   'relative inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 text-sm whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring xl:px-3.5',
-                  isAiToolGroupActive ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
+                  isWorkshopGroupActive ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
                 )}
               >
-                {isAiToolGroupActive && (
+                {isWorkshopGroupActive && (
                   <motion.span
                     layoutId="navbar-active-keycap"
                     transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
@@ -395,10 +406,10 @@ export function ShowcaseNavbar() {
                     className="pointer-events-none absolute inset-0 rounded-full bg-white shadow-xs ring-1 ring-black/[0.06] dark:bg-white/[0.12] dark:ring-[#E5A918]/25"
                   />
                 )}
-                {isAiToolGroupActive && (
+                {isWorkshopGroupActive && (
                   <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
                 )}
-                <span className="relative z-10">{activeAiTool ? activeAiTool.title : 'AI 工具'}</span>
+                <span className="relative z-10">工坊</span>
                 <ChevronDownIcon className="relative z-10 size-3.5 opacity-60" />
               </button>
             </DropdownMenuTrigger>
@@ -407,30 +418,33 @@ export function ShowcaseNavbar() {
               sideOffset={8}
               className="w-64 rounded-2xl border border-border/90 bg-popover/96 p-1.5 shadow-xl backdrop-blur-xl"
             >
-              {AI_TOOL_ITEMS.map((item) => {
+              {WORKSHOP_ITEMS.map((item) => {
                 const Icon = item.icon
                 const isCurrent = pathname.startsWith(item.to)
                 return (
-                  <DropdownMenuItem key={item.to} asChild className="cursor-pointer rounded-xl p-0">
-                    <Link
-                      to={item.to}
-                      className={cn(
-                        'flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 transition-colors',
-                        isCurrent ? 'bg-muted text-foreground' : 'text-foreground'
-                      )}
-                    >
-                      <Icon
+                  <Fragment key={item.to}>
+                    {item.dividerBefore && <DropdownMenuSeparator className="my-1" />}
+                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl p-0">
+                      <Link
+                        to={item.to}
                         className={cn(
-                          'mt-0.5 size-4 shrink-0',
-                          isCurrent ? 'text-[#D9381E]' : 'text-muted-foreground'
+                          'flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 transition-colors',
+                          isCurrent ? 'bg-muted text-foreground' : 'text-foreground'
                         )}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold">{item.title}</div>
-                        <div className="text-xs text-muted-foreground">{item.desc}</div>
-                      </div>
-                    </Link>
-                  </DropdownMenuItem>
+                      >
+                        <Icon
+                          className={cn(
+                            'mt-0.5 size-4 shrink-0',
+                            isCurrent ? 'text-[#D9381E]' : 'text-muted-foreground'
+                          )}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold">{item.title}</div>
+                          <div className="text-xs text-muted-foreground">{item.desc}</div>
+                        </div>
+                      </Link>
+                    </DropdownMenuItem>
+                  </Fragment>
                 )
               })}
             </DropdownMenuContent>
@@ -440,12 +454,13 @@ export function ShowcaseNavbar() {
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                aria-label={activeLibrary ? `素材库：${activeLibrary.title}` : '素材库菜单'}
                 className={cn(
                   'relative inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 text-sm whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring xl:px-3.5',
-                  isReferenceGroupActive ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
+                  isLibraryGroupActive ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
                 )}
               >
-                {isReferenceGroupActive && (
+                {isLibraryGroupActive && (
                   <motion.span
                     layoutId="navbar-active-keycap"
                     transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
@@ -453,10 +468,10 @@ export function ShowcaseNavbar() {
                     className="pointer-events-none absolute inset-0 rounded-full bg-white shadow-xs ring-1 ring-black/[0.06] dark:bg-white/[0.12] dark:ring-[#E5A918]/25"
                   />
                 )}
-                {isReferenceGroupActive && (
+                {isLibraryGroupActive && (
                   <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
                 )}
-                <span className="relative z-10">{activeReference ? activeReference.title : '参考素材'}</span>
+                <span className="relative z-10">素材库</span>
                 <ChevronDownIcon className="relative z-10 size-3.5 opacity-60" />
               </button>
             </DropdownMenuTrigger>
@@ -465,30 +480,95 @@ export function ShowcaseNavbar() {
               sideOffset={8}
               className="w-64 rounded-2xl border border-border/90 bg-popover/96 p-1.5 shadow-xl backdrop-blur-xl"
             >
-              {REFERENCE_ASSET_ITEMS.map((item) => {
+              {ASSET_LIBRARY_ITEMS.map((item) => {
                 const Icon = item.icon
                 const isCurrent = pathname.startsWith(item.to)
                 return (
-                  <DropdownMenuItem key={item.to} asChild className="cursor-pointer rounded-xl p-0">
-                    <Link
-                      to={item.to}
-                      className={cn(
-                        'flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 transition-colors',
-                        isCurrent ? 'bg-muted text-foreground' : 'text-foreground'
-                      )}
-                    >
-                      <Icon
+                  <Fragment key={item.to}>
+                    {item.dividerBefore && <DropdownMenuSeparator className="my-1" />}
+                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl p-0">
+                      <Link
+                        to={item.to}
                         className={cn(
-                          'mt-0.5 size-4 shrink-0',
-                          isCurrent ? 'text-[#D9381E]' : 'text-muted-foreground'
+                          'flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 transition-colors',
+                          isCurrent ? 'bg-muted text-foreground' : 'text-foreground'
                         )}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold">{item.title}</div>
-                        <div className="text-xs text-muted-foreground">{item.desc}</div>
-                      </div>
-                    </Link>
-                  </DropdownMenuItem>
+                      >
+                        <Icon
+                          className={cn(
+                            'mt-0.5 size-4 shrink-0',
+                            isCurrent ? 'text-[#D9381E]' : 'text-muted-foreground'
+                          )}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold">{item.title}</div>
+                          <div className="text-xs text-muted-foreground">{item.desc}</div>
+                        </div>
+                      </Link>
+                    </DropdownMenuItem>
+                  </Fragment>
+                )
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={activeMySpace ? `我的：${activeMySpace.title}` : '我的菜单'}
+                className={cn(
+                  'relative inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-2.5 text-sm whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring xl:px-3.5',
+                  isMySpaceGroupActive ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {isMySpaceGroupActive && (
+                  <motion.span
+                    layoutId="navbar-active-keycap"
+                    transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-full bg-white shadow-xs ring-1 ring-black/[0.06] dark:bg-white/[0.12] dark:ring-[#E5A918]/25"
+                  />
+                )}
+                {isMySpaceGroupActive && (
+                  <span aria-hidden="true" className="relative z-10 size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
+                )}
+                <span className="relative z-10">我的</span>
+                <ChevronDownIcon className="relative z-10 size-3.5 opacity-60" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="center"
+              sideOffset={8}
+              className="w-64 rounded-2xl border border-border/90 bg-popover/96 p-1.5 shadow-xl backdrop-blur-xl"
+            >
+              {MY_SPACE_ITEMS.map((item) => {
+                const Icon = item.icon
+                const isCurrent = pathname.startsWith(item.to)
+                return (
+                  <Fragment key={item.to}>
+                    {item.dividerBefore && <DropdownMenuSeparator className="my-1" />}
+                    <DropdownMenuItem asChild className="cursor-pointer rounded-xl p-0">
+                      <Link
+                        to={item.to}
+                        className={cn(
+                          'flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 transition-colors',
+                          isCurrent ? 'bg-muted text-foreground' : 'text-foreground'
+                        )}
+                      >
+                        <Icon
+                          className={cn(
+                            'mt-0.5 size-4 shrink-0',
+                            isCurrent ? 'text-[#D9381E]' : 'text-muted-foreground'
+                          )}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold">{item.title}</div>
+                          <div className="text-xs text-muted-foreground">{item.desc}</div>
+                        </div>
+                      </Link>
+                    </DropdownMenuItem>
+                  </Fragment>
                 )
               })}
             </DropdownMenuContent>
@@ -505,7 +585,7 @@ export function ShowcaseNavbar() {
             onPointerLeave={() => searchIconRef.current?.stopAnimation()}
             aria-label={`全局快捷搜索 (${formatShortcut('K')})`}
             title={`全局快捷搜索 (${formatShortcut('K')})`}
-            className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/75 bg-card/85 text-xs text-foreground/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] transition-[scale,border-color,color,background-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 hover:text-foreground active:scale-95 sm:w-auto sm:px-2.5 dark:shadow-none"
+            className="relative inline-flex size-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/75 bg-card/85 text-xs text-foreground/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] transition-[scale,border-color,color,background-color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1 before:content-[''] hover:border-foreground/30 hover:text-foreground active:scale-95 sm:w-auto sm:px-2.5 sm:before:hidden dark:shadow-none"
           >
             <AnimatedSearchIcon ref={searchIconRef} className="size-4 sm:size-3.5" size={14} />
             <kbd className="hidden font-mono text-xs text-foreground/80 xl:inline">
@@ -522,7 +602,7 @@ export function ShowcaseNavbar() {
             onClick={handleToggleTheme}
             onPointerEnter={() => themeIconRef.current?.startAnimation()}
             onPointerLeave={() => themeIconRef.current?.stopAnimation()}
-            className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-muted-foreground transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-border/75 hover:bg-card/75 hover:text-foreground active:scale-95"
+            className="relative inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-muted-foreground transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1 before:content-[''] hover:border-border/75 hover:bg-card/75 hover:text-foreground active:scale-95 sm:before:hidden"
           >
             {isDark ? (
               <AnimatedSunIcon ref={themeIconRef} className="size-4 text-[#E5A918]" size={16} />
@@ -546,6 +626,7 @@ export function ShowcaseNavbar() {
             <button
               type="button"
               onClick={() => openAccountModal('overview')}
+              aria-label={`${user.displayName}，当前积分 ${user.creditBalance.toLocaleString('zh-CN')}`}
               title="个人账户与积分"
               className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/90 pr-2.5 pl-1.5 text-xs font-medium text-foreground transition-[transform,scale,translate,border-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 active:scale-[0.97] sm:h-9 sm:gap-2 sm:pr-3"
             >
@@ -567,7 +648,7 @@ export function ShowcaseNavbar() {
               </span>
               <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums text-[#7A5200] dark:text-[#E5A918]">
                 <CoinsIcon className="size-3.5" />
-                <span>{user.creditBalance}</span>
+                <span>{user.creditBalance.toLocaleString('zh-CN')}</span>
               </span>
             </button>
           ) : (
@@ -576,7 +657,7 @@ export function ShowcaseNavbar() {
               onClick={() => openAuthModal('login')}
               className="inline-flex h-10 shrink-0 cursor-pointer items-center rounded-full border border-border/80 bg-card/90 px-3.5 text-xs font-semibold whitespace-nowrap text-foreground transition-[transform,scale,translate,border-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 active:scale-[0.97] sm:h-9"
             >
-              <span>登录</span>
+              <span>{allowRegistration ? '登录 / 注册' : '登录'}</span>
             </button>
           )}
         </div>

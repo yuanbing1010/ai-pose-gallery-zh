@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { ImageProviderId } from '../../../shared/studio'
 
 export type SpriteMood =
@@ -28,6 +28,7 @@ export interface ArtistMesh3DProps {
   providerId: ImageProviderId
   mood: SpriteMood
   isBlinking: boolean
+  isBlinkingRef?: RefObject<boolean>
   selected: boolean
   hovered: boolean
   disabled: boolean
@@ -2505,10 +2506,11 @@ function drawSeedream3D(
   }
 }
 
-export function ArtistMesh3D({
+export const ArtistMesh3D = memo(function ArtistMesh3D({
   providerId,
   mood,
   isBlinking,
+  isBlinkingRef,
   selected,
   hovered,
   disabled,
@@ -2526,6 +2528,7 @@ export function ArtistMesh3D({
   className,
 }: ArtistMesh3DProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
   // 画布预留空间防止高角度旋转时边缘光环/小手/星芒及 Muse/Seedream 头冠被裁切
   const canvasCssSize = Math.round(
     sizePx * (providerId === 'muse' || providerId === 'seedream' ? 1.52 : 1.38)
@@ -2535,6 +2538,7 @@ export function ArtistMesh3D({
     providerId,
     mood,
     isBlinking,
+    isBlinkingRef,
     selected,
     hovered,
     disabled,
@@ -2555,6 +2559,7 @@ export function ArtistMesh3D({
       providerId,
       mood,
       isBlinking,
+      isBlinkingRef,
       selected,
       hovered,
       disabled,
@@ -2625,7 +2630,7 @@ export function ArtistMesh3D({
     const overridePose = p.overridePoseRef?.current ?? null
     const target = overridePose ?? p.getTargetPose()
 
-    // 平静待机呼吸保持 30fps 节流，悬停/跟随/生图/受击/穿梭翻滚及 Seedream 波浪发射窗恢复 60fps 满帧渲染
+    // 平静待机呼吸保持 24fps 节流（Seedream 波浪窗 30fps），悬停/跟随/生图/受击/穿梭翻滚保持 60fps 满帧渲染
     if (explicitDtSec === undefined) {
       const seedreamWaveBurst =
         p.providerId === 'seedream' &&
@@ -2633,20 +2638,20 @@ export function ArtistMesh3D({
         !p.prefersReducedMotion &&
         !p.frustrated &&
         (st.waveClockSec >= 1.94 || st.waveClockSec <= 0.72)
-      const isActiveMotion =
+      const isHighPriorityMotion =
         Boolean(overridePose) ||
         p.hovered ||
         p.generating ||
         p.cheering ||
         p.isWiping ||
-        seedreamWaveBurst ||
         nowMs < st.squishUntilMs ||
         nowMs < st.gyroUntilMs ||
-        Math.abs(target.yawDeg - st.yaw) > 0.1 ||
-        Math.abs(target.pitchDeg - st.pitch) > 0.1 ||
-        Math.abs(target.lookX - st.lookX) > 0.005 ||
-        Math.abs(target.lookY - st.lookY) > 0.005
-      if (!isActiveMotion && nowMs - lastUiDrawMsRef.current < 33) {
+        Math.abs(target.yawDeg - st.yaw) > 0.45 ||
+        Math.abs(target.pitchDeg - st.pitch) > 0.45 ||
+        Math.abs(target.lookX - st.lookX) > 0.02 ||
+        Math.abs(target.lookY - st.lookY) > 0.02
+      const minIntervalMs = isHighPriorityMotion ? 0 : seedreamWaveBurst ? 33 : 41
+      if (minIntervalMs > 0 && nowMs - lastUiDrawMsRef.current < minIntervalMs) {
         return
       }
     }
@@ -2659,7 +2664,7 @@ export function ArtistMesh3D({
         ? explicitDtSec
         : isFirstDraw
           ? 0
-          : clamp((nowMs - prevDrawMs) / 1000, 0.001, 0.05)
+          : clamp((nowMs - prevDrawMs) / 1000, 0.001, 0.06)
     lastDrawMsRef.current = nowMs
 
     const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
@@ -2668,8 +2673,9 @@ export function ArtistMesh3D({
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW
       canvas.height = targetH
+      ctxRef.current = canvas.getContext('2d')
     }
-    const ctx = canvas.getContext('2d')
+    const ctx = ctxRef.current ?? (ctxRef.current = canvas.getContext('2d'))
     if (!ctx) return
 
     if (overridePose) {
@@ -2818,6 +2824,7 @@ export function ArtistMesh3D({
 
     const rot = overridePose?.matrix ?? buildRotMatrix(renderYaw, st.pitch, renderRoll)
     const glare = p.getGlareOffset?.() ?? { x: -0.35, y: -0.45 }
+    const blinkingNow = p.isBlinkingRef ? Boolean(p.isBlinkingRef.current) : p.isBlinking
 
     if (p.providerId === 'gpt') {
       drawGpt3D(
@@ -2828,7 +2835,7 @@ export function ArtistMesh3D({
         rot,
         st.spinRad,
         p.mood,
-        p.isBlinking,
+        blinkingNow,
         p.selected,
         p.hovered,
         st.lookX,
@@ -2845,7 +2852,7 @@ export function ArtistMesh3D({
         st.accretionRad,
         gyroDeg,
         p.mood,
-        p.isBlinking,
+        blinkingNow,
         st.lookX,
         st.lookY,
         glare
@@ -2860,7 +2867,7 @@ export function ArtistMesh3D({
         st.moonletRad,
         breatheScale,
         p.mood,
-        p.isBlinking,
+        blinkingNow,
         p.selected,
         p.hovered,
         p.generating,
@@ -2879,7 +2886,7 @@ export function ArtistMesh3D({
         seedreamWaveSec,
         breatheScale,
         p.mood,
-        p.isBlinking,
+        blinkingNow,
         p.selected,
         p.hovered,
         p.generating,
@@ -2897,7 +2904,7 @@ export function ArtistMesh3D({
         rot,
         breatheScale,
         p.mood,
-        p.isBlinking,
+        blinkingNow,
         p.selected,
         p.hovered,
         p.generating,
@@ -2995,4 +3002,4 @@ export function ArtistMesh3D({
       className={className}
     />
   )
-}
+})

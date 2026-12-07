@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { buildPublicToolCatalog } from '../../shared/characterKit'
 import { mergeVisionFallbackConfig } from '../../shared/studio'
+import { grantWechatBindReward } from '../communityRewards'
 import {
   SESSION_COOKIE_NAME,
   createSession,
@@ -553,9 +554,15 @@ authRoutes.get('/auth/wechat/callback', async (c) => {
           .run()
       }
 
+      const bindRewardCredits = await grantWechatBindReward(c.env.DB, {
+        userId: currentUser.id,
+        now,
+      })
+
       return c.redirect(
         buildWechatCallbackRedirect(origin, returnTo, {
           status: 'bound',
+          ...(bindRewardCredits > 0 ? { credits: bindRewardCredits } : {}),
         }),
         302
       )

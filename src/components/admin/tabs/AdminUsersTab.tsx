@@ -414,6 +414,7 @@ export function AdminUsersTab({
                   <SelectItem value="all">全部类型</SelectItem>
                   <SelectItem value="register_bonus">注册赠送</SelectItem>
                   <SelectItem value="daily_checkin">每日签到</SelectItem>
+                  <SelectItem value="gallery_reward">社区激励</SelectItem>
                   <SelectItem value="redeem_code">卡密兑换</SelectItem>
                   <SelectItem value="admin_adjust">后台调账</SelectItem>
                   <SelectItem value="generate_deduct">生图扣费</SelectItem>

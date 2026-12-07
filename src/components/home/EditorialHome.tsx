@@ -42,7 +42,12 @@ export function EditorialHome() {
       providers: s.providers,
       selectedProvider: s.selectedProvider,
       selectedProfileByProvider: s.selectedProfileByProvider,
-      hasExistingRecipe: Boolean(s.recipe.pose || s.recipe.costume || s.recipe.portrait),
+      hasExistingRecipe: Boolean(
+        s.recipe.pose ||
+          s.recipe.costume ||
+          s.recipe.portrait ||
+          (s.recipe.extraImages?.length ?? 0) > 0
+      ),
     }))
   const {
     setUserPrompt,
@@ -52,6 +57,7 @@ export function EditorialHome() {
     applyRecipe,
     applyGalleryRemix,
     clearRecipe,
+    dismissPreview,
     setStylePreset,
     setSceneNote,
   } = useStudioActions()
@@ -116,7 +122,7 @@ export function EditorialHome() {
         id: `gal-${it.id}`,
         imageUrl: it.thumbUrl || it.imageUrl,
         title: cleanPlateTitle(it.title, '精选灵感作品'),
-        tag: it.category || '灵感画廊',
+        tag: it.category || '画廊',
         to: '/gallery',
         galleryItem: it,
         canRemix: Boolean(
@@ -134,7 +140,7 @@ export function EditorialHome() {
           imageUrl: referenceImageUrl(p.缩略图),
           title: cleanPlateTitle(p.发型名称 || p.标题, '人像样片'),
           tag: p.分区 || '人像样片',
-          to: '/gallery',
+          to: '/portraits',
         })
       }
       const c = sampleCostumes[i]
@@ -144,7 +150,7 @@ export function EditorialHome() {
           imageUrl: referenceImageUrl(c.缩略图),
           title: cleanPlateTitle(c.服装名称, '服饰样片'),
           tag: c.分类 || '服饰样片',
-          to: '/gallery',
+          to: '/costumes',
         })
       }
     }
@@ -159,7 +165,8 @@ export function EditorialHome() {
       void navigate({ to: '/studio', search: { mode: 'recipe' } })
       return
     }
-    clearRecipe()
+    clearRecipe({ silent: true })
+    dismissPreview()
     setStudioMode('prompt')
     setUserPrompt(trimmed)
     void navigate({ to: '/studio', search: { mode } })
@@ -215,7 +222,7 @@ export function EditorialHome() {
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <Link to="/gallery" className="transition-colors hover:text-foreground">
-            灵感画廊
+            画廊
           </Link>
           <Link to="/studio" className="transition-colors hover:text-foreground">
             创作台
@@ -231,7 +238,7 @@ export function EditorialHome() {
             onClick={() => setAttributionOpen(true)}
             className="cursor-pointer font-medium text-muted-foreground underline decoration-border underline-offset-4 transition-colors hover:text-foreground hover:decoration-foreground/60"
           >
-            图库数据来源与许可说明
+            使用规范与素材来源
           </button>
         </div>
       </footer>

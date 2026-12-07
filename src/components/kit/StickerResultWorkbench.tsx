@@ -1,4 +1,6 @@
 import {
+  useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -8,6 +10,7 @@ import {
 import {
   ArchiveIcon,
   CheckIcon,
+  CircleAlertIcon,
   CopyCheckIcon,
   CopyIcon,
   DownloadIcon,
@@ -22,12 +25,14 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import {
-  computeStickerCaptionMetrics,
+  clampStickerCaptionCoord,
   DEFAULT_CAPTION_COORD,
   normalizeCaptionHex,
   resolveCaptionPalette,
+  resolveStickerCaptionLayout,
   STICKER_CAPTION_FONTS,
   type SlicedGridTile,
+  type StickerCaptionBounds,
   type StickerCaptionColor,
   type StickerCaptionCoord,
   type StickerCaptionFont,
@@ -66,6 +71,7 @@ interface StickerResultWorkbenchProps {
   stickerCells: readonly StickerCellScript[]
   tiles: readonly SlicedGridTile[]
   slicing: boolean
+  sliceError?: string
   packingZip: boolean
   removeBg: boolean
   captionStyle: StickerCaptionStyle
@@ -75,6 +81,7 @@ interface StickerResultWorkbenchProps {
   captionPositions: Readonly<Record<number, StickerCaptionCoord>>
   copiedTileIdx: number | null
   onSelectGrid: (gridId: StickerGridId) => void
+  onRetrySlice?: () => void
   onChangeRemoveBg: (checked: boolean) => void
   onChangeCaptionStyle: (style: StickerCaptionStyle) => void
   onChangeCaptionFont: (font: StickerCaptionFont) => void
@@ -97,11 +104,9 @@ interface DragState {
   containerRect: DOMRect
   offsetX: number
   offsetY: number
-  minX: number
-  maxX: number
-  minY: number
-  maxY: number
+  bounds: StickerCaptionBounds
   snappedX: boolean
+  latestCoord: StickerCaptionCoord | null
 }
 
 export function StickerResultWorkbench({
@@ -112,6 +117,7 @@ export function StickerResultWorkbench({
   stickerCells,
   tiles,
   slicing,
+  sliceError,
   packingZip,
   removeBg,
   captionStyle,
@@ -121,6 +127,7 @@ export function StickerResultWorkbench({
   captionPositions,
   copiedTileIdx,
   onSelectGrid,
+  onRetrySlice,
   onChangeRemoveBg,
   onChangeCaptionStyle,
   onChangeCaptionFont,
@@ -139,7 +146,21 @@ export function StickerResultWorkbench({
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null)
   const [lastDraggedIdx, setLastDraggedIdx] = useState<number | null>(null)
   const [snappedCenterIdx, setSnappedCenterIdx] = useState<number | null>(null)
+  const [brokenGridUrl, setBrokenGridUrl] = useState<string | null>(null)
+  const [gridRetrySeq, setGridRetrySeq] = useState(0)
   const dragRef = useRef<DragState | null>(null)
+
+  const scopeSig = `${imageUrl}|${activeResultGrid.count}`
+  const [prevScopeSig, setPrevScopeSig] = useState(scopeSig)
+  if (scopeSig !== prevScopeSig) {
+    setPrevScopeSig(scopeSig)
+    setDraggingIdx(null)
+    setLastDraggedIdx(null)
+    setSnappedCenterIdx(null)
+  }
+  useEffect(() => {
+    dragRef.current = null
+  }, [scopeSig])
 
   const normalizedColor = normalizeCaptionHex(captionColor)
   const isCustomColor = !PRESET_CAPTION_COLORS.some((c) => c.hex === normalizedColor)
@@ -147,8 +168,37 @@ export function StickerResultWorkbench({
   const fontSpec =
     STICKER_CAPTION_FONTS.find((f) => f.id === captionFont) ?? STICKER_CAPTION_FONTS[0]!
   const hasCustomPositions = Object.keys(captionPositions).length > 0
+  const effectiveLastDraggedIdx =
+    lastDraggedIdx !== null && lastDraggedIdx < activeResultGrid.count && lastDraggedIdx < tiles.length
+      ? lastDraggedIdx
+      : null
   const activeSourceCoord =
-    lastDraggedIdx !== null ? captionPositions[lastDraggedIdx] ?? null : null
+    effectiveLastDraggedIdx !== null ? captionPositions[effectiveLastDraggedIdx] ?? null : null
+  const fullGridBroken = brokenGridUrl === imageUrl
+
+  const captionLayouts = useMemo(
+    () =>
+      stickerCells.map((cell) =>
+        resolveStickerCaptionLayout({
+          text: cell?.caption ?? '',
+          style: captionStyle,
+          fontId: captionFont,
+          scalePct: captionScale,
+          referenceWidth: 512,
+        })
+      ),
+    [stickerCells, captionStyle, captionFont, captionScale]
+  )
+
+  const getCaptionLayoutForIdx = (idx: number) =>
+    captionLayouts[idx] ??
+    resolveStickerCaptionLayout({
+      text: stickerCells[idx]?.caption ?? '',
+      style: captionStyle,
+      fontId: captionFont,
+      scalePct: captionScale,
+      referenceWidth: 512,
+    })
 
   const handleCaptionPointerDown = (
     idx: number,
@@ -164,8 +214,7 @@ export function StickerResultWorkbench({
     const capRect = e.currentTarget.getBoundingClientRect()
     const capCenterX = capRect.left + capRect.width / 2
     const capCenterY = capRect.top + capRect.height / 2
-    const halfWFrac = Math.min(0.48, capRect.width / 2 / rect.width + 0.02)
-    const halfHFrac = Math.min(0.45, capRect.height / 2 / rect.height + 0.02)
+    const layout = getCaptionLayoutForIdx(idx)
 
     e.currentTarget.setPointerCapture(e.pointerId)
     dragRef.current = {
@@ -174,11 +223,9 @@ export function StickerResultWorkbench({
       containerRect: rect,
       offsetX: e.clientX - capCenterX,
       offsetY: e.clientY - capCenterY,
-      minX: halfWFrac,
-      maxX: 1 - halfWFrac,
-      minY: halfHFrac,
-      maxY: 1 - halfHFrac,
+      bounds: layout.bounds,
       snappedX: false,
+      latestCoord: null,
     }
     setDraggingIdx(idx)
   }
@@ -194,28 +241,28 @@ export function StickerResultWorkbench({
     const { left, top, width, height } = drag.containerRect
     const centerX = e.clientX - drag.offsetX
     const centerY = e.clientY - drag.offsetY
-    let nx = Math.max(drag.minX, Math.min(drag.maxX, (centerX - left) / width))
-    const ny = Math.max(drag.minY, Math.min(drag.maxY, (centerY - top) / height))
+    const rawNx = (centerX - left) / width
+    const rawNy = (centerY - top) / height
+    let clamped = clampStickerCaptionCoord({ x: rawNx, y: rawNy }, drag.bounds)
 
     // 靠近水平中线时轻微磁吸，方便一键居中对齐
-    const nearCenter = Math.abs(nx - 0.5) < 0.035
+    const nearCenter = Math.abs(clamped.x - 0.5) < 0.035
     if (nearCenter) {
-      nx = 0.5
+      clamped = clampStickerCaptionCoord({ x: 0.5, y: clamped.y }, drag.bounds)
       if (!drag.snappedX) {
         drag.snappedX = true
         playBrassDialTick()
+        setSnappedCenterIdx(idx)
       }
-      setSnappedCenterIdx(idx)
-    } else {
+    } else if (drag.snappedX) {
       drag.snappedX = false
       setSnappedCenterIdx((cur) => (cur === idx ? null : cur))
     }
 
-    onChangeCaptionPosition(idx, {
-      x: Math.round(nx * 1000) / 1000,
-      y: Math.round(ny * 1000) / 1000,
-    })
-    setLastDraggedIdx(idx)
+    // 拖拽全程直接更新当前元素位置，松手再回写父组件与 sessionStorage，避免 120Hz 触发整页重渲染与 measureText
+    drag.latestCoord = clamped
+    e.currentTarget.style.left = `${clamped.x * 100}%`
+    e.currentTarget.style.top = `${clamped.y * 100}%`
   }
 
   const handleCaptionPointerEnd = (
@@ -228,7 +275,12 @@ export function StickerResultWorkbench({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId)
     }
+    const finalCoord = drag.latestCoord
     dragRef.current = null
+    if (finalCoord) {
+      onChangeCaptionPosition(idx, finalCoord)
+      setLastDraggedIdx(idx)
+    }
     setDraggingIdx(null)
     setSnappedCenterIdx(null)
   }
@@ -243,13 +295,17 @@ export function StickerResultWorkbench({
       e.preventDefault()
       e.stopPropagation()
       const step = e.shiftKey ? 0.05 : 0.02
-      const cur = captionPositions[idx] ?? DEFAULT_CAPTION_COORD
+      const layout = getCaptionLayoutForIdx(idx)
+      const cur = clampStickerCaptionCoord(
+        captionPositions[idx] ?? DEFAULT_CAPTION_COORD,
+        layout.bounds
+      )
       const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
       const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0
-      onChangeCaptionPosition(idx, {
-        x: Math.round(Math.max(0.1, Math.min(0.9, cur.x + dx)) * 1000) / 1000,
-        y: Math.round(Math.max(0.1, Math.min(0.9, cur.y + dy)) * 1000) / 1000,
-      })
+      onChangeCaptionPosition(
+        idx,
+        clampStickerCaptionCoord({ x: cur.x + dx, y: cur.y + dy }, layout.bounds)
+      )
       setLastDraggedIdx(idx)
     } else if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') {
       e.preventDefault()
@@ -262,15 +318,29 @@ export function StickerResultWorkbench({
 
   return (
     <div className="space-y-4">
-      {/* 极简控制台：上排去白底 + 配字样式 + 打包 ZIP；下排（有字时展开）字体 / 颜色 / 字号 / 位置同步 */}
+      {/* 控制台（左操作、右状态）：上排打包/规格/去底/字样；下排字体/颜色/字号/位置同步 */}
       <div className="space-y-2.5 rounded-2xl bg-secondary/40 p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <Button
+              type="button"
+              disabled={slicing || tiles.length === 0 || packingZip}
+              onClick={onDownloadZip}
+              className="h-9 rounded-full bg-foreground px-4 text-xs font-semibold text-background hover:bg-foreground/90 dark:bg-[#E5A918] dark:text-[#121110]"
+            >
+              {packingZip ? (
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+              ) : (
+                <ArchiveIcon className="size-3.5" />
+              )}
+              <span>打包下载 {tiles.length} 张</span>
+            </Button>
+
             {!isGeneratedJob && (
               <div
                 role="group"
                 aria-label="切图网格规格"
-                className="inline-flex h-7 items-center rounded-full border border-border bg-card p-0.5 text-xs"
+                className="inline-flex h-8 items-center rounded-full border border-border bg-card p-0.5 text-xs"
               >
                 {STICKER_GRIDS.map((g) => (
                   <button
@@ -313,7 +383,7 @@ export function StickerResultWorkbench({
                     onChangeCaptionStyle(st)
                   }}
                   className={cn(
-                    'h-7 cursor-pointer rounded-full border px-2.5 text-xs font-medium transition-colors',
+                    'h-8 cursor-pointer rounded-full border px-3 text-xs font-medium transition-colors',
                     captionStyle === st
                       ? 'border-foreground bg-foreground text-background dark:border-[#E5A918] dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
                       : 'border-border bg-card text-muted-foreground hover:text-foreground'
@@ -324,20 +394,6 @@ export function StickerResultWorkbench({
               ))}
             </div>
           </div>
-
-          <Button
-            type="button"
-            disabled={slicing || tiles.length === 0 || packingZip}
-            onClick={onDownloadZip}
-            className="h-9 rounded-full bg-foreground px-4 text-xs font-semibold text-background hover:bg-foreground/90 dark:bg-[#E5A918] dark:text-[#121110]"
-          >
-            {packingZip ? (
-              <LoaderCircleIcon className="size-3.5 animate-spin" />
-            ) : (
-              <ArchiveIcon className="size-3.5" />
-            )}
-            <span>打包 {tiles.length} 张 (.zip)</span>
-          </Button>
         </div>
 
         {captionStyle !== 'none' && (
@@ -346,7 +402,7 @@ export function StickerResultWorkbench({
               <div
                 role="group"
                 aria-label="字体样式"
-                className="inline-flex h-7 items-center rounded-full border border-border bg-card p-0.5 text-xs"
+                className="inline-flex h-8 items-center rounded-full border border-border bg-card p-0.5 text-xs"
               >
                 {STICKER_CAPTION_FONTS.map((f) => (
                   <button
@@ -372,7 +428,7 @@ export function StickerResultWorkbench({
               <div
                 role="group"
                 aria-label="配字颜色"
-                className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-card px-1.5"
+                className="inline-flex min-h-8 items-center gap-1 rounded-full border border-border bg-card px-1.5 py-0.5"
               >
                 {PRESET_CAPTION_COLORS.map(({ hex, label }) => {
                   const active = normalizedColor === hex
@@ -388,14 +444,14 @@ export function StickerResultWorkbench({
                         onChangeCaptionColor(hex)
                       }}
                       className={cn(
-                        'inline-flex size-5 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110',
+                        'inline-flex size-7 min-h-7 min-w-7 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-105',
                         active &&
                           'ring-2 ring-foreground ring-offset-1 ring-offset-card dark:ring-[#F5C443]'
                       )}
                     >
                       <span
                         aria-hidden="true"
-                        className="size-3.5 rounded-full border border-black/20 dark:border-white/35"
+                        className="size-4 rounded-full border border-black/20 dark:border-white/35"
                         style={{ backgroundColor: hex }}
                       />
                     </button>
@@ -404,13 +460,13 @@ export function StickerResultWorkbench({
                 <label
                   title="自定义文字颜色"
                   className={cn(
-                    'relative inline-flex size-5 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-secondary/70 text-muted-foreground transition-colors hover:text-foreground',
+                    'relative inline-flex size-7 min-h-7 min-w-7 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-secondary/70 text-muted-foreground transition-colors hover:text-foreground',
                     isCustomColor &&
                       'ring-2 ring-foreground ring-offset-1 ring-offset-card dark:ring-[#F5C443]'
                   )}
                   style={isCustomColor ? { backgroundColor: normalizedColor } : undefined}
                 >
-                  {!isCustomColor && <PaletteIcon className="size-3" />}
+                  {!isCustomColor && <PaletteIcon className="size-3.5" />}
                   <input
                     type="color"
                     aria-label="自定义文字颜色"
@@ -421,7 +477,7 @@ export function StickerResultWorkbench({
                 </label>
               </div>
 
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span>字号</span>
                 <input
                   type="range"
@@ -430,29 +486,27 @@ export function StickerResultWorkbench({
                   step={5}
                   value={captionScale}
                   onChange={(e) => onChangeCaptionScale(Number(e.target.value))}
-                  className="h-1.5 w-16 cursor-pointer accent-foreground dark:accent-[#E5A918]"
+                  className="h-6 w-24 cursor-pointer accent-foreground dark:accent-[#E5A918]"
                 />
                 <span className="w-9 font-mono tabular-nums">{captionScale}%</span>
               </label>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
               {activeSourceCoord && tiles.length > 1 && (
                 <button
                   type="button"
-                  title={`将 #${String((lastDraggedIdx ?? 0) + 1).padStart(2, '0')} 的文字位置应用到其余全部贴纸`}
+                  title={`将 #${String((effectiveLastDraggedIdx ?? 0) + 1).padStart(2, '0')} 的文字位置应用到其余全部贴纸`}
                   onClick={() => {
                     playInkStamp()
                     onApplyCaptionPositionToAll(activeSourceCoord)
                     setLastDraggedIdx(null)
                   }}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/60 bg-[#E5A918]/12 px-2.5 text-xs font-medium text-[#855B00] transition-colors hover:bg-[#E5A918]/20 dark:text-[#F5C443]"
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/60 bg-[#E5A918]/12 px-2.5 text-xs font-medium text-[#855B00] transition-colors hover:bg-[#E5A918]/20 dark:text-[#F5C443]"
                 >
                   <CopyCheckIcon className="size-3.5" />
-                  <span>同步 #{String((lastDraggedIdx ?? 0) + 1).padStart(2, '0')} 位置到全部</span>
+                  <span>同步 #{String((effectiveLastDraggedIdx ?? 0) + 1).padStart(2, '0')} 位置到全部</span>
                 </button>
               )}
-              {hasCustomPositions ? (
+              {hasCustomPositions && (
                 <button
                   type="button"
                   onClick={() => {
@@ -460,15 +514,15 @@ export function StickerResultWorkbench({
                     setLastDraggedIdx(null)
                     onResetCaptionPositions()
                   }}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/35 hover:text-foreground"
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/35 hover:text-foreground"
                 >
                   <RotateCcwIcon className="size-3" />
                   <span>复位位置</span>
                 </button>
-              ) : (
-                <span className="text-xs text-muted-foreground">按住贴纸文字可自由拖动</span>
               )}
             </div>
+
+            <span className="text-xs text-muted-foreground">按住贴纸文字可自由拖动</span>
           </div>
         )}
       </div>
@@ -477,13 +531,41 @@ export function StickerResultWorkbench({
         {/* 左图：整张原网格 */}
         <div className="space-y-2">
           <div className="ed-mat overflow-hidden rounded-2xl p-2">
-            <button
-              type="button"
-              onClick={onZoomFullGrid}
-              className="block w-full cursor-zoom-in overflow-hidden rounded-xl"
-            >
-              <img src={imageUrl} alt={title} className="block w-full object-contain" />
-            </button>
+            {fullGridBroken ? (
+              <div className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-destructive/40 bg-card/70 px-4 py-10 text-center">
+                <CircleAlertIcon className="size-6 text-destructive" />
+                <span className="text-xs font-medium text-foreground">原图加载失败</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setBrokenGridUrl(null)
+                    setGridRetrySeq((n) => n + 1)
+                    onRetrySlice?.()
+                  }}
+                  className="h-7.5 rounded-full px-3 text-xs"
+                >
+                  <RotateCcwIcon className="size-3" />
+                  <span>重试</span>
+                </Button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onZoomFullGrid}
+                className="block w-full cursor-zoom-in overflow-hidden rounded-xl"
+              >
+                <img
+                  key={`${imageUrl}-${gridRetrySeq}`}
+                  src={imageUrl}
+                  alt={title}
+                  onLoad={() => setBrokenGridUrl((cur) => (cur === imageUrl ? null : cur))}
+                  onError={() => setBrokenGridUrl(imageUrl)}
+                  className="block w-full object-contain"
+                />
+              </button>
+            )}
           </div>
           <div className="flex items-center justify-between px-1 font-mono text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1">
@@ -495,66 +577,92 @@ export function StickerResultWorkbench({
         </div>
 
         {/* 右区：实时切分贴纸卡 + 0ms 自由拖拽文字叠层 */}
-        {slicing && tiles.length === 0 ? (
+        {sliceError && !slicing && tiles.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-destructive/35 bg-card/60 px-5 py-16 text-center">
+            <CircleAlertIcon className="size-7 text-destructive" />
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-foreground">网格切图失败</div>
+              <p className="text-xs text-muted-foreground">{sliceError}</p>
+            </div>
+            {onRetrySlice && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={onRetrySlice}
+                className="h-8 rounded-full px-3.5 text-xs"
+              >
+                <RotateCcwIcon className="size-3.5" />
+                <span>重新切图</span>
+              </Button>
+            )}
+          </div>
+        ) : slicing && tiles.length === 0 ? (
           <div className="flex items-center justify-center gap-2 py-20 text-xs text-muted-foreground">
             <LoaderCircleIcon className="size-4 animate-spin" />
             <span>切图中…</span>
           </div>
         ) : (
-          <div
-            className={cn(
-              'grid gap-3',
-              activeResultGrid.cols === 2
-                ? 'grid-cols-2'
-                : activeResultGrid.cols === 4
-                  ? 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-4'
-                  : 'grid-cols-2 sm:grid-cols-3'
+          <div className="relative">
+            {slicing && (
+              <div className="pointer-events-none absolute inset-0 z-30 flex items-start justify-center rounded-2xl bg-background/50 pt-8 backdrop-blur-[1px]">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground shadow-sm">
+                  <LoaderCircleIcon className="size-3.5 animate-spin text-[#D9381E] dark:text-[#F5C443]" />
+                  <span>正在更新切图…</span>
+                </span>
+              </div>
             )}
-          >
-            {tiles.map((tile, idx) => {
-              const isCopied = copiedTileIdx === idx
-              const captionText = (stickerCells[idx]?.caption ?? '').trim()
-              const showCaption = captionStyle !== 'none' && captionText.length > 0
-              const coord = captionPositions[idx] ?? DEFAULT_CAPTION_COORD
-              const isDragging = draggingIdx === idx
-              const isSnappedCenter = snappedCenterIdx === idx
+            <div
+              className={cn(
+                'grid gap-3',
+                activeResultGrid.cols === 2
+                  ? 'grid-cols-2'
+                  : activeResultGrid.cols === 4
+                    ? 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-4'
+                    : 'grid-cols-2 sm:grid-cols-3'
+              )}
+            >
+              {tiles.map((tile, idx) => {
+                const isCopied = copiedTileIdx === idx
+                const captionText = (stickerCells[idx]?.caption ?? '').trim()
+                const showCaption = captionStyle !== 'none' && captionText.length > 0
+                const layout = getCaptionLayoutForIdx(idx)
+                const coord = clampStickerCaptionCoord(
+                  captionPositions[idx] ?? DEFAULT_CAPTION_COORD,
+                  layout.bounds
+                )
+                const isDragging = draggingIdx === idx
+                const isSnappedCenter = snappedCenterIdx === idx
 
-              const { fontSizeRatio, strokeRatio } = computeStickerCaptionMetrics(
-                captionText,
-                captionScale
-              )
-
-              const captionOverlayStyle: CSSProperties =
-                captionStyle === 'badge'
-                  ? {
-                      left: `${coord.x * 100}%`,
-                      top: `${coord.y * 100}%`,
-                      fontFamily: fontSpec.family,
-                      fontWeight: fontSpec.weight,
-                      fontSize: `calc(${fontSizeRatio} * 100cqw)`,
-                      lineHeight: 1.05,
-                      backgroundColor: palette.badgeBg,
-                      color: palette.badgeText,
-                      borderColor: palette.badgeBorder,
-                      borderWidth: 'calc(0.01 * 100cqw)',
-                      borderStyle: 'solid',
-                      padding: `calc(${fontSizeRatio * 0.26} * 100cqw) calc(${fontSizeRatio * 0.55} * 100cqw)`,
-                      borderRadius: '9999px',
-                      maxWidth: '92%',
-                    }
-                  : {
-                      left: `${coord.x * 100}%`,
-                      top: `${coord.y * 100}%`,
-                      fontFamily: fontSpec.family,
-                      fontWeight: fontSpec.weight,
-                      fontSize: `calc(${fontSizeRatio} * 100cqw)`,
-                      lineHeight: 1.05,
-                      color: palette.hex,
-                      WebkitTextStroke: `calc(${strokeRatio} * 100cqw) ${palette.outline}`,
-                      paintOrder: 'stroke fill',
-                      filter: 'drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28))',
-                      maxWidth: '94%',
-                    }
+                const captionOverlayStyle: CSSProperties =
+                  captionStyle === 'badge'
+                    ? {
+                        left: `${coord.x * 100}%`,
+                        top: `${coord.y * 100}%`,
+                        fontFamily: fontSpec.family,
+                        fontWeight: fontSpec.weight,
+                        fontSize: `calc(${layout.fontSizeRatio} * 100cqw)`,
+                        lineHeight: 1.05,
+                        backgroundColor: palette.badgeBg,
+                        color: palette.badgeText,
+                        borderColor: palette.badgeBorder,
+                        borderWidth: 'calc(0.01 * 100cqw)',
+                        borderStyle: 'solid',
+                        padding: `calc(${layout.fontSizeRatio * 0.26} * 100cqw) calc(${layout.fontSizeRatio * 0.55} * 100cqw)`,
+                        borderRadius: '9999px',
+                      }
+                    : {
+                        left: `${coord.x * 100}%`,
+                        top: `${coord.y * 100}%`,
+                        fontFamily: fontSpec.family,
+                        fontWeight: fontSpec.weight,
+                        fontSize: `calc(${layout.fontSizeRatio} * 100cqw)`,
+                        lineHeight: 1.05,
+                        color: palette.hex,
+                        WebkitTextStroke: `calc(${layout.strokeRatio} * 100cqw) ${palette.outline}`,
+                        paintOrder: 'stroke fill',
+                        filter: 'drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28))',
+                      }
 
               return (
                 <div
@@ -613,7 +721,7 @@ export function StickerResultWorkbench({
                         onClick={(e) => e.stopPropagation()}
                         style={captionOverlayStyle}
                         className={cn(
-                          'absolute -translate-x-1/2 -translate-y-1/2 touch-none whitespace-nowrap rounded-lg px-1 transition-[outline-color] focus:outline-none focus-visible:outline-1 focus-visible:outline-dashed focus-visible:outline-[#E5A918] focus-visible:outline-offset-2',
+                          'absolute -translate-x-1/2 -translate-y-1/2 touch-none whitespace-nowrap rounded-lg transition-[outline-color] focus:outline-none focus-visible:outline-1 focus-visible:outline-dashed focus-visible:outline-[#E5A918] focus-visible:outline-offset-2',
                           isDragging
                             ? 'z-20 cursor-grabbing outline-1 outline-dashed outline-[#E5A918] outline-offset-2'
                             : 'z-10 cursor-grab hover:outline-1 hover:outline-dashed hover:outline-[#E5A918]/75 hover:outline-offset-2'
@@ -668,6 +776,7 @@ export function StickerResultWorkbench({
                 </div>
               )
             })}
+            </div>
           </div>
         )}
       </div>
