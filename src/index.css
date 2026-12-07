@@ -789,6 +789,7 @@
   html,
   body {
     overscroll-behavior: none;
+    overflow-x: clip;
   }
 
   html {

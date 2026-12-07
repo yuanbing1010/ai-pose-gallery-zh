@@ -934,11 +934,16 @@ const DISMISS_OVERLAYS = `(() => {
   const dialogs = document.querySelectorAll('[role="dialog"],[class*="modal"],[class*="popup"],[class*="guide"]');
   for (const d of dialogs) {
     if (d.getClientRects().length === 0) continue;
-    const btn = [...d.querySelectorAll('button,[role="button"],[aria-label]')].find((b) => {
-      const a = (b.getAttribute('aria-label') || '').toLowerCase();
-      const t = (b.innerText || '').trim();
-      return a === 'close' || a === 'dismiss' || /^(×|✕|x|✗)$/i.test(t);
-    });
+    const btn =
+      [...d.querySelectorAll('button,[role="button"],[aria-label]')].find((b) => {
+        const a = (b.getAttribute('aria-label') || '').toLowerCase();
+        const t = (b.innerText || '').trim();
+        return a === 'close' || a === 'dismiss' || /^(×|✕|x|✗)$/i.test(t);
+      }) ||
+      [...d.querySelectorAll('[class*="close"]')].find((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.width <= 48 && r.height <= 48 && (b.innerText || '').trim().length <= 2;
+      });
     if (btn) {
       click(btn);
       closed++;
@@ -1032,7 +1037,8 @@ const COLLECT_PAGE_ERROR_TEXTS = `(() => {
   return [...document.querySelectorAll('[role="alert"], [role="status"], [class*="toast"], [class*="error"], [class*="modal"], [role="dialog"]')]
     .filter((el) => el.getClientRects().length > 0)
     .map((el) => (el.innerText || '').replace(/\\s+/g, ' ').trim())
-    .filter((t) => /violat|prohibit|moderation|nsfw|couldn.?t generate|unusual activity|insufficient|credit|shark|failed to generate|try again later|违规|敏感|审核|积分不足|余额不足|请求频繁/i.test(t))
+    // 禁止匹配裸词 credit：Dreamina 促销/团队套餐弹窗常含 "share credits" / "free credits"，会误判成生图失败
+    .filter((t) => /violat|prohibit|moderation|nsfw|couldn.?t generate|unusual activity|insufficient|(?:not|do not|don.?t) (?:have )?enough credits?|(?:out of |no (?:more |remaining )?)credits?|credits? (?:exhausted|depleted|limit)|shark|failed to generate|try again later|违规|敏感|审核|积分不足|余额不足|点数不足|请求频繁/i.test(t))
     .map((t) => t.slice(0, 220));
 })()`
 

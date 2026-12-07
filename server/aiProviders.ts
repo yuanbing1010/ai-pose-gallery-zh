@@ -2560,10 +2560,24 @@ function getMoarkModelSpec(modelId: string): MoarkModelSpec {
   }
 }
 
+function extractPoseHintFromRecipeLine(line: string): string {
+  const parts: string[] = []
+  const titleMatch = line.match(/(?:image\s+\d+|图\d+)(?:\[[^\]]+\])?\s*[（(]([^）)]+)[）)]/i)
+  if (titleMatch?.[1]?.trim()) {
+    parts.push(titleMatch[1].trim())
+  }
+  const cueMatch = line.match(/动作要领[：:]\s*([^）)]+)/)
+  if (cueMatch?.[1]?.trim()) {
+    parts.push(cueMatch[1].trim())
+  }
+  return parts.join('; ')
+}
+
 function buildEnglishFluxEditGrounding(
   selectedRefs: Array<{ source: ResolvedSource }>,
   usedCollapsedStitched: boolean,
-  refsOnly?: Array<{ source: ResolvedSource }>
+  refsOnly?: Array<{ source: ResolvedSource }>,
+  poseHint?: string
 ): string {
   const sourceList = usedCollapsedStitched
     ? refsOnly && refsOnly.length > 0
@@ -2583,7 +2597,7 @@ function buildEnglishFluxEditGrounding(
   })
   if (!poseIdx && !costumeIdx && !portraitIdx) {
     if (usedCollapsedStitched) {
-      return 'Replace the entire multi-panel reference collage with ONE single full-frame realistic photograph (no borders, no grid, no dark frame, no text). Seamlessly combine the subjects and visual elements from each panel into one natural continuous scene.'
+      return 'Replace the entire multi-panel reference collage with ONE single full-frame realistic photograph. Seamlessly combine the subjects and visual elements from each panel into one natural continuous scene.'
     }
     return ''
   }
@@ -2596,24 +2610,27 @@ function buildEnglishFluxEditGrounding(
   const refLabel = (idx: number) =>
     usedCollapsedStitched ? panelName(idx, sourceList.length) : `image ${idx}`
 
-  const clauses: string[] = []
-  if (portraitIdx) {
-    clauses.push(`the exact person (face, hair, skin tone) from ${refLabel(portraitIdx)}`)
-  } else {
-    clauses.push('a single person')
-  }
-  if (costumeIdx) {
-    clauses.push(`wearing the complete outfit from ${refLabel(costumeIdx)}`)
-  }
+  // 正向锚定且禁止出现 "standing pose" 等否定词，避免 FLUX Klein 蒸馏模型反向激活站姿
+  const personClause = portraitIdx
+    ? `the exact person (face, hair, skin tone) from ${refLabel(portraitIdx)}`
+    : 'a single real person'
+  const outfitClause = costumeIdx
+    ? `, wearing the complete outfit and accessories from ${refLabel(costumeIdx)} naturally fitted onto the posed body`
+    : ''
+
   if (poseIdx) {
-    clauses.push(
-      `strictly following the body pose, framing, and arm/hand position shown in ${refLabel(poseIdx)} (real human body with two natural arms inside the sleeves, ignoring any hanging empty sleeves or standing pose in other images)`
-    )
+    const poseTarget = poseHint ? `${refLabel(poseIdx)} (${poseHint})` : refLabel(poseIdx)
+    const poseLead = `Recreate the exact body posture, limb and hand placement, head tilt, and camera framing of the pose reference in ${poseTarget} as a real photograph depicting ${personClause}${outfitClause}`
+    if (usedCollapsedStitched) {
+      return `Replace the entire multi-panel reference collage with ONE single full-frame candid realistic photograph. ${poseLead}, in a clean bright natural studio setting.`
+    }
+    return `${poseLead}.`
   }
+
   if (usedCollapsedStitched) {
-    return `Replace the entire multi-panel reference collage with ONE single full-frame candid realistic photograph (no borders, no split screen, no dark frame, no text). Depict ${clauses.join(', ')}, in a clean bright natural studio setting.`
+    return `Replace the entire multi-panel reference collage with ONE single full-frame candid realistic photograph. Depict ${personClause}${outfitClause}, in a clean bright natural studio setting.`
   }
-  return `Single continuous realistic photograph of ${clauses.join(', ')}.`
+  return `Single continuous realistic photograph of ${personClause}${outfitClause}.`
 }
 
 function splitMoarkPromptAndNegative(
@@ -2636,14 +2653,20 @@ function splitMoarkPromptAndNegative(
       : replaceImageTagsWithOneBased(rawPrompt)
   let negativePrompt = ''
 
-  const grounding =
-    preferEnglish && opts?.selectedRefs && opts.selectedRefs.length > 0
-      ? buildEnglishFluxEditGrounding(opts.selectedRefs, usedCollapsedStitched, opts.refsOnly)
-      : ''
+  const slotSourceList = usedCollapsedStitched
+    ? opts?.refsOnly && opts.refsOnly.length > 0
+      ? opts.refsOnly
+      : opts?.selectedRefs || []
+    : opts?.selectedRefs || []
+  const hasPoseSlot = slotSourceList.some((item) => item.source.slot === 'pose')
+  const hasCostumeSlot = slotSourceList.some((item) => item.source.slot === 'costume')
+  const hasPortraitSlot = slotSourceList.some((item) => item.source.slot === 'portrait')
+  const hasAnyStructuredSlot = hasPoseSlot || hasCostumeSlot || hasPortraitSlot
 
   // 无论模型是否支持 negative_prompt，都必须剥离「避免：...」行，防止“多余手臂/分屏”等负向词泄漏进正向提示词触发白象效应
   const keptLines: string[] = []
   const negParts: string[] = []
+  let extractedPoseHint = ''
   for (const line of normalized.split(/\r?\n/)) {
     const m = line.match(/^\s*(?:避免|负向提示词|负面提示词|negative[_\s]*prompt)[：:]\s*(.+)$/i)
     if (m && m[1].trim()) {
@@ -2654,13 +2677,23 @@ function splitMoarkPromptAndNegative(
     if (preferEnglish && /^\s*[•\-*]?\s*约束[：:]/.test(line)) {
       continue
     }
-    // 纯英文模型（FLUX.1-Kontext-dev）在已有英文角色绑定时，剔除中文固定配方模板行，防止中文 token 退化为乱码噪声
-    if (
-      englishOnly &&
-      grounding &&
-      /^\s*(?:请根据提供的|[•\-*]?\s*(?:姿势|服装|人物|发型)[：:])/.test(line)
-    ) {
-      continue
+    // 已有英文角色绑定时仅剔除对应槽位的中文固定模板行，保留姿势名称/动作要领与纯文字槽位内容
+    if (englishOnly && preferEnglish && hasAnyStructuredSlot) {
+      if (/^\s*请根据提供的/.test(line)) {
+        continue
+      }
+      if (hasPoseSlot && /^\s*[•\-*]?\s*姿势[：:]/.test(line)) {
+        if (!extractedPoseHint) {
+          extractedPoseHint = extractPoseHintFromRecipeLine(line)
+        }
+        continue
+      }
+      if (hasCostumeSlot && /^\s*[•\-*]?\s*服装[：:]/.test(line)) {
+        continue
+      }
+      if (hasPortraitSlot && /^\s*[•\-*]?\s*(?:人物|发型)[：:]/.test(line)) {
+        continue
+      }
     }
     keptLines.push(line)
   }
@@ -2668,6 +2701,16 @@ function splitMoarkPromptAndNegative(
   if (supportsNegativePrompt && negParts.length > 0) {
     negativePrompt = negParts.join('，').slice(0, 600)
   }
+
+  const grounding =
+    preferEnglish && opts?.selectedRefs && opts.selectedRefs.length > 0
+      ? buildEnglishFluxEditGrounding(
+          opts.selectedRefs,
+          usedCollapsedStitched,
+          opts.refsOnly,
+          extractedPoseHint || undefined
+        )
+      : ''
 
   if (grounding) {
     normalized = normalized ? `${grounding}\n${normalized}` : grounding
@@ -2984,27 +3027,55 @@ async function runMoarkGeneration(args: {
   let moarkPrompt = splitPrompt.prompt
   const negativePrompt = splitPrompt.negativePrompt
 
-  // 纯英文模型（FLUX.1-Kontext-dev / flux-1-schnell）若提示词仍含中文，借助后台多模态/文本模型快速转译为英文
-  if (spec.englishOnly && /[\u4e00-\u9fff]/.test(moarkPrompt) && getVisionTargets) {
+  // 英文优先的 FLUX 模型：带姿势参考图时结合视觉模型把抽象人偶/姿势图转成具象正向英文动作描述，其余含中文时做文本转译
+  const poseRefForVision =
+    isEditMode && spec.preferEnglishEditGrounding
+      ? (usedCollapsedStitched ? refsOnly : selectedRefs).find(
+          (item) => item.source.slot === 'pose' && Boolean(item.loaded?.dataUrl)
+        )
+      : undefined
+  const shouldRewriteForFlux =
+    spec.englishOnly &&
+    Boolean(getVisionTargets) &&
+    (Boolean(poseRefForVision) || /[\u4e00-\u9fff]/.test(moarkPrompt))
+  if (shouldRewriteForFlux && getVisionTargets) {
     try {
       const targets = await getVisionTargets()
       if (targets.length > 0) {
+        const visionImages: Array<{ mime: string; base64: string; label?: string }> = []
+        if (poseRefForVision?.loaded?.dataUrl) {
+          const commaIdx = poseRefForVision.loaded.dataUrl.indexOf(',')
+          const base64 = commaIdx >= 0 ? poseRefForVision.loaded.dataUrl.slice(commaIdx + 1) : ''
+          if (base64) {
+            visionImages.push({
+              mime: poseRefForVision.loaded.mime,
+              base64,
+              label: 'Pose reference image',
+            })
+          }
+        }
+        const hasPoseVision = visionImages.length > 0
         const translated = await runMultiImageVisionPrompt({
           env,
           targets,
-          images: [],
-          systemInstruction:
-            'You translate image generation and editing prompts into concise, vivid, natural English for FLUX.1 models. Preserve all image/panel references (image 1, image 2, left panel, middle panel, right panel) accurately. Output ONLY the final English prompt with no quotes or explanation.',
+          images: visionImages,
+          systemInstruction: hasPoseVision
+            ? 'You write concise, vivid, positive-only English prompts for FLUX multi-image editing. Preserve every image/panel reference (image 1, image 2, image 3, left panel, middle panel, right panel) accurately. Inspect the attached pose reference image and explicitly describe the exact camera angle, framing (e.g. full-body head to toe), body posture (sitting on floor, kneeling, bending forward, crouching, etc.), torso lean, head tilt, exact leg/knee/foot placement, exact arm/elbow/hand placement, and floor/surface contact in concrete neutral English. Translate any Chinese details into natural English. Use strictly positive phrasing (never write "no", "not", "without", "ignoring", "mannequin", "sketch", "line art", or "standing" unless the pose is actually standing upright). Output ONLY the final English prompt under 1200 characters with no quotes or explanation.'
+            : 'You translate image generation and editing prompts into concise, vivid, natural English for FLUX models. Preserve all image/panel references (image 1, image 2, left panel, middle panel, right panel) accurately. Output ONLY the final English prompt with no quotes or explanation.',
           userPrompt: moarkPrompt,
           timeoutMs: 12_000,
         })
         const cleanEn = translated.text.trim().replace(/^["']|["']$/g, '')
-        if (cleanEn && !/[\u4e00-\u9fff]/.test(cleanEn)) {
+        const keepsRefAnchors =
+          !hasPoseVision ||
+          selectedRefs.length <= 1 ||
+          /(?:image\s+\d+|panel)/i.test(cleanEn)
+        if (cleanEn.length >= 20 && !/[\u4e00-\u9fff]/.test(cleanEn) && keepsRefAnchors) {
           moarkPrompt = cleanEn.slice(0, 2000)
         }
       }
     } catch {
-      // 翻译通道不可用时静默回退，不阻断生图主流程
+      // 视觉/翻译通道不可用时静默回退，不阻断生图主流程
     }
   }
 

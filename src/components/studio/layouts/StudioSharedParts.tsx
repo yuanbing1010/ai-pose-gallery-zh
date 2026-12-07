@@ -296,7 +296,7 @@ export function StudioGeneratingAndFailedOverlay({
         surface === 'darkroom' && 'dark text-[#F5F1E8]',
         s.showFailedStage
           ? 'max-h-full max-w-md gap-2 overflow-y-auto px-2 py-1'
-          : 'max-w-sm gap-3'
+          : 'max-w-sm gap-1.5 sm:gap-3'
       )}
     >
       <GeneratingSpriteStage
@@ -419,7 +419,7 @@ export function StudioGeneratingAndFailedOverlay({
           role="status"
           aria-live="polite"
           className={cn(
-            'w-full space-y-2.5 rounded-2xl p-3',
+            'w-full space-y-2 rounded-2xl p-2.5 sm:space-y-2.5 sm:p-3',
             surface === 'darkroom'
               ? 'border border-white/10 bg-[#161513]/82 backdrop-blur-xl'
               : 'border border-border/80 bg-card/90 shadow-sm backdrop-blur-md'

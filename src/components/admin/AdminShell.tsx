@@ -310,7 +310,7 @@ export function AdminShell({
               </SheetTrigger>
               <SheetContent
                 side="left"
-                className="flex w-72 flex-col justify-between rounded-none border-r border-zinc-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-zinc-950 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50"
+                className="flex flex-col justify-between rounded-none border-r border-zinc-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-zinc-950 data-[side=left]:w-72 data-[side=left]:max-w-[85vw] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50"
               >
                 <SheetHeader className="sr-only">
                   <SheetTitle>管理控制台导航</SheetTitle>

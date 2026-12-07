@@ -1677,12 +1677,13 @@ export function GeneratingSpriteStage({
   return (
     <div
       ref={offscreenRef}
-      className="relative flex h-44 w-56 shrink-0 flex-col items-center justify-center"
+      className="relative flex h-34 w-44 shrink-0 items-center justify-center sm:h-44 sm:w-56"
     >
+      <div className="relative flex h-44 w-56 shrink-0 scale-[0.76] flex-col items-center justify-center pt-2 sm:scale-100 sm:pt-0">
       {/* 3D 画师小精灵落位槽（舞台刻度环与高度在工作/失败态保持一致，零 44px 跳变） */}
       <div
         data-monitor-sprite-slot
-        className="relative z-20 -mt-5 flex size-28 items-center justify-center"
+        className="relative z-20 -mt-2 flex size-28 items-center justify-center sm:-mt-5"
       >
         <span
           aria-hidden="true"
@@ -1782,6 +1783,7 @@ export function GeneratingSpriteStage({
             background: 'radial-gradient(closest-side, #000000 0%, transparent 100%)',
           }}
         />
+      </div>
       </div>
     </div>
   )

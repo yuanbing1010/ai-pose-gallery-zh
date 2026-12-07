@@ -350,20 +350,20 @@ export function NotificationCenter({
       <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
         <SheetContent
           side="right"
-          className="flex w-[94vw] flex-col gap-0 border-l border-border bg-background p-0 text-foreground sm:max-w-[440px]"
+          className="flex flex-col gap-0 overflow-x-hidden border-l border-border bg-background p-0 text-foreground data-[side=right]:w-[92vw] sm:data-[side=right]:max-w-[440px]"
         >
-          <SheetHeader className="shrink-0 border-b border-border/80 px-4 py-3.5 pr-12 text-left">
-            <div className="flex items-center justify-between gap-2">
-              <SheetTitle className="flex items-center gap-2 text-base font-extrabold tracking-tight">
-                <MegaphoneIcon className="size-4 text-[#E5A918]" />
+          <SheetHeader className="shrink-0 border-b border-border/80 px-3.5 py-3.5 pr-12 text-left sm:px-4">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <SheetTitle className="flex min-w-0 items-center gap-1.5 text-sm font-extrabold tracking-tight whitespace-nowrap sm:gap-2 sm:text-base">
+                <MegaphoneIcon className="size-4 shrink-0 text-[#E5A918]" />
                 <span>通知中心</span>
                 {unreadCount > 0 && (
-                  <span className="rounded-full bg-[#D9381E]/12 px-2 py-0.5 font-mono text-xs font-semibold text-[#C42F16] dark:text-[#FF7A63]">
+                  <span className="shrink-0 rounded-full bg-[#D9381E]/12 px-2 py-0.5 font-mono text-xs font-semibold whitespace-nowrap text-[#C42F16] dark:text-[#FF7A63]">
                     {unreadCount} 未读
                   </span>
                 )}
               </SheetTitle>
-              <div className="flex items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1.5">
                 {user && unreadCount > 0 && (
                   <Button
                     type="button"
@@ -371,9 +371,9 @@ export function NotificationCenter({
                     size="sm"
                     disabled={markingAll}
                     onClick={() => void handleMarkAllRead()}
-                    className="h-7 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                    className="h-7 shrink-0 rounded-full px-2 text-xs whitespace-nowrap text-muted-foreground hover:text-foreground sm:px-2.5"
                   >
-                    <CheckCheckIcon className="size-3.5" />
+                    <CheckCheckIcon className="size-3.5 shrink-0" />
                     <span>全部已读</span>
                   </Button>
                 )}

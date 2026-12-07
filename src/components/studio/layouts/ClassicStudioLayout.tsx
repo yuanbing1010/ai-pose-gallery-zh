@@ -975,6 +975,7 @@ export function ClassicStudioLayout({
               <span
                 className={cn(
                   'atelier-glass inline-flex h-8 shrink-0 items-center gap-2 rounded-full px-3 text-xs font-semibold tabular-nums',
+                  (s.showGeneratingState || s.showForegroundQueued) && 'hidden sm:inline-flex',
                   s.showGeneratingState
                     ? 'border-[#E5A918]/50 text-[#855B00] dark:text-[#F5C443]'
                     : s.generationError
@@ -1046,8 +1047,8 @@ export function ClassicStudioLayout({
         {/* 主核心展示区域（高度恒定，不受抽屉开关挤压；小画家作画/交作业浮层绝对居中） */}
         <div className="relative flex min-h-0 w-full flex-1 items-center justify-center px-4 pt-20 pb-2 sm:px-8 sm:pt-16">
           {(s.showGeneratingState || s.showDeliveryScene || s.showFailedStage) && (
-            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-4 pt-14 pb-2 sm:px-8">
-              <div className="pointer-events-auto flex w-full justify-center">
+            <div className="pointer-events-none absolute inset-x-0 top-13 bottom-0 z-20 flex overflow-y-auto px-3 py-1.5 sm:top-14 sm:px-8 sm:py-2">
+              <div className="pointer-events-auto my-auto flex w-full justify-center">
                 <StudioGeneratingAndFailedOverlay s={s} surface={isDark ? 'darkroom' : 'default'} />
               </div>
             </div>
@@ -1244,7 +1245,12 @@ export function ClassicStudioLayout({
          * 2. 底部胶片历史缩略带（常驻稳定高度，支持键盘 ←/→ 翻阅；原地局部改图态隐藏以留出最大作画空间）
          * ==================================================================== */}
         {s.recentHistory.length > 0 && !s.inpaintMode && (
-          <div className="z-20 mx-auto mb-2 flex w-full max-w-[940px] items-center gap-2 px-3 sm:px-4">
+          <div
+            className={cn(
+              'z-20 mx-auto mb-2 flex w-full max-w-[940px] items-center gap-2 px-3 sm:px-4',
+              (s.showGeneratingState || s.showDeliveryScene || s.showFailedStage) && 'hidden sm:flex'
+            )}
+          >
             <div className="ed-fade-mask-x no-scrollbar min-w-0 flex-1 overflow-x-auto py-0.5 pr-4">
               <div className="mx-auto flex w-max items-center gap-1.5">
                 {s.recentHistory.map((h) => {

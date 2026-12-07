@@ -135,7 +135,7 @@ export function ShowcaseNavbar() {
                 <MenuIcon className="size-5" />
               </button>
             </SheetTrigger>
-            <SheetContent side="left" className="flex w-72 flex-col border-r border-border bg-background pb-[max(1rem,env(safe-area-inset-bottom))] text-foreground">
+            <SheetContent side="left" className="flex flex-col border-r border-border bg-background pb-[max(1rem,env(safe-area-inset-bottom))] text-foreground data-[side=left]:w-72 data-[side=left]:max-w-[85vw]">
               <SheetHeader className="shrink-0">
                 <SheetTitle className="flex items-center gap-2.5 text-left">
                   <BrandMark />
