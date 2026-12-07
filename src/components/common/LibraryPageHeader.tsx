@@ -106,8 +106,12 @@ export function LibraryPageHeader({
         {/* 右侧：搜索胶囊 + 取景器切角筛选按钮 + 列密度 */}
         <div className="flex flex-wrap items-center gap-2.5">
           <div
-            onPointerEnter={() => searchIconRef.current?.startAnimation()}
-            onPointerLeave={() => searchIconRef.current?.stopAnimation()}
+            onPointerEnter={(e) => {
+              if (e.pointerType === 'mouse') searchIconRef.current?.startAnimation()
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType === 'mouse') searchIconRef.current?.stopAnimation()
+            }}
             className="relative flex h-9 w-full items-center rounded-full border border-border bg-card pr-2 pl-3.5 shadow-[inset_0_1px_2px_rgba(18,17,16,0.04)] transition-colors focus-within:border-foreground/45 sm:w-64 dark:shadow-none"
           >
             <AnimatedSearchIcon
@@ -170,8 +174,12 @@ export function LibraryPageHeader({
             <button
               type="button"
               onClick={onResetFilters}
-              onPointerEnter={() => resetIconRef.current?.startAnimation()}
-              onPointerLeave={() => resetIconRef.current?.stopAnimation()}
+              onPointerEnter={(e) => {
+                if (e.pointerType === 'mouse') resetIconRef.current?.startAnimation()
+              }}
+              onPointerLeave={(e) => {
+                if (e.pointerType === 'mouse') resetIconRef.current?.stopAnimation()
+              }}
               aria-label="重置筛选"
               title="重置筛选"
               className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-[scale,border-color,color,background-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 hover:bg-secondary/60 hover:text-foreground active:scale-95"

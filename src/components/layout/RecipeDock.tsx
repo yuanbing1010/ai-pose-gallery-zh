@@ -288,8 +288,12 @@ export function RecipeDock() {
             type="button"
             disabled={randomizing}
             onClick={handleRandom}
-            onPointerEnter={() => miniDiceIconRef.current?.startAnimation()}
-            onPointerLeave={() => miniDiceIconRef.current?.stopAnimation()}
+            onPointerEnter={(e) => {
+              if (e.pointerType === 'mouse') miniDiceIconRef.current?.startAnimation()
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType === 'mouse') miniDiceIconRef.current?.stopAnimation()
+            }}
             aria-label="随机抽一套配方"
             title="随机抽一套配方"
             className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95 disabled:cursor-wait disabled:opacity-50 sm:size-8"
@@ -820,8 +824,12 @@ export function RecipeDock() {
                 type="button"
                 disabled={randomizing}
                 onClick={handleRandom}
-                onPointerEnter={() => diceIconRef.current?.startAnimation()}
-                onPointerLeave={() => diceIconRef.current?.stopAnimation()}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') diceIconRef.current?.startAnimation()
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === 'mouse') diceIconRef.current?.stopAnimation()
+                }}
                 className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-wait disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3.5"
               >
                 <AnimatedDicesIcon
@@ -857,8 +865,12 @@ export function RecipeDock() {
                 to="/studio"
                 search={{ mode: 'recipe' }}
                 data-dock-cta
-                onPointerEnter={() => sparklesIconRef.current?.startAnimation()}
-                onPointerLeave={() => sparklesIconRef.current?.stopAnimation()}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') sparklesIconRef.current?.startAnimation()
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === 'mouse') sparklesIconRef.current?.stopAnimation()
+                }}
                 className={cn(
                   'group relative inline-flex h-11 w-full items-center justify-center gap-1.5 overflow-hidden rounded-full px-3 text-xs font-semibold whitespace-nowrap transition-[scale,background-color,opacity] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-10 sm:px-5 sm:text-sm',
                   isHome

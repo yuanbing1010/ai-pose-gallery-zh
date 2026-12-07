@@ -592,7 +592,9 @@ export function StudioAspectResolutionControls({
                 onPointerEnter={(e) => {
                   if (e.pointerType === 'mouse') setHover(opt.id)
                 }}
-                onFocus={() => setHover(opt.id)}
+                onFocus={(e) => {
+                  if (e.currentTarget.matches(':focus-visible')) setHover(opt.id)
+                }}
                 onBlur={() => setHover(null)}
                 className={cn(
                   'relative flex h-11 min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 transition-[transform,scale,translate,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-9 sm:flex-row sm:gap-1.5 sm:px-1.5 sm:py-0',

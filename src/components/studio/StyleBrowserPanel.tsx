@@ -180,9 +180,15 @@ export function StyleBrowserPanel({
         role="radio"
         aria-checked={selected}
         onClick={() => selectStyle(item.key)}
-        onMouseEnter={() => onHoverChange?.(item.key)}
-        onMouseLeave={() => onHoverChange?.(null)}
-        onFocus={() => onHoverChange?.(item.key)}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'mouse') onHoverChange?.(item.key)
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === 'mouse') onHoverChange?.(null)
+        }}
+        onFocus={(e) => {
+          if (e.currentTarget.matches(':focus-visible')) onHoverChange?.(item.key)
+        }}
         onBlur={() => onHoverChange?.(null)}
         className={cn(
           'group relative flex flex-col overflow-hidden rounded-xl border text-left transition-[transform,scale,translate,border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.98]',

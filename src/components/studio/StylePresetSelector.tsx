@@ -52,7 +52,9 @@ function StyleSwatchStrip({
       ref={railRef}
       role="radiogroup"
       aria-label="选择画风预设"
-      onPointerLeave={() => onHoverChange?.(null)}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') onHoverChange?.(null)
+      }}
       className="ed-fade-mask-x no-scrollbar flex flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain py-1 pr-6 pl-0.5"
     >
       {items.map((item, idx) => {
@@ -71,7 +73,10 @@ function StyleSwatchStrip({
             onPointerEnter={(e) => {
               if (e.pointerType === 'mouse') onHoverChange?.(item.key)
             }}
-            onFocus={() => onHoverChange?.(item.key)}
+            onFocus={(e) => {
+              if (e.currentTarget.matches(':focus-visible')) onHoverChange?.(item.key)
+            }}
+            onBlur={() => onHoverChange?.(null)}
             onClick={(e) => {
               playBrassDialTick()
               onSelect(item.key)

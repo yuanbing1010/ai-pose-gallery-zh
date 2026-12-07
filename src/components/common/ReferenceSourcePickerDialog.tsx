@@ -650,7 +650,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
           ) : null}
 
           {card.visualOnly && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/78 via-black/35 to-transparent px-2.5 pt-6 pb-2 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/78 via-black/35 to-transparent px-2.5 pt-6 pb-2 opacity-100 transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100">
               <div className="truncate pr-7 text-xs font-medium text-white">{card.title}</div>
             </div>
           )}

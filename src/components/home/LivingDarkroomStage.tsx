@@ -263,7 +263,9 @@ function HeroSpriteSlot({
           if (e.pointerType !== 'mouse') return
           onHoverChange(false)
         }}
-        onFocus={() => onHoverChange(true)}
+        onFocus={(e) => {
+          if (e.currentTarget.matches(':focus-visible')) onHoverChange(true)
+        }}
         onBlur={() => onHoverChange(false)}
         onClick={onClick}
         className={cn(

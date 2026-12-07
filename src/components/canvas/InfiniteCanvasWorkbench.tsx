@@ -282,8 +282,14 @@ const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
                 strokeWidth={18}
                 strokeLinecap="round"
                 style={{ pointerEvents: 'stroke' }}
-                onMouseEnter={() => setHoveredEdgeId(edge.id)}
-                onMouseLeave={() => setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') setHoveredEdgeId(edge.id)
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === 'mouse') {
+                    setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))
+                  }
+                }}
               />
             </g>
           )
@@ -310,8 +316,14 @@ const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
             type="button"
             data-canvas-interactive="true"
             data-canvas-edge-cut={edge.id}
-            onMouseEnter={() => setHoveredEdgeId(edge.id)}
-            onMouseLeave={() => setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))}
+            onPointerEnter={(e) => {
+              if (e.pointerType === 'mouse') setHoveredEdgeId(edge.id)
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType === 'mouse') {
+                setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))
+              }
+            }}
             onClick={(e) => {
               e.stopPropagation()
               onCutEdge(edge.id)
@@ -325,7 +337,7 @@ const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
               "absolute top-0 left-0 z-15 flex size-6 cursor-pointer items-center justify-center rounded-full border shadow-sm transition-[scale,opacity,background-color,border-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-2.5 before:content-[''] active:scale-95",
               isEdgeHovered
                 ? 'scale-110 border-[#D9381E] bg-[#D9381E] text-white opacity-100'
-                : 'border-border/90 bg-card/95 text-muted-foreground opacity-30 hover:scale-110 hover:border-[#D9381E] hover:bg-[#D9381E] hover:text-white hover:opacity-100'
+                : 'border-border/90 bg-card/95 text-muted-foreground opacity-85 hover:scale-110 hover:border-[#D9381E] hover:bg-[#D9381E] hover:text-white hover:opacity-100 [@media(hover:hover)]:opacity-30'
             )}
           >
             <XIcon className="size-3" />

@@ -581,8 +581,12 @@ export function ShowcaseNavbar() {
           <button
             type="button"
             onClick={openGlobalCommandPalette}
-            onPointerEnter={() => searchIconRef.current?.startAnimation()}
-            onPointerLeave={() => searchIconRef.current?.stopAnimation()}
+            onPointerEnter={(e) => {
+              if (e.pointerType === 'mouse') searchIconRef.current?.startAnimation()
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType === 'mouse') searchIconRef.current?.stopAnimation()
+            }}
             aria-label={`全局快捷搜索 (${formatShortcut('K')})`}
             title={`全局快捷搜索 (${formatShortcut('K')})`}
             className="relative inline-flex size-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/75 bg-card/85 text-xs text-foreground/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] transition-[scale,border-color,color,background-color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1 before:content-[''] hover:border-foreground/30 hover:text-foreground active:scale-95 sm:w-auto sm:px-2.5 sm:before:hidden dark:shadow-none"
@@ -600,8 +604,12 @@ export function ShowcaseNavbar() {
             aria-label={isDark ? '切换到浅色模式' : '切换到深色模式'}
             title={isDark ? '切换到浅色模式' : '切换到深色模式'}
             onClick={handleToggleTheme}
-            onPointerEnter={() => themeIconRef.current?.startAnimation()}
-            onPointerLeave={() => themeIconRef.current?.stopAnimation()}
+            onPointerEnter={(e) => {
+              if (e.pointerType === 'mouse') themeIconRef.current?.startAnimation()
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType === 'mouse') themeIconRef.current?.stopAnimation()
+            }}
             className="relative inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-muted-foreground transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1 before:content-[''] hover:border-border/75 hover:bg-card/75 hover:text-foreground active:scale-95 sm:before:hidden"
           >
             {isDark ? (

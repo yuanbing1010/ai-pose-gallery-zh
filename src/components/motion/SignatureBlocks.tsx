@@ -283,10 +283,13 @@ export function ViewfinderButton({
         onClick?.()
       }}
       onPointerEnter={(e) => {
-        if (!disabled && e.pointerType === 'mouse') playBrassDialTick()
+        if (e.pointerType !== 'mouse') return
+        if (!disabled) playBrassDialTick()
         onPointerEnter?.()
       }}
-      onPointerLeave={onPointerLeave}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') onPointerLeave?.()
+      }}
       variants={{
         rest: { y: 0, scale: 1 },
         hover: { y: -1, scale: 1 },

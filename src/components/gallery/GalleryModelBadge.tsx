@@ -76,8 +76,12 @@ export function GalleryModelBadge({
 
   return (
     <span
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') setHovered(true)
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') setHovered(false)
+      }}
       className={cn(
         'inline-flex items-center gap-1.5 rounded-full border border-border/90 bg-secondary/75 py-0.5 pr-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30',
         badge.providerId ? 'pl-1' : 'pl-2.5',
