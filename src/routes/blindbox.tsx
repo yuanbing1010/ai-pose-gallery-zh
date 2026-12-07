@@ -5,12 +5,14 @@ import { Skeleton } from '@/components/ui/skeleton'
 
 export const Route = createFileRoute('/blindbox')({
   staticData: { title: '盲盒抽卡' },
-  loader: ({ context }) =>
-    Promise.all([
+  loader: ({ context, preload }) => {
+    if (preload) return
+    return Promise.all([
       context.queryClient.ensureQueryData(posesQuery),
       context.queryClient.ensureQueryData(costumesQuery),
       context.queryClient.ensureQueryData(portraitsQuery),
-    ]),
+    ])
+  },
   pendingComponent: () => (
     <div className="flex min-h-[calc(100dvh-11rem)] flex-1 flex-col items-center justify-center gap-6 px-4">
       <Skeleton className="h-6 w-56 rounded-full" />

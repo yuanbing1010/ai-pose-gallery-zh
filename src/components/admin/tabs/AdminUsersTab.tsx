@@ -25,9 +25,9 @@ import {
   fetchAdminUsersApi,
   updateAdminUserApi,
   updateUserStatusApi,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
-import { useStudio } from '@/store/studioStore'
+import { useStudioShallow } from '@/store/studioStore'
 import type { AdminUserItem, CreditLedgerItem, PublicUser, UserRole, UserStatus } from '@/types/gallery'
 import {
   AdminBadge,
@@ -72,9 +72,9 @@ export function AdminUsersTab({
   onConfirm,
   onRefreshBootstrap,
 }: AdminUsersTabProps) {
-  const { platform } = useStudio()
+  const registerBonusCredits = useStudioShallow((s) => s.platform.registerBonusCredits)
   const [liveBonusCredits, setLiveBonusCredits] = useState<number>(
-    () => platform.registerBonusCredits ?? 50
+    () => registerBonusCredits ?? 50
   )
   const defaultBonusCredits = String(liveBonusCredits)
   const [subView, setSubView] = useState<UsersSubView>('members')
@@ -132,15 +132,14 @@ export function AdminUsersTab({
     onLoadingChange(true)
     try {
       if (subView === 'members') {
-        const [uRes, settingsRes] = await Promise.all([
-          fetchAdminUsersApi(appliedUserQuery.trim(), 60, usersOffset, userFilter),
-          fetchAdminSettingsApi().catch(() => null),
-        ])
+        const uRes = await fetchAdminUsersApi(
+          appliedUserQuery.trim(),
+          60,
+          usersOffset,
+          userFilter
+        )
         setUsers(uRes.users)
         setUsersTotal(uRes.total)
-        if (settingsRes?.platform) {
-          setLiveBonusCredits(settingsRes.platform.registerBonusCredits)
-        }
       } else {
         const lRes = await fetchAdminLedgerApi({
           limit: 50,
@@ -190,6 +189,20 @@ export function AdminUsersTab({
     }, 0)
     return () => window.clearTimeout(timer)
   }, [loadData, reloadTick])
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchAdminSettingsApi()
+      .then((settingsRes) => {
+        if (!cancelled && settingsRes?.platform) {
+          setLiveBonusCredits(settingsRes.platform.registerBonusCredits)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [reloadTick])
 
   const openCreateDialog = useCallback(() => {
     setCreatedCredential(null)

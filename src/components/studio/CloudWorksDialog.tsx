@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import {
   BanIcon,
   CheckIcon,
@@ -72,7 +72,7 @@ export interface CloudWorksDialogProps {
   onBatchDelete: (ids: string[]) => Promise<void>
 }
 
-export function CloudWorksDialog({
+function CloudWorksDialogInner({
   open,
   onOpenChange,
   history,
@@ -111,7 +111,11 @@ export function CloudWorksDialog({
   })
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setBatchMode(false)
+      setSelectedIds(new Set())
+      return
+    }
     let active = true
     const sync = () => {
       void getAutoSaveState().then((st) => {
@@ -224,10 +228,9 @@ export function CloudWorksDialog({
   }
 
   const toggleBatchMode = () => {
-    setBatchMode((prev) => {
-      if (prev) setSelectedIds(new Set())
-      return !prev
-    })
+    const next = !batchMode
+    setBatchMode(next)
+    if (!next) setSelectedIds(new Set())
   }
 
   const handleSelectAllFiltered = () => {
@@ -494,15 +497,38 @@ export function CloudWorksDialog({
               <SearchIcon className="size-7 text-muted-foreground/60" />
               <div className="text-sm font-bold text-foreground">没有匹配的作品记录</div>
               <p className="text-xs text-muted-foreground">试试调整搜索关键词、状态或画笔筛选。</p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={resetFilters}
-                className="rounded-full text-xs"
-              >
-                清除全部筛选
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={resetFilters}
+                  className="rounded-full text-xs"
+                >
+                  清除全部筛选
+                </Button>
+                {onLoadMore && history.length < effectiveTotal && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={loadingMore}
+                    onClick={async () => {
+                      if (loadingMore) return
+                      setLoadingMore(true)
+                      try {
+                        await onLoadMore()
+                      } finally {
+                        setLoadingMore(false)
+                      }
+                    }}
+                    className="rounded-full text-xs"
+                  >
+                    {loadingMore && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+                    <span>{loadingMore ? '加载中…' : '加载更多云端作品'}</span>
+                  </Button>
+                )}
+              </div>
             </div>
           ) : (
             <>
@@ -547,6 +573,8 @@ export function CloudWorksDialog({
                           <img
                             src={h.imageUrl}
                             alt={h.recipeSummary}
+                            loading="lazy"
+                            decoding="async"
                             className="h-full w-full object-cover object-top transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none"
                           />
                         </button>
@@ -577,12 +605,14 @@ export function CloudWorksDialog({
                         </div>
                       ) : h.status === 'queued' ? (
                         <div className="flex h-full min-h-[168px] flex-col items-center justify-center gap-1.5 p-3 text-center">
-                          <ClockIcon className="size-6 text-[#B88300] dark:text-[#E5A918]" />
+                          <ClockIcon className="size-6 text-[#855B00] dark:text-[#E5A918]" />
                           <span className="text-xs font-bold text-foreground">
                             第 {h.queueInfo?.position ?? '—'} 位
                           </span>
                           <span className="text-xs text-muted-foreground">
-                            前有 {h.queueInfo?.aheadCount ?? 0} 项
+                            {(h.queueInfo?.aheadCount ?? 0) > 0
+                              ? `前有 ${h.queueInfo!.aheadCount} 项`
+                              : '即将轮到'}
                           </span>
                           {foregroundJobId !== h.id && (
                             <Button
@@ -654,7 +684,13 @@ export function CloudWorksDialog({
                         <div className="flex items-start justify-between gap-2">
                           <button
                             type="button"
-                            onClick={() => onOpenDetail(h)}
+                            onClick={() => {
+                              if (batchMode && deletable) {
+                                toggleSelect(h.id)
+                              } else {
+                                onOpenDetail(h)
+                              }
+                            }}
                             className="min-w-0 flex-1 text-left text-xs font-extrabold leading-snug text-foreground hover:underline sm:text-sm"
                           >
                             <span className="line-clamp-1">{h.recipeSummary}</span>
@@ -666,9 +702,14 @@ export function CloudWorksDialog({
                           <span className="rounded-md border border-border/80 bg-secondary/55 px-1.5 py-0.5 font-medium text-foreground dark:bg-muted/40">
                             {h.profileName || '默认画笔'}
                           </span>
-                          <span className="rounded-md border border-border/80 bg-secondary/55 px-1.5 py-0.5 font-mono text-foreground dark:bg-muted/40">
+                          <span className="rounded-md border border-border/80 bg-secondary/55 px-1.5 py-0.5 text-foreground dark:bg-muted/40">
                             {formatAspectRatioLabel(h.aspectRatio)}
-                            {h.resolution ? ` · ${h.resolution}` : ''}
+                            {h.resolution ? (
+                              <>
+                                {' · '}
+                                <span className="font-mono tabular-nums">{h.resolution}</span>
+                              </>
+                            ) : null}
                           </span>
                           {duration && (
                             <span className="rounded-md border border-border/80 bg-secondary/55 px-1.5 py-0.5 font-mono tabular-nums text-muted-foreground dark:bg-muted/40">
@@ -708,7 +749,7 @@ export function CloudWorksDialog({
                       {/* 底部高频操作栏（最多 4 项清晰操作；其余对比/设为参考/衍生工具在点击封面进入详情后使用） */}
                       <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/70 pt-2">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {h.snapshot?.recipe && !isKitJob && (
+                          {h.snapshot?.recipe && !isKitJob && !h.snapshot?.localEdit && (
                             <>
                               <button
                                 type="button"
@@ -719,21 +760,24 @@ export function CloudWorksDialog({
                                 <RotateCcwIcon className="size-3" />
                                 <span>套用</span>
                               </button>
-                              {!isRunningJob && (
-                                <button
-                                  type="button"
-                                  title={
-                                    resolveRegenCost(h) > 0
-                                      ? `沿用原参数重新生成（预计 ${resolveRegenCost(h)} 积分）`
-                                      : '沿用原参数重新生成'
-                                  }
-                                  onClick={() => setPendingRegenerateItem(h)}
-                                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border/75 bg-background px-2 text-xs font-semibold text-[var(--skin-accent)] transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[var(--skin-accent)]/10 active:scale-95"
-                                >
-                                  <SparklesIcon className="size-3" />
-                                  <span>重新生成</span>
-                                </button>
-                              )}
+                              {!isRunningJob && (() => {
+                                const regenCost = resolveRegenCost(h)
+                                return (
+                                  <button
+                                    type="button"
+                                    title={
+                                      regenCost > 0
+                                        ? `沿用原参数重新生成（预计 ${regenCost} 积分）`
+                                        : '沿用原参数重新生成'
+                                    }
+                                    onClick={() => setPendingRegenerateItem(h)}
+                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border/75 bg-background px-2 text-xs font-semibold text-[var(--skin-accent)] transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[var(--skin-accent)]/10 active:scale-95"
+                                  >
+                                    <SparklesIcon className="size-3" />
+                                    <span>重新生成</span>
+                                  </button>
+                                )
+                              })()}
                             </>
                           )}
 
@@ -821,9 +865,9 @@ export function CloudWorksDialog({
             <AlertDialogAction
               variant="destructive"
               disabled={batchDeleting}
-              onClick={() => {
-                setBatchDeleteConfirmOpen(false)
-                void handleBatchDeleteConfirm()
+              onClick={(e) => {
+                e.preventDefault()
+                void handleBatchDeleteConfirm().then(() => setBatchDeleteConfirmOpen(false))
               }}
             >
               {batchDeleting ? '删除中…' : `确认删除 (${selectedIds.size})`}
@@ -873,3 +917,8 @@ export function CloudWorksDialog({
     </Dialog>
   )
 }
+
+export const CloudWorksDialog = memo(
+  CloudWorksDialogInner,
+  (prev, next) => !prev.open && !next.open
+)

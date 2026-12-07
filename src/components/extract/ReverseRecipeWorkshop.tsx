@@ -73,7 +73,7 @@ import {
 } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { compressReferenceBlob } from '@/services/aiGenerator'
-import { useStudio } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
   getEffectiveProfileCreditCost,
   getProfileModeCompatibility,
@@ -186,7 +186,7 @@ function createSourceDraftFromUrl(
           ? '来自我的素材'
           : sourceKind === 'passed'
             ? '站内带入'
-            : '来自作品集',
+            : '来自我的作品',
   }
 }
 
@@ -430,16 +430,29 @@ export function ReverseRecipeWorkshop({
   const prefersReduced = useReducedMotion()
   const {
     user,
+    bootstrapLoaded,
     platform,
     providers,
     providersLoaded,
     selectedProvider,
     selectedProfileByProvider,
     selectedResolutionByProfile,
+    history,
+  } = useStudioShallow((s) => ({
+    user: s.user,
+    bootstrapLoaded: s.bootstrapLoaded,
+    platform: s.platform,
+    providers: s.providers,
+    providersLoaded: s.providersLoaded,
+    selectedProvider: s.selectedProvider,
+    selectedProfileByProvider: s.selectedProfileByProvider,
+    selectedResolutionByProfile: s.selectedResolutionByProfile,
+    history: s.history,
+  }))
+  const {
     setSelectedProvider,
     setSelectedProfileForProvider,
     setSelectedResolutionForProfile,
-    history,
     openAuthModal,
     openAccountModal,
     setStudioMode,
@@ -452,7 +465,7 @@ export function ReverseRecipeWorkshop({
     setPortrait,
     addExtraImage,
     refreshBootstrap,
-  } = useStudio()
+  } = useStudioActions()
 
   const initialSession = useMemo(() => readExtractSession(), [])
   const matchesInitialSession = Boolean(
@@ -551,17 +564,21 @@ export function ReverseRecipeWorkshop({
     return Math.max(1, qCfg.maxUserConcurrency)
   }, [platform.queueConfig])
 
-  // 会话级现场保留（防抖写入，避免 SSE 进度推送期间频繁同步 JSON.stringify）
+  // 会话级现场保留（防抖写入，卸载时立即落盘确保最新 jobId 不丢失）
+  const persistPayloadRef = useRef<ExtractSessionSnapshot | null>(null)
+  persistPayloadRef.current = {
+    userId: user?.id ?? restoredUserIdRef.current,
+    source,
+    selectedChannels,
+    presetByChannel,
+    channelStates: settleChannelStatesForPersist(channelStates),
+  }
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      const ownerId = user?.id ?? restoredUserIdRef.current
-      writeExtractSession({
-        userId: ownerId,
-        source,
-        selectedChannels,
-        presetByChannel,
-        channelStates: settleChannelStatesForPersist(channelStates),
-      })
+      if (persistPayloadRef.current) {
+        writeExtractSession(persistPayloadRef.current)
+      }
     }, 280)
     return () => window.clearTimeout(timer)
   }, [user?.id, source, selectedChannels, presetByChannel, channelStates])
@@ -575,9 +592,11 @@ export function ReverseRecipeWorkshop({
       (curUserId !== null &&
         restoredUserIdRef.current !== null &&
         restoredUserIdRef.current !== curUserId) ||
-      (prevUserId !== null && curUserId === null)
+      (prevUserId !== null && curUserId === null) ||
+      (bootstrapLoaded && curUserId === null && restoredUserIdRef.current !== null)
     if (switchedAccount) {
       restoredUserIdRef.current = curUserId
+      stopBatchRequestedRef.current = true
       writeExtractSession(null)
       for (const ctrl of Object.values(controllersRef.current)) {
         ctrl?.abort()
@@ -598,14 +617,19 @@ export function ReverseRecipeWorkshop({
     } else if (curUserId !== null && restoredUserIdRef.current === null) {
       restoredUserIdRef.current = curUserId
     }
-  }, [user?.id])
+  }, [bootstrapLoaded, user?.id])
 
   useEffect(() => {
-    const controllers = controllersRef.current
+    const controllers = controllersRef
     return () => {
-      for (const ctrl of Object.values(controllers)) {
+      // 切页卸载时同步落盘并中止前端轮询控制器，返回页面时按持久化 jobId 无缝恢复轮询
+      if (persistPayloadRef.current) {
+        writeExtractSession(persistPayloadRef.current)
+      }
+      for (const ctrl of Object.values(controllers.current)) {
         ctrl?.abort()
       }
+      controllers.current = {}
       if (
         objectUrlRef.current &&
         liveExtractSession?.source?.previewUrl !== objectUrlRef.current
@@ -634,7 +658,9 @@ export function ReverseRecipeWorkshop({
     }
   }, [userId])
 
+  const recentJobsReqIdRef = useRef(0)
   const refreshRecentExtractJobs = useCallback(async () => {
+    const reqId = ++recentJobsReqIdRef.current
     if (!userId) {
       setRecentExtractJobs([])
       return
@@ -642,11 +668,12 @@ export function ReverseRecipeWorkshop({
     setRecentExtractLoading(true)
     try {
       const res = await fetchGenerationsApi(12, 0, { sourceKind: 'extract' })
+      if (reqId !== recentJobsReqIdRef.current) return
       setRecentExtractJobs(res.items || [])
     } catch {
       // 拉取近期记录失败不阻塞主控制台
     } finally {
-      setRecentExtractLoading(false)
+      if (reqId === recentJobsReqIdRef.current) setRecentExtractLoading(false)
     }
   }, [userId])
 
@@ -747,11 +774,11 @@ export function ReverseRecipeWorkshop({
   useEffect(() => {
     if (!userId || !hasPendingRecentJobs || isAnyRunning) return
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
       void refreshRecentExtractJobs()
-      void refreshBootstrap()
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [userId, hasPendingRecentJobs, isAnyRunning, refreshRecentExtractJobs, refreshBootstrap])
+  }, [userId, hasPendingRecentJobs, isAnyRunning, refreshRecentExtractJobs])
 
   const resetForNewSource = useCallback(() => {
     stopBatchRequestedRef.current = true
@@ -813,10 +840,12 @@ export function ReverseRecipeWorkshop({
       imageUrl,
       title,
       sourceKind,
+      sourceBadge,
     }: {
       imageUrl: string
       title: string
       sourceKind: 'gallery' | 'works' | 'vault' | 'passed'
+      sourceBadge?: string
     }) => {
       if (isAnyRunning) {
         toast.info('拆图进行中，请等待当前任务完成后再更换参考图')
@@ -826,7 +855,8 @@ export function ReverseRecipeWorkshop({
         URL.revokeObjectURL(objectUrlRef.current)
         objectUrlRef.current = null
       }
-      setSource(createSourceDraftFromUrl(imageUrl, title, sourceKind))
+      const nextDraft = createSourceDraftFromUrl(imageUrl, title, sourceKind)
+      setSource(sourceBadge ? { ...nextDraft, sourceBadge } : nextDraft)
       resetForNewSource()
       playCameraShutter()
       void readImageDimensions(imageUrl).then((dims) => {
@@ -1230,12 +1260,15 @@ export function ReverseRecipeWorkshop({
                 injected: false,
                 saveTitle: userEditedTitlesRef.current[channel.id]
                   ? prev[channel.id].saveTitle || resolvedTitle
-                  : prev[channel.id].saveTitle || resolvedTitle,
+                  : resolvedTitle,
               },
             }))
             playInkStamp()
             void refreshBootstrap()
             void refreshRecentExtractJobs()
+            const finalTitle = userEditedTitlesRef.current[channel.id]
+              ? channelStatesRef.current[channel.id]?.saveTitle || resolvedTitle
+              : resolvedTitle
             void archiveExtractedResultToVault({
               channel: channel.id,
               preset,
@@ -1243,7 +1276,7 @@ export function ReverseRecipeWorkshop({
               resultR2Key,
               sourceR2Key,
               jobId: polled.job.id,
-              title: channelStatesRef.current[channel.id]?.saveTitle || resolvedTitle,
+              title: finalTitle,
             })
             return
           }
@@ -1277,8 +1310,8 @@ export function ReverseRecipeWorkshop({
               jobId: polled.job.id,
               progressText:
                 polled.job.status === 'queued'
-                  ? polled.job.queueInfo
-                    ? `云端排队中（前方 ${Math.max(0, polled.job.queueInfo.aheadCount)} 项）…`
+                  ? polled.job.queueInfo && polled.job.queueInfo.aheadCount > 0
+                    ? `云端排队中（前方 ${polled.job.queueInfo.aheadCount} 项）…`
                     : '云端排队中…'
                   : polled.job.liveProgress?.message || `正在拆解${channel.label}…`,
             },
@@ -1358,6 +1391,8 @@ export function ReverseRecipeWorkshop({
     }
   }, [userId, pollExtractJob, presetByChannel])
 
+  const skippedChannelsRef = useRef<Set<ExtractKind>>(new Set())
+
   const handleStopWaiting = useCallback(
     (onlyChannel?: ExtractKind) => {
       const targetIds: ExtractKind[] = onlyChannel
@@ -1366,6 +1401,8 @@ export function ReverseRecipeWorkshop({
       if (!onlyChannel) {
         stopBatchRequestedRef.current = true
         setUploadingSource(false)
+      } else {
+        skippedChannelsRef.current.add(onlyChannel)
       }
       for (const chId of targetIds) {
         controllersRef.current[chId]?.abort()
@@ -1524,7 +1561,10 @@ export function ReverseRecipeWorkshop({
             ...prev[channel.id],
             status: 'queued',
             jobId: queuedJobId,
-            progressText: `云端排队中（前方 ${Math.max(0, res.queueInfo.aheadCount)} 项）…`,
+            progressText:
+              res.queueInfo.aheadCount > 0
+                ? `云端排队中（前方 ${res.queueInfo.aheadCount} 项）…`
+                : '云端排队中…',
           },
         }))
         void refreshRecentExtractJobs()
@@ -1589,7 +1629,7 @@ export function ReverseRecipeWorkshop({
       return
     }
     if (!source) {
-      toast.error('请先上传本地图，或从画廊、作品集选一张参考图')
+      toast.error('请先上传本地图，或从画廊、我的作品选一张参考图')
       return
     }
     if (!activeBrush) {
@@ -1682,6 +1722,7 @@ export function ReverseRecipeWorkshop({
       }
     }
 
+    skippedChannelsRef.current.clear()
     for (let i = 0; i < targets.length; i++) {
       const ch = targets[i]!
       const chosenPreset =
@@ -1723,6 +1764,7 @@ export function ReverseRecipeWorkshop({
         const nextIdx = cursor
         cursor += 1
         const ch = targets[nextIdx]!
+        if (skippedChannelsRef.current.has(ch.id)) continue
         await runSingleChannel(ch, uploadedRef, activeBrush)
       }
     }
@@ -1993,7 +2035,7 @@ export function ReverseRecipeWorkshop({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/png,image/jpeg,image/webp,image/avif"
         onChange={handleFileChange}
         className="hidden"
       />
@@ -2077,6 +2119,10 @@ export function ReverseRecipeWorkshop({
               if (isAnyRunning) {
                 toast.info('拆图进行中，请等待当前任务完成后再清空')
                 return
+              }
+              if (objectUrlRef.current) {
+                URL.revokeObjectURL(objectUrlRef.current)
+                objectUrlRef.current = null
               }
               setSource(null)
               resetForNewSource()
@@ -2831,28 +2877,25 @@ export function ReverseRecipeWorkshop({
                     <span>下载原图</span>
                   </a>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!inspectState.resultUrl) return
-                      playBrassDialTick()
-                      setSaveCharTarget({
-                        imageUrl: inspectState.resultUrl,
-                        title: inspectState.saveTitle?.trim() || inspectSpec.label,
-                        kind:
-                          inspectSpec.id === 'portrait'
-                            ? 'portrait'
-                            : inspectSpec.id === 'costume'
-                              ? 'costume'
-                              : 'work',
-                        sourceJobId: inspectState.jobId ?? null,
-                      })
-                    }}
-                    className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:border-[#E5A918]/75 hover:bg-secondary"
-                  >
-                    <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                    <span>存入演员卡</span>
-                  </button>
+                  {(inspectSpec.id === 'portrait' || inspectSpec.id === 'costume') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!inspectState.resultUrl) return
+                        playBrassDialTick()
+                        setSaveCharTarget({
+                          imageUrl: inspectState.resultUrl,
+                          title: inspectState.saveTitle?.trim() || inspectSpec.label,
+                          kind: inspectSpec.id === 'portrait' ? 'portrait' : 'costume',
+                          sourceJobId: inspectState.jobId ?? null,
+                        })
+                      }}
+                      className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:border-[#E5A918]/75 hover:bg-secondary"
+                    >
+                      <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                      <span>存入演员卡</span>
+                    </button>
+                  )}
                 </div>
 
                 <button

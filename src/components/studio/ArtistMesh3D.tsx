@@ -1140,6 +1140,87 @@ function drawGpt3D(
   }
 }
 
+const MUSE_FACE_SQUIRCLE_NORMALS: ReadonlyArray<readonly [number, number, number]> = Array.from(
+  { length: 44 },
+  (_, i) => {
+    const a = (i / 44) * Math.PI * 2
+    const ca = Math.cos(a)
+    const sa = Math.sin(a)
+    const squircleX = Math.sign(ca) * Math.pow(Math.abs(ca), 0.78)
+    const squircleY = Math.sign(sa) * Math.pow(Math.abs(sa), 0.78)
+    const ax = squircleX * 0.76
+    const ay = squircleY * 0.5
+    return [Math.sin(ax) * Math.cos(ay), Math.sin(ay), Math.cos(ax) * Math.cos(ay)] as const
+  }
+)
+
+const SEEDREAM_BARS = [
+  {
+    x0: -0.84,
+    x1: -0.49,
+    yTopL: -0.7,
+    yTopR: -0.54,
+    yBotR: 0.56,
+    yBotL: 0.72,
+    zOff: -0.08,
+    depth: 0.24,
+    cTop: [96, 165, 250] as [number, number, number],
+    cMid: [37, 99, 235] as [number, number, number],
+    cBot: [29, 78, 216] as [number, number, number],
+    cSide: [23, 58, 168] as [number, number, number],
+    eyeSide: 0 as const,
+    eyeY: 0,
+  },
+  {
+    x0: -0.41,
+    x1: -0.05,
+    yTopL: -0.14,
+    yTopR: 0.01,
+    yBotR: 0.56,
+    yBotL: 0.7,
+    zOff: 0.04,
+    depth: 0.28,
+    cTop: [125, 211, 252] as [number, number, number],
+    cMid: [56, 152, 255] as [number, number, number],
+    cBot: [37, 99, 235] as [number, number, number],
+    cSide: [29, 78, 216] as [number, number, number],
+    eyeSide: -1 as const,
+    eyeY: 0.28,
+  },
+  {
+    x0: 0.05,
+    x1: 0.41,
+    yTopL: -0.18,
+    yTopR: -0.34,
+    yBotR: 0.54,
+    yBotL: 0.4,
+    zOff: 0.04,
+    depth: 0.28,
+    cTop: [103, 232, 249] as [number, number, number],
+    cMid: [34, 211, 238] as [number, number, number],
+    cBot: [14, 165, 233] as [number, number, number],
+    cSide: [2, 132, 199] as [number, number, number],
+    eyeSide: 1 as const,
+    eyeY: 0.14,
+  },
+  {
+    x0: 0.49,
+    x1: 0.84,
+    yTopL: -0.58,
+    yTopR: -0.76,
+    yBotR: 0.74,
+    yBotL: 0.56,
+    zOff: -0.08,
+    depth: 0.24,
+    cTop: [167, 243, 208] as [number, number, number],
+    cMid: [45, 212, 191] as [number, number, number],
+    cBot: [13, 148, 136] as [number, number, number],
+    cSide: [15, 118, 110] as [number, number, number],
+    eyeSide: 0 as const,
+    eyeY: 0,
+  },
+] as const
+
 interface QuadPrim {
   pts: [ProjectedPt, ProjectedPt, ProjectedPt, ProjectedPt]
   zAvg: number
@@ -1177,12 +1258,13 @@ function makeQuadPrim(
 
 function paintQuadPrims(ctx: CanvasRenderingContext2D, quads: QuadPrim[]) {
   if (quads.length === 0) return
-  const sorted = [...quads].sort((a, b) => a.zAvg - b.zAvg)
+  quads.sort((a, b) => a.zAvg - b.zAvg)
   ctx.save()
   ctx.lineJoin = 'round'
   const baseAlpha = ctx.globalAlpha
   let prevAlpha = 1
-  for (const q of sorted) {
+  for (let i = 0; i < quads.length; i++) {
+    const q = quads[i]!
     const a = q.alpha !== undefined && q.alpha < 1 ? q.alpha : 1
     if (a !== prevAlpha) {
       prevAlpha = a
@@ -1290,34 +1372,37 @@ function drawGrok3D(
     const n = pts.length
     if (n < 3) return
     const wallQuads: QuadPrim[] = []
-    const frontPts: ProjectedPt[] = []
-    const backPts: ProjectedPt[] = []
+    const frontPts: ProjectedPt[] = new Array(n)
+    const backPts: ProjectedPt[] = new Array(n)
+    const frontZ: number[] = new Array(n)
+    const backZ: number[] = new Array(n)
     const zB = zBack + zOff
     const zF = zFront + zOff
 
     for (let i = 0; i < n; i++) {
       const wf = cRingToWorld(pts[i][0], pts[i][1], zF)
       const wb = cRingToWorld(pts[i][0], pts[i][1], zB)
-      frontPts.push(projectPt(wf, cx, cy, scale))
-      backPts.push(projectPt(wb, cx, cy, scale))
+      frontPts[i] = projectPt(wf, cx, cy, scale)
+      backPts[i] = projectPt(wb, cx, cy, scale)
+      frontZ[i] = wf.z
+      backZ[i] = wb.z
     }
 
     const wallDark: [number, number, number] = [9, 9, 13]
     const wallBright: [number, number, number] = [68, 70, 82]
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n
-      const wB0 = cRingToWorld(pts[i][0], pts[i][1], zB)
-      const wB1 = cRingToWorld(pts[j][0], pts[j][1], zB)
-      const wF0 = cRingToWorld(pts[i][0], pts[i][1], zF)
-      const wF1 = cRingToWorld(pts[j][0], pts[j][1], zF)
       const ex = pts[j][0] - pts[i][0]
       const ey = pts[j][1] - pts[i][1]
       const len = Math.hypot(ex, ey) || 1
       const wn = cRingToWorld(ey / len, -ex / len, 0)
       const lit = clamp(0.5 + 0.5 * (-0.5 * wn.x - 0.6 * wn.y + 0.45 * wn.z), 0.08, 0.96)
-      wallQuads.push(
-        makeQuadPrim([wB0, wB1, wF1, wF0], cx, cy, scale, mixRgbColor(wallDark, wallBright, lit), 0, undefined, 0.4)
-      )
+      wallQuads.push({
+        pts: [backPts[i]!, backPts[j]!, frontPts[j]!, frontPts[i]!],
+        zAvg: (backZ[i]! + backZ[j]! + frontZ[j]! + frontZ[i]!) * 0.25,
+        fill: mixRgbColor(wallDark, wallBright, lit),
+        lineWidth: 0.4,
+      })
     }
 
     const traceCap = (cPts: ProjectedPt[]) => {
@@ -1623,7 +1708,31 @@ function drawGemini3D(
     paintStarFourColorCap(zBack, 0.945, true)
   }
 
-  // 2. 连续无缝 3D 倒角 + 晶体侧壁（按段逐面 Z 深度排序，彻底告别斜视分层锯齿）
+  // 2. 连续无缝 3D 倒角 + 晶体侧壁（每层轮廓点只变换投影 1 次，替代原来每段 12 次重复投影）
+  const ringBPts: ProjectedPt[] = new Array(nOutline)
+  const ringSBPts: ProjectedPt[] = new Array(nOutline)
+  const ringSFPts: ProjectedPt[] = new Array(nOutline)
+  const ringFPts: ProjectedPt[] = new Array(nOutline)
+  const ringBZ: number[] = new Array(nOutline)
+  const ringSBZ: number[] = new Array(nOutline)
+  const ringSFZ: number[] = new Array(nOutline)
+  const ringFZ: number[] = new Array(nOutline)
+  for (let i = 0; i < nOutline; i++) {
+    const p = outlinePts[i]!
+    const wB = xformVec(rot, p[0] * 0.945, p[1] * 0.945, zBack)
+    const wSB = xformVec(rot, p[0], p[1], zShoulderBack)
+    const wSF = xformVec(rot, p[0], p[1], zShoulderFront)
+    const wF = xformVec(rot, p[0] * 0.955, p[1] * 0.955, zFront)
+    ringBPts[i] = projectPt(wB, cx, cy, s)
+    ringSBPts[i] = projectPt(wSB, cx, cy, s)
+    ringSFPts[i] = projectPt(wSF, cx, cy, s)
+    ringFPts[i] = projectPt(wF, cx, cy, s)
+    ringBZ[i] = wB.z
+    ringSBZ[i] = wSB.z
+    ringSFZ[i] = wSF.z
+    ringFZ[i] = wF.z
+  }
+
   const wallQuads: QuadPrim[] = []
   for (let i = 0; i < nOutline; i++) {
     const j = (i + 1) % nOutline
@@ -1650,28 +1759,25 @@ function drawGemini3D(
     const backMul = 0.62 + 0.14 * dirLight
     const bevelLight = clamp(0.18 + 0.22 * dirLight, 0.04, 0.42)
 
-    const wB0 = xformVec(rot, p0[0] * 0.945, p0[1] * 0.945, zBack)
-    const wB1 = xformVec(rot, p1[0] * 0.945, p1[1] * 0.945, zBack)
-    const wSB0 = xformVec(rot, p0[0], p0[1], zShoulderBack)
-    const wSB1 = xformVec(rot, p1[0], p1[1], zShoulderBack)
-    const wSF0 = xformVec(rot, p0[0], p0[1], zShoulderFront)
-    const wSF1 = xformVec(rot, p1[0], p1[1], zShoulderFront)
-    const wF0 = xformVec(rot, p0[0] * 0.955, p0[1] * 0.955, zFront)
-    const wF1 = xformVec(rot, p1[0] * 0.955, p1[1] * 0.955, zFront)
-
     wallQuads.push(
-      makeQuadPrim([wB0, wB1, wSB1, wSB0], cx, cy, s, mixRgbColor(baseRgb, baseRgb, 0, backMul), 0, undefined, 0.45),
-      makeQuadPrim([wSB0, wSB1, wSF1, wSF0], cx, cy, s, mixRgbColor(baseRgb, baseRgb, 0, mainMul), 0, undefined, 0.45),
-      makeQuadPrim(
-        [wSF0, wSF1, wF1, wF0],
-        cx,
-        cy,
-        s,
-        mixRgbColor(baseRgb, baseRgb, 0, 0.98, bevelLight),
-        0,
-        undefined,
-        0.45
-      )
+      {
+        pts: [ringBPts[i]!, ringBPts[j]!, ringSBPts[j]!, ringSBPts[i]!],
+        zAvg: (ringBZ[i]! + ringBZ[j]! + ringSBZ[j]! + ringSBZ[i]!) * 0.25,
+        fill: mixRgbColor(baseRgb, baseRgb, 0, backMul),
+        lineWidth: 0.45,
+      },
+      {
+        pts: [ringSBPts[i]!, ringSBPts[j]!, ringSFPts[j]!, ringSFPts[i]!],
+        zAvg: (ringSBZ[i]! + ringSBZ[j]! + ringSFZ[j]! + ringSFZ[i]!) * 0.25,
+        fill: mixRgbColor(baseRgb, baseRgb, 0, mainMul),
+        lineWidth: 0.45,
+      },
+      {
+        pts: [ringSFPts[i]!, ringSFPts[j]!, ringFPts[j]!, ringFPts[i]!],
+        zAvg: (ringSFZ[i]! + ringSFZ[j]! + ringFZ[j]! + ringFZ[i]!) * 0.25,
+        fill: mixRgbColor(baseRgb, baseRgb, 0, 0.98, bevelLight),
+        lineWidth: 0.45,
+      }
     )
   }
   paintQuadPrims(ctx, wallQuads)
@@ -2000,23 +2106,14 @@ function drawMuse3D(
       ctx.fill()
     }
 
-    // 3. 正面内嵌暖桃方圆面庞 + 黑豆眼红晕甜笑
+    // 3. 正面内嵌暖桃方圆面庞 + 黑豆眼红晕甜笑（44 个静态超椭圆单位球坐标已模块级预计算）
     if (facingFront) {
-      const ovalSteps = 44
-      const ovalPts: ProjectedPt[] = []
+      const ovalSteps = MUSE_FACE_SQUIRCLE_NORMALS.length
+      const ovalPts: ProjectedPt[] = new Array(ovalSteps)
       for (let i = 0; i < ovalSteps; i++) {
-        const a = (i / ovalSteps) * Math.PI * 2
-        const ca = Math.cos(a)
-        const sa = Math.sin(a)
-        const squircleX = Math.sign(ca) * Math.pow(Math.abs(ca), 0.78)
-        const squircleY = Math.sign(sa) * Math.pow(Math.abs(sa), 0.78)
-        const ax = squircleX * 0.76
-        const ay = squircleY * 0.5
-        const nx = Math.sin(ax) * Math.cos(ay)
-        const ny = Math.sin(ay)
-        const nz = Math.cos(ax) * Math.cos(ay)
+        const [nx, ny, nz] = MUSE_FACE_SQUIRCLE_NORMALS[i]!
         const w = xformVec(rot, faceDomeR * nx, faceCenterY + faceDomeR * ny, faceDomeR * nz)
-        ovalPts.push(projectPt(w, cx, cy, s))
+        ovalPts[i] = projectPt(w, cx, cy, s)
       }
 
       const traceFaceWindow = () => {
@@ -2122,74 +2219,8 @@ function drawSeedream3D(
     mood !== 'frustrated'
   const eyeScaleY = isBlinking && blinkAllowed ? 0.14 : 1
 
-  // 字节跳动 / Seedream 标志性 4 柱斜切波浪轮廓（\ \ / /），每根柱子塑造成饱满圆润的 3D 果冻软胶囊：
-  // 既保留 0.1 秒一眼认出字节系的绝对品牌辨识度，又具备与 GPT 编织结 / Banana 星 / Muse 胶囊一致的 Q 弹拟物软萌质感
-  const bars = [
-    {
-      x0: -0.84,
-      x1: -0.49,
-      yTopL: -0.7,
-      yTopR: -0.54,
-      yBotR: 0.56,
-      yBotL: 0.72,
-      zOff: -0.08,
-      depth: 0.24,
-      cTop: [96, 165, 250] as [number, number, number],
-      cMid: [37, 99, 235] as [number, number, number],
-      cBot: [29, 78, 216] as [number, number, number],
-      cSide: [23, 58, 168] as [number, number, number],
-      eyeSide: 0 as const,
-      eyeY: 0,
-    },
-    {
-      x0: -0.41,
-      x1: -0.05,
-      yTopL: -0.14,
-      yTopR: 0.01,
-      yBotR: 0.56,
-      yBotL: 0.7,
-      zOff: 0.04,
-      depth: 0.28,
-      cTop: [125, 211, 252] as [number, number, number],
-      cMid: [56, 152, 255] as [number, number, number],
-      cBot: [37, 99, 235] as [number, number, number],
-      cSide: [29, 78, 216] as [number, number, number],
-      eyeSide: -1 as const,
-      eyeY: 0.28,
-    },
-    {
-      x0: 0.05,
-      x1: 0.41,
-      yTopL: -0.18,
-      yTopR: -0.34,
-      yBotR: 0.54,
-      yBotL: 0.4,
-      zOff: 0.04,
-      depth: 0.28,
-      cTop: [103, 232, 249] as [number, number, number],
-      cMid: [34, 211, 238] as [number, number, number],
-      cBot: [14, 165, 233] as [number, number, number],
-      cSide: [2, 132, 199] as [number, number, number],
-      eyeSide: 1 as const,
-      eyeY: 0.14,
-    },
-    {
-      x0: 0.49,
-      x1: 0.84,
-      yTopL: -0.58,
-      yTopR: -0.76,
-      yBotR: 0.74,
-      yBotL: 0.56,
-      zOff: -0.08,
-      depth: 0.24,
-      cTop: [167, 243, 208] as [number, number, number],
-      cMid: [45, 212, 191] as [number, number, number],
-      cBot: [13, 148, 136] as [number, number, number],
-      cSide: [15, 118, 110] as [number, number, number],
-      eyeSide: 0 as const,
-      eyeY: 0,
-    },
-  ]
+  // 字节跳动 / Seedream 标志性 4 柱斜切波浪轮廓（配置提升至模块级常量，零每帧数组分配）
+  const bars = SEEDREAM_BARS
 
   // 柔和圆角四边形路径绘制器（用二次贝塞尔平滑折角，彻底告别尖锐 PPT 折线棱角）
   const traceRoundedQuad = (pts: Array<{ x: number; y: number }>, cornerRatio = 0.34) => {
@@ -2504,6 +2535,225 @@ function drawSeedream3D(
 
     ctx.restore()
   }
+}
+
+const OPEN_CUBE_HALF = 0.62
+const OPEN_CUBE_VERTS: ReadonlyArray<readonly [number, number, number]> = [
+  [-OPEN_CUBE_HALF, -OPEN_CUBE_HALF, OPEN_CUBE_HALF],
+  [OPEN_CUBE_HALF, -OPEN_CUBE_HALF, OPEN_CUBE_HALF],
+  [OPEN_CUBE_HALF, OPEN_CUBE_HALF, OPEN_CUBE_HALF],
+  [-OPEN_CUBE_HALF, OPEN_CUBE_HALF, OPEN_CUBE_HALF],
+  [-OPEN_CUBE_HALF, -OPEN_CUBE_HALF, -OPEN_CUBE_HALF],
+  [OPEN_CUBE_HALF, -OPEN_CUBE_HALF, -OPEN_CUBE_HALF],
+  [OPEN_CUBE_HALF, OPEN_CUBE_HALF, -OPEN_CUBE_HALF],
+  [-OPEN_CUBE_HALF, OPEN_CUBE_HALF, -OPEN_CUBE_HALF],
+]
+const OPEN_CUBE_FACES: ReadonlyArray<{
+  indices: readonly [number, number, number, number]
+  normal: readonly [number, number, number]
+  isFront?: boolean
+  baseRgb: readonly [number, number, number]
+}> = [
+  { indices: [0, 1, 2, 3], normal: [0, 0, 1], isFront: true, baseRgb: [228, 250, 239] },
+  { indices: [5, 4, 7, 6], normal: [0, 0, -1], baseRgb: [16, 130, 96] },
+  { indices: [4, 5, 1, 0], normal: [0, -1, 0], baseRgb: [110, 231, 183] },
+  { indices: [3, 2, 6, 7], normal: [0, 1, 0], baseRgb: [6, 95, 70] },
+  { indices: [1, 5, 6, 2], normal: [1, 0, 0], baseRgb: [52, 211, 153] },
+  { indices: [4, 0, 3, 7], normal: [-1, 0, 0], baseRgb: [16, 185, 129] },
+]
+
+function drawOpen3D(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  scale: number,
+  rot: Mat3,
+  breatheScale: number,
+  mood: SpriteMood,
+  isBlinking: boolean,
+  selected: boolean,
+  hovered: boolean,
+  generating: boolean,
+  lookX: number,
+  lookY: number,
+  timeSec: number,
+  glare: { x: number; y: number }
+) {
+  const s = scale * 1.06 * breatheScale * (hovered ? 1.045 : 1)
+  const lightBoost = generating || selected || hovered ? 1.08 : 1.0
+
+  // 底部柔影
+  const groundPt = projectPt(xformVec(rot, 0, 0.88, 0), cx, cy, s)
+  const groundRx = s * 0.72 * groundPt.f
+  const groundRy = s * 0.16 * groundPt.f
+  const groundGrad = ctx.createRadialGradient(
+    groundPt.x,
+    groundPt.y,
+    groundRx * 0.08,
+    groundPt.x,
+    groundPt.y,
+    groundRx
+  )
+  groundGrad.addColorStop(0, 'rgba(5, 150, 105, 0.32)')
+  groundGrad.addColorStop(0.6, 'rgba(16, 185, 129, 0.12)')
+  groundGrad.addColorStop(1, 'rgba(16, 185, 129, 0)')
+  ctx.beginPath()
+  ctx.ellipse(groundPt.x, groundPt.y, groundRx, groundRy, 0, 0, Math.PI * 2)
+  ctx.fillStyle = groundGrad
+  ctx.fill()
+
+  const traceRoundedQuad = (pts: Array<{ x: number; y: number }>, cornerRatio = 0.24) => {
+    const n = pts.length
+    ctx.beginPath()
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n]
+      const curr = pts[i]
+      const next = pts[(i + 1) % n]
+      const dPrev = Math.hypot(curr.x - prev.x, curr.y - prev.y) || 1
+      const dNext = Math.hypot(next.x - curr.x, next.y - curr.y) || 1
+      const r = Math.min(dPrev, dNext) * cornerRatio
+      const pStart = {
+        x: curr.x - ((curr.x - prev.x) / dPrev) * r,
+        y: curr.y - ((curr.y - prev.y) / dPrev) * r,
+      }
+      const pEnd = {
+        x: curr.x + ((next.x - curr.x) / dNext) * r,
+        y: curr.y + ((next.y - curr.y) / dNext) * r,
+      }
+      if (i === 0) ctx.moveTo(pStart.x, pStart.y)
+      else ctx.lineTo(pStart.x, pStart.y)
+      ctx.quadraticCurveTo(curr.x, curr.y, pEnd.x, pEnd.y)
+    }
+    ctx.closePath()
+  }
+
+  // 立体开源尖括号 < >（左右夹持魔方本体，随呼吸与生成态做水平弹性开合，彻底告别球体环绕）
+  const bracketPulse = 0.5 + 0.5 * Math.sin(timeSec * (generating ? 4.2 : 1.85))
+  const bracketSpread = 0.88 + bracketPulse * (generating ? 0.16 : 0.09)
+  const bracketH = 0.34
+  const bracketDepth = 0.18
+  const drawCodeBracket = (side: -1 | 1) => {
+    const outerX = side * (bracketSpread + bracketDepth)
+    const innerX = side * bracketSpread
+    const pTop = projectPt(xformVec(rot, innerX, -bracketH, 0.04), cx, cy, s)
+    const pMid = projectPt(xformVec(rot, outerX, 0, 0.04), cx, cy, s)
+    const pBot = projectPt(xformVec(rot, innerX, bracketH, 0.04), cx, cy, s)
+
+    ctx.save()
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+
+    // 柔和外衬白边，确保深浅双模式下都锐利醒目
+    ctx.beginPath()
+    ctx.moveTo(pTop.x, pTop.y)
+    ctx.lineTo(pMid.x, pMid.y)
+    ctx.lineTo(pBot.x, pBot.y)
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)'
+    ctx.lineWidth = Math.max(4.4, s * 0.145)
+    ctx.stroke()
+
+    // 主色渐变：左侧翠玉绿，右侧箔金色
+    const bGrad = ctx.createLinearGradient(pTop.x, pTop.y, pBot.x, pBot.y)
+    if (side === -1) {
+      bGrad.addColorStop(0, '#6EE7B7')
+      bGrad.addColorStop(0.5, '#10B981')
+      bGrad.addColorStop(1, '#047857')
+    } else {
+      bGrad.addColorStop(0, '#FEF08A')
+      bGrad.addColorStop(0.5, '#F5C443')
+      bGrad.addColorStop(1, '#D97706')
+    }
+    ctx.beginPath()
+    ctx.moveTo(pTop.x, pTop.y)
+    ctx.lineTo(pMid.x, pMid.y)
+    ctx.lineTo(pBot.x, pBot.y)
+    ctx.strokeStyle = bGrad
+    ctx.lineWidth = Math.max(2.5, s * 0.088)
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  const leftBracketZ = xformVec(rot, -bracketSpread, 0, 0.04).z
+  const rightBracketZ = xformVec(rot, bracketSpread, 0, 0.04).z
+  if (leftBracketZ < 0) drawCodeBracket(-1)
+  if (rightBracketZ < 0) drawCodeBracket(1)
+
+  // 旋转立方体 8 顶点投影并按面深度排序
+  const worldVerts = OPEN_CUBE_VERTS.map(([vx, vy, vz]) => xformVec(rot, vx, vy, vz))
+  const projVerts = worldVerts.map((w) => projectPt(w, cx, cy, s))
+
+  const lightDir = { x: glare.x * 0.65 - 0.3, y: glare.y * 0.65 - 0.45, z: 0.85 }
+  const lightLen = Math.hypot(lightDir.x, lightDir.y, lightDir.z) || 1
+  const lx = lightDir.x / lightLen
+  const ly = lightDir.y / lightLen
+  const lz = lightDir.z / lightLen
+
+  const sortedFaces = OPEN_CUBE_FACES.map((face) => {
+    const wn = xformVec(rot, face.normal[0], face.normal[1], face.normal[2])
+    const avgZ =
+      (worldVerts[face.indices[0]]!.z +
+        worldVerts[face.indices[1]]!.z +
+        worldVerts[face.indices[2]]!.z +
+        worldVerts[face.indices[3]]!.z) *
+      0.25
+    return { face, wn, avgZ }
+  })
+    .filter((entry) => entry.wn.z > -0.18)
+    .sort((a, b) => a.avgZ - b.avgZ)
+
+  for (const { face, wn } of sortedFaces) {
+    const pts = face.indices.map((idx) => projVerts[idx]!)
+    const dot = clamp(wn.x * lx + wn.y * ly + wn.z * lz, -0.3, 1)
+    const shade = (0.72 + Math.max(0, dot) * 0.34) * lightBoost
+    const [r0, g0, b0] = face.baseRgb
+    const r = Math.min(255, Math.round(r0 * shade))
+    const g = Math.min(255, Math.round(g0 * shade))
+    const b = Math.min(255, Math.round(b0 * shade))
+
+    traceRoundedQuad(pts, 0.24)
+    if (face.isFront) {
+      const fGrad = ctx.createLinearGradient(pts[0]!.x, pts[0]!.y, pts[2]!.x, pts[2]!.y)
+      fGrad.addColorStop(0, '#F4FFF9')
+      fGrad.addColorStop(0.55, `rgb(${r}, ${g}, ${b})`)
+      fGrad.addColorStop(1, '#A7F3D0')
+      ctx.fillStyle = fGrad
+    } else {
+      ctx.fillStyle = `rgb(${r}, ${g}, ${b})`
+    }
+    ctx.fill()
+
+    // 箔金微镶边高光
+    ctx.lineWidth = Math.max(1.0, s * 0.026)
+    ctx.strokeStyle = face.isFront
+      ? 'rgba(245, 196, 67, 0.52)'
+      : 'rgba(236, 253, 245, 0.34)'
+    ctx.stroke()
+
+    // 正面内嵌柔和翠玉表情窗口
+    if (face.isFront && wn.z > 0.14) {
+      drawSurfaceFace(
+        ctx,
+        rot,
+        cx,
+        cy,
+        s,
+        mood,
+        'jade',
+        isBlinking,
+        lookX,
+        lookY,
+        0,
+        OPEN_CUBE_HALF * 1.02,
+        0.48,
+        0.26,
+        0.02,
+        timeSec
+      )
+    }
+  }
+
+  if (leftBracketZ >= 0) drawCodeBracket(-1)
+  if (rightBracketZ >= 0) drawCodeBracket(1)
 }
 
 export const ArtistMesh3D = memo(function ArtistMesh3D({
@@ -2884,6 +3134,24 @@ export const ArtistMesh3D = memo(function ArtistMesh3D({
         modelScale,
         rot,
         seedreamWaveSec,
+        breatheScale,
+        p.mood,
+        blinkingNow,
+        p.selected,
+        p.hovered,
+        p.generating,
+        st.lookX,
+        st.lookY,
+        timeSec,
+        glare
+      )
+    } else if (p.providerId === 'open') {
+      drawOpen3D(
+        ctx,
+        cx,
+        cy,
+        modelScale,
+        rot,
         breatheScale,
         p.mood,
         blinkingNow,

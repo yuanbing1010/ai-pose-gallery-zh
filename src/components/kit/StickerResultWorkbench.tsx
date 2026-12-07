@@ -204,6 +204,7 @@ export function StickerResultWorkbench({
     idx: number,
     e: ReactPointerEvent<HTMLDivElement>
   ) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
     e.stopPropagation()
     e.preventDefault()
     const stageEl = e.currentTarget.closest<HTMLElement>('[data-sticker-stage]')
@@ -326,14 +327,16 @@ export function StickerResultWorkbench({
               type="button"
               disabled={slicing || tiles.length === 0 || packingZip}
               onClick={onDownloadZip}
-              className="h-9 rounded-full bg-foreground px-4 text-xs font-semibold text-background hover:bg-foreground/90 dark:bg-[#E5A918] dark:text-[#121110]"
+              className="h-9 rounded-full bg-foreground px-4 text-xs font-semibold text-background hover:bg-foreground/90 dark:bg-[#E5A918] dark:text-[#121110] dark:hover:bg-[#E5A918]/90"
             >
               {packingZip ? (
                 <LoaderCircleIcon className="size-3.5 animate-spin" />
               ) : (
                 <ArchiveIcon className="size-3.5" />
               )}
-              <span>打包下载 {tiles.length} 张</span>
+              <span>
+                {slicing ? '正在切图…' : `打包下载 ${tiles.length} 张`}
+              </span>
             </Button>
 
             {!isGeneratedJob && (
@@ -627,11 +630,13 @@ export function StickerResultWorkbench({
                 const captionText = (stickerCells[idx]?.caption ?? '').trim()
                 const showCaption = captionStyle !== 'none' && captionText.length > 0
                 const layout = getCaptionLayoutForIdx(idx)
+                const isDragging = draggingIdx === idx
+                const activeDragCoord =
+                  isDragging && dragRef.current?.idx === idx ? dragRef.current.latestCoord : null
                 const coord = clampStickerCaptionCoord(
-                  captionPositions[idx] ?? DEFAULT_CAPTION_COORD,
+                  activeDragCoord ?? captionPositions[idx] ?? DEFAULT_CAPTION_COORD,
                   layout.bounds
                 )
-                const isDragging = draggingIdx === idx
                 const isSnappedCenter = snappedCenterIdx === idx
 
                 const captionOverlayStyle: CSSProperties =
@@ -705,12 +710,16 @@ export function StickerResultWorkbench({
                         role="slider"
                         tabIndex={0}
                         aria-label={`拖动第 ${tile.index} 张配字位置`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(coord.y * 100)}
                         aria-valuetext={`${Math.round(coord.x * 100)}%, ${Math.round(coord.y * 100)}%`}
                         title="按住拖到任意位置，双击或按退格复位"
                         onPointerDown={(e) => handleCaptionPointerDown(idx, e)}
                         onPointerMove={(e) => handleCaptionPointerMove(idx, e)}
                         onPointerUp={(e) => handleCaptionPointerEnd(idx, e)}
                         onPointerCancel={(e) => handleCaptionPointerEnd(idx, e)}
+                        onLostPointerCapture={(e) => handleCaptionPointerEnd(idx, e)}
                         onKeyDown={(e) => handleCaptionKeyDown(idx, e)}
                         onDoubleClick={(e) => {
                           e.stopPropagation()

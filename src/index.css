@@ -43,6 +43,7 @@
     --color-ring: var(--ring);
     --color-input: var(--input);
     --color-border: var(--border);
+    --color-destructive-foreground: var(--destructive-foreground);
     --color-destructive: var(--destructive);
     --color-accent-foreground: var(--accent-foreground);
     --color-accent: var(--accent);
@@ -83,6 +84,7 @@
     --accent: #eae7df;
     --accent-foreground: #0a0a0a;
     --destructive: #dc2626;
+    --destructive-foreground: #ffffff;
     --border: rgba(20, 18, 14, 0.1);
     --input: rgba(20, 18, 14, 0.12);
     --ring: rgba(10, 10, 10, 0.28);
@@ -105,8 +107,8 @@
     --ks-kinpaku: oklch(0.83 0.17 82);
     --ks-vermilion: oklch(0.54 0.19 34);
     --ks-patina: oklch(0.50 0.11 188);
-    --ks-instrument: #f4f4f5;
-    --ks-instrument-deep: #ededf0;
+    --ks-instrument: #efece5;
+    --ks-instrument-deep: #eae7df;
     --ks-instrument-raised: #ffffff;
 
     /* Gallery Surface Tokens (theme-aware) */
@@ -127,43 +129,44 @@
 }
 
 .dark {
-    --background: #16161a;
+    --background: #121110;
     --foreground: #f6f4f0;
-    --card: #202026;
+    --card: #181715;
     --card-foreground: #f6f4f0;
-    --popover: #24242b;
+    --popover: #1c1a17;
     --popover-foreground: #f6f4f0;
     --primary: #f6f4f0;
-    --primary-foreground: #141418;
+    --primary-foreground: #121110;
     --secondary: rgba(255, 255, 255, 0.09);
     --secondary-foreground: #ece9e3;
-    --muted: #26262e;
-    --muted-foreground: #b2aea7;
+    --muted: #22201d;
+    --muted-foreground: #a6a199;
     --accent: rgba(255, 255, 255, 0.10);
     --accent-foreground: #ffffff;
     --destructive: oklch(0.68 0.19 25);
+    --destructive-foreground: #ffffff;
     --border: rgba(255, 255, 255, 0.13);
-    --input: rgba(34, 34, 42, 0.92);
+    --input: rgba(34, 32, 29, 0.92);
     --ring: rgba(229, 169, 24, 0.50);
     --chart-1: oklch(0.64 0.19 35);
     --chart-2: oklch(0.68 0.12 188);
     --chart-3: oklch(0.82 0.16 82);
     --chart-4: oklch(0.65 0.12 245);
     --chart-5: oklch(0.68 0.14 55);
-    --sidebar: #1a1a20;
+    --sidebar: #161513;
     --sidebar-foreground: #ffffff;
     --sidebar-primary: #ffffff;
-    --sidebar-primary-foreground: #141418;
+    --sidebar-primary-foreground: #121110;
     --sidebar-accent: rgba(255, 255, 255, 0.10);
     --sidebar-accent-foreground: #ffffff;
     --sidebar-border: rgba(255, 255, 255, 0.11);
     --sidebar-ring: rgba(229, 169, 24, 0.50);
-    --ks-instrument: #25252d;
-    --ks-instrument-deep: #1b1b21;
-    --ks-instrument-raised: #2f2f39;
-    --md-tile-frame: #1e1e24;
-    --md-surface-menu: #24242b;
-    --md-surface-raised: #2c2c35;
+    --ks-instrument: #22201d;
+    --ks-instrument-deep: #181715;
+    --ks-instrument-raised: #2a2824;
+    --md-tile-frame: #181715;
+    --md-surface-menu: #1c1a17;
+    --md-surface-raised: #262420;
     --md-ring-media: rgba(255, 255, 255, 0.11);
     --md-ring-tile: rgba(255, 255, 255, 0.15);
     --md-fill-control: rgba(255, 255, 255, 0.11);
@@ -187,7 +190,7 @@
         inset 0 -1px 0 rgba(20, 18, 14, 0.08),
         0 1px 2px rgba(0, 0, 0, 0.08),
         0 2px 6px rgba(0, 0, 0, 0.05);
-    transition: transform 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+    transition: transform 140ms var(--ease-out);
 }
 
 .ks-keycap:active:not(:disabled) {
@@ -220,7 +223,7 @@
         inset 0 -1px 0 rgba(20, 18, 14, 0.09),
         0 1px 2px rgba(20, 20, 18, 0.1),
         0 3px 6px rgba(20, 20, 18, 0.05);
-    transition: transform 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+    transition: transform 140ms var(--ease-out);
 }
 
 .ks-paper-keycap:active:not(:disabled) {
@@ -244,6 +247,20 @@
     box-shadow:
         inset 0 1px 3px rgba(0, 0, 0, 0.58),
         0 0 1px rgba(0, 0, 0, 0.32);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ks-keycap,
+    .ks-paper-keycap,
+    .md-tile-frame {
+        transition: none;
+    }
+    .ks-keycap:active:not(:disabled),
+    .ks-paper-keycap:active:not(:disabled),
+    .dark .ks-keycap:active:not(:disabled),
+    .dark .ks-paper-keycap:active:not(:disabled) {
+        transform: none;
+    }
 }
 
 /* 4-Token 光学液态玻璃浮层（源自 kubai087/glasswork MIT，对齐 CASTDECK 和纸与黑曜石材质） */
@@ -574,7 +591,6 @@
   body {
     @apply bg-background text-foreground antialiased;
     font-optical-sizing: auto;
-    text-rendering: optimizeLegibility;
     caret-color: var(--skin-accent);
     }
   ::selection {
@@ -759,7 +775,7 @@
   transform: scale(0.97);
 }
 @media (hover: hover) and (pointer: fine) {
-  .skin-accent-btn:hover {
+  .skin-accent-btn:hover:not(:disabled) {
     background: linear-gradient(180deg, #dc3b1f 0%, #cc3218 52%, #b22812 100%);
     box-shadow:
       inset 0 1px 0 rgba(255, 240, 224, 0.38),
@@ -804,13 +820,13 @@
   }
 }
 
-/* 暗室石墨精密硬件舞台（与全站 Warm Studio Graphite 统一色温） */
+/* 暖黑曜石精密硬件舞台（与 DESIGN.md Obsidian Stage 统一暖炭色温） */
 .ks-obsidian-stage {
-  background: linear-gradient(180deg, #212128 0%, #1a1a20 58%, #16161b 100%);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: linear-gradient(180deg, #1b1916 0%, #131210 58%, #0e0d0c 100%);
+  border: 1px solid rgba(229, 169, 24, 0.22);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 18px 46px rgba(0, 0, 0, 0.28);
+    0 18px 46px rgba(15, 13, 10, 0.28);
 }
 
 /* 金箔细线高光分割线 */
@@ -1004,7 +1020,7 @@
     0 4px 14px rgba(20, 18, 14, 0.05);
 }
 .dark .ed-mat {
-  background: linear-gradient(180deg, #222229 0%, #1b1b21 100%);
+  background: linear-gradient(180deg, #1f1e1a 0%, #171613 100%);
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.06),
@@ -1100,21 +1116,6 @@
     --muted-foreground: #d4d0c8;
   }
 }
-
-/* 无布局重排的 CSS Grid 手风琴平滑展开 */
-.ks-accordion-grid {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition: grid-template-rows 220ms var(--ease-out), opacity 180ms var(--ease-out);
-}
-.ks-accordion-grid[data-open="true"] {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-.ks-accordion-grid[data-open="false"] {
-  transition-duration: 150ms, 120ms;
-}
 .ks-accordion-inner {
   overflow: hidden;
   min-height: 0;
@@ -1140,12 +1141,12 @@
 }
 
 .dark .atelier-glass {
-  background: rgba(34, 34, 42, 0.86);
+  background: rgba(26, 25, 22, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.14);
   backdrop-filter: blur(24px) saturate(155%);
   -webkit-backdrop-filter: blur(24px) saturate(155%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
     0 20px 54px -16px rgba(0, 0, 0, 0.62);
 }
 
@@ -1160,12 +1161,12 @@
 }
 
 .dark .atelier-nav-pill {
-  background: rgba(30, 30, 37, 0.82);
+  background: rgba(22, 21, 19, 0.86);
   border: 1px solid rgba(255, 255, 255, 0.14);
   backdrop-filter: blur(24px) saturate(155%);
   -webkit-backdrop-filter: blur(24px) saturate(155%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.17),
+    inset 0 1px 0 rgba(255, 255, 255, 0.15),
     0 14px 40px -14px rgba(0, 0, 0, 0.56);
 }
 
@@ -1177,8 +1178,50 @@
 
 .dark .atelier-ambient-stage {
   background:
-    radial-gradient(78% 48% at 50% 0%, rgba(255, 236, 198, 0.09), transparent 66%),
+    radial-gradient(78% 48% at 50% 0%, rgba(255, 236, 198, 0.08), transparent 66%),
     radial-gradient(52% 38% at 85% 90%, rgba(229, 169, 24, 0.055), transparent 72%),
     radial-gradient(48% 36% at 15% 88%, rgba(217, 56, 30, 0.04), transparent 72%),
-    #16161a;
+    #121110;
+}
+
+@keyframes stage-route-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.stage-route-fade-enter {
+  animation: stage-route-fade 120ms var(--ease-out) both;
+}
+
+@keyframes pick-pop-bounce {
+  0% {
+    transform: scale(0.74);
+  }
+  60% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.pick-pop-anim {
+  animation: pick-pop-bounce 180ms var(--ease-out) both;
+}
+
+/* 长瀑布流/素材网格卡片离屏布局与绘制跳过，降低百卡滚动重排与重绘开销 */
+.cv-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px auto 340px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-route-fade-enter,
+  .pick-pop-anim {
+    animation: none;
+  }
 }

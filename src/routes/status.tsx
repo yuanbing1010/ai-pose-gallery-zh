@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import {
   ActivityIcon,
@@ -13,9 +14,9 @@ import {
   RefreshCwIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { fetchPublicStatusApi } from '@/lib/apiClient'
 import { cn } from '@/lib/utils'
 import type {
-  PublicServiceStatusDTO,
   PublicStatusRange,
   PublicStatusTrendPoint,
 } from '@/types/gallery'
@@ -59,10 +60,10 @@ function StatusTrendChart({
   const maxY = useMemo(() => {
     if (mode === 'volume') {
       const peak = Math.max(1, ...trend.map((p) => p.succeeded + p.failed))
-      return Math.ceil(peak * 1.15)
+      return Math.max(4, Math.ceil((peak * 1.15) / 4) * 4)
     }
     const peak = Math.max(10, ...trend.map((p) => p.avgDurationSec ?? 0))
-    return Math.ceil(peak * 1.15)
+    return Math.max(4, Math.ceil((peak * 1.15) / 4) * 4)
   }, [trend, mode])
 
   const activeIndex = hoverIndex ?? selectedIndex
@@ -86,6 +87,14 @@ function StatusTrendChart({
     return (
       <div className="flex h-[200px] items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
         当前时间范围暂无生成趋势数据
+      </div>
+    )
+  }
+
+  if (mode === 'latency' && !latencyPath) {
+    return (
+      <div className="flex h-[200px] items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
+        当前时间范围暂无耗时样本
       </div>
     )
   }
@@ -190,7 +199,11 @@ function StatusTrendChart({
                       aria-label={`${p.label}，成功 ${p.succeeded}，失败 ${p.failed}`}
                       onMouseEnter={() => setHoverIndex(idx)}
                       onMouseLeave={() => setHoverIndex(null)}
-                      onFocus={() => setSelectedIndex(idx)}
+                      onFocus={(e) => {
+                        if (e.currentTarget.matches(':focus-visible')) {
+                          setSelectedIndex(idx)
+                        }
+                      }}
                       onBlur={() => setSelectedIndex((cur) => (cur === idx ? null : cur))}
                       onClick={() => setSelectedIndex((cur) => (cur === idx ? null : idx))}
                       onKeyDown={(e) => {
@@ -199,7 +212,7 @@ function StatusTrendChart({
                           setSelectedIndex((cur) => (cur === idx ? null : idx))
                         }
                       }}
-                      className="cursor-pointer focus:outline-none"
+                      className="cursor-pointer focus:outline-none focus-visible:outline-2 focus-visible:outline-[#E5A918]"
                     >
                       <rect
                         x={idx * stepX}
@@ -260,7 +273,11 @@ function StatusTrendChart({
                         aria-label={`${p.label}，平均耗时 ${p.avgDurationSec !== null ? `${p.avgDurationSec} 秒` : '无样本'}`}
                         onMouseEnter={() => setHoverIndex(idx)}
                         onMouseLeave={() => setHoverIndex(null)}
-                        onFocus={() => setSelectedIndex(idx)}
+                        onFocus={(e) => {
+                          if (e.currentTarget.matches(':focus-visible')) {
+                            setSelectedIndex(idx)
+                          }
+                        }}
                         onBlur={() => setSelectedIndex((cur) => (cur === idx ? null : cur))}
                         onClick={() => setSelectedIndex((cur) => (cur === idx ? null : idx))}
                         onKeyDown={(e) => {
@@ -269,7 +286,7 @@ function StatusTrendChart({
                             setSelectedIndex((cur) => (cur === idx ? null : idx))
                           }
                         }}
-                        className="cursor-pointer focus:outline-none"
+                        className="cursor-pointer focus:outline-none focus-visible:outline-2 focus-visible:outline-[#E5A918]"
                       >
                         <rect
                           x={idx * stepX}
@@ -334,70 +351,24 @@ function StatusTrendChart({
 
 function PublicStatusPage() {
   const [range, setRange] = useState<PublicStatusRange>('24h')
-  const [loadedRange, setLoadedRange] = useState<PublicStatusRange>('24h')
   const [chartMode, setChartMode] = useState<'volume' | 'latency'>('volume')
-  const [data, setData] = useState<PublicServiceStatusDTO | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const abortRef = useRef<AbortController | null>(null)
-  const requestSeqRef = useRef(0)
 
-  const loadStatus = useCallback(async (targetRange: PublicStatusRange) => {
-    abortRef.current?.abort()
-    const controller = new AbortController()
-    abortRef.current = controller
-    const seq = ++requestSeqRef.current
-    setLoading(true)
-    setError('')
-    try {
-      const response = await fetch(`/api/status?range=${encodeURIComponent(targetRange)}`, {
-        credentials: 'include',
-        signal: controller.signal,
-      })
-      const text = await response.text()
-      let parsed: unknown = {}
-      try {
-        parsed = text ? JSON.parse(text) : {}
-      } catch {
-        parsed = {}
-      }
-      if (!response.ok) {
-        const errMsg =
-          (parsed as { error?: { message?: string } })?.error?.message ||
-          (response.status === 502 || response.status === 504
-            ? '服务连接超时，请稍后重试'
-            : `请求失败 (HTTP ${response.status})`)
-        throw new Error(errMsg)
-      }
-      if (controller.signal.aborted || seq !== requestSeqRef.current) return
-      setData(parsed as PublicServiceStatusDTO)
-      setLoadedRange(targetRange)
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        (err instanceof DOMException && err.name === 'AbortError') ||
-        seq !== requestSeqRef.current
-      ) {
-        return
-      }
-      setError(err instanceof Error ? err.message : '服务状态加载失败')
-    } finally {
-      if (seq === requestSeqRef.current) {
-        setLoading(false)
-      }
-    }
-  }, [])
+  const statusQuery = useQuery({
+    queryKey: ['public-status', range],
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+    queryFn: () => fetchPublicStatusApi(range),
+  })
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadStatus(range)
-    }, 0)
-    return () => {
-      window.clearTimeout(timer)
-      abortRef.current?.abort()
-    }
-  }, [range, loadStatus])
-
+  const data = statusQuery.data ?? null
+  const loading = statusQuery.isFetching
+  const error =
+    statusQuery.error instanceof Error
+      ? statusQuery.error.message
+      : statusQuery.isError
+        ? '服务状态加载失败'
+        : ''
+  const loadedRange: PublicStatusRange = data?.range ?? range
   const kpis = data?.kpis
   const loadedRangeLabel = RANGE_OPTIONS.find((r) => r.id === loadedRange)?.label || '24 小时'
 
@@ -473,7 +444,7 @@ function PublicStatusPage() {
               variant="outline"
               size="sm"
               disabled={loading}
-              onClick={() => void loadStatus(range)}
+              onClick={() => void statusQuery.refetch()}
               className="h-8.5 rounded-full px-3 text-xs"
             >
               <RefreshCwIcon className={cn('size-3.5', loading && 'animate-spin')} />
@@ -506,8 +477,15 @@ function PublicStatusPage() {
       </section>
 
       {error && (
-        <div className="rounded-2xl border border-destructive/35 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-          {error}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-destructive/35 bg-destructive/10 px-4 py-3 text-xs text-destructive">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void statusQuery.refetch()}
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-destructive/35 bg-card px-3 font-semibold text-destructive hover:bg-destructive/10"
+          >
+            重试加载
+          </button>
         </div>
       )}
 
@@ -522,7 +500,9 @@ function PublicStatusPage() {
                 : '—',
             sub: kpis
               ? `成功 ${kpis.rangeSucceeded} · 失败 ${kpis.rangeFailed}`
-              : '统计中',
+              : error
+                ? '数据暂不可用'
+                : '统计中',
             icon: CheckCircle2Icon,
             accent: 'text-[#116E65] dark:text-[#4FD1C5]',
           },
@@ -532,21 +512,31 @@ function PublicStatusPage() {
               kpis?.avgDurationSec !== null && kpis?.avgDurationSec !== undefined
                 ? `${kpis.avgDurationSec.toFixed(1)}s`
                 : '—',
-            sub: '从开始绘制至出图完成',
+            sub: error && !kpis ? '数据暂不可用' : '从开始绘制至出图完成',
             icon: ClockIcon,
-            accent: 'text-[#B88300] dark:text-[#E5A918]',
+            accent: 'text-[#855B00] dark:text-[#F5C443]',
           },
           {
             label: '累计完成作品',
             value: kpis ? kpis.totalSucceeded.toLocaleString('zh-CN') : '—',
-            sub: kpis ? `服务 ${kpis.totalUsers.toLocaleString('zh-CN')} 位创作者` : '统计中',
+            sub: kpis
+              ? `服务 ${kpis.totalUsers.toLocaleString('zh-CN')} 位创作者`
+              : error
+                ? '数据暂不可用'
+                : '统计中',
             icon: ImagesIcon,
             accent: 'text-foreground',
           },
           {
             label: '当前活跃队列',
             value: kpis ? String(kpis.activeQueueCount) : '—',
-            sub: kpis && kpis.activeQueueCount === 0 ? '通道空闲，即刻响应' : '正在顺序处理中',
+            sub: !kpis
+              ? error
+                ? '队列状态暂不可用'
+                : '查询中'
+              : kpis.activeQueueCount === 0
+                ? '通道空闲，即刻响应'
+                : '正在顺序处理中',
             icon: LayersIcon,
             accent: 'text-[#C42F16] dark:text-[#FF7A63]',
           },
@@ -620,7 +610,18 @@ function PublicStatusPage() {
           </div>
         ) : data ? (
           <StatusTrendChart key={`${loadedRange}-${chartMode}`} trend={data.trend} mode={chartMode} />
-        ) : null}
+        ) : (
+          <div className="flex h-[200px] flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border text-xs text-muted-foreground">
+            <span>趋势数据暂时无法加载</span>
+            <button
+              type="button"
+              onClick={() => void statusQuery.refetch()}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary"
+            >
+              重新加载
+            </button>
+          </div>
+        )}
       </section>
 
       {/* 服务公告 */}
@@ -631,7 +632,13 @@ function PublicStatusPage() {
             <h2 className="text-sm font-extrabold text-foreground">近期服务公告</h2>
           </div>
           <span className="text-xs text-muted-foreground">
-            {data?.notices.length ? `共 ${data.notices.length} 条` : '当前无异常通告'}
+            {error && !data
+              ? '公告暂不可用'
+              : loading && !data
+                ? '加载中…'
+                : data?.notices.length
+                  ? `共 ${data.notices.length} 条`
+                  : '当前无异常通告'}
           </span>
         </div>
 
@@ -653,6 +660,14 @@ function PublicStatusPage() {
                 </p>
               </article>
             ))}
+          </div>
+        ) : error && !data ? (
+          <div className="rounded-xl border border-dashed border-destructive/35 py-8 text-center text-xs text-destructive">
+            无法获取服务状态公告，请点击上方重试
+          </div>
+        ) : loading && !data ? (
+          <div className="rounded-xl border border-dashed border-border py-8 text-center text-xs text-muted-foreground">
+            正在获取最新服务公告…
           </div>
         ) : (
           <div className="rounded-xl border border-dashed border-border py-8 text-center text-xs text-muted-foreground">

@@ -43,6 +43,12 @@ const ARTIST_BADGE_STYLES: Record<
       'border-[#06B6D4]/35 bg-[#06B6D4]/12 text-[#0891B2] dark:border-[#22D3EE]/30 dark:bg-[#06B6D4]/20 dark:text-[#67E8F9]',
     inline: 'text-[#0891B2] dark:text-[#22D3EE]',
   },
+  open: {
+    selected: 'border-background/25 bg-background/12 text-[#34D399] dark:text-[#047857]',
+    unselected:
+      'border-[#10B981]/35 bg-[#10B981]/12 text-[#059669] dark:border-[#34D399]/30 dark:bg-[#10B981]/20 dark:text-[#6EE7B7]',
+    inline: 'text-[#059669] dark:text-[#34D399]',
+  },
 }
 
 function ArtistGlyph({ providerId, className }: { providerId: ImageProviderId; className?: string }) {
@@ -134,6 +140,40 @@ function ArtistGlyph({ providerId, className }: { providerId: ImageProviderId; c
         {/* 中间双柱灵动双眸 */}
         <rect x="8.8" y="13.95" width="1.0" height="1.5" rx="0.5" fill="#0F172A" />
         <rect x="14.2" y="11.95" width="1.0" height="1.5" rx="0.5" fill="#0F172A" />
+      </svg>
+    )
+  }
+
+  if (providerId === 'open') {
+    // Open：多面翠玉棱方魔方
+    return (
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+        <defs>
+          <linearGradient id={gradId} x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#6EE7B7" />
+            <stop offset="55%" stopColor="#10B981" />
+            <stop offset="100%" stopColor="#047857" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M12 2.6L20 7.2V16.8L12 21.4L4 16.8V7.2L12 2.6Z"
+          fill={`url(#${gradId})`}
+          fillOpacity="0.92"
+        />
+        <path
+          d="M12 2.6L20 7.2L12 11.8L4 7.2L12 2.6Z"
+          fill="#ECFDF5"
+          fillOpacity="0.52"
+        />
+        <path
+          d="M12 11.8V21.4M12 11.8L20 7.2M12 11.8L4 7.2"
+          stroke="#F5C443"
+          strokeOpacity="0.72"
+          strokeWidth="1.15"
+          strokeLinecap="round"
+        />
+        <circle cx="9.6" cy="14.2" r="0.9" fill="#064E3B" />
+        <circle cx="14.4" cy="14.2" r="0.9" fill="#064E3B" />
       </svg>
     )
   }

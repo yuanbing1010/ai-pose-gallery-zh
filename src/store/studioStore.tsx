@@ -1,9 +1,13 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { toast } from '@/lib/notifications'
-import { tryAutoSaveJobImage } from '@/lib/autoSaveLocal'
 import { LIBRARY_SWAP_TEMPLATES, type LibrarySwapKind } from '@/lib/studioPromptChips'
+
+function autoSaveJobImageLazy(job: GenerationHistoryItem): void {
+  void import('@/lib/autoSaveLocal').then((m) => m.tryAutoSaveJobImage(job))
+}
 
 function arrayMove<T>(list: readonly T[], from: number, to: number): T[] {
   const next = list.slice()
@@ -26,13 +30,13 @@ import {
   logoutApi,
   redeemCodeApi,
   registerApi,
+  setClientProvidersSnapshot,
   startGenerationStreamApi,
   unbindWechatApi,
   uploadReferenceFileApi,
   type StreamGenerationProgress,
 } from '@/lib/apiClient'
 import {
-  DEFAULT_PLATFORM_CONFIG,
   DEFAULT_WECHAT_LOGIN_INFO,
   PROVIDER_ORDER,
   PUBLIC_CAMERA_PRESETS,
@@ -46,6 +50,38 @@ import {
   normalizeStudioResolution,
   resolveGalleryModelBadge,
 } from '../../shared/studio'
+
+// 客户端首屏占位配置（真实配置由 /api/bootstrap 下发），避免将后台默认模板与词表打包进入口 chunk
+const INITIAL_CLIENT_PLATFORM_CONFIG: PlatformConfig = {
+  registerBonusCredits: 500,
+  dailyCheckinCredits: 100,
+  dailyCheckinStreakBonus: 20,
+  dailyCheckinStreakMaxDays: 7,
+  galleryPublishRewardCredits: 20,
+  galleryPublishDailyLimit: 3,
+  galleryRemixMilestoneStep: 3,
+  galleryRemixRewardCredits: 10,
+  galleryRemixDailyLimit: 5,
+  feedbackRewardCredits: 20,
+  feedbackDailyLimit: 1,
+  wechatBindRewardCredits: 0,
+  firstCastRewardCredits: 50,
+  maintenanceMode: false,
+  maintenanceMessage: '',
+  allowRegistration: true,
+  requireInviteCode: true,
+  inviteCodeHint: '',
+  defaultStylePreset: 'none',
+  defaultPromptPrefix: '',
+  defaultPromptSuffix: '',
+  defaultNegativePrompt: '',
+  textFallbackEnabled: true,
+  styleCategories: [],
+  styleSubcategories: [],
+  stylePresets: [],
+  imagePassMode: 'url',
+  sendStitchedSheet: false,
+}
 import type {
   CostumeItem,
   ExtraReferenceImage,
@@ -528,7 +564,7 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
     user: null,
     bootstrapLoaded: false,
     providersLoaded: false,
-    platform: DEFAULT_PLATFORM_CONFIG,
+    platform: INITIAL_CLIENT_PLATFORM_CONFIG,
     providers: DEFAULT_PUBLIC_PROVIDERS,
     wechatLogin: DEFAULT_WECHAT_LOGIN_INFO,
     recipe: rec,
@@ -543,7 +579,7 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
     allowFaceStyleShift: prefs.allowFaceStyleShift,
     poseAdaptOverride: prefs.poseAdaptOverride,
     allowPoseStyleShift: resolveEffectivePoseAdapt(
-      DEFAULT_PLATFORM_CONFIG,
+      INITIAL_CLIENT_PLATFORM_CONFIG,
       prefs.stylePreset,
       prefs.poseAdaptOverride
     ),
@@ -583,27 +619,79 @@ export const useStudioStore = create<StudioZustandStore>((set) => {
     setBootstrapLoaded: (bootstrapLoaded) => set({ bootstrapLoaded }),
     setProvidersLoaded: (providersLoaded) => set({ providersLoaded }),
     setPlatform: (platform) =>
-      set((s) => ({
-        platform,
-        allowPoseStyleShift: resolveEffectivePoseAdapt(platform, s.stylePreset, s.poseAdaptOverride),
-      })),
-    setProviders: (providers) => set({ providers }),
-    setWechatLogin: (wechatLogin) => set({ wechatLogin }),
+      set((s) => {
+        if (s.platform === platform || JSON.stringify(s.platform) === JSON.stringify(platform)) {
+          return s
+        }
+        return {
+          platform,
+          allowPoseStyleShift: resolveEffectivePoseAdapt(platform, s.stylePreset, s.poseAdaptOverride),
+        }
+      }),
+    setProviders: (providers) => {
+      setClientProvidersSnapshot(providers)
+      set((s) =>
+        s.providers === providers || JSON.stringify(s.providers) === JSON.stringify(providers)
+          ? s
+          : { providers }
+      )
+    },
+    setWechatLogin: (wechatLogin) =>
+      set((s) =>
+        s.wechatLogin === wechatLogin ||
+        (s.wechatLogin.enabled === wechatLogin.enabled &&
+          s.wechatLogin.configured === wechatLogin.configured)
+          ? s
+          : { wechatLogin }
+      ),
     setRecipe: (updater) =>
       set((s) => ({ recipe: typeof updater === 'function' ? updater(s.recipe) : updater })),
     setSelectedProvider: (selectedProvider) => set({ selectedProvider }),
     setSelectedProfileForProvider: (providerId, profileId) =>
-      set((s) => ({
-        selectedProfileByProvider: { ...s.selectedProfileByProvider, [providerId]: profileId },
-      })),
+      set((s) =>
+        s.selectedProfileByProvider[providerId] === profileId
+          ? s
+          : {
+              selectedProfileByProvider: { ...s.selectedProfileByProvider, [providerId]: profileId },
+            }
+      ),
     setSelectedProfileByProviderState: (selectedProfileByProvider) =>
-      set({ selectedProfileByProvider }),
+      set((s) => {
+        const prev = s.selectedProfileByProvider
+        const prevKeys = Object.keys(prev)
+        const nextKeys = Object.keys(selectedProfileByProvider)
+        if (
+          prevKeys.length === nextKeys.length &&
+          nextKeys.every(
+            (k) =>
+              prev[k as ImageProviderId] === selectedProfileByProvider[k as ImageProviderId]
+          )
+        ) {
+          return s
+        }
+        return { selectedProfileByProvider }
+      }),
     setSelectedResolutionForProfile: (profileId, resolution) =>
-      set((s) => ({
-        selectedResolutionByProfile: { ...s.selectedResolutionByProfile, [profileId]: resolution },
-      })),
+      set((s) =>
+        s.selectedResolutionByProfile[profileId] === resolution
+          ? s
+          : {
+              selectedResolutionByProfile: { ...s.selectedResolutionByProfile, [profileId]: resolution },
+            }
+      ),
     setSelectedResolutionByProfileState: (selectedResolutionByProfile) =>
-      set({ selectedResolutionByProfile }),
+      set((s) => {
+        const prev = s.selectedResolutionByProfile
+        const prevKeys = Object.keys(prev)
+        const nextKeys = Object.keys(selectedResolutionByProfile)
+        if (
+          prevKeys.length === nextKeys.length &&
+          nextKeys.every((k) => prev[k] === selectedResolutionByProfile[k])
+        ) {
+          return s
+        }
+        return { selectedResolutionByProfile }
+      }),
     setStylePreset: (stylePreset) =>
       set((s) => {
         if (s.stylePreset === stylePreset && !s.activeCustomStyleCard) {
@@ -784,6 +872,7 @@ interface StudioContextValue {
     email?: string
     displayName?: string
     password: string
+    inviteCode?: string
   }) => Promise<PublicUser>
   logout: () => Promise<void>
   unbindWechat: () => Promise<PublicUser | null>
@@ -811,13 +900,14 @@ interface StudioContextValue {
   setRemixGallerySource: (source: RemixGallerySource | null) => void
   applyGalleryRemix: (
     item: GalleryItemDTO,
-    options?: { includeReferenceImages?: boolean; useArtworkAsReference?: boolean }
+    options?: { includeReferenceImages?: boolean; useArtworkAsReference?: boolean; silent?: boolean }
   ) => void
   applyLibraryRedrawSwap: (pick: {
     kind: LibrarySwapKind
     itemId: string
     label: string
     url: string
+    r2Key?: string
   }) => void
   toggleRecipePoseDepth: () => void
   setPreviewUrl: (url: string) => void
@@ -922,6 +1012,7 @@ export type StudioActionsValue = Pick<
 const StudioActionsContext = createContext<StudioActionsValue | null>(null)
 
 export function StudioProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient()
   // Zustand setter 引用在应用生命周期内恒定，直接从 getState 读取，避免根 Provider 订阅全量状态导致每次按键/轮询触发全树重算
   const {
     setUser,
@@ -992,6 +1083,107 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const prevPreviewBeforeSubmitRef = useRef<string>('')
   const historyPollFailCountRef = useRef(0)
 
+  const clearUserScopedQueryCaches = useCallback(() => {
+    const userScopedPrefixes = [
+      'user-characters',
+      'user-character-detail',
+      'ref-source-gallery-bookmarks',
+      'ref-source-vault-assets',
+      'user-assets',
+      'gallery-mine',
+      'gallery-bookmarks',
+      'gallery-item-detail',
+      'gallery-comments',
+      'canvas-drawer-vault',
+    ]
+    for (const prefix of userScopedPrefixes) {
+      queryClient.removeQueries({ queryKey: [prefix] })
+    }
+  }, [queryClient])
+
+  const resetLocalSessionState = useCallback(
+    (options?: { clearDraft?: boolean }) => {
+      for (const ctrl of activeStreamsRef.current.values()) {
+        ctrl.abort()
+      }
+      activeStreamsRef.current.clear()
+      pendingSubmitAbortRef.current = null
+      pendingSubmitTokenRef.current = null
+      isSubmittingRef.current = false
+      bootAutoFocusDoneRef.current = false
+      bootPreviewInitializedRef.current = false
+      prevPreviewBeforeSubmitRef.current = ''
+      prevActiveStatusRef.current.clear()
+      sseActiveJobIdsRef.current.clear()
+      sseLiveProgressRef.current.clear()
+      setIsSubmitting(false)
+      setSubmittingMeta(null, null)
+      setSubmittingProgress(null)
+      setForegroundJobId(null)
+      setUser(null)
+      setHistory([])
+      useStudioStore.getState().setHistoryTotal(0)
+      useStudioStore.getState().setHistoryStats(null)
+      setPreviewUrl('')
+      setGenerationError('')
+      clearUserScopedQueryCaches()
+      if (options?.clearDraft) {
+        const isPrivateRef = (url?: string | null, source?: string, r2Key?: string) =>
+          Boolean(
+            r2Key ||
+              source === 'upload' ||
+              (url && (url.startsWith('/api/files/') || url.startsWith('data:')))
+          )
+        setRecipe((prev) => ({
+          portrait:
+            prev.portrait && isPrivateRef(prev.portrait.原图, prev.portrait.source, prev.portrait.r2Key)
+              ? null
+              : prev.portrait,
+          costume:
+            prev.costume && isPrivateRef(prev.costume.原图, prev.costume.source, prev.costume.r2Key)
+              ? null
+              : prev.costume,
+          pose:
+            prev.pose && isPrivateRef(prev.pose.原图, prev.pose.source, prev.pose.r2Key)
+              ? null
+              : prev.pose,
+          extraImages: (prev.extraImages || []).filter(
+            (img) => !isPrivateRef(img.url, undefined, img.r2Key)
+          ),
+        }))
+        setUserPrompt('')
+        setSceneNote('')
+        setRemixGallerySource(null)
+        setActiveCustomStyleCard(null)
+        const currentCam = useStudioStore.getState().activeCameraCard
+        if (currentCam && currentCam.source === 'private') {
+          setActiveCameraCard(null)
+        }
+        setTextToImageMode(false)
+        setAccountModalOpen(false)
+      }
+    },
+    [
+      clearUserScopedQueryCaches,
+      setAccountModalOpen,
+      setActiveCameraCard,
+      setActiveCustomStyleCard,
+      setForegroundJobId,
+      setGenerationError,
+      setHistory,
+      setIsSubmitting,
+      setPreviewUrl,
+      setRecipe,
+      setRemixGallerySource,
+      setSceneNote,
+      setSubmittingMeta,
+      setSubmittingProgress,
+      setTextToImageMode,
+      setUser,
+      setUserPrompt,
+    ]
+  )
+
   const refreshHistory = useCallback(async () => {
     if (historyInFlightRef.current) return historyInFlightRef.current
     const task = (async () => {
@@ -1023,12 +1215,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const livePlaceholders = liveState.history.filter(
         (x) => sseActiveJobIdsRef.current.has(x.id) && !returnedIds.has(x.id)
       )
-      // 若用户已在云端作品集加载过第 2 页以后的历史，合并保留尾部避免分页被回滚
+      // 若用户已在我的作品加载过第 2 页以后的历史，仅合并第 60 条之后的尾部，避免第 1 页已删作品复活
       const extraLoadedTail =
         liveState.history.length > 60
-          ? liveState.history.filter(
-              (x) => !returnedIds.has(x.id) && !sseActiveJobIdsRef.current.has(x.id)
-            )
+          ? liveState.history
+              .slice(60)
+              .filter((x) => !returnedIds.has(x.id) && !sseActiveJobIdsRef.current.has(x.id))
           : []
       const nextHistory = [
         ...livePlaceholders,
@@ -1096,7 +1288,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
       let previewUpdated = false
       for (const finished of finishedJobs) {
-        void tryAutoSaveJobImage(finished)
+        autoSaveJobImageLazy(finished)
         const wasForeground = finished.id === liveState.foregroundJobId
         if (wasForeground || !isForegroundBusyForOther(finished.id)) {
           setPreviewUrl(finished.imageUrl)
@@ -1154,7 +1346,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           return ''
         })
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        const hadUser = Boolean(useStudioStore.getState().user)
+        resetLocalSessionState({ clearDraft: true })
+        if (hadUser) {
+          toast.error('登录已过期，请重新登录')
+          setAuthModalTab('login')
+          setAuthModalOpen(true)
+        }
+        return
+      }
       const liveNow = useStudioStore.getState()
       const hasActive = liveNow.history.some(
         (x) => x.status === 'processing' || x.status === 'queued'
@@ -1172,6 +1374,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     historyInFlightRef.current = task
     return task
   }, [
+    resetLocalSessionState,
+    setAuthModalOpen,
+    setAuthModalTab,
     setForegroundJobId,
     setGenerationError,
     setHistory,
@@ -1205,7 +1410,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const task = (async () => {
     lastBootstrapAtRef.current = Date.now()
     try {
+      const prevUserId = useStudioStore.getState().user?.id ?? null
       const data = await fetchBootstrap()
+      const nextUserId = data.user?.id ?? null
+      if (prevUserId && prevUserId !== nextUserId) {
+        resetLocalSessionState({ clearDraft: true })
+      }
       setUser(data.user)
       setPlatform(data.platform)
       setProviders(data.providers)
@@ -1215,7 +1425,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const validStyleIds = new Set(getEffectiveStyleCatalog(data.platform).map((s) => s.id))
       const isValidStyle = (id: string | undefined) => id === 'none' || (Boolean(id) && validStyleIds.has(id!))
 
-      if (!localStorage.getItem(PREFS_KEY)) {
+      let hasSavedPrefs = false
+      try {
+        hasSavedPrefs = Boolean(localStorage.getItem(PREFS_KEY))
+      } catch {
+        hasSavedPrefs = false
+      }
+
+      if (!hasSavedPrefs) {
         if (isValidStyle(data.platform.defaultStylePreset)) {
           setStylePreset(data.platform.defaultStylePreset)
         }
@@ -1271,7 +1488,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setSelectedResolutionByProfileState(nextResolutions)
 
       if (data.user) {
-        await refreshHistory()
+        // 非阻塞并发拉取历史作品，避免首屏 bootstrapLoaded 多等一整个额外 RTT
+        void refreshHistory()
       } else {
         setHistory([])
       }
@@ -1287,6 +1505,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return task
   }, [
     refreshHistory,
+    resetLocalSessionState,
     setBootstrapLoaded,
     setHistory,
     setPlatform,
@@ -1542,12 +1761,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (account: string, password: string) => {
       const res = await loginApi({ account, password })
+      clearUserScopedQueryCaches()
       setUser(res.user)
       setAuthModalOpen(false)
       await refreshHistory()
       return res.user
     },
-    [refreshHistory, setAuthModalOpen, setUser]
+    [clearUserScopedQueryCaches, refreshHistory, setAuthModalOpen, setUser]
   )
 
   const register = useCallback(
@@ -1556,89 +1776,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       email?: string
       displayName?: string
       password: string
+      inviteCode?: string
     }) => {
       const res = await registerApi(payload)
+      clearUserScopedQueryCaches()
       setUser(res.user)
       setAuthModalOpen(false)
       await refreshHistory()
       return res.user
     },
-    [refreshHistory, setAuthModalOpen, setUser]
+    [clearUserScopedQueryCaches, refreshHistory, setAuthModalOpen, setUser]
   )
 
   const logout = useCallback(async () => {
     await logoutApi()
-    for (const ctrl of activeStreamsRef.current.values()) {
-      ctrl.abort()
-    }
-    activeStreamsRef.current.clear()
-    pendingSubmitAbortRef.current = null
-    pendingSubmitTokenRef.current = null
-    isSubmittingRef.current = false
-    bootAutoFocusDoneRef.current = false
-    bootPreviewInitializedRef.current = false
-    prevPreviewBeforeSubmitRef.current = ''
-    prevActiveStatusRef.current.clear()
-    sseActiveJobIdsRef.current.clear()
-    sseLiveProgressRef.current.clear()
-    setIsSubmitting(false)
-    setSubmittingMeta(null, null)
-    setSubmittingProgress(null)
-    setForegroundJobId(null)
-    setUser(null)
-    setHistory([])
-    useStudioStore.getState().setHistoryTotal(0)
-    useStudioStore.getState().setHistoryStats(null)
-    setPreviewUrl('')
-    setGenerationError('')
-    const isPrivateRef = (url?: string | null, source?: string, r2Key?: string) =>
-      Boolean(
-        r2Key ||
-          source === 'upload' ||
-          (url && (url.startsWith('/api/files/') || url.startsWith('data:')))
-      )
-    setRecipe((prev) => ({
-      portrait:
-        prev.portrait && isPrivateRef(prev.portrait.原图, prev.portrait.source, prev.portrait.r2Key)
-          ? null
-          : prev.portrait,
-      costume:
-        prev.costume && isPrivateRef(prev.costume.原图, prev.costume.source, prev.costume.r2Key)
-          ? null
-          : prev.costume,
-      pose:
-        prev.pose && isPrivateRef(prev.pose.原图, prev.pose.source, prev.pose.r2Key)
-          ? null
-          : prev.pose,
-      extraImages: (prev.extraImages || []).filter(
-        (img) => !isPrivateRef(img.url, undefined, img.r2Key)
-      ),
-    }))
-    setUserPrompt('')
-    setSceneNote('')
-    setRemixGallerySource(null)
-    setActiveCustomStyleCard(null)
-    setTextToImageMode(false)
-    setAccountModalOpen(false)
+    resetLocalSessionState({ clearDraft: true })
     await refreshBootstrap()
-  }, [
-    refreshBootstrap,
-    setAccountModalOpen,
-    setActiveCustomStyleCard,
-    setForegroundJobId,
-    setGenerationError,
-    setHistory,
-    setIsSubmitting,
-    setPreviewUrl,
-    setRecipe,
-    setRemixGallerySource,
-    setSceneNote,
-    setSubmittingMeta,
-    setSubmittingProgress,
-    setTextToImageMode,
-    setUser,
-    setUserPrompt,
-  ])
+  }, [refreshBootstrap, resetLocalSessionState])
 
   const unbindWechat = useCallback(async () => {
     const res = await unbindWechatApi()
@@ -1887,6 +2041,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const costumePool = pools.costumes || []
       const portraitPool = pools.portraits || []
 
+      dismissPreview()
       setRecipe((prev) => ({
         ...prev,
         portrait: portraitPool.length
@@ -1951,6 +2106,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         }
         return
       }
+      dismissPreview()
       setRecipe((previous) => ({ ...previous, [slot]: next[slot] }))
       const slotLabel = { portrait: '人像', costume: '服装', pose: '姿势' }[slot]
       toast.success(
@@ -1963,16 +2119,36 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const pruneHistoryIds = useCallback(
     (deletedIds: Set<string>) => {
       if (deletedIds.size === 0) return
-      setHistory((current) => {
-        const next = current.filter((x) => !deletedIds.has(x.id))
-        setPreviewUrl((prev) => {
-          const removedActive = current.some((x) => deletedIds.has(x.id) && x.imageUrl === prev)
-          if (removedActive) {
-            return next.find((x) => x.status === 'succeeded' && x.imageUrl)?.imageUrl || ''
-          }
-          return prev
+      const live = useStudioStore.getState()
+      const removedItems = live.history.filter((x) => deletedIds.has(x.id))
+      if (removedItems.length === 0) return
+      const next = live.history.filter((x) => !deletedIds.has(x.id))
+      setHistory(next)
+      live.setHistoryTotal(Math.max(0, live.historyTotal - removedItems.length))
+      if (live.historyStats) {
+        const succeededRemoved = removedItems.filter((x) => x.status === 'succeeded').length
+        const now = new Date()
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+        const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime()
+        const todayRemoved = removedItems.filter(
+          (x) => x.status === 'succeeded' && x.createdAt >= todayStart
+        ).length
+        const monthRemoved = removedItems.filter(
+          (x) => x.status === 'succeeded' && x.createdAt >= monthStart
+        ).length
+        live.setHistoryStats({
+          ...live.historyStats,
+          totalSucceeded: Math.max(0, live.historyStats.totalSucceeded - succeededRemoved),
+          monthSucceeded: Math.max(0, live.historyStats.monthSucceeded - monthRemoved),
+          todaySucceeded: Math.max(0, live.historyStats.todaySucceeded - todayRemoved),
         })
-        return next
+      }
+      setPreviewUrl((prev) => {
+        const removedActive = removedItems.some((x) => x.imageUrl === prev)
+        if (removedActive) {
+          return next.find((x) => x.status === 'succeeded' && x.imageUrl)?.imageUrl || ''
+        }
+        return prev
       })
     },
     [setHistory, setPreviewUrl]
@@ -2026,68 +2202,129 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         (next.pose?.source === 'upload' && !next.pose.r2Key && next.pose.原图.startsWith('data:')) ||
         (next.extraImages || []).some((extra) => !extra.r2Key && extra.url.startsWith('data:'))
       if (!needsUpload) return next
-      const { dataUrlToBlob } = await import('@/services/aiGenerator')
+      const { dataUrlToBlob, compressReferenceBlob } = await import('@/services/aiGenerator')
+      const uploadTasks: Promise<void>[] = []
 
       if (next.portrait?.source === 'upload' && !next.portrait.r2Key && next.portrait.原图.startsWith('data:')) {
-        const uploaded = await uploadReferenceFileApi({
-          file: dataUrlToBlob(next.portrait.原图),
-          filename: `${next.portrait.发型名称 || 'portrait'}.png`,
-          purpose: 'portrait',
-          width: next.portrait.宽,
-          height: next.portrait.高,
-        })
-        next.portrait.r2Key = uploaded.r2Key
-        next.portrait.原图 = uploaded.url
-        next.portrait.缩略图 = uploaded.url
-        changed = true
+        const portrait = next.portrait
+        uploadTasks.push(
+          (async () => {
+            const compressed = await compressReferenceBlob(
+              dataUrlToBlob(portrait.原图),
+              `${portrait.发型名称 || 'portrait'}.jpg`
+            )
+            const uploaded = await uploadReferenceFileApi({
+              file: compressed.file,
+              filename: compressed.filename,
+              purpose: 'portrait',
+              width: portrait.宽 || compressed.width,
+              height: portrait.高 || compressed.height,
+            })
+            portrait.r2Key = uploaded.r2Key
+            portrait.原图 = uploaded.url
+            portrait.缩略图 = uploaded.url
+            changed = true
+          })()
+        )
       }
 
       if (next.costume?.source === 'upload' && !next.costume.r2Key && next.costume.原图.startsWith('data:')) {
-        const uploaded = await uploadReferenceFileApi({
-          file: dataUrlToBlob(next.costume.原图),
-          filename: `${next.costume.服装名称 || 'costume'}.png`,
-          purpose: 'costume',
-        })
-        next.costume.r2Key = uploaded.r2Key
-        next.costume.原图 = uploaded.url
-        next.costume.预览图 = uploaded.url
-        next.costume.缩略图 = uploaded.url
-        changed = true
+        const costume = next.costume
+        uploadTasks.push(
+          (async () => {
+            const compressed = await compressReferenceBlob(
+              dataUrlToBlob(costume.原图),
+              `${costume.服装名称 || 'costume'}.jpg`
+            )
+            const uploaded = await uploadReferenceFileApi({
+              file: compressed.file,
+              filename: compressed.filename,
+              purpose: 'costume',
+            })
+            costume.r2Key = uploaded.r2Key
+            costume.原图 = uploaded.url
+            costume.预览图 = uploaded.url
+            costume.缩略图 = uploaded.url
+            changed = true
+          })()
+        )
       }
 
       if (next.pose?.source === 'upload' && !next.pose.r2Key && next.pose.原图.startsWith('data:')) {
-        const uploaded = await uploadReferenceFileApi({
-          file: dataUrlToBlob(next.pose.原图),
-          filename: `${next.pose.姿势名称 || 'pose'}.png`,
-          purpose: 'pose',
-        })
-        next.pose.r2Key = uploaded.r2Key
-        next.pose.原图 = uploaded.url
-        next.pose.缩略图 = uploaded.url
-        changed = true
+        const pose = next.pose
+        uploadTasks.push(
+          (async () => {
+            const compressed = await compressReferenceBlob(
+              dataUrlToBlob(pose.原图),
+              `${pose.姿势名称 || 'pose'}.jpg`
+            )
+            const uploaded = await uploadReferenceFileApi({
+              file: compressed.file,
+              filename: compressed.filename,
+              purpose: 'pose',
+            })
+            pose.r2Key = uploaded.r2Key
+            pose.原图 = uploaded.url
+            pose.缩略图 = uploaded.url
+            changed = true
+          })()
+        )
       }
 
       for (const extra of next.extraImages || []) {
         if (!extra.r2Key && extra.url.startsWith('data:')) {
-          const uploaded = await uploadReferenceFileApi({
-            file: dataUrlToBlob(extra.url),
-            filename: `${extra.name || 'extra'}.png`,
-            purpose: 'extra',
-          })
-          extra.r2Key = uploaded.r2Key
-          extra.url = uploaded.url
-          changed = true
+          uploadTasks.push(
+            (async () => {
+              const compressed = await compressReferenceBlob(
+                dataUrlToBlob(extra.url),
+                `${extra.name || 'extra'}.jpg`
+              )
+              const uploaded = await uploadReferenceFileApi({
+                file: compressed.file,
+                filename: compressed.filename,
+                purpose: 'extra',
+              })
+              extra.r2Key = uploaded.r2Key
+              extra.url = uploaded.url
+              changed = true
+            })()
+          )
         }
+      }
+
+      if (uploadTasks.length > 0) {
+        await Promise.all(uploadTasks)
       }
 
       if (changed) {
         const curr = useStudioStore.getState().recipe
+        const uploadedExtrasById = new Map(
+          (next.extraImages || []).map((item) => [item.id, item] as const)
+        )
         setRecipe({
           ...curr,
-          portrait: next.portrait ?? curr.portrait,
-          costume: next.costume ?? curr.costume,
-          pose: next.pose ?? curr.pose,
-          extraImages: next.extraImages ?? curr.extraImages,
+          portrait:
+            curr.portrait &&
+            next.portrait &&
+            curr.portrait.原图 === currentRecipe.portrait?.原图
+              ? next.portrait
+              : curr.portrait,
+          costume:
+            curr.costume &&
+            next.costume &&
+            curr.costume.原图 === currentRecipe.costume?.原图
+              ? next.costume
+              : curr.costume,
+          pose:
+            curr.pose &&
+            next.pose &&
+            curr.pose.原图 === currentRecipe.pose?.原图
+              ? next.pose
+              : curr.pose,
+          extraImages: (curr.extraImages || []).map((item) => {
+            const uploaded = uploadedExtrasById.get(item.id)
+            return uploaded && !item.r2Key && item.url.startsWith('data:') ? uploaded : item
+          }),
         })
       }
       return next
@@ -2286,14 +2523,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
         let stitchedR2Key: string | undefined
         const livePlatform = useStudioStore.getState().platform
+        const stitchedThreshold = params.activeProfile?.stitchedAboveRefCount
+        const needsStitchedForCount = Boolean(
+          refImageCount >= 2 &&
+            (params.activeProfile?.needsStitchedSheet ||
+              (typeof stitchedThreshold === 'number' && refImageCount > stitchedThreshold))
+        )
         if (
-          !isPromptMode &&
+          !isLocalEdit &&
           !isTextFallback &&
-          (livePlatform.sendStitchedSheet || (refImageCount >= 2 && params.activeProfile?.needsStitchedSheet))
+          refImageCount >= 2 &&
+          (livePlatform.sendStitchedSheet || needsStitchedForCount)
         ) {
           const { dataUrlToBlob, stitchRecipeCanvas } = await import('@/services/aiGenerator')
+          const stitchMax = params.activeProfile?.maxInputSize
           const stitchedDataUrl = await stitchRecipeCanvas(uploadedRecipe, {
             sanitizeForCloud: true,
+            ...(stitchMax ? { maxWidth: stitchMax.width, maxHeight: stitchMax.height } : {}),
           })
           const stitchedRes = await uploadReferenceFileApi({
             file: dataUrlToBlob(stitchedDataUrl),
@@ -2306,7 +2552,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         if (controller.signal.aborted) {
           releaseSubmitSlotIfOwner()
           bootPreviewInitializedRef.current = true
-          setPreviewUrl('')
+          setPreviewUrl((prev) => prev || prevPreviewBeforeSubmitRef.current || '')
           setGenerationError('')
           toast.info('已取消生成请求')
           return
@@ -2416,7 +2662,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           setHistory((prev) => [result.job, ...prev.filter((x) => x.id !== result.job.id)])
           setForegroundJobId(result.job.id)
           toast.info(
-            `已进入排队：第 ${result.queueInfo.position} 位（前面还有 ${result.queueInfo.aheadCount} 个任务）`
+            result.queueInfo.aheadCount > 0
+              ? `已进入排队：第 ${result.queueInfo.position} 位（前面还有 ${result.queueInfo.aheadCount} 个任务）`
+              : '已进入排队：第 1 位，即将开始绘制'
           )
           return
         }
@@ -2429,7 +2677,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         releaseSubmitSlotIfOwner()
         setUser((prev) => (prev ? { ...prev, creditBalance: result.creditBalance } : prev))
         setHistory((prev) => [result.job, ...prev.filter((x) => x.id !== result.job.id)])
-        void tryAutoSaveJobImage(result.job)
+        autoSaveJobImageLazy(result.job)
 
         const live = useStudioStore.getState()
         const isMyForeground = live.foregroundJobId === result.job.id
@@ -2488,7 +2736,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
               sseLiveProgressRef.current.delete(latest.job.id)
               prevActiveStatusRef.current.delete(latest.job.id)
               setHistory((prev) => [latest.job, ...prev.filter((x) => x.id !== latest.job.id)])
-              void tryAutoSaveJobImage(latest.job)
+              autoSaveJobImageLazy(latest.job)
               const live = useStudioStore.getState()
               const isMyForeground = live.foregroundJobId === latest.job.id
               const isForegroundBusy =
@@ -2543,8 +2791,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         }
 
         if (e instanceof ApiError && e.status === 401) {
-          setUser(null)
+          resetLocalSessionState({ clearDraft: true })
+          toast.error('登录已过期，请重新登录')
           openAuthModal('login')
+          return
         } else if (e instanceof ApiError && e.code === 'INSUFFICIENT_CREDITS') {
           openAccountModal('redeem')
         }
@@ -2659,9 +2909,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         }
         const editCompat = getProfileModeCompatibility(activeProfile, 'recipe', {
           textFallbackEnabled: false,
+          refCount: 2,
         })
         if (!editCompat.compatible) {
-          toast.error('当前画笔仅支持纯文生图，请切换支持图片编辑的画笔进行局部改图')
+          toast.error(
+            editCompat.incompatibleReason || '当前画笔不支持局部改图，请切换支持 2 张及以上参考图的画笔'
+          )
           return
         }
         const localEdit = options.localEdit
@@ -2728,12 +2981,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         return
       }
 
+      const totalRefCount =
+        (live.recipe.portrait ? 1 : 0) +
+        (live.recipe.costume ? 1 : 0) +
+        (live.recipe.pose ? 1 : 0) +
+        extraImages.length +
+        castRefs.length
       const isPromptRedraw = isPromptRoute && (hasExtraRefs || hasCastRefs)
       const featureEnabled = live.platform.textFallbackEnabled !== false
       const modeCompat = getProfileModeCompatibility(
         activeProfile,
         hasAnyRef ? 'recipe' : 'prompt',
-        { textFallbackEnabled: isPromptRedraw ? false : featureEnabled }
+        { textFallbackEnabled: isPromptRedraw ? false : featureEnabled, refCount: totalRefCount }
       )
       if (!modeCompat.compatible) {
         toast.error(
@@ -2773,7 +3032,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       }
 
       const requestedTextMode =
-        options?.textToImage ?? modeCompat.requiresTextFallback
+        options?.textToImage ?? (live.textToImageMode || modeCompat.requiresTextFallback)
       const profileSupports =
         providerMeta.models.length === 0
           ? providerMeta.configured
@@ -2813,14 +3072,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const applyGalleryRemix = useCallback(
     (
       item: GalleryItemDTO,
-      options?: { includeReferenceImages?: boolean; useArtworkAsReference?: boolean }
+      options?: { includeReferenceImages?: boolean; useArtworkAsReference?: boolean; silent?: boolean }
     ) => {
+      const notifySuccess = (msg: string) => {
+        if (!options?.silent) toast.success(msg)
+      }
       dismissPreview()
       setActiveCameraCard(null)
       setActiveCustomStyleCard(null)
       setTextToImageMode(false)
 
-      if (item.sourceType === 'user_recipe' && item.recipePublic) {
+      const hasPublicRecipe = Boolean(
+        item.sourceType === 'user_recipe' &&
+          item.recipePublic &&
+          (item.recipePublic.pose || item.recipePublic.costume || item.recipePublic.portrait)
+      )
+
+      if (hasPublicRecipe && item.recipePublic) {
         setRemixGallerySource({
           itemId: item.id,
           title: item.title || '画廊作品',
@@ -2829,30 +3097,31 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         })
         setAspectRatio(item.aspectRatio)
         setStudioMode('recipe')
-        const includeRefs = options?.includeReferenceImages !== false
-        const nextRecipe: RecipeState = includeRefs
-          ? {
-              pose: item.recipePublic.pose?.item ?? null,
-              costume: item.recipePublic.costume?.item ?? null,
-              portrait: item.recipePublic.portrait?.item ?? null,
-              extraImages: [],
-            }
-          : { pose: null, costume: null, portrait: null, extraImages: [] }
+        const nextRecipe: RecipeState = {
+          pose: item.recipePublic.pose?.item ?? null,
+          costume: item.recipePublic.costume?.item ?? null,
+          portrait: item.recipePublic.portrait?.item ?? null,
+          extraImages: [],
+        }
         applyRecipe(nextRecipe)
         setStylePreset(item.recipePublic.stylePreset || 'none')
         const restoredNote = item.recipePublic.sceneNote || ''
         setSceneNote(restoredNote)
         setUserPrompt(restoredNote)
-        toast.success('已载入画廊同款参考组合到创作台')
+        notifySuccess('已载入画廊同款参考组合到创作台')
         return
       }
 
       const isRedraw = item.creationKind === 'i2i_redraw' || (item.referenceImages?.length ?? 0) > 0
       const includeRefs = Boolean(options?.includeReferenceImages && item.referenceImages?.length > 0)
+      const preferredPrompt = (item.promptText || item.promptZh || '').trim()
+      const fallbackToArtworkRef = Boolean(
+        options?.useArtworkAsReference ||
+          (item.sourceType === 'user_recipe' && !hasPublicRecipe && !preferredPrompt && item.imageUrl)
+      )
 
       setStudioMode('prompt')
       setAspectRatio(item.aspectRatio)
-      const preferredPrompt = (item.promptText || item.promptZh || '').trim()
       setUserPrompt(preferredPrompt)
       const nextStyle = item.stylePreset && item.stylePreset !== 'none' ? item.stylePreset : 'none'
       setStylePreset(nextStyle)
@@ -2895,7 +3164,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const matchedProfileLabel = matchAndSelectProfile(item.profileName)
       const switchedSuffix = matchedProfileLabel ? `，已切换至 ${matchedProfileLabel}` : ''
 
-      if (options?.useArtworkAsReference && item.imageUrl) {
+      if (fallbackToArtworkRef && item.imageUrl) {
         const mediaMatch = item.imageUrl.match(
           /^\/api\/gallery\/media\/([a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|gif))$/i
         )
@@ -2920,7 +3189,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           authorName: item.authorName || '创作者',
           mode: 'redraw_with_ref',
         })
-        toast.success(`已将该成品图载入参考图位${switchedSuffix}，可输入 @ 换上你的演员或描述改动`)
+        notifySuccess(`已将该成品图载入参考图位${switchedSuffix}，可输入 @ 换上你的演员或描述改动`)
         return
       }
 
@@ -2945,7 +3214,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           authorName: item.authorName || '创作者',
           mode: includeRefs ? 'redraw_with_ref' : 'redraw_own',
         })
-        toast.success(
+        notifySuccess(
           includeRefs
             ? `已载入参考原图与画面描述${switchedSuffix}`
             : `已载入画面描述${switchedSuffix}，请上传或选择你的参考图`
@@ -2965,7 +3234,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         authorName: item.authorName || '创作者',
         mode: 't2i',
       })
-      toast.success(`已载入画廊画面描述到创作台${switchedSuffix}`)
+      notifySuccess(`已载入画廊画面描述到创作台${switchedSuffix}`)
     },
     [
       applyRecipe,
@@ -2985,23 +3254,29 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   )
 
   const applyLibraryRedrawSwap = useCallback(
-    (pick: { kind: LibrarySwapKind; itemId: string; label: string; url: string }) => {
+    (pick: { kind: LibrarySwapKind; itemId: string; label: string; url: string; r2Key?: string }) => {
       dismissPreview()
       const live = useStudioStore.getState()
       const snapshot = {
         ...live.recipe,
         extraImages: [...(live.recipe.extraImages || [])],
       }
+      const prevStudioMode = live.studioMode
+      const prevUserPrompt = live.userPrompt
       const hadCoreSlots = Boolean(live.recipe.portrait || live.recipe.costume || live.recipe.pose)
       const baseExtras = (live.recipe.extraImages || []).filter(
         (img) => !img.id.startsWith('lib_swap_')
       )
       const prefix =
         pick.kind === 'portrait' ? '换人' : pick.kind === 'costume' ? '换装' : '换姿'
+      const resolvedR2Key =
+        pick.r2Key ||
+        (pick.url.startsWith('/api/files/') ? pick.url.slice('/api/files/'.length) : undefined)
       const nextExtra: ExtraReferenceImage = {
         id: `lib_swap_${pick.kind}_${pick.itemId}`,
         url: pick.url,
         name: `${prefix}：${pick.label.slice(0, 12)}`,
+        ...(resolvedR2Key ? { r2Key: resolvedR2Key } : {}),
       }
       setStudioMode('prompt')
       applyRecipe({
@@ -3012,7 +3287,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       })
       const knownTemplates = new Set(Object.values(LIBRARY_SWAP_TEMPLATES))
       const currTrimmed = live.userPrompt.trim()
-      if (!currTrimmed || knownTemplates.has(currTrimmed)) {
+      if (baseExtras.length > 0 && (!currTrimmed || knownTemplates.has(currTrimmed))) {
         setUserPrompt(LIBRARY_SWAP_TEMPLATES[pick.kind])
       }
       toast.success(
@@ -3022,7 +3297,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
               duration: 5000,
               action: {
                 label: '恢复原参考组合',
-                onClick: () => applyRecipe(snapshot),
+                onClick: () => {
+                  setStudioMode(prevStudioMode)
+                  setUserPrompt(prevUserPrompt)
+                  applyRecipe(snapshot)
+                },
               },
             }
           : undefined

@@ -18,6 +18,7 @@ import {
   getProviderModelFamilyName,
   getProviderModelShortName,
   STUDIO_ASPECT_RATIOS,
+  type StudioAspectRatio,
 } from '@/lib/artists'
 import { MOTION_SPRING_CRISP, useOffscreenPauseRef } from '@/lib/motionTokens'
 import { playBrassDialTick } from '@/lib/tactileFoley'
@@ -51,14 +52,15 @@ export function StudioGeneratePrimaryButton({
         ? '仅支持参考图'
         : '支持参考图与文字'
 
+  const hasPromptRefs = s.extraImages.length > 0 || s.mentionedCast.length > 0
   const actionVerb =
     s.studioMode === 'recipe' && s.effectiveTextToImageMode
       ? '文字描述还原'
       : s.coreCount > 0
         ? '立即生成'
-        : s.extraImages.length > 0 && s.userPrompt.trim().length >= 2
+        : hasPromptRefs && s.userPrompt.trim().length >= 2
           ? '参考转绘'
-          : s.extraImages.length > 0
+          : hasPromptRefs
             ? '立即生成'
             : '文生图'
 
@@ -107,8 +109,8 @@ export function StudioGeneratePrimaryButton({
               <ClockIcon className="size-4 shrink-0" />
               <span className="truncate">
                 {compact
-                  ? '队列已满 · 查看作品集'
-                  : `队列已满（${s.processingJobsCount} 生成中 · ${s.queuedJobsCount} 排队）· 查看作品集`}
+                  ? '队列已满 · 查看我的作品'
+                  : `队列已满（${s.processingJobsCount} 生成中 · ${s.queuedJobsCount} 排队）· 查看我的作品`}
               </span>
             </>
           ) : !s.user ? (
@@ -343,17 +345,21 @@ export function StudioGeneratingAndFailedOverlay({
           className={cn(
             'w-full space-y-2.5 rounded-2xl border p-3.5 text-center',
             surface === 'darkroom'
-              ? 'border-white/15 bg-zinc-900/90 backdrop-blur-xl'
+              ? 'border-white/15 bg-[#161513]/92 backdrop-blur-xl'
               : 'border-[#E5A918]/45 bg-card/95 shadow-sm'
           )}
         >
           <div className="flex items-center justify-center gap-1.5 text-sm font-extrabold text-foreground">
-            <ClockIcon className="size-4 text-[#B88300] dark:text-[#E5A918]" />
+            <ClockIcon className="size-4 text-[#855B00] dark:text-[#E5A918]" />
             <span>排队等待中 · 第 {s.foregroundJob.queueInfo?.position ?? 1} 位</span>
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">
             {s.foregroundJob.queueInfo
-              ? `前面还有 ${s.foregroundJob.queueInfo.aheadCount} 个任务 · ${
+              ? `${
+                  s.foregroundJob.queueInfo.aheadCount > 0
+                    ? `前面还有 ${s.foregroundJob.queueInfo.aheadCount} 个任务`
+                    : '即将开始生成'
+                } · ${
                   s.foregroundJob.queueInfo.reason === 'model_busy'
                     ? `当前画笔并发已满${
                         s.foregroundJob.queueInfo.modelAheadCount > 0
@@ -415,7 +421,7 @@ export function StudioGeneratingAndFailedOverlay({
           className={cn(
             'w-full space-y-2.5 rounded-2xl p-3',
             surface === 'darkroom'
-              ? 'border border-white/10 bg-zinc-900/75 backdrop-blur-xl'
+              ? 'border border-white/10 bg-[#161513]/82 backdrop-blur-xl'
               : 'border border-border/80 bg-card/90 shadow-sm backdrop-blur-md'
           )}
         >
@@ -504,7 +510,6 @@ export function StudioGeneratingAndFailedOverlay({
                   }
                   className="rounded-full border-[#E5A918]/55 text-xs font-semibold hover:bg-[#E5A918]/10"
                   onClick={() => {
-                    s.setTextToImageMode(true)
                     s.handleGenerate({ textToImage: true })
                   }}
                 >
@@ -549,13 +554,16 @@ export function StudioAspectResolutionControls({
   s,
   layoutIdPrefix = 'studio',
   resolutionOnly = false,
+  onHoverRatioChange,
 }: {
   s: StudioLayoutProps
   layoutIdPrefix?: string
   resolutionOnly?: boolean
+  onHoverRatioChange?: (r: StudioAspectRatio | null) => void
 }) {
   const prefersReduced = useReducedMotion()
   const pillTransition = prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP
+  const setHover = onHoverRatioChange ?? s.setHoveredRatio
 
   return (
     <div className="space-y-2.5">
@@ -565,7 +573,7 @@ export function StudioAspectResolutionControls({
           role="group"
           aria-label="选择成图画幅比例"
           onPointerLeave={(e) => {
-            if (e.pointerType === 'mouse') s.setHoveredRatio(null)
+            if (e.pointerType === 'mouse') setHover(null)
           }}
           className="grid grid-cols-5 gap-1 rounded-xl border border-border/80 bg-secondary/50 p-1"
         >
@@ -582,10 +590,10 @@ export function StudioAspectResolutionControls({
                   s.setAspectRatio(opt.id)
                 }}
                 onPointerEnter={(e) => {
-                  if (e.pointerType === 'mouse') s.setHoveredRatio(opt.id)
+                  if (e.pointerType === 'mouse') setHover(opt.id)
                 }}
-                onFocus={() => s.setHoveredRatio(opt.id)}
-                onBlur={() => s.setHoveredRatio(null)}
+                onFocus={() => setHover(opt.id)}
+                onBlur={() => setHover(null)}
                 className={cn(
                   'relative flex h-11 min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 transition-[transform,scale,translate,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97] sm:h-9 sm:flex-row sm:gap-1.5 sm:px-1.5 sm:py-0',
                   selected

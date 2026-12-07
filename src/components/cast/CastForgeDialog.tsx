@@ -1,4 +1,7 @@
 import {
+  lazy,
+  memo,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -25,10 +28,14 @@ import {
   ZoomInIcon,
 } from 'lucide-react'
 import { ImageViewer } from '@/components/common/ImageViewer'
-import {
-  ReferenceSourcePickerDialog,
-  type SourcePickerTab,
-} from '@/components/common/ReferenceSourcePickerDialog'
+import type { SourcePickerTab } from '@/components/common/ReferenceSourcePickerDialog'
+import { compressReferenceBlob } from '@/services/aiGenerator'
+
+const ReferenceSourcePickerDialog = lazy(() =>
+  import('@/components/common/ReferenceSourcePickerDialog').then((m) => ({
+    default: m.ReferenceSourcePickerDialog,
+  }))
+)
 import { BrushPickerDock } from '@/components/studio/BrushPickerDock'
 import { StyleBrowserPanel } from '@/components/studio/StyleBrowserPanel'
 import { Button } from '@/components/ui/button'
@@ -39,6 +46,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
+  ApiError,
   createCharacterApi,
   fetchGenerationByIdApi,
   startGenerationStreamApi,
@@ -50,7 +58,8 @@ import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import {
   resolveActiveProfileResolution,
-  useStudio,
+  useStudioActions,
+  useStudioShallow,
 } from '@/store/studioStore'
 import {
   getEffectiveProfileCreditCost,
@@ -87,14 +96,48 @@ export interface CastForgeDialogProps {
   onCreated: (character: UserCharacterDTO) => void
 }
 
+async function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 async function pollQueuedJobUntilDone(jobId: string, signal: AbortSignal) {
+  let consecutiveErrors = 0
   for (let i = 0; i < 90; i++) {
-    if (signal.aborted) throw new Error('已取消生成')
-    await new Promise((r) => window.setTimeout(r, 2500))
-    const { job } = await fetchGenerationByIdApi(jobId)
-    if (job.status === 'succeeded' && job.imageUrl) return job
-    if (job.status === 'failed' || job.status === 'cancelled') {
-      throw new Error(job.errorMessage || '生成未完成，积分已退还')
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    await waitAbortable(2500, signal)
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    try {
+      const { job } = await fetchGenerationByIdApi(jobId)
+      consecutiveErrors = 0
+      if (job.status === 'succeeded' && job.imageUrl) return job
+      if (job.status === 'failed' || job.status === 'cancelled') {
+        throw new Error(job.errorMessage || '生成未完成，积分已退还')
+      }
+    } catch (err) {
+      if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        throw err
+      }
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+        throw err
+      }
+      if (err instanceof Error && !(err instanceof ApiError) && err.message.includes('积分已退还')) {
+        throw err
+      }
+      consecutiveErrors += 1
+      if (consecutiveErrors >= 3) {
+        throw err instanceof Error ? err : new Error('网络连接中断，请稍后在「我的作品」查看')
+      }
     }
   }
   throw new Error('生成等待超时，请稍后到「我的作品」查看')
@@ -106,7 +149,7 @@ function isInsideBrushPickerPanel(target: EventTarget | null): boolean {
   )
 }
 
-export function CastForgeDialog({
+export const CastForgeDialog = memo(function CastForgeDialog({
   open,
   onOpenChange,
   initialMode = 'image',
@@ -125,21 +168,38 @@ export function CastForgeDialog({
     selectedProvider,
     selectedProfileByProvider,
     selectedResolutionByProfile,
+  } = useStudioShallow((s) => ({
+    user: s.user,
+    platform: s.platform,
+    providers: s.providers,
+    providersLoaded: s.providersLoaded,
+    selectedProvider: s.selectedProvider,
+    selectedProfileByProvider: s.selectedProfileByProvider,
+    selectedResolutionByProfile: s.selectedResolutionByProfile,
+  }))
+  const {
     setSelectedProvider,
     setSelectedProfileForProvider,
     setSelectedResolutionForProfile,
-    history,
     openAuthModal,
     openAccountModal,
     refreshBootstrap,
-  } = useStudio()
+  } = useStudioActions()
 
   const [mode, setMode] = useState<'image' | 'text'>(initialMode)
-  const [name, setName] = useState('')
+  const [name, setName] = useState(() =>
+    initialProtoTitle ? sanitizeCharacterName(initialProtoTitle).slice(0, 16) : ''
+  )
 
   // 方式一：从图片创建
-  const [protoUrl, setProtoUrl] = useState('')
-  const [protoR2Key, setProtoR2Key] = useState<string | null>(null)
+  const [protoUrl, setProtoUrl] = useState(() => initialProtoUrl || '')
+  const [protoR2Key, setProtoR2Key] = useState<string | null>(
+    () =>
+      initialProtoR2Key ??
+      (initialProtoUrl?.startsWith('/api/files/')
+        ? initialProtoUrl.slice('/api/files/'.length)
+        : null)
+  )
 
   // 方式二：文字生成（固定标准流程：先出 3:4 全身角色图挑选 → 创建后可直转角色设定页）
   const [textBrief, setTextBrief] = useState('')
@@ -150,6 +210,8 @@ export function CastForgeDialog({
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null)
 
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerMounted, setPickerMounted] = useState(false)
+  if (pickerOpen && !pickerMounted) setPickerMounted(true)
   const [pickerTab, setPickerTab] = useState<SourcePickerTab>('gallery')
   const [uploadingImage, setUploadingImage] = useState(false)
   const [draggingImage, setDraggingImage] = useState(false)
@@ -158,11 +220,6 @@ export function CastForgeDialog({
   const [zoomImage, setZoomImage] = useState<{ url: string; title: string } | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
-
-  const recentSucceededWorks = useMemo(
-    () => history.filter((h) => h.status === 'succeeded' && Boolean(h.imageUrl)),
-    [history]
-  )
 
   const styleCatalog = useMemo(() => getEffectiveStyleCatalog(platform), [platform])
   const activeStyleItem = useMemo(
@@ -174,9 +231,10 @@ export function CastForgeDialog({
     [stylePreset, activeStyleItem]
   )
 
-  const [prevOpen, setPrevOpen] = useState(open)
-  if (open !== prevOpen) {
-    setPrevOpen(open)
+  const openSig = `${open ? '1' : '0'}::${initialMode}::${initialProtoUrl || ''}::${initialProtoR2Key || ''}::${initialProtoTitle || ''}`
+  const [prevOpenSig, setPrevOpenSig] = useState(openSig)
+  if (openSig !== prevOpenSig) {
+    setPrevOpenSig(openSig)
     if (open) {
       setMode(initialMode)
       setName(initialProtoTitle ? sanitizeCharacterName(initialProtoTitle).slice(0, 16) : '')
@@ -259,10 +317,13 @@ export function CastForgeDialog({
     }
     setUploadingImage(true)
     try {
+      const compressed = await compressReferenceBlob(file, file.name)
       const uploaded = await uploadReferenceFileApi({
-        file,
-        filename: file.name,
+        file: compressed.file,
+        filename: compressed.filename,
         purpose: 'portrait',
+        width: compressed.width,
+        height: compressed.height,
       })
       setProtoUrl(uploaded.url)
       setProtoR2Key(uploaded.r2Key)
@@ -392,8 +453,13 @@ export function CastForgeDialog({
         {
           idempotencyKey: crypto.randomUUID(),
           generationMode: 'prompt',
-          sourceKind: 'studio',
-          userPrompt: `Full-body character portrait of one original character standing naturally against a clean minimal light studio background, clear unobstructed face, hairstyle, and complete outfit details: ${brief}`,
+          sourceKind: 'kit',
+          kitLabel: '演员定妆照',
+          kitPayload: {
+            kind: 'cast-portrait',
+            brief,
+          },
+          sceneNote: brief,
           provider: activeBrush.providerId,
           modelProfileId: activeBrush.profile.profileId,
           resolution: activeBrush.resolution ?? undefined,
@@ -431,6 +497,9 @@ export function CastForgeDialog({
       playInkStamp()
       void refreshBootstrap()
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return
+      }
       toast.error(err instanceof Error ? err.message : '生成失败')
     } finally {
       setGeneratingLabel('')
@@ -474,7 +543,13 @@ export function CastForgeDialog({
       <Dialog
         open={open}
         onOpenChange={(next) => {
-          if (!next && isBusy) return
+          if (!next && (uploadingImage || creatingCard)) return
+          if (!next && isGenerating) {
+            abortRef.current?.abort()
+            abortRef.current = null
+            setGeneratingLabel('')
+            toast.info('已转为后台等待，生成完成后可在「我的作品」查看')
+          }
           if (!next) setBrushPickerOpen(false)
           onOpenChange(next)
         }}
@@ -621,7 +696,7 @@ export function CastForgeDialog({
                       className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-secondary/50 px-3.5 text-xs font-semibold text-foreground hover:bg-secondary disabled:opacity-50"
                     >
                       <ImagePlusIcon className="size-3.5 text-[#19857B]" />
-                      <span>从画廊或作品集挑选</span>
+                      <span>从画廊或我的作品挑选</span>
                     </button>
                   </div>
                 </div>
@@ -755,7 +830,11 @@ export function CastForgeDialog({
                           ) : (
                             <>
                               <RefreshCwIcon className="size-3.5 text-[#D9381E]" />
-                              <span>换一张 · {activeBrush?.cost ?? 0} 积分</span>
+                              <span>
+                                {activeBrush && activeBrush.cost > 0
+                                  ? `换一张 · ${activeBrush.cost} 积分`
+                                  : '换一张'}
+                              </span>
                             </>
                           )}
                         </Button>
@@ -774,7 +853,11 @@ export function CastForgeDialog({
                           ) : (
                             <>
                               <WandSparklesIcon className="size-4" />
-                              <span>生成角色图 · {activeBrush?.cost ?? 0} 积分</span>
+                              <span>
+                                {activeBrush && activeBrush.cost > 0
+                                  ? `生成角色图 · ${activeBrush.cost} 积分`
+                                  : '生成角色图'}
+                              </span>
                             </>
                           )}
                         </Button>
@@ -798,7 +881,7 @@ export function CastForgeDialog({
                           <div
                             key={cand.id}
                             className={cn(
-                              'group relative aspect-[3/4] overflow-hidden rounded-xl border bg-muted transition-all',
+                              'group relative aspect-[3/4] overflow-hidden rounded-xl border bg-muted transition-[opacity,border-color,box-shadow]',
                               active
                                 ? 'border-[#E5A918] ring-2 ring-[#E5A918]/45'
                                 : 'border-border opacity-85 hover:opacity-100'
@@ -923,30 +1006,33 @@ export function CastForgeDialog({
         </DialogContent>
       </Dialog>
 
-      <ReferenceSourcePickerDialog
-        open={pickerOpen}
-        activeTab={pickerTab}
-        isLoggedIn={Boolean(user)}
-        recentWorks={recentSucceededWorks}
-        title="选择角色图片"
-        onSelectLocalFile={(file) => {
-          void handleUploadLocalFile(file)
-        }}
-        onTabChange={setPickerTab}
-        onOpenChange={setPickerOpen}
-        onSelectImage={(picked) => {
-          setProtoUrl(picked.imageUrl)
-          setProtoR2Key(
-            picked.imageUrl.startsWith('/api/files/')
-              ? picked.imageUrl.slice('/api/files/'.length)
-              : null
-          )
-          if (!name.trim() && picked.title) {
-            setName(sanitizeCharacterName(picked.title).slice(0, 16))
-          }
-        }}
-        onRequestLogin={() => openAuthModal('login')}
-      />
+      {pickerMounted && (
+        <Suspense fallback={null}>
+          <ReferenceSourcePickerDialog
+            open={pickerOpen}
+            activeTab={pickerTab}
+            isLoggedIn={Boolean(user)}
+            title="选择角色图片"
+            onSelectLocalFile={(file) => {
+              void handleUploadLocalFile(file)
+            }}
+            onTabChange={setPickerTab}
+            onOpenChange={setPickerOpen}
+            onSelectImage={(picked) => {
+              setProtoUrl(picked.imageUrl)
+              setProtoR2Key(
+                picked.imageUrl.startsWith('/api/files/')
+                  ? picked.imageUrl.slice('/api/files/'.length)
+                  : null
+              )
+              if (!name.trim() && picked.title) {
+                setName(sanitizeCharacterName(picked.title).slice(0, 16))
+              }
+            }}
+            onRequestLogin={() => openAuthModal('login')}
+          />
+        </Suspense>
+      )}
 
       <ImageViewer
         open={zoomImage !== null}
@@ -958,4 +1044,4 @@ export function CastForgeDialog({
       />
     </>
   )
-}
+}, (prev, next) => !prev.open && !next.open)

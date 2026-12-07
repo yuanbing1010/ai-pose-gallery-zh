@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { DicesIcon, RefreshCwIcon } from 'lucide-react'
@@ -56,6 +56,20 @@ export function BlindboxExperience() {
 
   const [drawnPack, setDrawnPack] = useState<DrawnPack | null>(() => rollDrawnPack())
 
+  useEffect(() => {
+    if (drawnPack || !posesData.items.length || !costumes.length || !portraits.length) return
+    const timer = window.setTimeout(() => {
+      const next = rollDrawnPack()
+      if (next) {
+        setDrawnPack(next)
+        setSlotTitleOverrides({})
+        setAcceptedSlotIds({})
+        setPackSeed((s) => s + 1)
+      }
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [drawnPack, posesData.items.length, costumes.length, portraits.length, rollDrawnPack])
+
   const handleRedraw = useCallback(() => {
     const next = rollDrawnPack()
     if (next) {
@@ -71,10 +85,8 @@ export function BlindboxExperience() {
       qc.invalidateQueries({ queryKey: posesQuery.queryKey }),
       qc.invalidateQueries({ queryKey: costumesQuery.queryKey }),
       qc.invalidateQueries({ queryKey: portraitsQuery.queryKey }),
-    ]).then(() => {
-      handleRedraw()
-    })
-  }, [handleRedraw, qc])
+    ])
+  }, [qc])
 
   const handleSynthesize = useCallback(
     (pack: DrawnPack) => {
@@ -192,11 +204,9 @@ export function BlindboxExperience() {
           packSeed={packSeed}
           muted={muted}
           onToggleMute={() => {
-            setMuted((m) => {
-              const next = !m
-              setStudioMuted(next)
-              return next
-            })
+            const next = !muted
+            setStudioMuted(next)
+            setMuted(next)
           }}
           onRedraw={handleRedraw}
           onSynthesize={handleSynthesize}

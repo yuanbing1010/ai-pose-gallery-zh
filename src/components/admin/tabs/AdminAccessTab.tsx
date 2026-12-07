@@ -17,7 +17,7 @@ import {
   fetchAdminWechatApi,
   updateAdminSettingsApi,
   updateAdminWechatApi,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import type {
   AdminWechatConfigDTO,
@@ -33,8 +33,10 @@ import {
   ADMIN_BTN_CLS,
   ADMIN_BTN_SM_CLS,
   ADMIN_INPUT_CLS,
+  ADMIN_TEXT_INPUT_CLS,
   type AdminConfirmAction,
 } from '../auditHelpers'
+import { InviteCodesPanel } from './InviteCodesPanel'
 
 interface AdminAccessTabProps {
   reloadTick: number
@@ -128,17 +130,21 @@ export function AdminAccessTab({
     try {
       const res = await updateAdminSettingsApi({
         allowRegistration: platformCfg.allowRegistration,
+        requireInviteCode: Boolean(platformCfg.requireInviteCode),
+        inviteCodeHint: platformCfg.inviteCodeHint ?? '',
         registerBonusCredits: platformCfg.registerBonusCredits,
-        dailyCheckinCredits: platformCfg.dailyCheckinCredits ?? 10,
-        galleryPublishRewardCredits: platformCfg.galleryPublishRewardCredits ?? 2,
+        dailyCheckinCredits: platformCfg.dailyCheckinCredits ?? 100,
+        dailyCheckinStreakBonus: platformCfg.dailyCheckinStreakBonus ?? 20,
+        dailyCheckinStreakMaxDays: platformCfg.dailyCheckinStreakMaxDays ?? 7,
+        galleryPublishRewardCredits: platformCfg.galleryPublishRewardCredits ?? 20,
         galleryPublishDailyLimit: platformCfg.galleryPublishDailyLimit ?? 3,
         galleryRemixMilestoneStep: platformCfg.galleryRemixMilestoneStep ?? 3,
-        galleryRemixRewardCredits: platformCfg.galleryRemixRewardCredits ?? 1,
+        galleryRemixRewardCredits: platformCfg.galleryRemixRewardCredits ?? 10,
         galleryRemixDailyLimit: platformCfg.galleryRemixDailyLimit ?? 5,
-        feedbackRewardCredits: platformCfg.feedbackRewardCredits ?? 2,
+        feedbackRewardCredits: platformCfg.feedbackRewardCredits ?? 20,
         feedbackDailyLimit: platformCfg.feedbackDailyLimit ?? 1,
-        wechatBindRewardCredits: platformCfg.wechatBindRewardCredits ?? 10,
-        firstCastRewardCredits: platformCfg.firstCastRewardCredits ?? 5,
+        wechatBindRewardCredits: platformCfg.wechatBindRewardCredits ?? 0,
+        firstCastRewardCredits: platformCfg.firstCastRewardCredits ?? 50,
         maintenanceMode: Boolean(platformCfg.maintenanceMode),
         maintenanceMessage: platformCfg.maintenanceMessage ?? '',
       })
@@ -227,6 +233,38 @@ export function AdminAccessTab({
             </div>
           </AdminField>
 
+          <AdminField label="注册必填邀请码（防刷注册）">
+            <div className="flex h-8 items-center justify-between border border-zinc-200 px-3 dark:border-zinc-800">
+              <span className="text-xs text-zinc-600 dark:text-zinc-400">
+                {platformCfg.requireInviteCode
+                  ? '已开启（注册时须填写有效邀请码）'
+                  : '已关闭（自由注册）'}
+              </span>
+              <Switch
+                className="rounded-none"
+                checked={Boolean(platformCfg.requireInviteCode)}
+                onCheckedChange={(v) =>
+                  setPlatformCfg({ ...platformCfg, requireInviteCode: v })
+                }
+              />
+            </div>
+          </AdminField>
+
+          <AdminField label="邀请码获取说明（可选，展示于注册框下方）">
+            <Input
+              value={platformCfg.inviteCodeHint ?? ''}
+              maxLength={200}
+              placeholder="例如：请前往官方社群或联系管理员领取邀请码"
+              onChange={(e) =>
+                setPlatformCfg({
+                  ...platformCfg,
+                  inviteCodeHint: e.target.value,
+                })
+              }
+              className={ADMIN_TEXT_INPUT_CLS}
+            />
+          </AdminField>
+
           <AdminField label="服务维护横幅开关（展示于通知中心与 /status）">
             <div className="flex h-8 items-center justify-between border border-zinc-200 px-3 dark:border-zinc-800">
               <span className="text-xs text-zinc-600 dark:text-zinc-400">
@@ -270,7 +308,7 @@ export function AdminAccessTab({
             <div className="mb-2.5 font-mono text-xs font-semibold tracking-wider text-zinc-500 uppercase">
               01 · 注册、签到与新手引导
             </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <AdminField label="新用户注册赠送积分">
                 <Input
                   type="number"
@@ -287,16 +325,51 @@ export function AdminAccessTab({
                 />
               </AdminField>
 
-              <AdminField label="每日签到奖励积分（0 关闭）">
+              <AdminField label="每日签到基础积分（0 关闭）">
                 <Input
                   type="number"
                   min={0}
                   max={10000}
-                  value={platformCfg.dailyCheckinCredits ?? 10}
+                  value={platformCfg.dailyCheckinCredits ?? 100}
                   onChange={(e) =>
                     setPlatformCfg({
                       ...platformCfg,
                       dailyCheckinCredits: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+
+              <AdminField label="连签每日递增积分（0 关闭递增）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={platformCfg.dailyCheckinStreakBonus ?? 20}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      dailyCheckinStreakBonus: Math.max(0, Math.trunc(Number(e.target.value) || 0)),
+                    })
+                  }
+                  className={ADMIN_INPUT_CLS}
+                />
+              </AdminField>
+
+              <AdminField label="连签加成封顶天数（1~30 天）">
+                <Input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={platformCfg.dailyCheckinStreakMaxDays ?? 7}
+                  onChange={(e) =>
+                    setPlatformCfg({
+                      ...platformCfg,
+                      dailyCheckinStreakMaxDays: Math.min(
+                        30,
+                        Math.max(1, Math.trunc(Number(e.target.value) || 1))
+                      ),
                     })
                   }
                   className={ADMIN_INPUT_CLS}
@@ -308,7 +381,7 @@ export function AdminAccessTab({
                   type="number"
                   min={0}
                   max={10000}
-                  value={platformCfg.wechatBindRewardCredits ?? 10}
+                  value={platformCfg.wechatBindRewardCredits ?? 0}
                   onChange={(e) =>
                     setPlatformCfg({
                       ...platformCfg,
@@ -324,7 +397,7 @@ export function AdminAccessTab({
                   type="number"
                   min={0}
                   max={10000}
-                  value={platformCfg.firstCastRewardCredits ?? 5}
+                  value={platformCfg.firstCastRewardCredits ?? 50}
                   onChange={(e) =>
                     setPlatformCfg({
                       ...platformCfg,
@@ -335,6 +408,19 @@ export function AdminAccessTab({
                 />
               </AdminField>
             </div>
+            {(platformCfg.dailyCheckinCredits ?? 100) > 0 &&
+              (platformCfg.dailyCheckinStreakBonus ?? 20) > 0 && (
+                <p className="mt-2 font-mono text-xs text-zinc-500">
+                  连签梯度预览：第 1 天 {platformCfg.dailyCheckinCredits ?? 100} → 第 2 天{' '}
+                  {(platformCfg.dailyCheckinCredits ?? 100) +
+                    (platformCfg.dailyCheckinStreakBonus ?? 20)}{' '}
+                  → 第 {platformCfg.dailyCheckinStreakMaxDays ?? 7} 天起封顶{' '}
+                  {(platformCfg.dailyCheckinCredits ?? 100) +
+                    (Math.max(1, platformCfg.dailyCheckinStreakMaxDays ?? 7) - 1) *
+                      (platformCfg.dailyCheckinStreakBonus ?? 20)}{' '}
+                  积分（断签次日重置）
+                </p>
+              )}
           </div>
 
           <div className="border-t border-zinc-200 pt-4 dark:border-zinc-800">
@@ -347,7 +433,7 @@ export function AdminAccessTab({
                   type="number"
                   min={0}
                   max={10000}
-                  value={platformCfg.galleryPublishRewardCredits ?? 2}
+                  value={platformCfg.galleryPublishRewardCredits ?? 20}
                   onChange={(e) =>
                     setPlatformCfg({
                       ...platformCfg,
@@ -404,7 +490,7 @@ export function AdminAccessTab({
                   type="number"
                   min={0}
                   max={10000}
-                  value={platformCfg.galleryRemixRewardCredits ?? 1}
+                  value={platformCfg.galleryRemixRewardCredits ?? 10}
                   onChange={(e) =>
                     setPlatformCfg({
                       ...platformCfg,
@@ -449,7 +535,7 @@ export function AdminAccessTab({
                   type="number"
                   min={0}
                   max={10000}
-                  value={platformCfg.feedbackRewardCredits ?? 2}
+                  value={platformCfg.feedbackRewardCredits ?? 20}
                   onChange={(e) =>
                     setPlatformCfg({
                       ...platformCfg,
@@ -496,6 +582,8 @@ export function AdminAccessTab({
           </Button>
         </div>
       </AdminPanel>
+
+      <InviteCodesPanel reloadTick={reloadTick} onConfirm={onConfirm} />
 
       {wechatCfg && (
         <AdminPanel

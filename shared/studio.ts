@@ -1,7 +1,7 @@
 import type { PublicToolCatalog, ToolPromptTemplatesConfig } from './characterKit'
 export type { PublicToolCatalog, ToolPromptTemplatesConfig } from './characterKit'
 
-export type ImageProviderId = 'gemini' | 'gpt' | 'grok' | 'muse' | 'seedream'
+export type ImageProviderId = 'gemini' | 'gpt' | 'grok' | 'muse' | 'seedream' | 'open'
 export type ImagePassMode = 'url' | 'base64'
 export type UserRole = 'user' | 'admin'
 export type UserStatus = 'active' | 'disabled'
@@ -190,12 +190,20 @@ export interface SeedreamParams extends WaveSpeedChannelOptions, DreaminaChannel
   responseFormat: 'b64_json' | 'url'
 }
 
+export interface OpenParams extends WaveSpeedChannelOptions, DreaminaChannelOptions, MoarkChannelOptions {
+  endpointMode: 'moark' | 'openai_edits_json' | 'openai_edits' | 'openai_generations' | 'wavespeed' | 'dreamina'
+  aspectRatio: '3:4' | '1:1' | '4:3' | '9:16' | '16:9' | 'auto'
+  resolution: '1k' | '1.5k' | '2k'
+  responseFormat: 'b64_json' | 'url'
+}
+
 export type ProviderParamsMap = {
   gemini: GeminiParams
   gpt: GptParams
   grok: GrokParams
   muse: MuseParams
   seedream: SeedreamParams
+  open: OpenParams
 }
 
 export interface ProviderModelOption {
@@ -320,13 +328,21 @@ export function getMoarkModelCapability(modelId: string): MoarkModelCapability {
   return 'both'
 }
 
-/** 判断 MoArk 模型在给定参考图数量下是否需要强制走单张左中右拼合图 */
+/** 获取 MoArk 模型单次直传支持的最多参考图张数（超出时自动拼合为单张参考拼图） */
+export function getMoarkModelMaxImages(modelId: string): number {
+  const key = normalizeMoarkModelKey(modelId)
+  if (getMoarkModelCapability(modelId) === 't2i') return 0
+  if (key === 'longcat-image-edit') return 1
+  if (key === 'flux.1-kontext-dev') return 2
+  return 6
+}
+
+/** 判断 MoArk 模型在给定参考图数量下是否需要强制走单张左中右拼合图（仅原生多图模型超 6 张时才拼图；单图/双图原位编辑模型无法解构拼图，按上限拦截而非强喂拼图） */
 export function isMoarkStitchedSingleModel(modelId: string, refCount = 2): boolean {
   if (refCount < 2) return false
-  const key = normalizeMoarkModelKey(modelId)
-  if (key === 'longcat-image-edit') return true
-  if (key === 'flux.1-kontext-dev') return refCount >= 3
-  return false
+  const maxImages = getMoarkModelMaxImages(modelId)
+  if (maxImages <= 2) return false
+  return refCount > maxImages
 }
 
 /** 判断供应商地址是否属于自建 Dreamina Workers 服务 */
@@ -475,6 +491,62 @@ export function isChannelStitchedSingleMode(
   return (params.wavespeedRefMode as string | undefined) !== 'multi'
 }
 
+/** 获取渠道触发自动单张拼图的参考图数量阈值（参考图张数大于该值时自动拼合为 1 张；null 表示无需拼图） */
+export function getChannelStitchedThreshold(channel: {
+  model: string
+  paramsJson?: string
+  params?: Record<string, unknown>
+}): number | null {
+  const params = parseChannelParamsObject(channel)
+  if (params.endpointMode === 'dreamina') {
+    return (params.dreaminaRefMode as string | undefined) === 'stitched_single' ? 1 : null
+  }
+  if (params.endpointMode === 'moark') {
+    if (getMoarkModelCapability(channel.model) === 't2i') return null
+    if ((params.moarkRefMode as string | undefined) === 'stitched_single') return 1
+    const maxImages = getMoarkModelMaxImages(channel.model)
+    // LongCat Edit（单图原位编辑）与 FLUX Kontext（双图编辑）无法把三宫格拼图解构为单图，禁止自动拼图
+    return maxImages > 2 ? maxImages : null
+  }
+  if (params.endpointMode === 'wavespeed') {
+    if (isWaveSpeedSingleImageModel(channel.model)) return 1
+    return (params.wavespeedRefMode as string | undefined) !== 'multi' ? 1 : null
+  }
+  return null
+}
+
+/** 获取渠道硬性支持的最大参考图张数（如 LongCat Edit=1、FLUX Kontext=2）；null 表示无硬上限或支持自动拼合 */
+export function getChannelMaxRefImages(channel: {
+  model: string
+  paramsJson?: string
+  params?: Record<string, unknown>
+}): number | null {
+  const params = parseChannelParamsObject(channel)
+  if (params.endpointMode === 'moark') {
+    if (getMoarkModelCapability(channel.model) === 't2i') return null
+    if ((params.moarkRefMode as string | undefined) === 'stitched_single') return null
+    const maxImages = getMoarkModelMaxImages(channel.model)
+    return maxImages > 0 && maxImages <= 2 ? maxImages : null
+  }
+  return null
+}
+
+/** 获取渠道对单张输入参考图的最大像素尺寸上限（宽×高）；null 表示无额外上限，保持原图高清直传 */
+export function getChannelMaxInputImageSize(channel: {
+  model: string
+  paramsJson?: string
+  params?: Record<string, unknown>
+}): { width: number; height: number } | null {
+  const params = parseChannelParamsObject(channel)
+  if (params.endpointMode === 'moark') {
+    const key = normalizeMoarkModelKey(channel.model)
+    if (key === 'longcat-image-edit') return { width: 1024, height: 1024 }
+    if (key === 'flux.2-klein-4b') return { width: 1536, height: 1024 }
+    return null
+  }
+  return null
+}
+
 /** 判断渠道是否属于各画师自家协议渠道（非 WaveSpeed / Dreamina / MoArk 跨槽位通用协议） */
 export function isNativeArtistChannel(channel: {
   paramsJson?: string
@@ -501,7 +573,7 @@ export function isChannelTextFallbackCapable(channel: {
   return isNativeArtistChannel({ params })
 }
 
-export const PROVIDER_ORDER: ImageProviderId[] = ['gpt', 'grok', 'gemini', 'muse', 'seedream']
+export const PROVIDER_ORDER: ImageProviderId[] = ['gpt', 'grok', 'gemini', 'muse', 'seedream', 'open']
 
 export const PROVIDER_META: Record<
   ImageProviderId,
@@ -585,6 +657,17 @@ export const PROVIDER_META: Record<
       { value: 'custom', label: '自定义模型 ID' },
     ],
   },
+  open: {
+    id: 'open',
+    name: 'Open',
+    shortName: 'Open',
+    defaultBaseUrl: 'https://ai.gitee.com',
+    docUrl: 'https://ai.gitee.com/docs/openapi/v1',
+    models: [
+      ...MOARK_MODEL_OPTIONS,
+      { value: 'custom', label: '自定义模型 ID' },
+    ],
+  },
 }
 
 /** 用户端精灵与选择器统一公开的模型系列名（严禁暴露画师花名与底层技术 modelId） */
@@ -602,6 +685,7 @@ export const PROVIDER_MODEL_LABELS: Record<
   gemini: { shortName: 'Banana', familyName: 'Nano Banana' },
   muse: { shortName: 'Muse', familyName: 'Muse' },
   seedream: { shortName: 'Seedream', familyName: 'Seedream' },
+  open: { shortName: 'Open', familyName: 'Open' },
 }
 
 export function getProviderModelShortName(providerId: ImageProviderId): string {
@@ -711,6 +795,16 @@ export const DEFAULT_PROVIDER_PARAMS: ProviderParamsMap = {
     dreaminaRefMode: 'multi',
     dreaminaOutputQuality: 'original',
   },
+  open: {
+    endpointMode: 'moark',
+    aspectRatio: '3:4',
+    resolution: '1k',
+    responseFormat: 'url',
+    moarkAsyncMode: false,
+    moarkRefMode: 'auto',
+    moarkFailoverEnabled: true,
+    moarkResponseFormat: 'url',
+  },
 }
 
 export interface StudioArtistPersona {
@@ -757,6 +851,13 @@ export const STUDIO_ARTISTS: StudioArtistPersona[] = [
     bio: '',
     accent: '#06B6D4',
   },
+  {
+    id: 'open',
+    name: 'Open',
+    specialty: '',
+    bio: '',
+    accent: '#10B981',
+  },
 ]
 
 export function formatUserFacingGenerationError(
@@ -800,6 +901,7 @@ export const PROVIDER_SUPPORTED_RESOLUTIONS: Record<ImageProviderId, StudioResol
   gemini: ['1K', '2K'],
   muse: [],
   seedream: ['1K', '1.5K', '2K'],
+  open: ['1K', '1.5K', '2K'],
 }
 
 export const STUDIO_RESOLUTION_META: Record<
@@ -979,6 +1081,7 @@ export function buildAspectRatioPatches(ratio: GenerationAspectRatio): {
   grok: Partial<GrokParams>
   muse: Partial<MuseParams>
   seedream: Partial<SeedreamParams>
+  open: Partial<OpenParams>
 } {
   if (ratio === 'auto') {
     return {
@@ -987,6 +1090,7 @@ export function buildAspectRatioPatches(ratio: GenerationAspectRatio): {
       grok: { aspectRatio: 'auto' },
       muse: { aspectRatio: 'auto' },
       seedream: { aspectRatio: 'auto' },
+      open: { aspectRatio: 'auto' },
     }
   }
   const opt = STUDIO_ASPECT_RATIOS.find((r) => r.id === ratio) ?? STUDIO_ASPECT_RATIOS[0]
@@ -996,6 +1100,7 @@ export function buildAspectRatioPatches(ratio: GenerationAspectRatio): {
     grok: { aspectRatio: opt.id },
     muse: { aspectRatio: opt.id },
     seedream: { aspectRatio: opt.id },
+    open: { aspectRatio: opt.id },
   }
 }
 
@@ -1039,7 +1144,13 @@ export function getEstimatedOutputDimensions(
   }
   const tier =
     resolution ??
-    (providerId === 'seedream' ? '2K' : providerId === 'gemini' || providerId === 'grok' ? '2K' : '1.5K')
+    (providerId === 'open'
+      ? '1K'
+      : providerId === 'seedream'
+        ? '2K'
+        : providerId === 'gemini' || providerId === 'grok'
+          ? '2K'
+          : '1.5K')
   const table =
     tier === '1K'
       ? ESTIMATED_PIXELS_1K
@@ -2854,6 +2965,9 @@ export function resolveEffectiveProcessingTimeoutSec(
   if (provider === 'seedream') {
     return globalMax
   }
+  if (provider === 'open') {
+    return Math.min(globalMax, 180)
+  }
   // gpt / gemini / grok 同步直连画师
   return Math.min(globalMax, 240)
 }
@@ -2878,6 +2992,8 @@ export interface GenerationQueueInfo {
 export interface PlatformConfig {
   registerBonusCredits: number
   dailyCheckinCredits?: number
+  dailyCheckinStreakBonus?: number
+  dailyCheckinStreakMaxDays?: number
   galleryPublishRewardCredits?: number
   galleryPublishDailyLimit?: number
   galleryRemixMilestoneStep?: number
@@ -2890,6 +3006,8 @@ export interface PlatformConfig {
   maintenanceMode?: boolean
   maintenanceMessage?: string
   allowRegistration: boolean
+  requireInviteCode?: boolean
+  inviteCodeHint?: string
   defaultStylePreset: string
   defaultPromptPrefix: string
   defaultPromptSuffix: string
@@ -2910,20 +3028,24 @@ export interface PlatformConfig {
 }
 
 export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
-  registerBonusCredits: 50,
-  dailyCheckinCredits: 10,
-  galleryPublishRewardCredits: 2,
+  registerBonusCredits: 500,
+  dailyCheckinCredits: 100,
+  dailyCheckinStreakBonus: 20,
+  dailyCheckinStreakMaxDays: 7,
+  galleryPublishRewardCredits: 20,
   galleryPublishDailyLimit: 3,
   galleryRemixMilestoneStep: 3,
-  galleryRemixRewardCredits: 1,
+  galleryRemixRewardCredits: 10,
   galleryRemixDailyLimit: 5,
-  feedbackRewardCredits: 2,
+  feedbackRewardCredits: 20,
   feedbackDailyLimit: 1,
-  wechatBindRewardCredits: 10,
-  firstCastRewardCredits: 5,
+  wechatBindRewardCredits: 0,
+  firstCastRewardCredits: 50,
   maintenanceMode: false,
   maintenanceMessage: '',
   allowRegistration: true,
+  requireInviteCode: true,
+  inviteCodeHint: '',
   defaultStylePreset: 'none',
   defaultPromptPrefix: '',
   defaultPromptSuffix: '',
@@ -3280,6 +3402,12 @@ export interface ProviderModelPublicInfo {
   isDefault: boolean
   /** 当该档位下存在单图或 WaveSpeed / MoArk 拼合模式渠道时为 true，前端据此自动制备三合一拼图 */
   needsStitchedSheet?: boolean
+  /** 当参考图张数大于该阈值时前端自动制备拼合图（如单图模型为 1、双图模型为 2、6 图模型为 6） */
+  stitchedAboveRefCount?: number | null
+  /** 渠道硬性支持的最多参考图张数（如单图编辑模型为 1、双图编辑模型为 2；不走拼图，超出时前端提示换画笔） */
+  maxRefImages?: number | null
+  /** 渠道对单张输入参考图的像素上限（按具体模型精确设定，如 LongCat Edit 1024×1024、FLUX.2 Klein 1536×1024；无上限模型为 null），仅超限时前端自动等比缩放 */
+  maxInputSize?: { width: number; height: number } | null
   /** 当该档位下存在支持纯文生图降级的渠道时为 true，支持常驻“图转文 · 纯文生图” */
   supportsTextFallback?: boolean
   /** 该画笔是否支持纯文生图（默认 true） */
@@ -3293,10 +3421,10 @@ export interface ProviderModelPublicInfo {
 export function getProfileModeCompatibility(
   profile: Pick<
     ProviderModelPublicInfo,
-    'supportsTextToImage' | 'supportsImageToImage' | 'supportsTextFallback'
+    'supportsTextToImage' | 'supportsImageToImage' | 'supportsTextFallback' | 'maxRefImages'
   > | null | undefined,
   mode: StudioGenerationMode,
-  opts?: { textFallbackEnabled?: boolean }
+  opts?: { textFallbackEnabled?: boolean; refCount?: number; autoStitchSupported?: boolean }
 ): {
   supportsT2I: boolean
   supportsI2I: boolean
@@ -3319,11 +3447,32 @@ export function getProfileModeCompatibility(
       modeTag,
       incompatibleReason: supportsT2I
         ? null
-        : '当前画笔仅支持图生图，请切至「配方合图」或更换支持文生图的画笔',
+        : '当前画笔仅支持图生图，请先添加参考图或更换支持文生图的画笔',
     }
   }
 
   if (supportsI2I) {
+    const maxRefs = profile?.maxRefImages ?? null
+    const refCount = opts?.refCount
+    if (
+      !opts?.autoStitchSupported &&
+      typeof maxRefs === 'number' &&
+      maxRefs > 0 &&
+      typeof refCount === 'number' &&
+      refCount > maxRefs
+    ) {
+      return {
+        supportsT2I,
+        supportsI2I,
+        compatible: false,
+        requiresTextFallback: false,
+        modeTag,
+        incompatibleReason:
+          maxRefs === 1
+            ? `当前画笔仅支持单图编辑（当前有 ${refCount} 张参考图），请保留 1 张或换用多图画笔`
+            : `当前画笔最多支持 ${maxRefs} 张参考图（当前有 ${refCount} 张），请减少参考图或换用多图画笔`,
+      }
+    }
     return {
       supportsT2I,
       supportsI2I,
@@ -3345,7 +3494,7 @@ export function getProfileModeCompatibility(
     modeTag,
     incompatibleReason: canAutoTextFallback
       ? null
-      : '当前画笔仅支持纯文生图，请切至「自由文生图」或更换支持图生图的画笔',
+      : '当前画笔仅支持纯文生图，请移除参考图或更换支持参考图的画笔',
   }
 }
 
@@ -3500,7 +3649,7 @@ export interface ProviderChannelDTO {
   model: string
   customModel: string
   priority: number
-  params: GptParams | GeminiParams | GrokParams | MuseParams | SeedreamParams
+  params: GptParams | GeminiParams | GrokParams | MuseParams | SeedreamParams | OpenParams
   createdAt: number
   updatedAt: number
 }
@@ -3544,7 +3693,7 @@ export interface AdminProviderConfig {
   customModel: string
   hasApiKey: boolean
   apiKeyHint: string
-  params: GptParams | GeminiParams | GrokParams | MuseParams | SeedreamParams
+  params: GptParams | GeminiParams | GrokParams | MuseParams | SeedreamParams | OpenParams
   sortOrder: number
   updatedAt: number
 }
@@ -3567,6 +3716,18 @@ export interface RedeemCodeItem {
   id: string
   code: string
   credits: number
+  maxUses: number
+  usedCount: number
+  expiresAt: number | null
+  status: 'active' | 'disabled'
+  note: string
+  createdBy: string | null
+  createdAt: number
+}
+
+export interface InviteCodeItem {
+  id: string
+  code: string
   maxUses: number
   usedCount: number
   expiresAt: number | null
@@ -3936,6 +4097,28 @@ export const GALLERY_CATEGORIES = [
   '创意艺术',
 ] as const
 
+export const COSTUME_MATERIAL_CATEGORIES = [
+  '日常穿搭',
+  '礼服裙装',
+  '制服职业',
+  '国风汉服',
+  '运动休闲',
+  '泳装私房',
+  '二次元服装',
+  '穿搭参考',
+] as const
+
+export const POSE_MATERIAL_CATEGORIES = [
+  '站姿',
+  '坐姿',
+  '跪蹲',
+  '躺卧',
+  '动态',
+  '双人互动',
+  '半身特写',
+  '姿势参考',
+] as const
+
 export type GalleryCategory = (typeof GALLERY_CATEGORIES)[number]
 export type GalleryItemSourceType = 'user_t2i' | 'user_recipe' | 'x_sync' | 'linux_do'
 export type GalleryCreationKind = 't2i' | 'i2i_redraw' | 'recipe' | 'visual_ref'
@@ -3969,6 +4152,9 @@ export function resolveGalleryModelBadge(rawModel?: string | null): GalleryModel
   }
   if (/\bmuse\b/i.test(lower)) {
     return { providerId: 'muse', familyName: 'Muse', badgeText: 'Made by Muse' }
+  }
+  if (/\bopen\b|flux|kontext|klein|schnell|qwen[- ]?image|qwen edit|longcat|z[- ]?image|kolors/i.test(lower)) {
+    return { providerId: 'open', familyName: 'Open', badgeText: 'Made by Open' }
   }
   return { providerId: null, familyName: clean, badgeText: `Made by ${clean}` }
 }
@@ -4074,6 +4260,8 @@ export interface AdminGalleryStatsSummary {
   i2iRedraw: number
   userT2i: number
   userRecipe: number
+  costume: number
+  pose: number
 }
 
 export type GallerySyncSourcePlatform = 'x' | 'linux_do' | 'static_site'
@@ -4415,7 +4603,47 @@ export interface DailyCheckinStatusDTO {
   streakDays: number
   totalCheckins: number
   rewardCredits: number
+  nextRewardCredits: number
+  baseRewardCredits: number
+  streakBonusCredits: number
+  streakMaxDays: number
   recentDates: string[]
+}
+
+/** 计算第 streakDay 天连续签到的应得积分（基础积分 <= 0 时关闭签到并返回 0） */
+export function computeDailyCheckinReward(
+  streakDay: number,
+  config: {
+    dailyCheckinCredits?: number
+    dailyCheckinStreakBonus?: number
+    dailyCheckinStreakMaxDays?: number
+  }
+): { total: number; base: number; bonus: number; maxDays: number; extra: number } {
+  const base = Math.max(
+    0,
+    Math.floor(config.dailyCheckinCredits ?? DEFAULT_PLATFORM_CONFIG.dailyCheckinCredits ?? 100)
+  )
+  const bonus = Math.max(
+    0,
+    Math.floor(
+      config.dailyCheckinStreakBonus ?? DEFAULT_PLATFORM_CONFIG.dailyCheckinStreakBonus ?? 20
+    )
+  )
+  const maxDays = Math.min(
+    30,
+    Math.max(
+      1,
+      Math.floor(
+        config.dailyCheckinStreakMaxDays ?? DEFAULT_PLATFORM_CONFIG.dailyCheckinStreakMaxDays ?? 7
+      )
+    )
+  )
+  if (base <= 0) {
+    return { total: 0, base: 0, bonus, maxDays, extra: 0 }
+  }
+  const effectiveDay = Math.min(Math.max(1, Math.floor(streakDay) || 1), maxDays)
+  const extra = (effectiveDay - 1) * bonus
+  return { total: base + extra, base, bonus, maxDays, extra }
 }
 
 export type AnnouncementCategory = 'system_update' | 'service_notice'
@@ -4524,6 +4752,10 @@ export interface UserCharacterDTO {
 export interface CastReferenceInput {
   characterId: string
   itemId?: string | null
+  /** 客户端为尺寸受限模型（如 MoArk 1024×1024）自动缩放后暂存的私有 R2 键 */
+  fitR2Key?: string
+  /** 仅前端用于在发起请求前检测/缩放尺寸，服务端忽略 */
+  imageUrl?: string
 }
 
 export interface ResolvedCastReference {

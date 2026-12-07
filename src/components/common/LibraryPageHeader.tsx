@@ -1,6 +1,6 @@
 import { useRef, type ReactNode, type RefObject } from 'react'
-import { motion, useReducedMotion } from 'motion/react'
 import { XIcon } from 'lucide-react'
+import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 import {
   AnimatedRotateCcwIcon,
   AnimatedSearchIcon,
@@ -11,7 +11,6 @@ import {
   EditorialTextEffect,
   ViewfinderButton,
 } from '@/components/motion/SignatureBlocks'
-import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { cn } from '@/lib/utils'
 
 export interface LibraryTabItem {
@@ -80,7 +79,6 @@ export function LibraryPageHeader({
 }: LibraryPageHeaderProps) {
   const meta = LIBRARY_META[title] ?? LIBRARY_META['姿势库']!
   const totalCount = tabs.find((t) => t.id === 'all' || t.label === '全部')?.count
-  const prefersReduced = useReducedMotion()
   const searchIconRef = useRef<AnimatedIconHandle | null>(null)
   const filterIconRef = useRef<AnimatedIconHandle | null>(null)
   const resetIconRef = useRef<AnimatedIconHandle | null>(null)
@@ -110,7 +108,7 @@ export function LibraryPageHeader({
           <div
             onPointerEnter={() => searchIconRef.current?.startAnimation()}
             onPointerLeave={() => searchIconRef.current?.stopAnimation()}
-            className="relative flex h-10 w-full items-center rounded-full border border-border bg-card pr-2 pl-3.5 shadow-[inset_0_1px_2px_rgba(18,17,16,0.04)] transition-colors focus-within:border-foreground/45 sm:w-64 dark:shadow-none"
+            className="relative flex h-9 w-full items-center rounded-full border border-border bg-card pr-2 pl-3.5 shadow-[inset_0_1px_2px_rgba(18,17,16,0.04)] transition-colors focus-within:border-foreground/45 sm:w-64 dark:shadow-none"
           >
             <AnimatedSearchIcon
               ref={searchIconRef}
@@ -176,7 +174,7 @@ export function LibraryPageHeader({
               onPointerLeave={() => resetIconRef.current?.stopAnimation()}
               aria-label="重置筛选"
               title="重置筛选"
-              className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-[scale,border-color,color,background-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 hover:bg-secondary/60 hover:text-foreground active:scale-95"
+              className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-[scale,border-color,color,background-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 hover:bg-secondary/60 hover:text-foreground active:scale-95"
             >
               <AnimatedRotateCcwIcon ref={resetIconRef} className="size-3.5" size={14} />
             </button>
@@ -187,47 +185,13 @@ export function LibraryPageHeader({
       {/* 暖纸凹槽融合档案分类条（私人素材视图下隐藏公共分类 Tab） */}
       {!hideFilterControls && (
       <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between lg:gap-4">
-        <div className="ed-fade-mask-x no-scrollbar flex min-w-0 items-center overflow-x-auto overscroll-x-contain pr-8 lg:pr-0">
-          <div
-            role="tablist"
-            aria-label={tabsLabel}
-            className="relative inline-flex items-center gap-1 rounded-full bg-[#efece5]/85 p-1 shadow-[inset_0_1px_2px_rgba(18,17,16,0.06)] ring-1 ring-black/[0.06] dark:bg-[#1a1916]/95 dark:shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] dark:ring-white/[0.08]"
-          >
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={tab.active}
-                onClick={() => tab.onClick()}
-                className={cn(
-                  'relative inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs whitespace-nowrap transition-colors',
-                  tab.active
-                    ? 'font-semibold text-background dark:text-[#F5C443]'
-                    : 'font-medium text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {tab.active && (
-                  <motion.span
-                    layoutId={`lib-tab-${title}`}
-                    transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
-                    className="pointer-events-none absolute inset-0 rounded-full bg-foreground shadow-[0_2px_8px_-2px_rgba(18,17,16,0.28)] dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
-                  />
-                )}
-                <span className="relative z-10">{tab.label}</span>
-                {tab.count !== undefined && (
-                  <span
-                    className={cn(
-                      'relative z-10 font-mono text-xs tabular-nums',
-                      tab.active ? 'opacity-75' : 'text-muted-foreground'
-                    )}
-                  >
-                    {tab.count.toLocaleString('zh-CN')}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
+        <div className="no-scrollbar flex min-w-0 items-center overflow-x-auto overscroll-x-contain">
+          <SegmentedTabs
+            items={tabs}
+            layoutId={`lib-tab-${title}`}
+            ariaLabel={tabsLabel}
+            foley="none"
+          />
         </div>
         {tabsRightSlot}
       </div>

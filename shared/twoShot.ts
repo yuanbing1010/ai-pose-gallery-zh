@@ -118,9 +118,11 @@ export function compileTwoShotDirective(params: TwoShotCompileParams): string {
           ? isTall
             ? '3 stacked horizontal panels from top to bottom'
             : '3 vertical side-by-side panels from left to right'
-          : params.aspectRatio === '16:9' || params.aspectRatio === '4:3'
-            ? '4 vertical side-by-side panels from left to right'
-            : 'a crisp 2x2 four-panel grid (top-left, top-right, bottom-left, bottom-right)'
+          : isTall
+            ? '4 stacked horizontal panels from top to bottom'
+            : params.aspectRatio === '16:9' || params.aspectRatio === '4:3'
+              ? '4 vertical side-by-side panels from left to right'
+              : 'a crisp 2x2 four-panel grid (top-left, top-right, bottom-left, bottom-right)'
     parts.push(
       `A crisp cinematic split-screen composition divided by ultra-thin clean frame borders into ${splitArrangement}, giving each of the ${countWord} characters their own dedicated individual panel with strong visual and emotional echo across the split.`
     )

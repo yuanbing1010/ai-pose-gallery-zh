@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useReducedMotion } from 'motion/react'
 import {
   AlertTriangleIcon,
@@ -330,12 +330,25 @@ export function SheetBlueprintEditor({
 
   const dragMetaRef = useRef<{
     id: SheetBlueprintBlockKind
+    pointerId: number
     startClientX: number
     startClientY: number
+    stageRect: DOMRect
     orig: SheetBlueprintBlock
     moved: boolean
     lastSnapSig: string
   } | null>(null)
+  const dragMoveRafRef = useRef<number | null>(null)
+  const pendingDragClientRef = useRef<{ clientX: number; clientY: number } | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (dragMoveRafRef.current !== null) {
+        cancelAnimationFrame(dragMoveRafRef.current)
+        dragMoveRafRef.current = null
+      }
+    }
+  }, [])
 
   const activeLayout = SHEET_LAYOUTS.find((l) => l.id === layoutId) ?? SHEET_LAYOUTS[0]!
   const activePose = SHEET_POSE_SPECS.find((p) => p.id === poseSpecId) ?? SHEET_POSE_SPECS[0]!
@@ -346,12 +359,17 @@ export function SheetBlueprintEditor({
 
   const startDrag = (block: SheetBlueprintBlock, e: ReactPointerEvent<HTMLElement>) => {
     if (disabled || blocks.length <= 1) return
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    const stage = stageRef.current
+    if (!stage) return
     e.stopPropagation()
     e.currentTarget.setPointerCapture(e.pointerId)
     dragMetaRef.current = {
       id: block.id,
+      pointerId: e.pointerId,
       startClientX: e.clientX,
       startClientY: e.clientY,
+      stageRect: stage.getBoundingClientRect(),
       orig: { ...block },
       moved: false,
       lastSnapSig: `${arrangement}:${addonOrder.join(',')}`,
@@ -361,17 +379,14 @@ export function SheetBlueprintEditor({
     }
   }
 
-  const moveDrag = (e: ReactPointerEvent<HTMLElement>) => {
+  const flushMoveDrag = (clientX: number, clientY: number) => {
     const meta = dragMetaRef.current
-    const stage = stageRef.current
-    if (!meta || !stage) return
-    e.stopPropagation()
-
-    const rect = stage.getBoundingClientRect()
+    if (!meta) return
+    const rect = meta.stageRect
     if (rect.width < 10 || rect.height < 10) return
 
-    const dxPx = e.clientX - meta.startClientX
-    const dyPx = e.clientY - meta.startClientY
+    const dxPx = clientX - meta.startClientX
+    const dyPx = clientY - meta.startClientY
     if (!meta.moved && Math.hypot(dxPx, dyPx) < 3) return
     meta.moved = true
 
@@ -380,8 +395,8 @@ export function SheetBlueprintEditor({
 
     const floatX = Math.max(0, Math.min(100 - meta.orig.w, meta.orig.x + dxPct))
     const floatY = Math.max(0, Math.min(100 - meta.orig.h, meta.orig.y + dyPct))
-    const pointerX = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100))
-    const pointerY = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100))
+    const pointerX = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100))
+    const pointerY = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100))
 
     const reflowed = resolveMagneticAutoReflow({
       draggedId: meta.id,
@@ -408,10 +423,30 @@ export function SheetBlueprintEditor({
     })
   }
 
+  const moveDrag = (e: ReactPointerEvent<HTMLElement>) => {
+    const meta = dragMetaRef.current
+    if (!meta || meta.pointerId !== e.pointerId) return
+    e.stopPropagation()
+    pendingDragClientRef.current = { clientX: e.clientX, clientY: e.clientY }
+    if (dragMoveRafRef.current === null) {
+      dragMoveRafRef.current = requestAnimationFrame(() => {
+        dragMoveRafRef.current = null
+        const pos = pendingDragClientRef.current
+        pendingDragClientRef.current = null
+        if (pos) flushMoveDrag(pos.clientX, pos.clientY)
+      })
+    }
+  }
+
   const endDrag = (e: ReactPointerEvent<HTMLElement>) => {
     const meta = dragMetaRef.current
     if (!meta) return
     e.stopPropagation()
+    if (dragMoveRafRef.current !== null) {
+      cancelAnimationFrame(dragMoveRafRef.current)
+      dragMoveRafRef.current = null
+    }
+    pendingDragClientRef.current = null
     dragMetaRef.current = null
 
     if (draggingMove) {
@@ -635,6 +670,7 @@ export function SheetBlueprintEditor({
                 onPointerMove={canDragMove ? moveDrag : undefined}
                 onPointerUp={canDragMove ? endDrag : undefined}
                 onPointerCancel={canDragMove ? cancelDrag : undefined}
+                onLostPointerCapture={canDragMove ? cancelDrag : undefined}
                 className={cn(
                   'flex shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2 py-1',
                   canDragMove ? 'touch-none cursor-grab active:cursor-grabbing' : 'cursor-default'

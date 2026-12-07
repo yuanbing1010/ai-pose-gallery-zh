@@ -25,6 +25,7 @@ const KNOWN_SPRITE_PALETTES: Partial<
   gemini: { color: '#E5A918', glow: 'rgba(229,169,24,0.5)' },
   muse: { color: '#C79326', glow: 'rgba(199,147,38,0.46)' },
   grok: { color: '#855B00', glow: 'rgba(245,196,67,0.44)' },
+  open: { color: '#10B981', glow: 'rgba(16,185,129,0.46)' },
 }
 
 // 未来新增任意新精灵时的和纸金箔循环后备色盘，无需改动首页代码

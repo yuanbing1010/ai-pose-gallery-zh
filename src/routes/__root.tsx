@@ -57,10 +57,10 @@ function RootNotFound() {
 
 function RootError({ error, reset }: ErrorComponentProps) {
   const router = useRouter()
-  const detail =
-    error instanceof Error && error.message.trim()
-      ? error.message
-      : '页面渲染过程中遇到意外状况，请刷新重试。'
+  if (error) {
+    console.error('[RootError]', error)
+  }
+  const detail = '页面加载遇到意外状况，请刷新重试或返回首页。'
 
   const handleRetry = () => {
     reset()
@@ -113,16 +113,27 @@ function RootLayout() {
   if (accountModalOpen && !accountModalMounted) setAccountModalMounted(true)
   // 命令面板按需挂载：仅在首次按下 Cmd/Ctrl+K 或点击唤起按钮后才加载其分包，减少首屏 JS
   const [commandPaletteMounted, setCommandPaletteMounted] = useState(false)
+  const [commandPaletteOpenOnMount, setCommandPaletteOpenOnMount] = useState(false)
+
+  useEffect(() => {
+    if (isAdmin && commandPaletteOpenOnMount) {
+      setCommandPaletteOpenOnMount(false)
+    }
+  }, [isAdmin, commandPaletteOpenOnMount])
 
   useEffect(() => {
     if (isAdmin || commandPaletteMounted) return
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
+        setCommandPaletteOpenOnMount(true)
         setCommandPaletteMounted(true)
       }
     }
-    const onOpen = () => setCommandPaletteMounted(true)
+    const onOpen = () => {
+      setCommandPaletteOpenOnMount(true)
+      setCommandPaletteMounted(true)
+    }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener(COMMAND_PALETTE_OPEN_EVENT, onOpen)
     return () => {
@@ -157,7 +168,7 @@ function RootLayout() {
               <Outlet />
             </AppShell>
             <Suspense fallback={null}>
-              {commandPaletteMounted && <CommandPalette defaultOpen />}
+              {commandPaletteMounted && <CommandPalette defaultOpen={commandPaletteOpenOnMount} />}
               {authModalMounted && <AuthModal />}
               {accountModalMounted && <AccountModal />}
             </Suspense>

@@ -29,7 +29,6 @@ import {
   SendIcon,
   SparklesIcon,
   UploadIcon,
-  WandSparklesIcon,
 } from 'lucide-react'
 import { ImageViewer } from '@/components/common/ImageViewer'
 import {
@@ -54,6 +53,7 @@ import { BrushPickerDock } from '@/components/studio/BrushPickerDock'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
+  ApiError,
   addCharacterItemApi,
   createUserAssetApi,
   fetchCharacterDetailApi,
@@ -72,6 +72,7 @@ import {
   sliceGridImage,
   type SlicedGridTile,
   type StickerCaptionColor,
+  clearStickerSlicerCaches,
   type StickerCaptionCoord,
   type StickerCaptionFont,
   type StickerCaptionStyle,
@@ -84,7 +85,7 @@ import {
 } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { buildZipBlob } from '@/lib/zipBuilder'
-import { useStudio } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
   autoLayoutBlueprintBlocks,
   createDefaultAddonSelections,
@@ -302,16 +303,29 @@ export function CharacterKitWorkshop({
   const prefersReduced = useReducedMotion()
   const {
     user,
+    bootstrapLoaded,
     platform,
     providers,
     providersLoaded,
     selectedProvider,
     selectedProfileByProvider,
     selectedResolutionByProfile,
+    history,
+  } = useStudioShallow((s) => ({
+    user: s.user,
+    bootstrapLoaded: s.bootstrapLoaded,
+    platform: s.platform,
+    providers: s.providers,
+    providersLoaded: s.providersLoaded,
+    selectedProvider: s.selectedProvider,
+    selectedProfileByProvider: s.selectedProfileByProvider,
+    selectedResolutionByProfile: s.selectedResolutionByProfile,
+    history: s.history,
+  }))
+  const {
     setSelectedProvider,
     setSelectedProfileForProvider,
     setSelectedResolutionForProfile,
-    history,
     openAuthModal,
     openAccountModal,
     clearRecipe,
@@ -321,19 +335,44 @@ export function CharacterKitWorkshop({
     setSceneNote,
     setRemixGallerySource,
     refreshBootstrap,
-  } = useStudio()
+  } = useStudioActions()
 
   const toolCatalog = platform.toolCatalog
   const [bindingAnchorBusy, setBindingAnchorBusy] = useState(false)
 
+  // 离开角色设定 / 表情包工坊时统一释放模块级离屏画布与原图解码缓存
+  useEffect(() => {
+    return () => {
+      clearStickerSlicerCaches()
+    }
+  }, [])
+
+  const [detachedCharId, setDetachedCharId] = useState<string | null>(null)
+  const effectiveCharacterId =
+    initialCharacterId && detachedCharId !== initialCharacterId ? initialCharacterId : undefined
+
   const boundCharacterQuery = useQuery({
-    queryKey: ['user-character-detail', initialCharacterId],
-    enabled: Boolean(user && mode === 'turnaround' && initialCharacterId),
+    queryKey: ['user-character-detail', user?.id ?? null, effectiveCharacterId],
+    enabled: Boolean(user && mode === 'turnaround' && effectiveCharacterId),
     staleTime: 20_000,
-    queryFn: () => fetchCharacterDetailApi(initialCharacterId!),
+    queryFn: () => fetchCharacterDetailApi(effectiveCharacterId!),
   })
   const boundCharacter = boundCharacterQuery.data?.character ?? null
   const syncedBoundCharRef = useRef<string | null>(null)
+
+  const authPromptedRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!bootstrapLoaded || user) return
+    const key = effectiveCharacterId
+      ? `char:${effectiveCharacterId}`
+      : initialSourceUrl?.startsWith('/api/files/')
+        ? `src:${initialSourceUrl}`
+        : null
+    if (!key || authPromptedRef.current === key) return
+    authPromptedRef.current = key
+    toast.info('请先登录后继续加载带入素材')
+    openAuthModal('login')
+  }, [bootstrapLoaded, user, effectiveCharacterId, initialSourceUrl, openAuthModal])
 
   const handleBindResultAsCharacterAnchor = async () => {
     if (!boundCharacter || !result?.imageUrl || bindingAnchorBusy) return
@@ -349,7 +388,9 @@ export function CharacterKitWorkshop({
       playInkStamp()
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
-        queryClient.invalidateQueries({ queryKey: ['user-character-detail', boundCharacter.id] }),
+        queryClient.invalidateQueries({
+          queryKey: ['user-character-detail', user?.id ?? null, boundCharacter.id],
+        }),
       ])
       toast.success(`已设为 @${boundCharacter.name} 的默认设定图`, {
         action: {
@@ -514,12 +555,33 @@ export function CharacterKitWorkshop({
     }
     return null
   })
+  const sourcePreviewRef = useRef<string | undefined>(source?.previewUrl)
+  useEffect(() => {
+    sourcePreviewRef.current = source?.previewUrl
+  }, [source?.previewUrl])
+
   useEffect(() => {
     if (!boundCharacter || initialSourceUrl) return
     if (syncedBoundCharRef.current === boundCharacter.id) return
     syncedBoundCharRef.current = boundCharacter.id
     const url = boundCharacter.coverUrl
+    const prevUrl = sourcePreviewRef.current
     window.queueMicrotask(() => {
+      if (prevUrl !== url) {
+        setResult(null)
+        setSheetVersions([])
+        setSlicedTiles([])
+        setSpecCardName('')
+        setSavedVaultUrls([])
+        setErrorMessage('')
+        setPendingJob(null)
+        patchKitSession(mode, (s) => ({
+          ...s,
+          result: null,
+          sheetVersions: [],
+          pendingJob: null,
+        }))
+      }
       setSource({
         previewUrl: url,
         uploadedUrl: url.startsWith('/api/files/') ? url : undefined,
@@ -528,7 +590,7 @@ export function CharacterKitWorkshop({
         sourceBadge: `@${boundCharacter.name}`,
       })
     })
-  }, [boundCharacter, initialSourceUrl])
+  }, [boundCharacter, initialSourceUrl, mode])
   const [dragOver, setDragOver] = useState(false)
   const [failedSourceUrl, setFailedSourceUrl] = useState<string | null>(null)
   const sourceLoadError = Boolean(source && failedSourceUrl === source.previewUrl)
@@ -784,7 +846,7 @@ export function CharacterKitWorkshop({
     }
   }, [])
 
-  // 账号切换或退出登录时清理会话缓存与上一用户的现场
+  // 账号切换、退出登录或过期会话重载时清理会话缓存与上一用户的现场
   useEffect(() => {
     const curUserId = user?.id ?? null
     const prevUserId = prevUserIdRef.current
@@ -793,7 +855,8 @@ export function CharacterKitWorkshop({
       (curUserId !== null &&
         restoredUserIdRef.current !== null &&
         restoredUserIdRef.current !== curUserId) ||
-      (prevUserId !== null && curUserId === null)
+      (prevUserId !== null && curUserId === null) ||
+      (bootstrapLoaded && curUserId === null && restoredUserIdRef.current !== null)
     if (switchedAccount) {
       restoredUserIdRef.current = curUserId
       try {
@@ -835,7 +898,7 @@ export function CharacterKitWorkshop({
     } else if (curUserId !== null && restoredUserIdRef.current === null) {
       restoredUserIdRef.current = curUserId
     }
-  }, [user?.id])
+  }, [bootstrapLoaded, user?.id])
 
   // 路由停留在本页时若外部带入新的 ?source= 参数，自动同步参考图并清理旧结果
   useEffect(() => {
@@ -979,17 +1042,19 @@ export function CharacterKitWorkshop({
     playBrassDialTick()
     setStickerGridId(nextGrid)
     const spec = STICKER_GRIDS.find((g) => g.id === nextGrid) ?? STICKER_GRIDS[1]!
-    // 切换更小规格时自动清理越界格子的文字定位
-    setCaptionPositions((prev) => {
-      const keys = Object.keys(prev)
-      if (!keys.some((k) => Number(k) >= spec.count)) return prev
-      const next: Record<number, StickerCaptionCoord> = {}
-      for (const k of keys) {
-        const idx = Number(k)
-        if (idx >= 0 && idx < spec.count) next[idx] = prev[idx]!
-      }
-      return next
-    })
+    // 仅在无云端成图或处于本地导入切图模式时清理越界定位，避免预览 3×3 成图时误毁 #5~#9 位置
+    if (!result || result.job === null) {
+      setCaptionPositions((prev) => {
+        const keys = Object.keys(prev)
+        if (!keys.some((k) => Number(k) >= spec.count)) return prev
+        const next: Record<number, StickerCaptionCoord> = {}
+        for (const k of keys) {
+          const idx = Number(k)
+          if (idx >= 0 && idx < spec.count) next[idx] = prev[idx]!
+        }
+        return next
+      })
+    }
     // 本地导入的网格图支持随时改切图格数
     setResult((prev) =>
       prev && prev.mode === 'stickers' && prev.job === null
@@ -1437,27 +1502,45 @@ export function CharacterKitWorkshop({
       ? sheetPaletteState.colors
       : []
 
-  const applyLocalFile = useCallback((file: File) => {
-    if (!file.type.startsWith('image/')) {
-      toast.error('请上传 PNG / JPG / WebP 等图片文件')
-      return
-    }
-    if (file.size > 15 * 1024 * 1024) {
-      toast.error('单张参考图请控制在 15 MB 以内')
-      return
-    }
-    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
-    const nextUrl = URL.createObjectURL(file)
-    objectUrlRef.current = nextUrl
+  const resetWorkOutput = useCallback(() => {
     setErrorMessage('')
-    setSource({
-      previewUrl: nextUrl,
-      file,
-      filename: file.name || 'character.png',
-      sourceBadge: '本地角色图',
-    })
-    playInkStamp()
-  }, [])
+    setFailedSourceUrl(null)
+    setResult(null)
+    setSheetVersions([])
+    setSlicedTiles([])
+    setSliceError('')
+    setSpecCardName('')
+    setSavedVaultUrls([])
+    setCaptionPositions({})
+    lastSliceScopeRef.current = ''
+    patchKitSession(mode, (s) => ({ ...s, result: null, sheetVersions: [] }))
+  }, [mode])
+
+  const applyLocalFile = useCallback(
+    (file: File) => {
+      if (!file.type.startsWith('image/')) {
+        toast.error('请上传 PNG / JPG / WebP 等图片文件')
+        return
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        toast.error('单张参考图请控制在 15 MB 以内')
+        return
+      }
+      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
+      const nextUrl = URL.createObjectURL(file)
+      objectUrlRef.current = nextUrl
+      if (initialCharacterId) setDetachedCharId(initialCharacterId)
+      resetWorkOutput()
+      setSource({
+        previewUrl: nextUrl,
+        file,
+        filename: file.name || 'character.png',
+        sourceBadge: '本地角色图',
+      })
+      playInkStamp()
+    },
+    [initialCharacterId, resetWorkOutput]
+  )
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -1502,14 +1585,15 @@ export function CharacterKitWorkshop({
       objectUrlRef.current = null
     }
     playMechanicalSwitch(0.92)
-    setFailedSourceUrl(null)
+    if (initialCharacterId) setDetachedCharId(initialCharacterId)
+    resetWorkOutput()
     setSource(null)
   }
 
   const handleDirectSliceUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = ''
-    if (!file) return
+    if (!file || running) return
     if (!file.type.startsWith('image/')) {
       toast.error('请上传 PNG / JPG / WebP 等图片文件')
       return
@@ -1519,6 +1603,7 @@ export function CharacterKitWorkshop({
     directSliceUrlRef.current = nextUrl
     setErrorMessage('')
     setCaptionPositions({})
+    setCaptionStyle('none')
     setResult({
       mode: 'stickers',
       imageUrl: nextUrl,
@@ -1549,10 +1634,12 @@ export function CharacterKitWorkshop({
       imageUrl,
       title,
       sourceKind,
+      sourceBadge,
     }: {
       imageUrl: string
       title: string
       sourceKind: 'gallery' | 'works' | 'vault'
+      sourceBadge?: string
     }) => {
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current)
@@ -1562,18 +1649,20 @@ export function CharacterKitWorkshop({
         (sourceKind === 'works' || sourceKind === 'vault') && imageUrl.startsWith('/api/files/')
           ? imageUrl.slice('/api/files/'.length)
           : undefined
-      setErrorMessage('')
+      if (initialCharacterId) setDetachedCharId(initialCharacterId)
+      resetWorkOutput()
       setSource({
         previewUrl: imageUrl,
         uploadedUrl: ownedKey ? imageUrl : undefined,
         r2Key: ownedKey,
         filename: `${title || 'character'}.png`,
         sourceBadge:
-          sourceKind === 'vault' ? '素材' : sourceKind === 'works' ? '作品集' : '画廊',
+          sourceBadge ||
+          (sourceKind === 'vault' ? '我的素材' : sourceKind === 'works' ? '我的作品' : '画廊'),
       })
       playInkStamp()
     },
-    []
+    [initialCharacterId, resetWorkOutput]
   )
 
   const ensureSourceUploaded = useCallback(
@@ -1629,6 +1718,7 @@ export function CharacterKitWorkshop({
     const target = pendingJob
     let cancelled = false
     let round = 0
+    let consecutiveErrors = 0
 
     const poll = async () => {
       if (cancelled || !mountedRef.current) return
@@ -1643,6 +1733,7 @@ export function CharacterKitWorkshop({
       }
       try {
         const polled = await fetchGenerationByIdApi(target.jobId)
+        consecutiveErrors = 0
         if (cancelled || !mountedRef.current) return
         if (polled.job.status === 'succeeded' && polled.job.imageUrl) {
           const snap: ResultSnapshot = {
@@ -1692,12 +1783,34 @@ export function CharacterKitWorkshop({
           void refreshBootstrap()
           return
         }
-        setProgressText(
-          polled.job.status === 'queued' ? '云端排队中…' : `正在绘制${target.title}…`
-        )
+        if (polled.job.status === 'queued') {
+          const ahead = Math.max(0, polled.job.queueInfo?.aheadCount ?? 0)
+          setProgressText(ahead > 0 ? `云端排队中（前方 ${ahead} 项）…` : '云端排队中，即将开始绘制…')
+        } else {
+          setProgressText(polled.job.liveProgress?.message || `正在绘制${target.title}…`)
+        }
         pollTimerRef.current = window.setTimeout(() => void poll(), 2500)
-      } catch {
+      } catch (err) {
         if (cancelled || !mountedRef.current) return
+        const isFatal =
+          err instanceof ApiError &&
+          (err.status === 401 || err.status === 403 || err.status === 404)
+        consecutiveErrors += 1
+        if (isFatal || consecutiveErrors >= 3) {
+          patchKitSession(target.mode, (prev) => ({ ...prev, pendingJob: null }))
+          setPendingJob(null)
+          setRunning(false)
+          setProgressText('')
+          const msg =
+            err instanceof ApiError && err.status === 401
+              ? '登录已失效，请重新登录'
+              : err instanceof ApiError && err.status === 404
+                ? '云端任务记录不存在'
+                : '网络连接中断，可稍后到「我的作品」查看成图'
+          setErrorMessage(msg)
+          toast.error(msg)
+          return
+        }
         pollTimerRef.current = window.setTimeout(() => void poll(), 3500)
       }
     }
@@ -1738,6 +1851,10 @@ export function CharacterKitWorkshop({
         behavior: prefersReduced ? 'auto' : 'smooth',
         block: 'start',
       })
+      return
+    }
+    if (sourceLoadError) {
+      toast.error('当前角色参考图加载失败，请重新选择或上传')
       return
     }
     if (!activeBrush) {
@@ -1812,6 +1929,7 @@ export function CharacterKitWorkshop({
 
     try {
       const uploadedRef = await ensureSourceUploaded(source)
+      if (controller.signal.aborted) return
       const extraRefs: Array<{ id: string; url: string; r2Key?: string; name: string }> = [
         {
           id: `kit_src_${chosenMode}`,
@@ -1909,7 +2027,8 @@ export function CharacterKitWorkshop({
 
       if (res.kind === 'queued') {
         const queuedJobId = res.job.id
-        const queuedText = `云端排队中（前方 ${Math.max(0, res.queueInfo.aheadCount)} 项）…`
+        const aheadInit = Math.max(0, res.queueInfo.aheadCount)
+        const queuedText = aheadInit > 0 ? `云端排队中（前方 ${aheadInit} 项）…` : '云端排队中…'
         resumedJobIdRef.current = queuedJobId
         const nextPending: PendingKitJob = {
           jobId: queuedJobId,
@@ -1924,20 +2043,51 @@ export function CharacterKitWorkshop({
           setPendingJob(nextPending)
           setProgressText(queuedText)
         }
+        let consecutiveErrors = 0
         for (let round = 0; round < 90; round++) {
           if (controller.signal.aborted || !mountedRef.current) return
           await new Promise((r) => window.setTimeout(r, 2500))
           if (controller.signal.aborted || !mountedRef.current) return
-          const polled = await fetchGenerationByIdApi(queuedJobId)
+          let polled: { job: GenerationHistoryItem }
+          try {
+            polled = await fetchGenerationByIdApi(queuedJobId)
+            consecutiveErrors = 0
+          } catch (pollErr) {
+            const isFatal =
+              pollErr instanceof ApiError &&
+              (pollErr.status === 401 || pollErr.status === 403 || pollErr.status === 404)
+            consecutiveErrors += 1
+            if (isFatal || consecutiveErrors >= 6) {
+              throw new Error(
+                pollErr instanceof ApiError && pollErr.status === 401
+                  ? '登录状态已过期，请重新登录后查看进度'
+                  : '网络波动导致进度查询中断，请稍后在「我的作品」查看结果'
+              )
+            }
+            continue
+          }
           if (polled.job.status === 'succeeded' && polled.job.imageUrl) {
             commitResult(polled.job)
             return
           }
           if (polled.job.status === 'failed' || polled.job.status === 'cancelled') {
-            throw new Error(polled.job.errorMessage || '生成失败，积分已全额退还')
+            throw new Error(
+              polled.job.errorMessage ||
+                (polled.job.status === 'cancelled' ? '任务已取消' : '生成失败，积分已全额退还')
+            )
+          }
+          if (mountedRef.current) {
+            const ahead = Math.max(0, polled.job.queueInfo?.aheadCount ?? 0)
+            const nextText =
+              polled.job.status === 'queued'
+                ? ahead > 0
+                  ? `云端排队中（前方 ${ahead} 项）…`
+                  : '云端排队中…'
+                : polled.job.liveProgress?.message || '正在绘制成图…'
+            setProgressText(nextText)
           }
         }
-        throw new Error('生成超时，请稍后在作品集查看')
+        throw new Error('生成超时，请稍后在「我的作品」查看')
       }
 
       throw new Error('未返回成品图像')
@@ -2250,6 +2400,7 @@ export function CharacterKitWorkshop({
               <Button
                 type="button"
                 variant="outline"
+                disabled={running}
                 title="已有 2×2 / 3×3 / 4×3 表情拼图？跳过生成直接切图、去白底并配字"
                 onClick={() => {
                   playBrassDialTick()
@@ -2292,6 +2443,7 @@ export function CharacterKitWorkshop({
         {/* 左栏（5 列）：参考图（首屏饱满 + 桌面端吸顶跟随） */}
         <section
           onDragOver={(e) => {
+            if (running) return
             e.preventDefault()
             setDragOver(true)
           }}
@@ -2405,7 +2557,7 @@ export function CharacterKitWorkshop({
         <section className="atelier-glass relative flex min-w-0 flex-col justify-between gap-5 rounded-[22px] p-4 sm:p-5 lg:col-span-7">
           <span
             aria-hidden="true"
-            className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px]"
+            className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px] rounded-t-[22px]"
           />
 
           {mode === 'turnaround' ? (
@@ -2867,6 +3019,7 @@ export function CharacterKitWorkshop({
                         </div>
                         <Input
                           value={cell.action}
+                          disabled={running}
                           onChange={(e) => updateStickerCell(idx, { action: e.target.value })}
                           maxLength={40}
                           placeholder="动作描述"
@@ -3058,7 +3211,7 @@ export function CharacterKitWorkshop({
         >
           <span
             aria-hidden="true"
-            className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px]"
+            className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px] rounded-t-[22px]"
           />
 
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -3127,7 +3280,7 @@ export function CharacterKitWorkshop({
                         className={cn(
                           'h-8.5 rounded-full px-3 text-xs font-medium',
                           savedSheetToVault &&
-                            'border-[#19857B]/50 bg-[#19857B]/12 text-[#19857B] dark:text-[#4FD1C5]'
+                            'border-[#19857B]/50 bg-[#19857B]/12 text-[#116E65] dark:text-[#4FD1C5]'
                         )}
                       >
                         {savingSheetToVault ? (
@@ -3146,7 +3299,7 @@ export function CharacterKitWorkshop({
                         onClick={handleSendToStudio}
                         className="h-8.5 rounded-full px-3 text-xs font-medium"
                       >
-                        <WandSparklesIcon className="size-3.5" />
+                        <SparklesIcon className="size-3.5" />
                         <span>发创作台</span>
                       </Button>
                     </>
@@ -3178,7 +3331,7 @@ export function CharacterKitWorkshop({
                         onClick={handleSendToStudio}
                         className="h-8.5 rounded-full px-3 text-xs font-medium"
                       >
-                        <WandSparklesIcon className="size-3.5" />
+                        <SparklesIcon className="size-3.5" />
                         <span>发创作台</span>
                       </Button>
                     </>

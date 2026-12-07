@@ -95,7 +95,17 @@ async function resolveCastReferencesFromDb(
       (item as { itemId: string }).itemId.trim()
         ? (item as { itemId: string }).itemId.trim()
         : null
-    inputs.push({ characterId: cid, itemId })
+    const rawFitR2Key =
+      typeof (item as { fitR2Key?: unknown }).fitR2Key === 'string'
+        ? (item as { fitR2Key: string }).fitR2Key.trim().replace(/^\/+/, '')
+        : ''
+    const fitR2Key =
+      rawFitR2Key &&
+      rawFitR2Key.startsWith(`uploads/${userId}/`) &&
+      !rawFitR2Key.includes('..')
+        ? rawFitR2Key
+        : undefined
+    inputs.push({ characterId: cid, itemId, ...(fitR2Key ? { fitR2Key } : {}) })
     if (inputs.length >= MAX_CAST_REFS_PER_GEN) break
   }
   if (inputs.length === 0) return []
@@ -183,8 +193,11 @@ async function resolveCastReferencesFromDb(
         }>()
     }
 
-    const imageUrl = chosenItem?.image_url || charRow.anchor_url || charRow.cover_url
-    const r2Key = chosenItem?.r2_key ?? charRow.anchor_r2_key ?? charRow.cover_r2_key ?? null
+    const imageUrl = input.fitR2Key
+      ? `/api/files/${input.fitR2Key}`
+      : chosenItem?.image_url || charRow.anchor_url || charRow.cover_url
+    const r2Key =
+      input.fitR2Key ?? chosenItem?.r2_key ?? charRow.anchor_r2_key ?? charRow.cover_r2_key ?? null
     const anchorKind: CharacterItemKind = chosenItem?.kind ?? 'portrait'
     const lookTitle = input.itemId && chosenItem ? chosenItem.title || null : null
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -16,7 +16,7 @@ import { Textarea } from '@/components/ui/textarea'
 import {
   fetchAdminSettingsApi,
   updateAdminSettingsApi,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import type {
   PlatformConfig,
@@ -113,14 +113,134 @@ export function AdminPromptsTab({
     return () => window.clearTimeout(timer)
   }, [loadData, reloadTick])
 
-  const platformDirty = Boolean(
-    platformCfg && savedPlatformJson && JSON.stringify(platformCfg) !== savedPlatformJson
+  const deferredPlatformCfg = useDeferredValue(platformCfg)
+
+  const platformDirty = useMemo(
+    () =>
+      Boolean(
+        deferredPlatformCfg &&
+          savedPlatformJson &&
+          JSON.stringify(deferredPlatformCfg) !== savedPlatformJson
+      ),
+    [deferredPlatformCfg, savedPlatformJson]
   )
 
   useEffect(() => {
     onDirtyChange?.(platformDirty)
     return () => onDirtyChange?.(false)
   }, [platformDirty, onDirtyChange])
+
+  const styleCategories = useMemo(
+    () => (deferredPlatformCfg ? getEffectiveStyleCategories(deferredPlatformCfg) : []),
+    [deferredPlatformCfg]
+  )
+  const styleSubcategories = useMemo(
+    () => (deferredPlatformCfg ? getEffectiveStyleSubcategories(deferredPlatformCfg) : []),
+    [deferredPlatformCfg]
+  )
+  const styleCategoryMap = useMemo(
+    () => new Map(styleCategories.map((c) => [c.id, c])),
+    [styleCategories]
+  )
+  const styleSubcategoryMap = useMemo(
+    () => new Map(styleSubcategories.map((s) => [s.id, s])),
+    [styleSubcategories]
+  )
+  const styleCatalog = useMemo(
+    () => (deferredPlatformCfg ? getEffectiveStyleCatalog(deferredPlatformCfg) : []),
+    [deferredPlatformCfg]
+  )
+
+  const effectivePreviewStyle =
+    previewStyleKey === 'none' || styleCatalog.some((s) => s.id === previewStyleKey)
+      ? previewStyleKey
+      : styleCatalog[0]?.id || 'none'
+
+  const samplePrompt = useMemo(() => {
+    if (!deferredPlatformCfg) return ''
+    const sampleRecipe = {
+      portrait:
+        previewScenario === 'all' ||
+        previewScenario === 'with_extra' ||
+        previewScenario === 'no_costume' ||
+        previewScenario === 'portrait_only'
+          ? {
+              id: 'sample-p',
+              分区: '正脸',
+              发长: '短发',
+              发型名称: '示例发型',
+              标题: '示例人像',
+              宽: 512,
+              高: 512,
+              字节数: 1024,
+              精选: false,
+              热门: false,
+              缩略图: '',
+              原图: '',
+              检索: '',
+            }
+          : null,
+      costume:
+        previewScenario === 'all' ||
+        previewScenario === 'with_extra' ||
+        previewScenario === 'no_portrait'
+          ? {
+              id: 'sample-c',
+              分类: '日常',
+              服装名称: '示例服装',
+              标签: [],
+              关键词: '',
+              缩略图: '',
+              预览图: '',
+              原图: '',
+              检索: '',
+            }
+          : null,
+      pose:
+        previewScenario === 'all' ||
+        previewScenario === 'with_extra' ||
+        previewScenario === 'no_portrait' ||
+        previewScenario === 'no_costume' ||
+        previewScenario === 'pose_only'
+          ? {
+              id: 'sample-pose',
+              体系: '全身',
+              姿势编号: 'P001',
+              分类: '站姿',
+              姿势名称: '示例姿势',
+              角度: '正面',
+              缩略图: '',
+              原图: '',
+              检索: '',
+            }
+          : null,
+      extraImages:
+        previewScenario === 'with_extra'
+          ? [{ id: 'sample-extra', name: '场景道具', url: '' }]
+          : [],
+    }
+    return buildRecipePrompt(sampleRecipe, effectivePreviewStyle, {
+      prefix: deferredPlatformCfg.defaultPromptPrefix,
+      suffix: deferredPlatformCfg.defaultPromptSuffix,
+      negativePrompt: deferredPlatformCfg.defaultNegativePrompt,
+      promptTemplate: deferredPlatformCfg.promptTemplate,
+      poseSanitize: deferredPlatformCfg.poseSanitize,
+      allowFaceStyleShift: previewAllowFaceStyleShift,
+      allowPoseStyleShift: previewAllowPoseStyleShift,
+      styleCategories,
+      styleSubcategories,
+      stylePresets: styleCatalog,
+    })
+  }, [
+    deferredPlatformCfg,
+    effectivePreviewStyle,
+    previewAllowFaceStyleShift,
+    previewAllowPoseStyleShift,
+    previewScenario,
+    styleCatalog,
+    styleCategories,
+    styleSubcategories,
+  ])
 
   if (!platformCfg) {
     return (
@@ -132,92 +252,6 @@ export function AdminPromptsTab({
       </div>
     )
   }
-
-  const styleCategories = getEffectiveStyleCategories(platformCfg)
-  const styleSubcategories = getEffectiveStyleSubcategories(platformCfg)
-  const styleCategoryMap = new Map(styleCategories.map((c) => [c.id, c]))
-  const styleSubcategoryMap = new Map(styleSubcategories.map((s) => [s.id, s]))
-  const styleCatalog = getEffectiveStyleCatalog(platformCfg)
-
-  const effectivePreviewStyle =
-    previewStyleKey === 'none' || styleCatalog.some((s) => s.id === previewStyleKey)
-      ? previewStyleKey
-      : styleCatalog[0]?.id || 'none'
-
-  const sampleRecipe = {
-    portrait:
-      previewScenario === 'all' ||
-      previewScenario === 'with_extra' ||
-      previewScenario === 'no_costume' ||
-      previewScenario === 'portrait_only'
-        ? {
-            id: 'sample-p',
-            分区: '正脸',
-            发长: '短发',
-            发型名称: '示例发型',
-            标题: '示例人像',
-            宽: 512,
-            高: 512,
-            字节数: 1024,
-            精选: false,
-            热门: false,
-            缩略图: '',
-            原图: '',
-            检索: '',
-          }
-        : null,
-    costume:
-      previewScenario === 'all' ||
-      previewScenario === 'with_extra' ||
-      previewScenario === 'no_portrait'
-        ? {
-            id: 'sample-c',
-            分类: '日常',
-            服装名称: '示例服装',
-            标签: [],
-            关键词: '',
-            缩略图: '',
-            预览图: '',
-            原图: '',
-            检索: '',
-          }
-        : null,
-    pose:
-      previewScenario === 'all' ||
-      previewScenario === 'with_extra' ||
-      previewScenario === 'no_portrait' ||
-      previewScenario === 'no_costume' ||
-      previewScenario === 'pose_only'
-        ? {
-            id: 'sample-pose',
-            体系: '全身',
-            姿势编号: 'P001',
-            分类: '站姿',
-            姿势名称: '示例姿势',
-            角度: '正面',
-            缩略图: '',
-            原图: '',
-            检索: '',
-          }
-        : null,
-    extraImages:
-      previewScenario === 'with_extra'
-        ? [{ id: 'sample-extra', name: '场景道具', url: '' }]
-        : [],
-  }
-
-  const samplePrompt = buildRecipePrompt(sampleRecipe, effectivePreviewStyle, {
-    prefix: platformCfg.defaultPromptPrefix,
-    suffix: platformCfg.defaultPromptSuffix,
-    negativePrompt: platformCfg.defaultNegativePrompt,
-    promptTemplate: platformCfg.promptTemplate,
-    poseSanitize: platformCfg.poseSanitize,
-    allowFaceStyleShift: previewAllowFaceStyleShift,
-    allowPoseStyleShift: previewAllowPoseStyleShift,
-    styleCategories,
-    styleSubcategories,
-    stylePresets: styleCatalog,
-  })
 
   const handleSavePrompts = async () => {
     setSavingPlatform(true)

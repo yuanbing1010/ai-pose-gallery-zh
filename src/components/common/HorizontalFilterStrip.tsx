@@ -14,6 +14,7 @@ interface HorizontalFilterStripProps {
  */
 export function HorizontalFilterStrip({ children, className }: HorizontalFilterStripProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
   const [canLeft, setCanLeft] = useState(false)
   const [canRight, setCanRight] = useState(false)
 
@@ -32,16 +33,18 @@ export function HorizontalFilterStrip({ children, className }: HorizontalFilterS
 
   useEffect(() => {
     const el = scrollerRef.current
+    const inner = contentRef.current
     if (!el) return
     const rafId = window.requestAnimationFrame(syncOverflow)
     const observer =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncOverflow) : null
     observer?.observe(el)
+    if (inner) observer?.observe(inner)
     return () => {
       window.cancelAnimationFrame(rafId)
       observer?.disconnect()
     }
-  }, [children, syncOverflow])
+  }, [syncOverflow])
 
   const scrollByDir = (dir: -1 | 1) => {
     const el = scrollerRef.current
@@ -67,11 +70,13 @@ export function HorizontalFilterStrip({ children, className }: HorizontalFilterS
         ref={scrollerRef}
         onScroll={syncOverflow}
         className={cn(
-          'no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overscroll-x-contain overflow-x-auto pb-0.5',
+          'no-scrollbar min-w-0 flex-1 overscroll-x-contain overflow-x-auto pb-0.5',
           canRight && 'ed-fade-mask-x'
         )}
       >
-        {children}
+        <div ref={contentRef} className="inline-flex min-w-full items-center gap-1.5">
+          {children}
+        </div>
       </div>
 
       {canRight && (

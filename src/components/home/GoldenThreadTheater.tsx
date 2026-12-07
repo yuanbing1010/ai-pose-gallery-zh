@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   AnimatePresence,
@@ -415,14 +415,17 @@ function StaticMuseumComposition({
   )
 }
 
-export function GoldenThreadTheater({ onApplyTheaterRecipe }: GoldenThreadTheaterProps) {
-  const prefersReduced = useReducedMotion()
-  const trackRef = useRef<HTMLElement | null>(null)
-  const [caseIdx, setCaseIdx] = useState(0)
-
-  const activeCase = CURATED_FORMULA_CASES[caseIdx] ?? CURATED_FORMULA_CASES[0]!
-  const plates = buildCasePlates(activeCase)
-
+function DesktopFormulaFlow({
+  trackRef,
+  activeCase,
+  plates,
+  onApplyTheaterRecipe,
+}: {
+  trackRef: RefObject<HTMLElement | null>
+  activeCase: CuratedFormulaCase
+  plates: ReturnType<typeof buildCasePlates>
+  onApplyTheaterRecipe?: (item: CuratedFormulaCase) => void
+}) {
   const { scrollYProgress } = useScroll({
     target: trackRef,
     offset: ['start end', 'end start'],
@@ -436,6 +439,75 @@ export function GoldenThreadTheater({ onApplyTheaterRecipe }: GoldenThreadTheate
   const equalsScale = useTransform(smoothScroll, [0.16, 0.46], [0.86, 1])
   const heroScale = useTransform(smoothScroll, [0.16, 0.52], [0.94, 1])
   const heroY = useTransform(smoothScroll, [0.16, 0.52], [22, 0])
+
+  return (
+    <div className="mx-auto grid w-full max-w-[1476px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(244px,304px)] items-center gap-x-1.5 px-3 pt-2 pb-4 sm:px-5 lg:px-7 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(280px,336px)] xl:gap-x-2.5">
+      {plates.map((plate, idx) => (
+        <Fragment key={plate.id}>
+          <motion.div style={{ x: inputsX, y: inputsY }}>
+            <ReferencePlateCard plate={plate} caseId={activeCase.id} />
+          </motion.div>
+
+          {idx < plates.length - 1 && (
+            <motion.div
+              aria-hidden="true"
+              style={{ x: inputsX, y: inputsY }}
+              className="flex shrink-0 items-center justify-center"
+            >
+              <span className="flex size-7 select-none items-center justify-center rounded-full border border-border/80 bg-card/95 text-foreground/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.7),0_4px_12px_-4px_rgba(24,20,14,0.16)] xl:size-8 dark:border-white/15 dark:bg-[#1f1c17] dark:text-[#F5C443]/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_6px_14px_-4px_rgba(0,0,0,0.45)]">
+                <PlusIcon className="size-3.5 xl:size-4" strokeWidth={2.4} />
+              </span>
+            </motion.div>
+          )}
+        </Fragment>
+      ))}
+
+      <motion.div
+        aria-hidden="true"
+        style={{ opacity: equalsOpacity, scale: equalsScale }}
+        className="flex items-center justify-center px-1 xl:px-1.5"
+      >
+        <span className="flex size-10 shrink-0 select-none items-center justify-center rounded-full bg-foreground text-background shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_12px_26px_-10px_rgba(18,17,16,0.45)] xl:size-12 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_12px_26px_-10px_rgba(0,0,0,0.55)]">
+          <EqualIcon className="size-5 xl:size-6" strokeWidth={2.5} />
+        </span>
+      </motion.div>
+
+      <motion.div style={{ scale: heroScale, y: heroY }}>
+        <ResultArtworkFrame activeCase={activeCase} plates={plates} />
+      </motion.div>
+
+      <div className="col-start-9 mt-5 flex justify-center">
+        <ApplyRecipeButton
+          activeCase={activeCase}
+          prefersReduced={false}
+          onApplyTheaterRecipe={onApplyTheaterRecipe}
+        />
+      </div>
+    </div>
+  )
+}
+
+export const GoldenThreadTheater = memo(function GoldenThreadTheater({
+  onApplyTheaterRecipe,
+}: GoldenThreadTheaterProps) {
+  const prefersReduced = useReducedMotion()
+  const trackRef = useRef<HTMLElement | null>(null)
+  const [caseIdx, setCaseIdx] = useState(0)
+  const [isDesktopLg, setIsDesktopLg] = useState(() =>
+    typeof window === 'undefined' ? true : window.matchMedia('(min-width: 1024px)').matches
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mq = window.matchMedia('(min-width: 1024px)')
+    const sync = () => setIsDesktopLg(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [])
+
+  const activeCase = CURATED_FORMULA_CASES[caseIdx] ?? CURATED_FORMULA_CASES[0]!
+  const plates = useMemo(() => buildCasePlates(activeCase), [activeCase])
 
   return (
     <section ref={trackRef} className="relative w-full border-t border-border/60 py-14 lg:py-20">
@@ -453,13 +525,13 @@ export function GoldenThreadTheater({ onApplyTheaterRecipe }: GoldenThreadTheate
         <CaseSwitcher activeIdx={caseIdx} onChange={setCaseIdx} />
       </div>
 
-      {/* 手机/平板或减弱动效偏好：上方四联参考 → 中间「= 合流成片」→ 下方实拍成片 */}
+      {/* 手机/平板或减弱动效偏好：仅渲染静态布局，完全不注册 useScroll/useSpring 监听 */}
       <div
         role="tabpanel"
         id="theater-case-panel"
         aria-labelledby={`theater-tab-${activeCase.id}`}
       >
-        {prefersReduced ? (
+        {prefersReduced || !isDesktopLg ? (
           <StaticMuseumComposition
             activeCase={activeCase}
             plates={plates}
@@ -467,63 +539,14 @@ export function GoldenThreadTheater({ onApplyTheaterRecipe }: GoldenThreadTheate
             onApplyTheaterRecipe={onApplyTheaterRecipe}
           />
         ) : (
-          <>
-            <div className="lg:hidden">
-              <StaticMuseumComposition
-                activeCase={activeCase}
-                plates={plates}
-                prefersReduced={prefersReduced}
-                onApplyTheaterRecipe={onApplyTheaterRecipe}
-              />
-            </div>
-
-            {/* 桌面端（lg+）：顺读视觉公式流「姿势 + 服装 + 人像 + 自由灵感 = 实拍成片」，所有画框与符号绝对水平居中 */}
-            <div className="mx-auto hidden w-full max-w-[1476px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(244px,304px)] items-center gap-x-1.5 px-3 pt-2 pb-4 sm:px-5 lg:grid lg:px-7 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(280px,336px)] xl:gap-x-2.5">
-              {plates.map((plate, idx) => (
-                <Fragment key={plate.id}>
-                  <motion.div style={{ x: inputsX, y: inputsY }}>
-                    <ReferencePlateCard plate={plate} caseId={activeCase.id} />
-                  </motion.div>
-
-                  {idx < plates.length - 1 && (
-                    <motion.div
-                      aria-hidden="true"
-                      style={{ x: inputsX, y: inputsY }}
-                      className="flex shrink-0 items-center justify-center"
-                    >
-                      <span className="flex size-7 select-none items-center justify-center rounded-full border border-border/80 bg-card/95 text-foreground/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.7),0_4px_12px_-4px_rgba(24,20,14,0.16)] xl:size-8 dark:border-white/15 dark:bg-[#1f1c17] dark:text-[#F5C443]/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_6px_14px_-4px_rgba(0,0,0,0.45)]">
-                        <PlusIcon className="size-3.5 xl:size-4" strokeWidth={2.4} />
-                      </span>
-                    </motion.div>
-                  )}
-                </Fragment>
-              ))}
-
-              <motion.div
-                aria-hidden="true"
-                style={{ opacity: equalsOpacity, scale: equalsScale }}
-                className="flex items-center justify-center px-1 xl:px-1.5"
-              >
-                <span className="flex size-10 shrink-0 select-none items-center justify-center rounded-full bg-foreground text-background shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_12px_26px_-10px_rgba(18,17,16,0.45)] xl:size-12 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_12px_26px_-10px_rgba(0,0,0,0.55)]">
-                  <EqualIcon className="size-5 xl:size-6" strokeWidth={2.5} />
-                </span>
-              </motion.div>
-
-              <motion.div style={{ scale: heroScale, y: heroY }}>
-                <ResultArtworkFrame activeCase={activeCase} plates={plates} />
-              </motion.div>
-
-              <div className="col-start-9 mt-5 flex justify-center">
-                <ApplyRecipeButton
-                  activeCase={activeCase}
-                  prefersReduced={prefersReduced}
-                  onApplyTheaterRecipe={onApplyTheaterRecipe}
-                />
-              </div>
-            </div>
-          </>
+          <DesktopFormulaFlow
+            trackRef={trackRef}
+            activeCase={activeCase}
+            plates={plates}
+            onApplyTheaterRecipe={onApplyTheaterRecipe}
+          />
         )}
       </div>
     </section>
   )
-}
+})

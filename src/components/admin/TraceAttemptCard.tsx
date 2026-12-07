@@ -1,4 +1,4 @@
-﻿import { useState } from 'react'
+﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -30,13 +30,23 @@ export function CopyActionButton({
   className?: string
 }) {
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(text)
       setCopied(true)
       toast.success(toastMessage)
-      window.setTimeout(() => setCopied(false), 1600)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null
+        setCopied(false)
+      }, 1600)
     } catch {
       toast.error('复制失败，请手动选中复制')
     }
@@ -128,9 +138,18 @@ export function TraceAttemptCard({
   }
   const isSuccess = attempt.outcome === 'succeeded'
   const isInProgress = attempt.outcome === 'in_progress'
-  const requestParamsText = formatJsonText(attempt.request.params)
-  const sentPromptPreview = extractPromptFromParams(attempt.request.params)
-  const responseBodyText = attempt.response ? formatJsonText(attempt.response.body) : ''
+  const requestParamsText = useMemo(
+    () => (reqExpanded ? formatJsonText(attempt.request.params) : ''),
+    [reqExpanded, attempt.request.params]
+  )
+  const sentPromptPreview = useMemo(
+    () => extractPromptFromParams(attempt.request.params),
+    [attempt.request.params]
+  )
+  const responseBodyText = useMemo(
+    () => (resExpanded && attempt.response ? formatJsonText(attempt.response.body) : ''),
+    [resExpanded, attempt.response]
+  )
 
   return (
     <article

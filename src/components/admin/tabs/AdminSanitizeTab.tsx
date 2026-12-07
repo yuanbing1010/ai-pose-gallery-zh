@@ -20,7 +20,10 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { fetchAdminSettingsApi, updateAdminSettingsApi } from '@/lib/apiClient'
+import {
+  fetchAdminSettingsApi,
+  updateAdminSettingsApi,
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import type {
   CloudTermReplacement,
@@ -178,7 +181,7 @@ export function AdminSanitizeTab({
   const [selectedPoseKey, setSelectedPoseKey] = useState<string | null>(null)
   const [auditQuickTerm, setAuditQuickTerm] = useState('')
 
-  const posesState = useQuery(posesQuery)
+  const posesState = useQuery({ ...posesQuery, enabled: subView === 'audit' })
 
   const loadData = useCallback(async () => {
     onLoadingChange(true)
@@ -481,7 +484,7 @@ export function AdminSanitizeTab({
   const auditRows = useMemo<
     Array<{ group: PoseGroup; result: PoseSanitizeInspectResult }>
   >(() => {
-    if (!cfg || !posesState.data) return []
+    if (subView !== 'audit' || !cfg || !posesState.data) return []
     return posesState.data.groups.map((group) => ({
       group,
       result: inspectPoseSanitizeForCloud(
@@ -493,7 +496,7 @@ export function AdminSanitizeTab({
         cfg
       ),
     }))
-  }, [cfg, posesState.data])
+  }, [subView, cfg, posesState.data])
 
   const auditStats = useMemo(() => {
     let modified = 0

@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent, useState } from 'react'
-import { Link } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowUpRightIcon,
@@ -7,7 +6,6 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  ContactRoundIcon,
   CopyIcon,
   HeartIcon,
   ImageOffIcon,
@@ -46,8 +44,10 @@ import { cn } from '@/lib/utils'
 import { referenceImageUrl } from '../../../shared/studio'
 import type { GalleryCommentDTO, GalleryItemDTO, PublicUser } from '@/types/gallery'
 import {
+  canPrimaryRemixGalleryItem,
   cleanGalleryTitle,
   formatRelativeTime,
+  hasPublicRecipeSlots,
   type DetailViewMode,
   type GalleryRemixOptions,
 } from './galleryUtils'
@@ -174,7 +174,7 @@ export function GalleryDetailDialog({
   }, [item, zoomOpen, prevItem, nextItem])
 
   const commentsQuery = useQuery({
-    queryKey: ['gallery-comments', item?.id],
+    queryKey: ['gallery-comments', item?.id, user?.id ?? 'anon'],
     queryFn: () => fetchGalleryCommentsApi(item!.id),
     enabled: Boolean(item && item.status === 'published'),
     staleTime: 10_000,
@@ -304,7 +304,7 @@ export function GalleryDetailDialog({
 
             return (
               <div className="relative grid md:h-[min(88dvh,780px)] md:grid-cols-[1.24fr_410px]">
-                <div className="relative flex min-h-[240px] flex-col items-center justify-center overflow-hidden bg-[#F2EEE6] px-4 py-4 text-foreground md:min-h-[420px] md:p-8 dark:bg-[#131210] dark:text-[#F5F1E8]">
+                <div className="relative flex min-h-[240px] flex-col items-center justify-center overflow-hidden bg-[#F2EEE6] px-4 pt-14 pb-4 text-foreground md:min-h-[420px] md:p-8 dark:bg-[#131210] dark:text-[#F5F1E8]">
                   <span
                     aria-hidden="true"
                     className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1px]"
@@ -444,7 +444,7 @@ export function GalleryDetailDialog({
                   ) : !item.imageUrl ? (
                     <div className="relative z-10 flex max-h-[70dvh] w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-2xl border border-[#C79326]/35 bg-[#FAF7F0] p-6 text-left text-[#1F1C18] shadow-[0_18px_46px_-18px_rgba(18,16,12,0.2)] dark:border-[#E5A918]/30 dark:bg-[#23201C] dark:text-[#F4EFE4] dark:shadow-[0_20px_50px_rgba(0,0,0,0.5)]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex w-fit items-center rounded-full border border-[#E5A918]/40 bg-[#E5A918]/15 px-2.5 py-0.5 text-xs font-medium text-[#9A6B08] dark:text-[#F0C24D]">
+                        <span className="inline-flex w-fit items-center rounded-full border border-[#E5A918]/40 bg-[#E5A918]/15 px-2.5 py-0.5 text-xs font-medium text-[#855B00] dark:text-[#F5C443]">
                           画面描述 · 可直接做同款
                         </span>
                         <div className="flex items-center gap-1.5">
@@ -787,7 +787,7 @@ export function GalleryDetailDialog({
                         </div>
                       ))}
 
-                    {item.sourceType === 'user_recipe' && item.recipePublic && (
+                    {hasPublicRecipeSlots(item) && item.recipePublic && (
                       <div className="space-y-2.5">
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
                           <LayersIcon className="size-3.5" />
@@ -852,7 +852,8 @@ export function GalleryDetailDialog({
                       ) : (
                         <span>{item.category || '时尚写真'}</span>
                       )}
-                      {onFilterByAspect ? (
+                      {onFilterByAspect &&
+                      ['3:4', '9:16', '1:1', '4:3', '16:9'].includes(item.aspectRatio) ? (
                         <button
                           type="button"
                           title={`筛选 ${item.aspectRatio} 画幅`}
@@ -884,11 +885,11 @@ export function GalleryDetailDialog({
                             className={cn(
                               'relative inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.95]',
                               item.likedByMe
-                                ? 'border-rose-500/40 bg-rose-500/12 text-rose-500'
+                                ? 'border-[#D9381E]/40 bg-[#D9381E]/12 text-[#D9381E] dark:text-[#FF7A63]'
                                 : 'border-border bg-secondary/40 text-foreground hover:bg-secondary'
                             )}
                           >
-                            <SpringBurstRing active={Boolean(item.likedByMe)} colorClass="border-rose-400" />
+                            <SpringBurstRing active={Boolean(item.likedByMe)} colorClass="border-[#D9381E]" />
                             <HeartIcon
                               className={cn('relative z-10 size-4', item.likedByMe && 'fill-current')}
                             />
@@ -909,11 +910,11 @@ export function GalleryDetailDialog({
                             className={cn(
                               'relative inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.95]',
                               item.bookmarkedByMe
-                                ? 'border-amber-500/45 bg-amber-500/12 text-[#B88300] dark:border-amber-400/50 dark:bg-amber-400/15 dark:text-amber-400'
+                                ? 'border-[#E5A918]/50 bg-[#E5A918]/14 text-[#855B00] dark:border-[#E5A918]/50 dark:bg-[#E5A918]/16 dark:text-[#F5C443]'
                                 : 'border-border bg-secondary/40 text-foreground hover:bg-secondary'
                             )}
                           >
-                            <SpringBurstRing active={Boolean(item.bookmarkedByMe)} colorClass="border-amber-400" />
+                            <SpringBurstRing active={Boolean(item.bookmarkedByMe)} colorClass="border-[#E5A918]" />
                             <BookmarkIcon
                               className={cn('relative z-10 size-4', item.bookmarkedByMe && 'fill-current')}
                             />
@@ -922,7 +923,7 @@ export function GalleryDetailDialog({
                         </>
                       )}
 
-                      {item.promptText || item.promptZh || item.sourceType === 'user_recipe' ? (
+                      {canPrimaryRemixGalleryItem(item) ? (
                         <Button
                           type="button"
                           onClick={() => onRemix(item, { includeReferenceImages: false })}
@@ -950,20 +951,15 @@ export function GalleryDetailDialog({
                     </div>
 
                     {(() => {
-                      const hasPrimaryRemix = Boolean(
-                        item.promptText || item.promptZh || item.sourceType === 'user_recipe'
-                      )
+                      const hasPrimaryRemix = canPrimaryRemixGalleryItem(item)
                       const showReplayWithRef = Boolean(
                         isDetailRedraw && hasDetailRefs && (item.promptText || item.promptZh)
                       )
                       const showRedrawFromResult = Boolean(
-                        hasPrimaryRemix && item.sourceType !== 'user_recipe' && item.imageUrl
+                        hasPrimaryRemix && !hasPublicRecipeSlots(item) && item.imageUrl
                       )
-                      const showCastFromResult = Boolean(item.imageUrl)
                       const actionCount =
-                        (showReplayWithRef ? 1 : 0) +
-                        (showRedrawFromResult ? 1 : 0) +
-                        (showCastFromResult ? 1 : 0)
+                        (showReplayWithRef ? 1 : 0) + (showRedrawFromResult ? 1 : 0)
                       if (actionCount === 0) return null
                       return (
                         <div
@@ -994,29 +990,6 @@ export function GalleryDetailDialog({
                             >
                               <ImagesIcon className="size-3.5 text-primary" />
                               <span>以此图转绘</span>
-                            </Button>
-                          )}
-                          {showCastFromResult && (
-                            <Button
-                              asChild
-                              variant="outline"
-                              className={cn(
-                                'h-9 w-full rounded-full border-border bg-secondary/45 text-xs font-semibold text-foreground hover:border-[#E5A918]/70 hover:bg-secondary dark:border-border dark:bg-secondary/45 dark:hover:bg-secondary',
-                                actionCount === 3 && 'col-span-2'
-                              )}
-                            >
-                              <Link
-                                to="/cast"
-                                search={{
-                                  forge: 'image',
-                                  proto: item.imageUrl,
-                                  protoTitle: cleanGalleryTitle(item.title, '') || undefined,
-                                }}
-                                onClick={onClose}
-                              >
-                                <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                                <span>以此图建演员卡</span>
-                              </Link>
                             </Button>
                           )}
                         </div>

@@ -1,4 +1,7 @@
 import {
+  lazy,
+  memo,
+  Suspense,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -8,6 +11,7 @@ import {
   type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -54,8 +58,22 @@ import {
   XIcon,
 } from 'lucide-react'
 import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
-import { ImageViewer } from '@/components/common/ImageViewer'
-import { PublishToGalleryDialog } from '@/components/gallery/PublishToGalleryDialog'
+
+const ImageViewer = lazy(() =>
+  import('@/components/common/ImageViewer').then((m) => ({ default: m.ImageViewer }))
+)
+const PublishToGalleryDialog = lazy(() =>
+  import('@/components/gallery/PublishToGalleryDialog').then((m) => ({
+    default: m.PublishToGalleryDialog,
+  }))
+)
+const CanvasAssetDrawer = lazy(() =>
+  import('./CanvasAssetDrawer').then((m) => ({ default: m.CanvasAssetDrawer }))
+)
+const CanvasInpaintDialog = lazy(() =>
+  import('./CanvasInpaintDialog').then((m) => ({ default: m.CanvasInpaintDialog }))
+)
+const CANVAS_ASSET_DRAG_MIME = 'application/x-castdeck-canvas-asset'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -110,16 +128,18 @@ import {
 } from '@/lib/tactileFoley'
 import { cn, formatShortcut } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
-import { getEffectiveProfileCreditCost, getEffectiveStyleCatalog } from '../../../shared/studio'
-import type { CostumeItem, GenerationHistoryItem, PortraitItem, PoseItem } from '@/types/gallery'
 import {
-  CANVAS_ASSET_DRAG_MIME,
-  CanvasAssetDrawer,
-  type CanvasAssetInsertPayload,
-  type CanvasDrawerTab,
-  type CanvasGalleryWorkflowPayload,
+  getEffectiveProfileCreditCost,
+  getEffectiveStyleCatalog,
+  getProfileModeCompatibility,
+} from '../../../shared/studio'
+import type { CostumeItem, GenerationHistoryItem, PortraitItem, PoseItem } from '@/types/gallery'
+import type {
+  CanvasAssetInsertPayload,
+  CanvasDrawerTab,
+  CanvasGalleryWorkflowPayload,
 } from './CanvasAssetDrawer'
-import { CanvasInpaintDialog, type InpaintSubmission } from './CanvasInpaintDialog'
+import type { InpaintSubmission } from './CanvasInpaintDialog'
 import { CanvasMiniMap } from './CanvasMiniMap'
 import {
   CanvasNodeCard,
@@ -174,8 +194,7 @@ const BG_CYCLE: Array<{ id: CanvasBgPattern; label: string }> = [
   { id: 'blank', label: '纯纸' },
 ]
 
-function getProjectContentFingerprint(project: CanvasProject): string {
-  const clean = sanitizeProjectForStorage(project)
+function getCleanProjectContentFingerprint(clean: CanvasProject): string {
   return JSON.stringify({
     id: clean.id,
     name: clean.name,
@@ -184,6 +203,138 @@ function getProjectContentFingerprint(project: CanvasProject): string {
     edges: clean.edges,
   })
 }
+
+function getProjectContentFingerprint(project: CanvasProject): string {
+  return getCleanProjectContentFingerprint(sanitizeProjectForStorage(project))
+}
+
+interface EdgeGeometryItem {
+  edge: CanvasEdge
+  from: CanvasNode
+  d: string
+  mid: { x: number; y: number }
+  muted: boolean
+}
+
+const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
+  edgeGeometries,
+  wiringDraft,
+  wiringDraftPathRef,
+  onCutEdge,
+}: {
+  edgeGeometries: EdgeGeometryItem[]
+  wiringDraft: { fromId: string; x1: number; y1: number; x2: number; y2: number } | null
+  wiringDraftPathRef: RefObject<SVGPathElement | null>
+  onCutEdge: (edgeId: string) => void
+}) {
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
+
+  return (
+    <>
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 left-0 h-[4000px] w-[4000px] overflow-visible"
+      >
+        <defs>
+          <linearGradient id="v2-cable-gold" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#E5A918" />
+            <stop offset="52%" stopColor="#D9381E" />
+            <stop offset="100%" stopColor="#F5C443" />
+          </linearGradient>
+          <linearGradient id="v2-cable-jade" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#19857B" />
+            <stop offset="100%" stopColor="#E5A918" />
+          </linearGradient>
+        </defs>
+
+        {edgeGeometries.map(({ edge, from, d, muted }) => {
+          const hovered = hoveredEdgeId === edge.id
+          return (
+            <g key={edge.id} data-canvas-edge-group={edge.id}>
+              <path
+                data-canvas-edge-path={edge.id}
+                d={d}
+                fill="none"
+                stroke="rgba(16,14,10,0.18)"
+                strokeWidth={hovered ? 7 : 5}
+                strokeLinecap="round"
+              />
+              <path
+                data-canvas-edge-path={edge.id}
+                d={d}
+                fill="none"
+                stroke={
+                  muted
+                    ? 'rgba(130,124,114,0.38)'
+                    : from.kind === 'asset'
+                      ? 'url(#v2-cable-jade)'
+                      : 'url(#v2-cable-gold)'
+                }
+                strokeWidth={hovered ? 3.6 : 2.6}
+                strokeDasharray={muted ? '6 6' : undefined}
+                strokeLinecap="round"
+              />
+              <path
+                data-canvas-edge-path={edge.id}
+                d={d}
+                fill="none"
+                stroke="transparent"
+                strokeWidth={18}
+                strokeLinecap="round"
+                style={{ pointerEvents: 'stroke' }}
+                onMouseEnter={() => setHoveredEdgeId(edge.id)}
+                onMouseLeave={() => setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))}
+              />
+            </g>
+          )
+        })}
+
+        {wiringDraft && (
+          <path
+            ref={wiringDraftPathRef}
+            d={buildBezierPath(wiringDraft.x1, wiringDraft.y1, wiringDraft.x2, wiringDraft.y2)}
+            fill="none"
+            stroke="#F5C443"
+            strokeWidth={3}
+            strokeDasharray="7 5"
+            strokeLinecap="round"
+          />
+        )}
+      </svg>
+
+      {edgeGeometries.map(({ edge, mid }) => {
+        const isEdgeHovered = hoveredEdgeId === edge.id
+        return (
+          <button
+            key={`cut-${edge.id}`}
+            type="button"
+            data-canvas-interactive="true"
+            data-canvas-edge-cut={edge.id}
+            onMouseEnter={() => setHoveredEdgeId(edge.id)}
+            onMouseLeave={() => setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))}
+            onClick={(e) => {
+              e.stopPropagation()
+              onCutEdge(edge.id)
+            }}
+            title="断开连线"
+            aria-label="断开连线"
+            style={{
+              transform: `translate3d(${mid.x - 12}px, ${mid.y - 12}px, 0)`,
+            }}
+            className={cn(
+              "absolute top-0 left-0 z-15 flex size-6 cursor-pointer items-center justify-center rounded-full border shadow-sm transition-[scale,opacity,background-color,border-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-2.5 before:content-[''] active:scale-95",
+              isEdgeHovered
+                ? 'scale-110 border-[#D9381E] bg-[#D9381E] text-white opacity-100'
+                : 'border-border/90 bg-card/95 text-muted-foreground opacity-30 hover:scale-110 hover:border-[#D9381E] hover:bg-[#D9381E] hover:text-white hover:opacity-100'
+            )}
+          >
+            <XIcon className="size-3" />
+          </button>
+        )
+      })}
+    </>
+  )
+})
 
 function getStarterShapeFingerprint(project: CanvasProject): string {
   const clean = sanitizeProjectForStorage(project)
@@ -269,7 +420,7 @@ export function InfiniteCanvasWorkbench({
   }, [])
 
   const userCharactersQuery = useQuery({
-    queryKey: ['user-characters', Boolean(user)],
+    queryKey: ['user-characters', user?.id ?? null],
     enabled: Boolean(user),
     staleTime: 30_000,
     queryFn: () => fetchCharactersApi(),
@@ -341,12 +492,20 @@ export function InfiniteCanvasWorkbench({
     worldY: number
     targetNodeId?: string
   } | null>(null)
-  const [marqueeRect, setMarqueeRect] = useState<{
+  const marqueeRectRef = useRef<{
     x: number
     y: number
     w: number
     h: number
   } | null>(null)
+  const marqueeOverlayRef = useRef<HTMLDivElement | null>(null)
+  const wiringDraftPathRef = useRef<SVGPathElement | null>(null)
+  const viewportRectRef = useRef<DOMRect | null>(null)
+  const pendingNodeDragDeltaRef = useRef<{ dx: number; dy: number } | null>(null)
+  const pendingGroupResizeRef = useRef<{ groupId: string; width: number; height: number } | null>(
+    null
+  )
+  const [contentVersion, setContentVersion] = useState(0)
   const [wiringDraft, setWiringDraft] = useState<{
     fromId: string
     x1: number
@@ -359,7 +518,6 @@ export function InfiniteCanvasWorkbench({
     wiringDraftRef.current = wiringDraft
   }, [wiringDraft])
   const [hoveredWireTargetId, setHoveredWireTargetId] = useState<string | null>(null)
-  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [isDraggingFileOver, setIsDraggingFileOver] = useState(false)
   const fileDragDepthRef = useRef(0)
 
@@ -508,12 +666,32 @@ export function InfiniteCanvasWorkbench({
     | null
   >(null)
 
-  // 从 IndexedDB 恢复多项目画布状态（丢弃跨刷新失效的 blob: 临时图节点）
+  // 从 IndexedDB 恢复多项目画布状态（等 bootstrapLoaded 就绪并校验 ownerUserId，防止跨账号泄露或误上传）
+  const idbHydrationStartedRef = useRef(false)
   useEffect(() => {
+    if (!bootstrapLoaded || idbHydrationStartedRef.current) return
+    idbHydrationStartedRef.current = true
     let alive = true
+    const currentUid = user?.id ?? null
     void idbGet<CanvasWorkspaceStore>(CANVAS_PROJECTS_IDB_KEY).then((saved) => {
       if (!alive) return
-      if (saved && saved.version === 2 && Array.isArray(saved.projects) && saved.projects.length > 0) {
+      const ownerMismatch = Boolean(saved?.ownerUserId && saved.ownerUserId !== currentUid)
+      if (ownerMismatch) {
+        const fresh = createStarterProject()
+        setProjects([fresh])
+        setActiveProjectId(fresh.id)
+        void idbSet(CANVAS_PROJECTS_IDB_KEY, {
+          version: 2,
+          ownerUserId: currentUid,
+          activeProjectId: fresh.id,
+          projects: [sanitizeProjectForStorage(fresh)],
+        })
+      } else if (
+        saved &&
+        saved.version === 2 &&
+        Array.isArray(saved.projects) &&
+        saved.projects.length > 0
+      ) {
         const cleanedProjects = saved.projects.map((proj) => {
           const validNodes = proj.nodes.filter(
             (n) =>
@@ -542,21 +720,22 @@ export function InfiniteCanvasWorkbench({
     return () => {
       alive = false
     }
-  }, [])
+  }, [bootstrapLoaded, user?.id])
 
-  // 防抖写入 IndexedDB
+  // 防抖写入 IndexedDB（优先在内容变动或停稳后写入，减少纯缩放/平移的重复全项目序列化）
   useEffect(() => {
     if (!hydrated) return
     const timer = window.setTimeout(() => {
       const payload: CanvasWorkspaceStore = {
         version: 2,
+        ownerUserId: user?.id ?? null,
         activeProjectId,
         projects: projects.map(sanitizeProjectForStorage),
       }
       void idbSet(CANVAS_PROJECTS_IDB_KEY, payload)
-    }, 320)
+    }, 500)
     return () => window.clearTimeout(timer)
-  }, [projects, activeProjectId, hydrated])
+  }, [projects, activeProjectId, hydrated, user?.id])
 
   const flushProjectToCloud = useCallback(
     async (
@@ -567,7 +746,7 @@ export function InfiniteCanvasWorkbench({
       const target = projectsRef.current.find((p) => p.id === projectId)
       if (!target) return
       const clean = sanitizeProjectForStorage(target)
-      const fp = getProjectContentFingerprint(clean)
+      const fp = getCleanProjectContentFingerprint(clean)
       if (!opts?.showSuccessToast && lastCloudFingerprintByIdRef.current.get(projectId) === fp) {
         dirtyProjectIdsRef.current.delete(projectId)
         return
@@ -594,6 +773,35 @@ export function InfiniteCanvasWorkbench({
     },
     [user?.id]
   )
+
+  // 退出登录或切换账号时清空上个账号的本地画布与 IDB，防止私图与项目跨号串号上传
+  const prevCanvasUserIdRef = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    if (!hydrated || !bootstrapLoaded) return
+    const nextUid = user?.id ?? null
+    const prevUid = prevCanvasUserIdRef.current
+    prevCanvasUserIdRef.current = nextUid
+    if (prevUid !== undefined && prevUid !== null && prevUid !== nextUid) {
+      for (const ctrl of abortControllersRef.current.values()) ctrl.abort()
+      abortControllersRef.current.clear()
+      lastCloudFingerprintByIdRef.current.clear()
+      dirtyProjectIdsRef.current.clear()
+      undoStackRef.current = []
+      redoStackRef.current = []
+      syncHistoryCounts()
+      const fresh = createStarterProject()
+      setProjects([fresh])
+      setActiveProjectId(fresh.id)
+      setSelectedIds(new Set())
+      setInpaintNode(null)
+      void idbSet(CANVAS_PROJECTS_IDB_KEY, {
+        version: 2,
+        ownerUserId: nextUid,
+        activeProjectId: fresh.id,
+        projects: [sanitizeProjectForStorage(fresh)],
+      })
+    }
+  }, [hydrated, bootstrapLoaded, user?.id, syncHistoryCounts])
 
   // 登录后自动从 D1 拉取并合并云端画布项目（仅当引导画布未被编辑时自动切到云端首个画布）
   useEffect(() => {
@@ -664,35 +872,23 @@ export function InfiniteCanvasWorkbench({
     }
   }, [hydrated, bootstrapLoaded, user?.id, starter.id, starterShapeFingerprint])
 
-  // 按项目追踪脏状态并自动防抖推送当前活跃画布至 Cloudflare D1（把 JSON.stringify 延迟到防抖回调内，避免滚轮缩放/60fps 拖拽每帧同步序列化）
+  // 仅在画布内容（非纯 pan/zoom）发生变动后自动防抖推送当前活跃画布至 Cloudflare D1
   useEffect(() => {
-    if (!hydrated || !user?.id || !cloudInitialSettled) return
-    const timer = window.setTimeout(() => {
-      for (const proj of projects) {
-        const isUntouchedStarter =
-          proj.id === starter.id && getStarterShapeFingerprint(proj) === starterShapeFingerprint
-        if (isUntouchedStarter) continue
-        const fp = getProjectContentFingerprint(proj)
-        if (lastCloudFingerprintByIdRef.current.get(proj.id) !== fp) {
-          dirtyProjectIdsRef.current.add(proj.id)
-        } else {
-          dirtyProjectIdsRef.current.delete(proj.id)
-        }
-      }
-    }, 450)
-    return () => window.clearTimeout(timer)
-  }, [hydrated, user?.id, cloudInitialSettled, projects, starter.id, starterShapeFingerprint])
-
-  useEffect(() => {
-    if (!hydrated || !user?.id || !cloudInitialSettled || !activeProject) return
+    if (!hydrated || !user?.id || !cloudInitialSettled || contentVersion === 0) return
     const projId = activeProject.id
     const timer = window.setTimeout(() => {
+      const target = projectsRef.current.find((p) => p.id === projId)
+      if (!target) return
       const isUntouchedStarter =
         projId === starter.id &&
-        getStarterShapeFingerprint(activeProject) === starterShapeFingerprint
+        getStarterShapeFingerprint(target) === starterShapeFingerprint
       if (isUntouchedStarter) return
-      const fp = getProjectContentFingerprint(activeProject)
-      if (lastCloudFingerprintByIdRef.current.get(projId) === fp) return
+      const fp = getProjectContentFingerprint(target)
+      if (lastCloudFingerprintByIdRef.current.get(projId) === fp) {
+        dirtyProjectIdsRef.current.delete(projId)
+        return
+      }
+      dirtyProjectIdsRef.current.add(projId)
       void flushProjectToCloud(projId)
     }, 950)
     return () => window.clearTimeout(timer)
@@ -700,7 +896,8 @@ export function InfiniteCanvasWorkbench({
     hydrated,
     user?.id,
     cloudInitialSettled,
-    activeProject,
+    contentVersion,
+    activeProject.id,
     starter.id,
     starterShapeFingerprint,
     flushProjectToCloud,
@@ -718,11 +915,12 @@ export function InfiniteCanvasWorkbench({
     })
   }
 
-  // 监听视口尺寸以驱动小地图
+  // 监听视口尺寸并缓存 DOMRect（避免滚轮缩放、捏合与拖线每帧同步调用 getBoundingClientRect）
   useEffect(() => {
     const el = viewportRef.current
     if (!el) return
     const update = () => {
+      viewportRectRef.current = el.getBoundingClientRect()
       setViewportSize({
         width: el.clientWidth || 1280,
         height: el.clientHeight || 760,
@@ -731,7 +929,16 @@ export function InfiniteCanvasWorkbench({
     update()
     const observer = new ResizeObserver(update)
     observer.observe(el)
-    return () => observer.disconnect()
+    const onWindowLayout = () => {
+      viewportRectRef.current = el.getBoundingClientRect()
+    }
+    window.addEventListener('resize', onWindowLayout, { passive: true })
+    window.addEventListener('scroll', onWindowLayout, { passive: true })
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', onWindowLayout)
+      window.removeEventListener('scroll', onWindowLayout)
+    }
   }, [])
 
   // 卸载时中止所有正在进行的生图流
@@ -747,17 +954,10 @@ export function InfiniteCanvasWorkbench({
   const availableBrushes = useMemo<FlatCanvasBrushOption[]>(() => {
     const list: FlatCanvasBrushOption[] = []
     for (const provider of providers) {
-      if (!provider.enabled) continue
+      if (!provider.enabled || !provider.configured) continue
       for (const profile of provider.models) {
         if (!profile.enabled || !profile.configured) continue
         list.push({ providerId: provider.providerId, profile })
-      }
-    }
-    if (list.length === 0) {
-      for (const provider of providers) {
-        for (const profile of provider.models) {
-          if (profile.enabled) list.push({ providerId: provider.providerId, profile })
-        }
       }
     }
     return list
@@ -766,21 +966,32 @@ export function InfiniteCanvasWorkbench({
   const stylePresets = useMemo(() => getEffectiveStyleCatalog(platform), [platform])
 
   const updateActiveProject = useCallback(
-    (updater: (prev: CanvasProject) => CanvasProject, recordHistory = false) => {
-      setProjects((list) =>
-        list.map((proj) => {
-          if (proj.id !== activeProject.id) return proj
-          if (recordHistory) {
-            undoStackRef.current.push({
-              nodes: proj.nodes,
-              edges: proj.edges,
-            })
-            if (undoStackRef.current.length > 40) undoStackRef.current.shift()
-            redoStackRef.current = []
-            syncHistoryCounts()
-          }
-          return { ...updater(proj), updatedAt: Date.now() }
+    (
+      updater: (prev: CanvasProject) => CanvasProject,
+      recordHistory = false,
+      viewportOnly = false
+    ) => {
+      const currentProj = projectsRef.current.find((p) => p.id === activeProject.id)
+      if (!currentProj) return
+      if (recordHistory) {
+        undoStackRef.current.push({
+          nodes: currentProj.nodes,
+          edges: currentProj.edges,
         })
+        if (undoStackRef.current.length > 40) undoStackRef.current.shift()
+        redoStackRef.current = []
+        syncHistoryCounts()
+      }
+      if (!viewportOnly) {
+        dirtyProjectIdsRef.current.add(activeProject.id)
+        setContentVersion((v) => v + 1)
+      }
+      setProjects((list) =>
+        list.map((proj) =>
+          proj.id === activeProject.id
+            ? { ...updater(proj), updatedAt: viewportOnly ? proj.updatedAt : Date.now() }
+            : proj
+        )
       )
     },
     [activeProject.id, syncHistoryCounts]
@@ -788,6 +999,8 @@ export function InfiniteCanvasWorkbench({
 
   const updateProjectNodeById = useCallback(
     (projectId: string, nodeId: string, patch: Partial<CanvasNode>) => {
+      dirtyProjectIdsRef.current.add(projectId)
+      setContentVersion((v) => v + 1)
       setProjects((list) =>
         list.map((proj) => {
           if (proj.id !== projectId) return proj
@@ -805,18 +1018,22 @@ export function InfiniteCanvasWorkbench({
   const handleUndo = useCallback(() => {
     const snap = undoStackRef.current.pop()
     if (!snap) return
+    const currentProj = projectsRef.current.find((p) => p.id === activeProject.id)
+    if (currentProj) {
+      redoStackRef.current.push({ nodes: currentProj.nodes, edges: currentProj.edges })
+    }
     playMechanicalSwitch(0.92)
     setProjects((list) =>
-      list.map((proj) => {
-        if (proj.id !== activeProject.id) return proj
-        redoStackRef.current.push({ nodes: proj.nodes, edges: proj.edges })
-        return {
-          ...proj,
-          nodes: mergeLiveImageStateOnRestore(snap.nodes, proj.nodes),
-          edges: snap.edges,
-          updatedAt: Date.now(),
-        }
-      })
+      list.map((proj) =>
+        proj.id === activeProject.id
+          ? {
+              ...proj,
+              nodes: mergeLiveImageStateOnRestore(snap.nodes, proj.nodes),
+              edges: snap.edges,
+              updatedAt: Date.now(),
+            }
+          : proj
+      )
     )
     syncHistoryCounts()
   }, [activeProject.id, syncHistoryCounts])
@@ -824,18 +1041,22 @@ export function InfiniteCanvasWorkbench({
   const handleRedo = useCallback(() => {
     const snap = redoStackRef.current.pop()
     if (!snap) return
+    const currentProj = projectsRef.current.find((p) => p.id === activeProject.id)
+    if (currentProj) {
+      undoStackRef.current.push({ nodes: currentProj.nodes, edges: currentProj.edges })
+    }
     playMechanicalSwitch(1.06)
     setProjects((list) =>
-      list.map((proj) => {
-        if (proj.id !== activeProject.id) return proj
-        undoStackRef.current.push({ nodes: proj.nodes, edges: proj.edges })
-        return {
-          ...proj,
-          nodes: mergeLiveImageStateOnRestore(snap.nodes, proj.nodes),
-          edges: snap.edges,
-          updatedAt: Date.now(),
-        }
-      })
+      list.map((proj) =>
+        proj.id === activeProject.id
+          ? {
+              ...proj,
+              nodes: mergeLiveImageStateOnRestore(snap.nodes, proj.nodes),
+              edges: snap.edges,
+              updatedAt: Date.now(),
+            }
+          : proj
+      )
     )
     syncHistoryCounts()
   }, [activeProject.id, syncHistoryCounts])
@@ -1045,18 +1266,6 @@ export function InfiniteCanvasWorkbench({
     [activeProject.edges, activeProject.nodes, measuredHeights, pickingTargetId, updateActiveProject]
   )
 
-  const screenToWorld = useCallback(
-    (clientX: number, clientY: number) => {
-      const rect = viewportRef.current?.getBoundingClientRect()
-      if (!rect) return { x: 200, y: 200 }
-      return {
-        x: (clientX - rect.left - activeProject.pan.x) / activeProject.zoom,
-        y: (clientY - rect.top - activeProject.pan.y) / activeProject.zoom,
-      }
-    },
-    [activeProject.pan, activeProject.zoom]
-  )
-
   // 鼠标滚轮 / 触控板双指捏合：先直接改写 worldRef DOM transform，滚轮停稳 110ms 后再提交 React 状态，避免缩放过程整树重渲染
   const pendingWheelTransformRef = useRef<{ zoom: number; pan: { x: number; y: number } } | null>(
     null
@@ -1070,13 +1279,62 @@ export function InfiniteCanvasWorkbench({
     }
   }, [])
 
+  const getLiveViewportTransform = useCallback(() => {
+    const pending = pendingWheelTransformRef.current
+    return pending
+      ? { pan: pending.pan, zoom: pending.zoom }
+      : { pan: activeProject.pan, zoom: activeProject.zoom }
+  }, [activeProject.pan, activeProject.zoom])
+
+  const flushPendingWheelTransform = useCallback(() => {
+    if (wheelCommitTimerRef.current !== null) {
+      window.clearTimeout(wheelCommitTimerRef.current)
+      wheelCommitTimerRef.current = null
+    }
+    const committed = pendingWheelTransformRef.current
+    pendingWheelTransformRef.current = null
+    if (!committed) return null
+    updateActiveProject(
+      (p) => ({
+        ...p,
+        zoom: committed.zoom,
+        pan: committed.pan,
+      }),
+      false,
+      true
+    )
+    return committed
+  }, [updateActiveProject])
+
+  const getViewportRect = useCallback(() => {
+    if (viewportRectRef.current) return viewportRectRef.current
+    const el = viewportRef.current
+    if (!el) return null
+    const rect = el.getBoundingClientRect()
+    viewportRectRef.current = rect
+    return rect
+  }, [])
+
+  const screenToWorld = useCallback(
+    (clientX: number, clientY: number) => {
+      const rect = getViewportRect()
+      const live = getLiveViewportTransform()
+      if (!rect) return { x: 200, y: 200 }
+      return {
+        x: (clientX - rect.left - live.pan.x) / live.zoom,
+        y: (clientY - rect.top - live.pan.y) / live.zoom,
+      }
+    },
+    [getLiveViewportTransform, getViewportRect]
+  )
+
   const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('textarea, select, [data-canvas-scrollable="true"]')) {
       return
     }
     e.preventDefault()
     if (contextMenu) setContextMenu(null)
-    const rect = viewportRef.current?.getBoundingClientRect()
+    const rect = getViewportRect()
     if (!rect) return
     const curZoom = pendingWheelTransformRef.current?.zoom ?? activeProject.zoom
     const curPan = pendingWheelTransformRef.current?.pan ?? activeProject.pan
@@ -1101,38 +1359,36 @@ export function InfiniteCanvasWorkbench({
       viewportRef.current &&
       (activeProject.bgPattern === 'dots' || activeProject.bgPattern === 'grid')
     ) {
+      const gridStep = Math.round((activeProject.bgPattern === 'dots' ? 24 : 32) * nextZoom)
+      viewportRef.current.style.backgroundSize = `${gridStep}px ${gridStep}px`
       viewportRef.current.style.backgroundPosition = `${nextPan.x}px ${nextPan.y}px`
     }
     if (wheelCommitTimerRef.current !== null) {
       window.clearTimeout(wheelCommitTimerRef.current)
     }
     wheelCommitTimerRef.current = window.setTimeout(() => {
-      wheelCommitTimerRef.current = null
-      const committed = pendingWheelTransformRef.current
-      pendingWheelTransformRef.current = null
-      if (!committed) return
-      updateActiveProject((p) => ({
-        ...p,
-        zoom: committed.zoom,
-        pan: committed.pan,
-      }))
+      flushPendingWheelTransform()
     }, 110)
   }
 
   const setZoomCentered = useCallback(
     (targetZoom: number) => {
+      const live = flushPendingWheelTransform() ?? {
+        pan: activeProject.pan,
+        zoom: activeProject.zoom,
+      }
       const nextZoom = Math.min(2, Math.max(0.25, Number(targetZoom.toFixed(2))))
       const cx = viewportSize.width / 2
       const cy = viewportSize.height / 2
-      const wx = (cx - activeProject.pan.x) / activeProject.zoom
-      const wy = (cy - activeProject.pan.y) / activeProject.zoom
+      const wx = (cx - live.pan.x) / live.zoom
+      const wy = (cy - live.pan.y) / live.zoom
       updateActiveProject((p) => ({
         ...p,
         zoom: nextZoom,
         pan: { x: Math.round(cx - wx * nextZoom), y: Math.round(cy - wy * nextZoom) },
       }))
     },
-    [activeProject.pan, activeProject.zoom, updateActiveProject, viewportSize]
+    [activeProject.pan, activeProject.zoom, flushPendingWheelTransform, updateActiveProject, viewportSize]
   )
 
   const adjustZoomCenter = (delta: number) => {
@@ -1209,17 +1465,32 @@ export function InfiniteCanvasWorkbench({
     [activeProject.edges, activeProject.nodes, groupMemberMap, measuredHeights]
   )
 
+  const wiringFromId = wiringDraft?.fromId ?? null
+  const validWireTargetIds = useMemo(() => {
+    const set = new Set<string>()
+    if (!wiringFromId) return set
+    for (const cand of activeProject.nodes) {
+      if (isValidWireDropTarget(wiringFromId, cand)) {
+        set.add(cand.id)
+      }
+    }
+    return set
+  }, [wiringFromId, activeProject.nodes, isValidWireDropTarget])
+
   const findWireTargetAtClientPoint = useCallback(
     (fromId: string, clientX: number, clientY: number): CanvasImageNode | null => {
-      const nodeLookup = new Map(activeProject.nodes.map((n) => [n.id, n]))
+      const checkValid = (cand: CanvasNode) =>
+        wiringDraftRef.current?.fromId === fromId
+          ? validWireTargetIds.has(cand.id)
+          : isValidWireDropTarget(fromId, cand)
       if (typeof document.elementsFromPoint === 'function') {
         const els = document.elementsFromPoint(clientX, clientY)
         for (const el of els) {
           const holder = (el as HTMLElement).closest?.('[data-canvas-node-id]') as HTMLElement | null
           const nid = holder?.dataset.canvasNodeId
           if (!nid) continue
-          const cand = nodeLookup.get(nid)
-          if (cand && cand.kind === 'image' && isValidWireDropTarget(fromId, cand)) {
+          const cand = activeProject.nodes.find((n) => n.id === nid)
+          if (cand && cand.kind === 'image' && checkValid(cand)) {
             return cand
           }
         }
@@ -1234,14 +1505,14 @@ export function InfiniteCanvasWorkbench({
           worldPt.x <= cand.x + dims.width + 8 &&
           worldPt.y >= cand.y - 8 &&
           worldPt.y <= cand.y + dims.height + 8 &&
-          isValidWireDropTarget(fromId, cand)
+          checkValid(cand)
         ) {
           return cand
         }
       }
       return null
     },
-    [activeProject.nodes, isValidWireDropTarget, measuredHeights, screenToWorld]
+    [activeProject.nodes, isValidWireDropTarget, measuredHeights, screenToWorld, validWireTargetIds]
   )
 
   const completeWireConnection = useCallback(
@@ -1295,18 +1566,24 @@ export function InfiniteCanvasWorkbench({
       const dist = Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY)
       const midX = (pts[0].clientX + pts[1].clientX) / 2 - rect.left
       const midY = (pts[0].clientY + pts[1].clientY) / 2 - rect.top
-      const midWorldX = (midX - activeProject.pan.x) / activeProject.zoom
-      const midWorldY = (midY - activeProject.pan.y) / activeProject.zoom
+      const pendingPan = pendingPanRef.current
       dragRef.current = null
       pendingPanRef.current = null
-      setMarqueeRect(null)
+      const liveTransform = flushPendingWheelTransform() ?? {
+        pan: pendingPan ?? activeProject.pan,
+        zoom: activeProject.zoom,
+      }
+      const midWorldX = (midX - liveTransform.pan.x) / liveTransform.zoom
+      const midWorldY = (midY - liveTransform.pan.y) / liveTransform.zoom
+      marqueeRectRef.current = null
+      if (marqueeOverlayRef.current) marqueeOverlayRef.current.style.display = 'none'
       pinchStateRef.current = {
         startDist: Math.max(12, dist),
-        startZoom: activeProject.zoom,
+        startZoom: liveTransform.zoom,
         midWorldX,
         midWorldY,
-        latestZoom: activeProject.zoom,
-        latestPan: activeProject.pan,
+        latestZoom: liveTransform.zoom,
+        latestPan: liveTransform.pan,
       }
     }
   }
@@ -1315,6 +1592,11 @@ export function InfiniteCanvasWorkbench({
     setContextMenu(null)
     if (pinchStateRef.current) return
     if ((e.target as HTMLElement).closest('[data-canvas-interactive="true"]')) return
+
+    const liveTransform = flushPendingWheelTransform() ?? {
+      pan: activeProject.pan,
+      zoom: activeProject.zoom,
+    }
 
     if (pickingTargetId) {
       setPickingTargetId(null)
@@ -1328,8 +1610,8 @@ export function InfiniteCanvasWorkbench({
         mode: 'pan',
         startClientX: e.clientX,
         startClientY: e.clientY,
-        originPanX: activeProject.pan.x,
-        originPanY: activeProject.pan.y,
+        originPanX: liveTransform.pan.x,
+        originPanY: liveTransform.pan.y,
       }
       return
     }
@@ -1338,7 +1620,7 @@ export function InfiniteCanvasWorkbench({
     e.currentTarget.setPointerCapture(e.pointerId)
     const shouldMarquee = !spacePanActive && (toolMode === 'select' || e.shiftKey)
     if (shouldMarquee) {
-      const rect = viewportRef.current?.getBoundingClientRect()
+      const rect = getViewportRect()
       if (!rect) return
       dragRef.current = {
         mode: 'marquee',
@@ -1347,12 +1629,20 @@ export function InfiniteCanvasWorkbench({
         rectLeft: rect.left,
         rectTop: rect.top,
       }
-      setMarqueeRect({
+      const initRect = {
         x: e.clientX - rect.left,
         y: e.clientY - rect.top,
         w: 0,
         h: 0,
-      })
+      }
+      marqueeRectRef.current = initRect
+      if (marqueeOverlayRef.current) {
+        marqueeOverlayRef.current.style.display = 'block'
+        marqueeOverlayRef.current.style.left = `${initRect.x}px`
+        marqueeOverlayRef.current.style.top = `${initRect.y}px`
+        marqueeOverlayRef.current.style.width = '0px'
+        marqueeOverlayRef.current.style.height = '0px'
+      }
       return
     }
 
@@ -1361,8 +1651,8 @@ export function InfiniteCanvasWorkbench({
       mode: 'pan',
       startClientX: e.clientX,
       startClientY: e.clientY,
-      originPanX: activeProject.pan.x,
-      originPanY: activeProject.pan.y,
+      originPanX: liveTransform.pan.x,
+      originPanY: liveTransform.pan.y,
     }
   }
 
@@ -1470,17 +1760,74 @@ export function InfiniteCanvasWorkbench({
     }
   }, [])
 
+  const syncConnectedEdgesDom = (
+    movedOrigins: Map<string, { x: number; y: number }> | null,
+    delta: { dx: number; dy: number } | null,
+    resizedGroup: { groupId: string; width: number; height: number } | null
+  ) => {
+    const worldEl = worldRef.current
+    if (!worldEl) return
+    const lookup = new Map(activeProject.nodes.map((n) => [n.id, n]))
+    for (const edge of activeProject.edges) {
+      const fromMoved = Boolean(
+        (movedOrigins && movedOrigins.has(edge.fromId)) ||
+          (resizedGroup && resizedGroup.groupId === edge.fromId)
+      )
+      const toMoved = Boolean(
+        (movedOrigins && movedOrigins.has(edge.toId)) ||
+          (resizedGroup && resizedGroup.groupId === edge.toId)
+      )
+      if (!fromMoved && !toMoved) continue
+      const rawFrom = lookup.get(edge.fromId)
+      const rawTo = lookup.get(edge.toId)
+      if (!rawFrom || !rawTo) continue
+      const fromOrigin = movedOrigins?.get(rawFrom.id)
+      const toOrigin = movedOrigins?.get(rawTo.id)
+      const fromNode: CanvasNode =
+        fromOrigin && delta
+          ? { ...rawFrom, x: Math.round(fromOrigin.x + delta.dx), y: Math.round(fromOrigin.y + delta.dy) }
+          : resizedGroup && rawFrom.kind === 'group' && rawFrom.id === resizedGroup.groupId
+            ? { ...rawFrom, width: resizedGroup.width, height: resizedGroup.height }
+            : rawFrom
+      const toNode: CanvasNode =
+        toOrigin && delta
+          ? { ...rawTo, x: Math.round(toOrigin.x + delta.dx), y: Math.round(toOrigin.y + delta.dy) }
+          : resizedGroup && rawTo.kind === 'group' && rawTo.id === resizedGroup.groupId
+            ? { ...rawTo, width: resizedGroup.width, height: resizedGroup.height }
+            : rawTo
+      const p1 = getPortCoords(fromNode, 'out', measuredHeights)
+      const p2 = getPortCoords(toNode, 'in', measuredHeights)
+      const nextD = buildBezierPath(p1.x, p1.y, p2.x, p2.y)
+      const nextMid = getBezierMidpoint(p1.x, p1.y, p2.x, p2.y)
+      const paths = worldEl.querySelectorAll<SVGPathElement>(
+        `path[data-canvas-edge-path="${edge.id}"]`
+      )
+      for (const pathEl of paths) {
+        pathEl.setAttribute('d', nextD)
+      }
+      const cutBtn = worldEl.querySelector<HTMLButtonElement>(
+        `button[data-canvas-edge-cut="${edge.id}"]`
+      )
+      if (cutBtn) {
+        cutBtn.style.transform = `translate3d(${nextMid.x - 12}px, ${nextMid.y - 12}px, 0)`
+      }
+    }
+  }
+
   const flushPointerMove = (clientX: number, clientY: number) => {
     if (wiringDraftRef.current) {
       const draft = wiringDraftRef.current
       const pt = screenToWorld(clientX, clientY)
       const hitTarget = findWireTargetAtClientPoint(draft.fromId, clientX, clientY)
-      setHoveredWireTargetId((curr) => (curr === (hitTarget?.id ?? null) ? curr : (hitTarget?.id ?? null)))
-      setWiringDraft((prev) => {
-        const next = prev ? { ...prev, x2: pt.x, y2: pt.y } : null
-        wiringDraftRef.current = next
-        return next
-      })
+      const nextTargetId = hitTarget?.id ?? null
+      setHoveredWireTargetId((curr) => (curr === nextTargetId ? curr : nextTargetId))
+      wiringDraftRef.current = { ...draft, x2: pt.x, y2: pt.y }
+      if (wiringDraftPathRef.current) {
+        wiringDraftPathRef.current.setAttribute(
+          'd',
+          buildBezierPath(draft.x1, draft.y1, pt.x, pt.y)
+        )
+      }
       return
     }
 
@@ -1492,12 +1839,20 @@ export function InfiniteCanvasWorkbench({
       const curY = clientY - drag.rectTop
       const startX = drag.startClientX - drag.rectLeft
       const startY = drag.startClientY - drag.rectTop
-      setMarqueeRect({
+      const nextRect = {
         x: Math.min(startX, curX),
         y: Math.min(startY, curY),
         w: Math.abs(curX - startX),
         h: Math.abs(curY - startY),
-      })
+      }
+      marqueeRectRef.current = nextRect
+      if (marqueeOverlayRef.current) {
+        marqueeOverlayRef.current.style.display = 'block'
+        marqueeOverlayRef.current.style.left = `${nextRect.x}px`
+        marqueeOverlayRef.current.style.top = `${nextRect.y}px`
+        marqueeOverlayRef.current.style.width = `${nextRect.w}px`
+        marqueeOverlayRef.current.style.height = `${nextRect.h}px`
+      }
       return
     }
 
@@ -1506,27 +1861,17 @@ export function InfiniteCanvasWorkbench({
       const dy = (clientY - drag.startClientY) / activeProject.zoom
       if (!drag.moved && (Math.abs(clientX - drag.startClientX) > 2 || Math.abs(clientY - drag.startClientY) > 2)) {
         drag.moved = true
-        undoStackRef.current.push({
-          nodes: activeProject.nodes,
-          edges: activeProject.edges,
-        })
-        if (undoStackRef.current.length > 40) undoStackRef.current.shift()
-        redoStackRef.current = []
-        syncHistoryCounts()
       }
       if (!drag.moved) return
-      updateActiveProject((p) => ({
-        ...p,
-        nodes: p.nodes.map((n) =>
-          n.id === drag.groupId && n.kind === 'group'
-            ? {
-                ...n,
-                width: Math.max(280, Math.round(drag.originW + dx)),
-                height: Math.max(220, Math.round(drag.originH + dy)),
-              }
-            : n
-        ),
-      }))
+      const nextW = Math.max(280, Math.round(drag.originW + dx))
+      const nextH = Math.max(220, Math.round(drag.originH + dy))
+      pendingGroupResizeRef.current = { groupId: drag.groupId, width: nextW, height: nextH }
+      const groupEl = nodeElMapRef.current.get(drag.groupId)
+      if (groupEl) {
+        groupEl.style.width = `${nextW}px`
+        groupEl.style.height = `${nextH}px`
+      }
+      syncConnectedEdgesDom(null, null, pendingGroupResizeRef.current)
       return
     }
 
@@ -1541,27 +1886,16 @@ export function InfiniteCanvasWorkbench({
     const dy = (clientY - drag.startClientY) / activeProject.zoom
     if (!drag.moved) {
       drag.moved = true
-      undoStackRef.current.push({
-        nodes: activeProject.nodes,
-        edges: activeProject.edges,
-      })
-      if (undoStackRef.current.length > 40) undoStackRef.current.shift()
-      redoStackRef.current = []
-      syncHistoryCounts()
     }
 
-    updateActiveProject((p) => ({
-      ...p,
-      nodes: p.nodes.map((n) => {
-        const origin = drag.origins.get(n.id)
-        if (!origin) return n
-        return {
-          ...n,
-          x: Math.round(origin.x + dx),
-          y: Math.round(origin.y + dy),
-        }
-      }),
-    }))
+    pendingNodeDragDeltaRef.current = { dx, dy }
+    for (const [nid, origin] of drag.origins.entries()) {
+      const el = nodeElMapRef.current.get(nid)
+      if (el) {
+        el.style.transform = `translate3d(${Math.round(origin.x + dx)}px, ${Math.round(origin.y + dy)}px, 0)`
+      }
+    }
+    syncConnectedEdgesDom(drag.origins, { dx, dy }, null)
   }
 
   const handleViewportPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -1569,7 +1903,7 @@ export function InfiniteCanvasWorkbench({
       touchPointersRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY })
       if (pinchStateRef.current && touchPointersRef.current.size >= 2) {
         const pts = Array.from(touchPointersRef.current.values())
-        const rect = viewportRef.current?.getBoundingClientRect()
+        const rect = getViewportRect()
         if (rect && pts.length >= 2) {
           const dist = Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY)
           const midX = (pts[0].clientX + pts[1].clientX) / 2 - rect.left
@@ -1592,6 +1926,10 @@ export function InfiniteCanvasWorkbench({
             viewportRef.current &&
             (activeProject.bgPattern === 'dots' || activeProject.bgPattern === 'grid')
           ) {
+            const gridStep = Math.round(
+              (activeProject.bgPattern === 'dots' ? 24 : 32) * nextZoom
+            )
+            viewportRef.current.style.backgroundSize = `${gridStep}px ${gridStep}px`
             viewportRef.current.style.backgroundPosition = `${nextPan.x}px ${nextPan.y}px`
           }
         }
@@ -1643,11 +1981,15 @@ export function InfiniteCanvasWorkbench({
       if (pinchStateRef.current && touchPointersRef.current.size < 2) {
         const committed = pinchStateRef.current
         pinchStateRef.current = null
-        updateActiveProject((p) => ({
-          ...p,
-          zoom: committed.latestZoom,
-          pan: committed.latestPan,
-        }))
+        updateActiveProject(
+          (p) => ({
+            ...p,
+            zoom: committed.latestZoom,
+            pan: committed.latestPan,
+          }),
+          false,
+          true
+        )
       }
 
       if (dragMoveRafRef.current !== null) {
@@ -1661,10 +2003,14 @@ export function InfiniteCanvasWorkbench({
       if (pendingPanRef.current) {
         const committedPan = pendingPanRef.current
         pendingPanRef.current = null
-        updateActiveProject((p) => ({
-          ...p,
-          pan: committedPan,
-        }))
+        updateActiveProject(
+          (p) => ({
+            ...p,
+            pan: committedPan,
+          }),
+          false,
+          true
+        )
       }
 
       if (wiringDraftRef.current) {
@@ -1721,21 +2067,66 @@ export function InfiniteCanvasWorkbench({
       const drag = dragRef.current
       if (drag?.mode === 'nodes' && drag.moved) {
         suppressClickUntilRef.current = performance.now() + 160
-      }
-      if (drag?.mode === 'marquee' && marqueeRect) {
-        const left = (marqueeRect.x - activeProject.pan.x) / activeProject.zoom
-        const top = (marqueeRect.y - activeProject.pan.y) / activeProject.zoom
-        const right = (marqueeRect.x + marqueeRect.w - activeProject.pan.x) / activeProject.zoom
-        const bottom = (marqueeRect.y + marqueeRect.h - activeProject.pan.y) / activeProject.zoom
-        const hits = new Set<string>()
-        for (const n of activeProject.nodes) {
-          const d = getNodeDimensions(n, measuredHeights)
-          const overlaps =
-            n.x + d.width >= left && n.x <= right && n.y + d.height >= top && n.y <= bottom
-          if (overlaps) hits.add(n.id)
+        const delta = pendingNodeDragDeltaRef.current
+        pendingNodeDragDeltaRef.current = null
+        if (delta) {
+          const origins = drag.origins
+          updateActiveProject(
+            (p) => ({
+              ...p,
+              nodes: p.nodes.map((n) => {
+                const origin = origins.get(n.id)
+                if (!origin) return n
+                return {
+                  ...n,
+                  x: Math.round(origin.x + delta.dx),
+                  y: Math.round(origin.y + delta.dy),
+                }
+              }),
+            }),
+            true
+          )
         }
-        setSelectedIds(hits)
-        setMarqueeRect(null)
+      } else {
+        pendingNodeDragDeltaRef.current = null
+      }
+      if (drag?.mode === 'resize-group' && drag.moved) {
+        const resized = pendingGroupResizeRef.current
+        pendingGroupResizeRef.current = null
+        if (resized) {
+          updateActiveProject(
+            (p) => ({
+              ...p,
+              nodes: p.nodes.map((n) =>
+                n.id === resized.groupId && n.kind === 'group'
+                  ? { ...n, width: resized.width, height: resized.height }
+                  : n
+              ),
+            }),
+            true
+          )
+        }
+      } else {
+        pendingGroupResizeRef.current = null
+      }
+      if (drag?.mode === 'marquee') {
+        const finalMarquee = marqueeRectRef.current
+        marqueeRectRef.current = null
+        if (marqueeOverlayRef.current) marqueeOverlayRef.current.style.display = 'none'
+        if (finalMarquee && (finalMarquee.w > 2 || finalMarquee.h > 2)) {
+          const left = (finalMarquee.x - activeProject.pan.x) / activeProject.zoom
+          const top = (finalMarquee.y - activeProject.pan.y) / activeProject.zoom
+          const right = (finalMarquee.x + finalMarquee.w - activeProject.pan.x) / activeProject.zoom
+          const bottom = (finalMarquee.y + finalMarquee.h - activeProject.pan.y) / activeProject.zoom
+          const hits = new Set<string>()
+          for (const n of activeProject.nodes) {
+            const d = getNodeDimensions(n, measuredHeights)
+            const overlaps =
+              n.x + d.width >= left && n.x <= right && n.y + d.height >= top && n.y <= bottom
+            if (overlaps) hits.add(n.id)
+          }
+          setSelectedIds(hits)
+        }
       }
       dragRef.current = null
     }
@@ -2155,7 +2546,7 @@ export function InfiniteCanvasWorkbench({
 
     const shouldAutoConnect = autoConnectNextUploadRef.current
     autoConnectNextUploadRef.current = false
-    const { dataUrlToBlob, fileToDataUrl } = await import('@/services/aiGenerator')
+    const { compressReferenceBlob } = await import('@/services/aiGenerator')
     const base = dropWorld ?? getViewportWorldCenter()
     let occupied = activeProject.nodes.slice()
     const createdNodes: CanvasAssetNode[] = []
@@ -2171,23 +2562,16 @@ export function InfiniteCanvasWorkbench({
         measuredHeights
       )
       const cleanStem = file.name.replace(/\.[^.]+$/, '') || '本地图片'
-      let compressedBlob: Blob = file
-      let uploadFilename = file.name || 'canvas-ref.png'
-      try {
-        const dataUrl = await fileToDataUrl(file)
-        compressedBlob = dataUrlToBlob(dataUrl)
-        uploadFilename = `${cleanStem}.png`
-      } catch {
-        toast.error(`无法解析图片：${file.name}`)
-        continue
-      }
 
       if (user) {
         try {
+          const compressed = await compressReferenceBlob(file, file.name || 'canvas-ref.jpg')
           const uploaded = await uploadReferenceFileApi({
-            file: compressedBlob,
-            filename: uploadFilename,
+            file: compressed.file,
+            filename: compressed.filename,
             purpose: 'extra',
+            width: compressed.width,
+            height: compressed.height,
           })
           const node = createAssetNodeFromExternal({
             title: '本地参考',
@@ -2207,7 +2591,7 @@ export function InfiniteCanvasWorkbench({
           toast.error(err instanceof Error ? err.message : '图片上传失败')
         }
       } else {
-        const localUrl = URL.createObjectURL(compressedBlob)
+        const localUrl = URL.createObjectURL(file)
         guestBlobUrlsRef.current.add(localUrl)
         const node = createAssetNodeFromExternal({
           title: '本地预览',
@@ -2609,52 +2993,52 @@ export function InfiniteCanvasWorkbench({
 
   const handleUngroupNode = (groupId: string) => {
     playMechanicalSwitch(0.95)
-    let transferredCount = 0
-    updateActiveProject((p) => {
-      const group = p.nodes.find((n) => n.id === groupId && n.kind === 'group')
-      const memberIds =
-        group && group.kind === 'group' ? getGroupMemberIds(group, p.nodes, measuredHeights) : []
-      const outgoing = p.edges.filter((edge) => edge.fromId === groupId)
-      const remainingNodes = p.nodes.filter((n) => n.id !== groupId)
-      const remainingEdges = p.edges.filter(
-        (edge) => edge.fromId !== groupId && edge.toId !== groupId
-      )
-
-      const existingKeys = new Set(remainingEdges.map((e) => `${e.fromId}=>${e.toId}`))
-      const transferredEdges: CanvasEdge[] = []
-      for (const edge of outgoing) {
-        for (const mid of memberIds) {
-          if (mid === edge.toId) continue
-          const key = `${mid}=>${edge.toId}`
-          if (existingKeys.has(key)) continue
-          if (
-            wouldCreateCycle(
-              [...remainingEdges, ...transferredEdges],
-              mid,
-              edge.toId,
-              remainingNodes,
-              measuredHeights
-            )
-          ) {
-            continue
-          }
-          existingKeys.add(key)
-          transferredEdges.push({
-            id: makeId('edge'),
-            fromId: mid,
-            toId: edge.toId,
-          })
+    const p = projectsRef.current.find((proj) => proj.id === activeProject.id)
+    if (!p) return
+    const group = p.nodes.find((n) => n.id === groupId && n.kind === 'group')
+    const memberIds =
+      group && group.kind === 'group' ? getGroupMemberIds(group, p.nodes, measuredHeights) : []
+    const outgoing = p.edges.filter((edge) => edge.fromId === groupId)
+    const remainingNodes = p.nodes.filter((n) => n.id !== groupId)
+    const remainingEdges = p.edges.filter(
+      (edge) => edge.fromId !== groupId && edge.toId !== groupId
+    )
+    const existingKeys = new Set(remainingEdges.map((e) => `${e.fromId}=>${e.toId}`))
+    const transferredEdges: CanvasEdge[] = []
+    for (const edge of outgoing) {
+      for (const mid of memberIds) {
+        if (mid === edge.toId) continue
+        const key = `${mid}=>${edge.toId}`
+        if (existingKeys.has(key)) continue
+        if (
+          wouldCreateCycle(
+            [...remainingEdges, ...transferredEdges],
+            mid,
+            edge.toId,
+            remainingNodes,
+            measuredHeights
+          )
+        ) {
+          continue
         }
+        existingKeys.add(key)
+        transferredEdges.push({
+          id: makeId('edge'),
+          fromId: mid,
+          toId: edge.toId,
+        })
       }
-      transferredCount = transferredEdges.length
-      return {
-        ...p,
+    }
+    updateActiveProject(
+      (prev) => ({
+        ...prev,
         nodes: remainingNodes,
         edges: [...remainingEdges, ...transferredEdges],
-      }
-    }, true)
+      }),
+      true
+    )
     toast.info(
-      transferredCount > 0
+      transferredEdges.length > 0
         ? '已解散编组，原编组连线已继承至组内节点'
         : '已解散编组'
     )
@@ -2678,6 +3062,7 @@ export function InfiniteCanvasWorkbench({
         updateProjectNodeById(projectId, nodeId, patch)
 
       try {
+        let consecutiveErrors = 0
         for (let round = 0; round < 90; round++) {
           if (controller.signal.aborted) return
           if (round > 0 || !options?.immediateFirstCheck) {
@@ -2687,6 +3072,7 @@ export function InfiniteCanvasWorkbench({
           let polled: { job: GenerationHistoryItem }
           try {
             polled = await fetchGenerationByIdApi(jobId)
+            consecutiveErrors = 0
           } catch (err) {
             if (controller.signal.aborted) return
             if (err instanceof ApiError && err.status === 404) {
@@ -2695,6 +3081,19 @@ export function InfiniteCanvasWorkbench({
                 jobId: undefined,
                 progressPercent: undefined,
                 progressMessage: undefined,
+              })
+              return
+            }
+            const isAuthError = err instanceof ApiError && (err.status === 401 || err.status === 403)
+            consecutiveErrors += 1
+            if (isAuthError || consecutiveErrors >= 3) {
+              updateNode({
+                status: 'failed',
+                progressPercent: undefined,
+                progressMessage: undefined,
+                errorMessage: isAuthError
+                  ? '登录状态已过期，请重新登录后查看进度'
+                  : '进度查询中断，请稍后在「我的作品」查看结果',
               })
               return
             }
@@ -2711,6 +3110,7 @@ export function InfiniteCanvasWorkbench({
               progressPercent: 100,
               progressMessage: undefined,
               errorMessage: undefined,
+              pendingLocalEdit: undefined,
               jobId: polled.job.id,
               resultUrl: polled.job.imageUrl,
               resultR2Key,
@@ -2754,11 +3154,16 @@ export function InfiniteCanvasWorkbench({
             return
           }
 
+          const ahead = Math.max(0, polled.job.queueInfo?.aheadCount ?? 0)
           updateNode({
             status: polled.job.status === 'queued' ? 'queued' : 'generating',
             progressPercent: polled.job.status === 'processing' ? 68 : 30,
             progressMessage:
-              polled.job.status === 'processing' ? '正在绘制成图…' : '排队等待生成…',
+              polled.job.status === 'processing'
+                ? polled.job.liveProgress?.message || '正在绘制成图…'
+                : ahead > 0
+                  ? `云端排队中（前方 ${ahead} 项）…`
+                  : '云端排队中…',
           })
         }
 
@@ -2766,7 +3171,7 @@ export function InfiniteCanvasWorkbench({
           status: 'failed',
           progressPercent: undefined,
           progressMessage: undefined,
-          errorMessage: '排队等待超时，请在作品记录中查看进度或重新尝试',
+          errorMessage: '排队等待超时，请在「我的作品」中查看进度或重新尝试',
         })
         toast.error(`「${nodeTitle}」排队等待超时`)
         void refreshBootstrap()
@@ -2779,12 +3184,25 @@ export function InfiniteCanvasWorkbench({
     [refreshBootstrap, refreshHistory, updateProjectNodeById]
   )
 
-  // 加载/刷新/登录后自动恢复仍在排队或生成中的节点轮询（无 jobId 的中断任务自动重置为空闲）
+  const activePollingSig = useMemo(() => {
+    const parts: string[] = []
+    for (const proj of projects) {
+      for (const n of proj.nodes) {
+        if (n.kind === 'image' && (n.status === 'queued' || n.status === 'generating')) {
+          parts.push(`${proj.id}:${n.id}:${n.jobId || ''}:${n.status}`)
+        }
+      }
+    }
+    return parts.join('|')
+  }, [projects])
+
+  // 加载/刷新/登录后自动恢复仍在排队或生成中的节点轮询（仅在活跃任务签名变动时触发，避免拖拽每帧遍历全部项目）
   useEffect(() => {
-    if (!hydrated || !bootstrapLoaded || !cloudInitialSettled) return
+    if (!hydrated || !bootstrapLoaded || !cloudInitialSettled || !activePollingSig) return
+    const currentProjects = projectsRef.current
 
     if (!user?.id) {
-      for (const proj of projects) {
+      for (const proj of currentProjects) {
         for (const n of proj.nodes) {
           if (n.kind === 'image' && (n.status === 'queued' || n.status === 'generating')) {
             updateProjectNodeById(proj.id, n.id, {
@@ -2798,7 +3216,7 @@ export function InfiniteCanvasWorkbench({
       return
     }
 
-    for (const proj of projects) {
+    for (const proj of currentProjects) {
       for (const n of proj.nodes) {
         if (n.kind !== 'image') continue
         if (n.status !== 'queued' && n.status !== 'generating') continue
@@ -2823,7 +3241,7 @@ export function InfiniteCanvasWorkbench({
     bootstrapLoaded,
     cloudInitialSettled,
     user?.id,
-    projects,
+    activePollingSig,
     pollJobUntilSettled,
     updateProjectNodeById,
   ])
@@ -2981,6 +3399,41 @@ export function InfiniteCanvasWorkbench({
         return
       }
     }
+    const activeLocalEdit =
+      graphOverride?.localEdit ??
+      (node.pendingLocalEdit
+        ? {
+            ...node.pendingLocalEdit,
+            instruction: cleanPrompt || node.pendingLocalEdit.instruction,
+          }
+        : undefined)
+    const effectiveCheckRefCount = activeLocalEdit
+      ? Math.max(effectiveRefCount, activeLocalEdit.guideUrl ? 2 : 1)
+      : effectiveRefCount
+    const canvasStitchedThreshold = brush.profile.stitchedAboveRefCount
+    const canvasNeedsStitched = Boolean(
+      !activeLocalEdit &&
+        refCount >= 2 &&
+        (platform.sendStitchedSheet ||
+          brush.profile.needsStitchedSheet ||
+          (typeof canvasStitchedThreshold === 'number' &&
+            effectiveCheckRefCount > canvasStitchedThreshold))
+    )
+    if (
+      !autoTextFallback &&
+      !canvasNeedsStitched &&
+      effectiveCheckRefCount > 0 &&
+      typeof brush.profile.maxRefImages === 'number' &&
+      brush.profile.maxRefImages > 0 &&
+      effectiveCheckRefCount > brush.profile.maxRefImages
+    ) {
+      toast.error(
+        brush.profile.maxRefImages === 1
+          ? `「${brush.profile.displayName}」仅支持单图编辑（当前需要 ${effectiveCheckRefCount} 张参考图），请保留 1 张或换用多图画笔`
+          : `「${brush.profile.displayName}」最多支持 ${brush.profile.maxRefImages} 张参考图（当前连入 ${effectiveCheckRefCount} 张），请减少参考图或换用多图画笔`
+      )
+      return
+    }
     for (const m of mentionedCast) {
       recordRecentActorUse(m.character.id)
     }
@@ -3007,14 +3460,12 @@ export function InfiniteCanvasWorkbench({
     let handedOffToPoller = false
     try {
       let stitchedR2Key: string | undefined
-      if (
-        !autoTextFallback &&
-        refCount >= 2 &&
-        (platform.sendStitchedSheet || brush.profile.needsStitchedSheet)
-      ) {
+      if (!activeLocalEdit && !autoTextFallback && refCount >= 2 && canvasNeedsStitched) {
         const { dataUrlToBlob, stitchRecipeCanvas } = await import('@/services/aiGenerator')
+        const stitchMax = brush.profile.maxInputSize
         const stitchedDataUrl = await stitchRecipeCanvas(resolved.recipe, {
           sanitizeForCloud: true,
+          ...(stitchMax ? { maxWidth: stitchMax.width, maxHeight: stitchMax.height } : {}),
         })
         const stitchedRes = await uploadReferenceFileApi({
           file: dataUrlToBlob(stitchedDataUrl),
@@ -3024,7 +3475,6 @@ export function InfiniteCanvasWorkbench({
         stitchedR2Key = stitchedRes.r2Key
       }
 
-      const activeLocalEdit = graphOverride?.localEdit
       const result = await startGenerationStreamApi(
         {
           idempotencyKey: crypto.randomUUID(),
@@ -3065,13 +3515,14 @@ export function InfiniteCanvasWorkbench({
           progressPercent: 100,
           progressMessage: undefined,
           errorMessage: undefined,
+          pendingLocalEdit: undefined,
           jobId: result.job.id,
           resultUrl: result.job.imageUrl,
           resultR2Key,
           resultJob: compactResultJobForStorage(result.job),
           lastPromptUsed: cleanPrompt,
-          lastProfileName: brush.profile.displayName || brush.profile.profileId,
-          lastRefCount: refCount,
+          lastProfileName: brush.profile.displayName || '默认画笔',
+          lastRefCount: effectiveRefCount,
         })
         toast.success(`「${node.title}」已在画布生成完成`)
         void Promise.all([refreshBootstrap(), refreshHistory()])
@@ -3080,18 +3531,19 @@ export function InfiniteCanvasWorkbench({
 
       // 排队中任务：交由共享轮询器直至完成或失败
       const queuedJobId = result.job.id
+      const ahead = Math.max(0, result.queueInfo.aheadCount)
       updateRunNode({
         status: 'queued',
         jobId: queuedJobId,
         progressPercent: 25,
-        progressMessage: `排队中（前方 ${Math.max(0, result.queueInfo.aheadCount)} 个任务）…`,
+        progressMessage: ahead > 0 ? `云端排队中（前方 ${ahead} 项）…` : '云端排队中…',
       })
       handedOffToPoller = true
       await pollJobUntilSettled(targetProjectId, node.id, queuedJobId, node.title, controller, {
         immediateFirstCheck: false,
         combinedPrompt: cleanPrompt,
-        profileName: brush.profile.displayName || brush.profile.profileId,
-        refCount,
+        profileName: brush.profile.displayName || '默认画笔',
+        refCount: effectiveRefCount,
       })
     } catch (err) {
       if (controller.signal.aborted) return
@@ -3172,17 +3624,33 @@ export function InfiniteCanvasWorkbench({
       28,
       measuredHeights
     )
+    const sourceBrush = availableBrushes.find(
+      (x) =>
+        x.providerId === sourceNode.providerId && x.profile.profileId === sourceNode.profileId
+    )
+    const isBrushInpaintCompat = (b: FlatCanvasBrushOption) =>
+      getProfileModeCompatibility(b.profile, 'recipe', {
+        textFallbackEnabled: false,
+        refCount: 2,
+      }).compatible
+    const inpaintBrush =
+      (sourceBrush && isBrushInpaintCompat(sourceBrush) ? sourceBrush : null) ??
+      availableBrushes.find(isBrushInpaintCompat) ??
+      defaultBrush
     const inpaintRenderNode = createImageNode(renderPos.x, renderPos.y, {
-      title: `${sourceNode.title.slice(0, 14)} · 局部重绘`,
+      title: `${sourceNode.title.slice(0, 14)} · 局部改图`,
       localPrompt: instruction,
-      providerId: sourceNode.providerId ?? defaultBrush?.providerId,
-      profileId: sourceNode.profileId ?? defaultBrush?.profile.profileId,
+      providerId: inpaintBrush?.providerId ?? sourceNode.providerId,
+      profileId: inpaintBrush?.profile.profileId ?? sourceNode.profileId,
       resolution:
-        sourceNode.resolution ??
-        defaultBrush?.profile.defaultResolution ??
-        defaultBrush?.profile.resolutions[0]?.resolution,
+        (inpaintBrush?.profile.resolutions.some((r) => r.resolution === sourceNode.resolution)
+          ? sourceNode.resolution
+          : undefined) ??
+        inpaintBrush?.profile.defaultResolution ??
+        inpaintBrush?.profile.resolutions[0]?.resolution,
       aspectRatio: sourceNode.aspectRatio,
       stylePreset: sourceNode.stylePreset,
+      pendingLocalEdit: localEdit,
     })
 
     newNodes.push(inpaintRenderNode)
@@ -3210,7 +3678,7 @@ export function InfiniteCanvasWorkbench({
       true
     )
     setSelectedIds(new Set([inpaintRenderNode.id]))
-    toast.success(autoRun ? '已发起局部重绘' : '已创建局部重绘分支')
+    toast.success(autoRun ? '已发起局部改图' : '已创建局部改图分支')
 
     if (autoRun) {
       void handleRunImageNode(inpaintRenderNode, {
@@ -3298,11 +3766,23 @@ export function InfiniteCanvasWorkbench({
 
   const handleDuplicateProject = () => {
     playMechanicalSwitch(1.04)
+    const sanitized = sanitizeProjectForStorage(activeProject)
     const copy: CanvasProject = {
-      ...sanitizeProjectForStorage(activeProject),
+      ...sanitized,
       id: makeId('proj'),
       name: `${activeProject.name} 副本`,
       updatedAt: Date.now(),
+      nodes: sanitized.nodes.map((n) =>
+        n.kind === 'image' && (n.status === 'generating' || n.status === 'queued')
+          ? {
+              ...n,
+              status: n.resultUrl ? 'succeeded' : 'idle',
+              jobId: undefined,
+              progressPercent: undefined,
+              progressMessage: undefined,
+            }
+          : n
+      ),
     }
     setProjects((prev) => [copy, ...prev])
     switchToProject(copy.id)
@@ -3399,7 +3879,7 @@ export function InfiniteCanvasWorkbench({
     a.href = url
     a.download = `${activeProject.name.replace(/[\\/:*?"<>|]+/g, '_')}.castdeck-canvas.json`
     a.click()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     toast.success('已导出画布工程 JSON')
   }
 
@@ -3437,7 +3917,7 @@ export function InfiniteCanvasWorkbench({
     }
     if (
       document.querySelector(
-        '[role="dialog"], [role="alertdialog"], [data-slot="sheet-content"], [data-slot="dialog-content"]'
+        '[role="dialog"], [role="alertdialog"], [data-slot="sheet-content"], [data-slot="dialog-content"], [data-slot="popover-content"]'
       )
     ) {
       return true
@@ -3536,11 +4016,6 @@ export function InfiniteCanvasWorkbench({
     if (mod && lower === 'a') {
       e.preventDefault()
       setSelectedIds(new Set(activeProject.nodes.map((n) => n.id)))
-      return
-    }
-    if (mod && lower === 'c' && selectedIds.size > 0) {
-      e.preventDefault()
-      handleCopySelected()
       return
     }
     if (mod && lower === 'd' && selectedIds.size > 0) {
@@ -3707,6 +4182,199 @@ export function InfiniteCanvasWorkbench({
   const contextTargetNode = contextMenu?.targetNodeId
     ? nodeMap.get(contextMenu.targetNodeId)
     : undefined
+
+  const [drawerMounted, setDrawerMounted] = useState(drawerOpen)
+  if (drawerOpen && !drawerMounted) setDrawerMounted(true)
+  const [zoomMounted, setZoomMounted] = useState(false)
+  if (zoomUrl !== null && !zoomMounted) setZoomMounted(true)
+  const [publishMounted, setPublishMounted] = useState(false)
+  if (publishJob !== null && !publishMounted) setPublishMounted(true)
+  const [inpaintMounted, setInpaintMounted] = useState(false)
+  if (inpaintNode !== null && !inpaintMounted) setInpaintMounted(true)
+
+  const handleCutEdge = useCallback(
+    (edgeId: string) => {
+      playMechanicalSwitch(0.85)
+      updateActiveProject(
+        (p) => ({ ...p, edges: p.edges.filter((x) => x.id !== edgeId) }),
+        true
+      )
+    },
+    [updateActiveProject]
+  )
+
+  const handleJumpToWorldCenter = useCallback(
+    (wx: number, wy: number) => {
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          pan: {
+            x: Math.round(viewportSize.width / 2 - wx * p.zoom),
+            y: Math.round(viewportSize.height / 2 - wy * p.zoom),
+          },
+        }),
+        false,
+        true
+      )
+    },
+    [updateActiveProject, viewportSize.height, viewportSize.width]
+  )
+
+  const nodeCardHandlersRef = useRef({
+    onPointerDownNode: handleNodePointerDown,
+    onContextMenuNode: handleNodeContextMenu,
+    onStartWireFromOut: handleStartWireFromOut,
+    onCompleteWireToIn: handleCompleteWireToIn,
+    onStartPickRefs: handleStartPickRefs,
+    onTogglePickRef: handleTogglePickRef,
+    onResizeGroupStart: handleResizeGroupStart,
+    onUpdateNode: handleUpdateNode,
+    onDeleteNode: handleDeleteNode,
+    onDuplicateNode: handleDuplicateNode,
+    onSavePromptToVault: handleSavePromptToVault,
+    onCycleTextPreset: handleCycleTextPreset,
+    onSpawnImageFromNode: handleSpawnImageFromNode,
+    onSpawnBranchesFromNode: handleSpawnBranchesFromNode,
+    onRunImageNode: handleRunImageNode,
+    onCancelImageNode: handleCancelImageNode,
+    onUngroupNode: handleUngroupNode,
+  })
+  useEffect(() => {
+    nodeCardHandlersRef.current = {
+      onPointerDownNode: handleNodePointerDown,
+      onContextMenuNode: handleNodeContextMenu,
+      onStartWireFromOut: handleStartWireFromOut,
+      onCompleteWireToIn: handleCompleteWireToIn,
+      onStartPickRefs: handleStartPickRefs,
+      onTogglePickRef: handleTogglePickRef,
+      onResizeGroupStart: handleResizeGroupStart,
+      onUpdateNode: handleUpdateNode,
+      onDeleteNode: handleDeleteNode,
+      onDuplicateNode: handleDuplicateNode,
+      onSavePromptToVault: handleSavePromptToVault,
+      onCycleTextPreset: handleCycleTextPreset,
+      onSpawnImageFromNode: handleSpawnImageFromNode,
+      onSpawnBranchesFromNode: handleSpawnBranchesFromNode,
+      onRunImageNode: handleRunImageNode,
+      onCancelImageNode: handleCancelImageNode,
+      onUngroupNode: handleUngroupNode,
+    }
+  })
+
+  const stableShouldSuppressClick = useCallback(
+    () => performance.now() < suppressClickUntilRef.current,
+    []
+  )
+  const stablePointerDownNode = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>, node: CanvasNode) =>
+      nodeCardHandlersRef.current.onPointerDownNode(e, node),
+    []
+  )
+  const stableContextMenuNode = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>, node: CanvasNode) =>
+      nodeCardHandlersRef.current.onContextMenuNode(e, node),
+    []
+  )
+  const stableStartWireFromOut = useCallback(
+    (e: ReactPointerEvent<HTMLButtonElement>, node: CanvasNode) =>
+      nodeCardHandlersRef.current.onStartWireFromOut(e, node),
+    []
+  )
+  const stableCompleteWireToIn = useCallback(
+    (e: ReactPointerEvent<HTMLButtonElement>, node: CanvasNode) =>
+      nodeCardHandlersRef.current.onCompleteWireToIn(e, node),
+    []
+  )
+  const stableStartPickRefs = useCallback(
+    (nodeId: string) => nodeCardHandlersRef.current.onStartPickRefs(nodeId),
+    []
+  )
+  const stableTogglePickRef = useCallback(
+    (nodeId: string) => nodeCardHandlersRef.current.onTogglePickRef(nodeId),
+    []
+  )
+  const stableResizeGroupStart = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>, node: CanvasGroupNode) =>
+      nodeCardHandlersRef.current.onResizeGroupStart(e, node),
+    []
+  )
+  const stableUpdateNode = useCallback(
+    (nodeId: string, patch: Partial<CanvasNode>) =>
+      nodeCardHandlersRef.current.onUpdateNode(nodeId, patch),
+    []
+  )
+  const stableDeleteNode = useCallback(
+    (nodeId: string) => nodeCardHandlersRef.current.onDeleteNode(nodeId),
+    []
+  )
+  const stableDuplicateNode = useCallback(
+    (nodeId: string) => nodeCardHandlersRef.current.onDuplicateNode(nodeId),
+    []
+  )
+  const stableSavePromptToVault = useCallback((node: CanvasTextNode) => {
+    void nodeCardHandlersRef.current.onSavePromptToVault(node)
+  }, [])
+  const stableCycleTextPreset = useCallback(
+    (node: CanvasTextNode) => nodeCardHandlersRef.current.onCycleTextPreset(node),
+    []
+  )
+  const stableSpawnImageFromNode = useCallback(
+    (node: CanvasNode) => nodeCardHandlersRef.current.onSpawnImageFromNode(node),
+    []
+  )
+  const stableSpawnBranchesFromNode = useCallback(
+    (node: CanvasImageNode) => nodeCardHandlersRef.current.onSpawnBranchesFromNode(node),
+    []
+  )
+  const stableRunImageNode = useCallback((node: CanvasImageNode) => {
+    void nodeCardHandlersRef.current.onRunImageNode(node)
+  }, [])
+  const stableCancelImageNode = useCallback((id: string) => {
+    void nodeCardHandlersRef.current.onCancelImageNode(id)
+  }, [])
+  const stableUngroupNode = useCallback(
+    (groupId: string) => nodeCardHandlersRef.current.onUngroupNode(groupId),
+    []
+  )
+  const stableZoomImage = useCallback((url: string, title: string) => {
+    setZoomUrl({ url, title })
+  }, [])
+  const stablePublishJob = useCallback((job: GenerationHistoryItem) => {
+    setPublishJob(job)
+  }, [])
+  const stableOpenInpaint = useCallback((node: CanvasImageNode) => {
+    setInpaintNode(node)
+  }, [])
+  const stableCloseDrawer = useCallback(() => setDrawerOpen(false), [])
+  const drawerHandlersRef = useRef({
+    onInsert: handleInsertFromAssetDrawer,
+    onFillSelectedNode: handleFillSelectedPrompt,
+    onInsertWorkflow: handleInsertGalleryWorkflow,
+    onUploadLocalFiles: handleUploadLocalFiles,
+  })
+  useEffect(() => {
+    drawerHandlersRef.current = {
+      onInsert: handleInsertFromAssetDrawer,
+      onFillSelectedNode: handleFillSelectedPrompt,
+      onInsertWorkflow: handleInsertGalleryWorkflow,
+      onUploadLocalFiles: handleUploadLocalFiles,
+    }
+  })
+  const stableDrawerInsert = useCallback(
+    (payload: CanvasAssetInsertPayload) => drawerHandlersRef.current.onInsert(payload),
+    []
+  )
+  const stableDrawerFill = useCallback(
+    (text: string) => drawerHandlersRef.current.onFillSelectedNode(text),
+    []
+  )
+  const stableDrawerWorkflow = useCallback(
+    (payload: CanvasGalleryWorkflowPayload) => drawerHandlersRef.current.onInsertWorkflow(payload),
+    []
+  )
+  const stableDrawerUpload = useCallback((files: FileList | File[]) => {
+    void drawerHandlersRef.current.onUploadLocalFiles(files)
+  }, [])
 
   const activeFillTargetLabel = useMemo(() => {
     if (selectedIds.size !== 1) return null
@@ -4180,13 +4848,13 @@ export function InfiniteCanvasWorkbench({
                   <button
                     type="button"
                     onClick={() => spawnNonOverlappingCenterNode('image')}
-                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-[#E5A918]/45 bg-[#E5A918]/10 p-3 text-left transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918] hover:bg-[#E5A918]/18 active:scale-[0.98]"
+                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-[#E5A918]/45 bg-[#E5A918]/10 p-3 text-left transition-[border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918] hover:bg-[#E5A918]/18"
                   >
                     <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-[#E5A918]/20 text-[#855B00] dark:text-[#F5C443]">
                       <SparklesIcon className="size-4" />
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-xs font-bold text-foreground">自由文生图</span>
+                      <span className="block text-xs font-bold text-foreground">文生图</span>
                       <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
                         放入一个生图节点，直接输入描述出图
                       </span>
@@ -4199,7 +4867,7 @@ export function InfiniteCanvasWorkbench({
                       autoConnectNextUploadRef.current = true
                       fileUploadInputRef.current?.click()
                     }}
-                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/60 hover:bg-secondary/80 active:scale-[0.98]"
+                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/60 hover:bg-secondary/80"
                   >
                     <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-background/80 text-foreground">
                       <ImagePlusIcon className="size-4" />
@@ -4215,7 +4883,7 @@ export function InfiniteCanvasWorkbench({
                   <button
                     type="button"
                     onClick={() => openDrawerOnTab('gallery')}
-                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#19857B]/55 hover:bg-secondary/80 active:scale-[0.98]"
+                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#19857B]/55 hover:bg-secondary/80"
                   >
                     <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-[#19857B]/12 text-[#116E65] dark:text-[#5EEAD4]">
                       <ImagesIcon className="size-4" />
@@ -4231,9 +4899,9 @@ export function InfiniteCanvasWorkbench({
                   <button
                     type="button"
                     onClick={handleLoadStarterIntoCurrentCanvas}
-                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/60 hover:bg-secondary/80 active:scale-[0.98]"
+                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/60 hover:bg-secondary/80"
                   >
-                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-background/80 text-[#B88300] dark:text-[#F5C443]">
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-background/80 text-[#855B00] dark:text-[#F5C443]">
                       <LayoutTemplateIcon className="size-4" />
                     </span>
                     <span className="min-w-0">
@@ -4281,19 +4949,13 @@ export function InfiniteCanvasWorkbench({
           )}
         </AnimatePresence>
 
-        {/* 框选矩形 */}
-        {marqueeRect && (
-          <div
-            aria-hidden="true"
-            style={{
-              left: marqueeRect.x,
-              top: marqueeRect.y,
-              width: marqueeRect.w,
-              height: marqueeRect.h,
-            }}
-            className="pointer-events-none absolute z-40 rounded-xl border border-[#E5A918] bg-[#E5A918]/12"
-          />
-        )}
+        {/* 框选矩形（纯 DOM ref 驱动，框选全程零 React 重渲染） */}
+        <div
+          ref={marqueeOverlayRef}
+          aria-hidden="true"
+          style={{ display: 'none' }}
+          className="pointer-events-none absolute z-40 rounded-xl border border-[#E5A918] bg-[#E5A918]/12"
+        />
 
         {/* 无限坐标世界容器 */}
         <div
@@ -4303,118 +4965,13 @@ export function InfiniteCanvasWorkbench({
             transform: `translate3d(${activeProject.pan.x}px, ${activeProject.pan.y}px, 0) scale(${activeProject.zoom})`,
           }}
         >
-          {/* SVG 自由端口贝塞尔连线层 */}
-          <svg
-            aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-0 h-[4000px] w-[4000px] overflow-visible"
-          >
-            <defs>
-              <linearGradient id="v2-cable-gold" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#E5A918" />
-                <stop offset="52%" stopColor="#D9381E" />
-                <stop offset="100%" stopColor="#F5C443" />
-              </linearGradient>
-              <linearGradient id="v2-cable-jade" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#19857B" />
-                <stop offset="100%" stopColor="#E5A918" />
-              </linearGradient>
-            </defs>
-
-            {edgeGeometries.map(({ edge, from, d, muted }) => {
-              const hovered = hoveredEdgeId === edge.id
-
-              return (
-                <g key={edge.id}>
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke="rgba(16,14,10,0.18)"
-                    strokeWidth={hovered ? 7 : 5}
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke={
-                      muted
-                        ? 'rgba(130,124,114,0.38)'
-                        : from.kind === 'asset'
-                          ? 'url(#v2-cable-jade)'
-                          : 'url(#v2-cable-gold)'
-                    }
-                    strokeWidth={hovered ? 3.6 : 2.6}
-                    strokeDasharray={muted ? '6 6' : undefined}
-                    strokeLinecap="round"
-                  />
-                  {/* 宽热区透明命中路径：悬停任意连线弧段即可唤出断开按钮 */}
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={18}
-                    strokeLinecap="round"
-                    style={{ pointerEvents: 'stroke' }}
-                    onMouseEnter={() => setHoveredEdgeId(edge.id)}
-                    onMouseLeave={() =>
-                      setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))
-                    }
-                  />
-                </g>
-              )
-            })}
-
-            {/* 正在拖拽拉出中的动态预览连线 */}
-            {wiringDraft && (
-              <path
-                d={buildBezierPath(
-                  wiringDraft.x1,
-                  wiringDraft.y1,
-                  wiringDraft.x2,
-                  wiringDraft.y2
-                )}
-                fill="none"
-                stroke="#F5C443"
-                strokeWidth={3}
-                strokeDasharray="7 5"
-                strokeLinecap="round"
-              />
-            )}
-          </svg>
-
-          {/* 每条连线中点的可点击断开按钮（扩大点击热区 + 曲率悬停高亮浮现） */}
-          {edgeGeometries.map(({ edge, mid }) => {
-            const isEdgeHovered = hoveredEdgeId === edge.id
-            return (
-              <button
-                key={`cut-${edge.id}`}
-                type="button"
-                data-canvas-interactive="true"
-                onMouseEnter={() => setHoveredEdgeId(edge.id)}
-                onMouseLeave={() => setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  playMechanicalSwitch(0.85)
-                  updateActiveProject(
-                    (p) => ({ ...p, edges: p.edges.filter((x) => x.id !== edge.id) }),
-                    true
-                  )
-                }}
-                title="断开连线"
-                aria-label="断开连线"
-                style={{
-                  transform: `translate3d(${mid.x - 12}px, ${mid.y - 12}px, 0)`,
-                }}
-                className={cn(
-                  "absolute top-0 left-0 z-15 flex size-6 cursor-pointer items-center justify-center rounded-full border shadow-sm transition-[scale,opacity,background-color,border-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-2.5 before:content-[''] active:scale-95",
-                  isEdgeHovered
-                    ? 'scale-110 border-[#D9381E] bg-[#D9381E] text-white opacity-100'
-                    : 'border-border/90 bg-card/95 text-muted-foreground opacity-30 hover:scale-110 hover:border-[#D9381E] hover:bg-[#D9381E] hover:text-white hover:opacity-100'
-                )}
-              >
-                <XIcon className="size-3" />
-              </button>
-            )
-          })}
+          {/* SVG 自由端口贝塞尔连线层与断开按钮（独立 memo 组件，连线悬停不重渲染任何节点卡） */}
+          <CanvasEdgeLayer
+            edgeGeometries={edgeGeometries}
+            wiringDraft={wiringDraft}
+            wiringDraftPathRef={wiringDraftPathRef}
+            onCutEdge={handleCutEdge}
+          />
 
           {/* 渲染所有画布节点 */}
           {activeProject.nodes.map((node) => {
@@ -4429,9 +4986,7 @@ export function InfiniteCanvasWorkbench({
                 measuredHeights,
                 groupMemberMap
               )
-            const isValidTarget = Boolean(
-              wiringDraft && isValidWireDropTarget(wiringDraft.fromId, node)
-            )
+            const isValidTarget = Boolean(wiringDraft && validWireTargetIds.has(node.id))
             return (
               <CanvasNodeCard
                 key={node.id}
@@ -4456,27 +5011,27 @@ export function InfiniteCanvasWorkbench({
                 isCancelling={cancellingNodeIds.has(node.id)}
                 measuredHeights={measuredHeights}
                 onRegisterNodeEl={registerNodeEl}
-                shouldSuppressClick={() => performance.now() < suppressClickUntilRef.current}
-                onPointerDownNode={handleNodePointerDown}
-                onContextMenuNode={handleNodeContextMenu}
-                onStartWireFromOut={handleStartWireFromOut}
-                onCompleteWireToIn={handleCompleteWireToIn}
-                onStartPickRefs={handleStartPickRefs}
-                onTogglePickRef={handleTogglePickRef}
-                onResizeGroupStart={handleResizeGroupStart}
-                onUpdateNode={handleUpdateNode}
-                onDeleteNode={handleDeleteNode}
-                onDuplicateNode={handleDuplicateNode}
-                onSavePromptToVault={(n) => void handleSavePromptToVault(n)}
-                onCycleTextPreset={handleCycleTextPreset}
-                onSpawnImageFromNode={handleSpawnImageFromNode}
-                onSpawnBranchesFromNode={handleSpawnBranchesFromNode}
-                onRunImageNode={(n) => void handleRunImageNode(n)}
-                onCancelImageNode={(id) => void handleCancelImageNode(id)}
-                onUngroupNode={handleUngroupNode}
-                onZoomImage={(url, title) => setZoomUrl({ url, title })}
-                onPublishJob={(job) => setPublishJob(job)}
-                onOpenInpaint={(n) => setInpaintNode(n)}
+                shouldSuppressClick={stableShouldSuppressClick}
+                onPointerDownNode={stablePointerDownNode}
+                onContextMenuNode={stableContextMenuNode}
+                onStartWireFromOut={stableStartWireFromOut}
+                onCompleteWireToIn={stableCompleteWireToIn}
+                onStartPickRefs={stableStartPickRefs}
+                onTogglePickRef={stableTogglePickRef}
+                onResizeGroupStart={stableResizeGroupStart}
+                onUpdateNode={stableUpdateNode}
+                onDeleteNode={stableDeleteNode}
+                onDuplicateNode={stableDuplicateNode}
+                onSavePromptToVault={stableSavePromptToVault}
+                onCycleTextPreset={stableCycleTextPreset}
+                onSpawnImageFromNode={stableSpawnImageFromNode}
+                onSpawnBranchesFromNode={stableSpawnBranchesFromNode}
+                onRunImageNode={stableRunImageNode}
+                onCancelImageNode={stableCancelImageNode}
+                onUngroupNode={stableUngroupNode}
+                onZoomImage={stableZoomImage}
+                onPublishJob={stablePublishJob}
+                onOpenInpaint={stableOpenInpaint}
               />
             )
           })}
@@ -4588,7 +5143,7 @@ export function InfiniteCanvasWorkbench({
                     }}
                     className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-destructive hover:bg-destructive/10"
                   >
-                    <span>删除节点</span>
+                    <span>{contextTargetNode.kind === 'group' ? '删除编组' : '删除节点'}</span>
                     <Trash2Icon className="size-3.5" />
                   </button>
                 </>
@@ -4719,15 +5274,7 @@ export function InfiniteCanvasWorkbench({
                     viewportSize={viewportSize}
                     selectedIds={selectedIds}
                     measuredHeights={measuredHeights}
-                    onJumpToWorldCenter={(wx, wy) => {
-                      updateActiveProject((p) => ({
-                        ...p,
-                        pan: {
-                          x: Math.round(viewportSize.width / 2 - wx * p.zoom),
-                          y: Math.round(viewportSize.height / 2 - wy * p.zoom),
-                        },
-                      }))
-                    }}
+                    onJumpToWorldCenter={handleJumpToWorldCenter}
                   />
                 </motion.div>
               )}
@@ -4991,95 +5538,129 @@ export function InfiniteCanvasWorkbench({
           <div aria-hidden="true" className="hidden shrink-0 xl:block xl:w-[140px]" />
         </div>
 
-        {/* 右侧素材库抽屉 */}
-        <CanvasAssetDrawer
-          open={drawerOpen}
-          requestedTab={drawerRequestedTab}
-          onClose={() => setDrawerOpen(false)}
-          history={history}
-          activeFillTargetLabel={activeFillTargetLabel}
-          onInsert={(payload) => handleInsertFromAssetDrawer(payload)}
-          onFillSelectedNode={handleFillSelectedPrompt}
-          onInsertWorkflow={handleInsertGalleryWorkflow}
-          onUploadLocalFiles={(files) => void handleUploadLocalFiles(files)}
-        />
+        {/* 右侧素材库抽屉（按需懒加载，首次打开后保活） */}
+        {drawerMounted && (
+          <Suspense fallback={null}>
+            <CanvasAssetDrawer
+              open={drawerOpen}
+              requestedTab={drawerRequestedTab}
+              onClose={stableCloseDrawer}
+              history={history}
+              activeFillTargetLabel={activeFillTargetLabel}
+              onInsert={stableDrawerInsert}
+              onFillSelectedNode={stableDrawerFill}
+              onInsertWorkflow={stableDrawerWorkflow}
+              onUploadLocalFiles={stableDrawerUpload}
+            />
+          </Suspense>
+        )}
       </div>
 
-      {/* 高清大图预览与投稿公共画廊弹窗 */}
-      <ImageViewer
-        open={zoomUrl !== null}
-        imageUrl={zoomUrl?.url || ''}
-        title={zoomUrl?.title || '画布高清预览'}
-        onOpenChange={(open) => {
-          if (!open) setZoomUrl(null)
-        }}
-      />
-      <PublishToGalleryDialog
-        job={publishJob}
-        open={publishJob !== null}
-        onOpenChange={(open) => {
-          if (!open) setPublishJob(null)
-        }}
-      />
-      <CanvasInpaintDialog
-        node={inpaintNode}
-        open={inpaintNode !== null}
-        isAuthenticated={Boolean(user)}
-        creditCost={(() => {
-          const b =
-            (inpaintNode
-              ? availableBrushes.find(
-                  (x) =>
-                    x.providerId === inpaintNode.providerId &&
-                    x.profile.profileId === inpaintNode.profileId
-                )
-              : undefined) ?? pickDefaultCanvasBrush(availableBrushes)
-          if (!b) return 0
-          const res =
-            b.profile.resolutions.find((r) => r.resolution === inpaintNode?.resolution)
-              ?.resolution ??
-            b.profile.defaultResolution ??
-            b.profile.resolutions[0]?.resolution
-          return getEffectiveProfileCreditCost(b.profile, res)
-        })()}
-        onBeforeUpload={(autoRun) => {
-          if (!inpaintNode) return false
-          const b =
-            availableBrushes.find(
-              (x) =>
-                x.providerId === inpaintNode.providerId &&
-                x.profile.profileId === inpaintNode.profileId
-            ) ?? pickDefaultCanvasBrush(availableBrushes)
-          if (!b) {
-            toast.error('当前暂无可用画笔，请稍后再试')
-            return false
-          }
-          if (autoRun && user) {
-            const res =
-              b.profile.resolutions.find((r) => r.resolution === inpaintNode.resolution)
-                ?.resolution ??
-              b.profile.defaultResolution ??
-              b.profile.resolutions[0]?.resolution
-            const cost = getEffectiveProfileCreditCost(b.profile, res)
-            if (user.role !== 'admin' && cost > 0 && user.creditBalance < cost) {
-              toast.error(`当前积分不足（需要 ${cost} 积分，余额 ${user.creditBalance} 积分）`)
-              openAccountModal('redeem')
-              return false
+      {/* 高清大图预览、投稿与局部改图弹窗（全部按需懒加载，避免撑大 /canvas 首屏分包） */}
+      {zoomMounted && (
+        <Suspense fallback={null}>
+          <ImageViewer
+            open={zoomUrl !== null}
+            imageUrl={zoomUrl?.url || ''}
+            title={zoomUrl?.title || '画布高清预览'}
+            onOpenChange={(open) => {
+              if (!open) setZoomUrl(null)
+            }}
+          />
+        </Suspense>
+      )}
+      {publishMounted && (
+        <Suspense fallback={null}>
+          <PublishToGalleryDialog
+            job={publishJob}
+            open={publishJob !== null}
+            onOpenChange={(open) => {
+              if (!open) setPublishJob(null)
+            }}
+          />
+        </Suspense>
+      )}
+      {inpaintMounted && (
+        <Suspense fallback={null}>
+          <CanvasInpaintDialog
+            node={inpaintNode}
+            open={inpaintNode !== null}
+            isAuthenticated={Boolean(user)}
+            creditCost={
+              !inpaintNode
+                ? 0
+                : (() => {
+                    const isBrushCompat = (x: FlatCanvasBrushOption) =>
+                      getProfileModeCompatibility(x.profile, 'recipe', {
+                        textFallbackEnabled: false,
+                        refCount: 2,
+                      }).compatible
+                    const sourceBrush = availableBrushes.find(
+                      (x) =>
+                        x.providerId === inpaintNode.providerId &&
+                        x.profile.profileId === inpaintNode.profileId
+                    )
+                    const b =
+                      (sourceBrush && isBrushCompat(sourceBrush) ? sourceBrush : null) ??
+                      availableBrushes.find(isBrushCompat) ??
+                      null
+                    if (!b) return 0
+                    const res =
+                      b.profile.resolutions.find((r) => r.resolution === inpaintNode.resolution)
+                        ?.resolution ??
+                      b.profile.defaultResolution ??
+                      b.profile.resolutions[0]?.resolution
+                    return getEffectiveProfileCreditCost(b.profile, res)
+                  })()
             }
-          }
-          return true
-        }}
-        onRequireAuth={() => {
-          reopenInpaintNodeIdRef.current = inpaintNode?.id ?? null
-          setInpaintNode(null)
-          openAuthModal('login')
-          toast.info('请先登录后再上传局部标注并执行重绘')
-        }}
-        onOpenChange={(open) => {
-          if (!open) setInpaintNode(null)
-        }}
-        onSubmit={handleInpaintSubmit}
-      />
+            onBeforeUpload={(autoRun) => {
+              if (!inpaintNode) return false
+              const isBrushCompat = (x: FlatCanvasBrushOption) =>
+                getProfileModeCompatibility(x.profile, 'recipe', {
+                  textFallbackEnabled: false,
+                  refCount: 2,
+                }).compatible
+              const sourceBrush = availableBrushes.find(
+                (x) =>
+                  x.providerId === inpaintNode.providerId &&
+                  x.profile.profileId === inpaintNode.profileId
+              )
+              const b =
+                (sourceBrush && isBrushCompat(sourceBrush) ? sourceBrush : null) ??
+                availableBrushes.find(isBrushCompat) ??
+                null
+              if (!b) {
+                toast.error('当前暂无支持局部改图的画笔，请联系管理员配置多图编辑画笔')
+                return false
+              }
+              if (autoRun && user) {
+                const res =
+                  b.profile.resolutions.find((r) => r.resolution === inpaintNode.resolution)
+                    ?.resolution ??
+                  b.profile.defaultResolution ??
+                  b.profile.resolutions[0]?.resolution
+                const cost = getEffectiveProfileCreditCost(b.profile, res)
+                if (user.role !== 'admin' && cost > 0 && user.creditBalance < cost) {
+                  toast.error(`当前积分不足（需要 ${cost} 积分，余额 ${user.creditBalance} 积分）`)
+                  openAccountModal('redeem')
+                  return false
+                }
+              }
+              return true
+            }}
+            onRequireAuth={() => {
+              reopenInpaintNodeIdRef.current = inpaintNode?.id ?? null
+              setInpaintNode(null)
+              openAuthModal('login')
+              toast.info('请先登录后再上传局部标注并执行重绘')
+            }}
+            onOpenChange={(open) => {
+              if (!open) setInpaintNode(null)
+            }}
+            onSubmit={handleInpaintSubmit}
+          />
+        </Suspense>
+      )}
 
       <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
         <AlertDialogContent>

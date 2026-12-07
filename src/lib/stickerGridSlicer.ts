@@ -465,6 +465,8 @@ function getCaptionMeasureCtx(): CanvasRenderingContext2D | null {
 /**
  * 统一计算贴纸配字的自适应字号、描边比例与安全拖拽边界（预览与 PNG 导出严格一致，绝不压扁字宽）。
  */
+const CAPTION_LAYOUT_CACHE = new Map<string, StickerCaptionLayout>()
+
 export function resolveStickerCaptionLayout(params: {
   text: string
   style: StickerCaptionStyle
@@ -475,6 +477,13 @@ export function resolveStickerCaptionLayout(params: {
 }): StickerCaptionLayout {
   const clean = params.text.trim()
   const refW = params.referenceWidth ?? 512
+  const cacheKey = !params.measureCtx
+    ? `${clean}|${params.style}|${params.fontId}|${params.scalePct ?? 100}|${refW}`
+    : null
+  if (cacheKey) {
+    const hit = CAPTION_LAYOUT_CACHE.get(cacheKey)
+    if (hit) return hit
+  }
   const { fontSizeRatio: baseRatio, strokeRatio: baseStrokeRatio } = computeStickerCaptionMetrics(
     clean,
     params.scalePct ?? 100
@@ -521,7 +530,7 @@ export function resolveStickerCaptionLayout(params: {
     const boxH = fontSize + padY * 2
     const halfW = Math.min(0.42, (boxW / 2 + strokeW + 4) / refW)
     const halfH = Math.min(0.42, (boxH / 2 + strokeW + 4) / refW)
-    return {
+    const out: StickerCaptionLayout = {
       fontSizeRatio,
       strokeRatio,
       bounds: {
@@ -531,12 +540,14 @@ export function resolveStickerCaptionLayout(params: {
         maxY: Math.min(STICKER_CAPTION_MAX_COORD, 1 - halfH),
       },
     }
+    if (cacheKey) putLru(CAPTION_LAYOUT_CACHE, cacheKey, out, 160)
+    return out
   }
 
   const strokeW = Math.max(6, refW * strokeRatio)
   const halfW = Math.min(0.42, (textW / 2 + strokeW * 0.5 + 4) / refW)
   const halfH = Math.min(0.42, (fontSize * 0.55 + strokeW * 0.5 + 4) / refW)
-  return {
+  const out: StickerCaptionLayout = {
     fontSizeRatio,
     strokeRatio,
     bounds: {
@@ -546,6 +557,8 @@ export function resolveStickerCaptionLayout(params: {
       maxY: Math.min(STICKER_CAPTION_MAX_COORD, 1 - halfH),
     },
   }
+  if (cacheKey) putLru(CAPTION_LAYOUT_CACHE, cacheKey, out, 160)
+  return out
 }
 
 function drawStickerCaption(
@@ -623,11 +636,29 @@ function drawStickerCaption(
 const BASE_TILE_CACHE = new Map<string, HTMLCanvasElement>()
 const MAX_BASE_TILE_CACHE = 36
 
+/** 离开表情包工坊时释放模块级缓存引用，交由 GC 回收（不归零仍在被引用的离屏画布） */
+export function clearStickerSlicerCaches(): void {
+  for (const canvas of BASE_TILE_CACHE.values()) {
+    canvas.width = 0
+    canvas.height = 0
+  }
+  BASE_TILE_CACHE.clear()
+  DECODED_IMAGE_CACHE.clear()
+  CAPTION_LAYOUT_CACHE.clear()
+}
+
 function putLru<K, V>(map: Map<K, V>, key: K, val: V, max: number) {
   if (map.has(key)) map.delete(key)
   else if (map.size >= max) {
     const oldest = map.keys().next().value
-    if (oldest !== undefined) map.delete(oldest)
+    if (oldest !== undefined) {
+      const evicted = map.get(oldest)
+      if (typeof HTMLCanvasElement !== 'undefined' && evicted instanceof HTMLCanvasElement) {
+        evicted.width = 0
+        evicted.height = 0
+      }
+      map.delete(oldest)
+    }
   }
   map.set(key, val)
 }
@@ -671,61 +702,68 @@ export async function sliceGridImage(params: {
 
   const tiles: SlicedGridTile[] = []
 
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      const idx = row * cols + col
-      const baseKey = `${params.imageUrl}|${rows}x${cols}|${idx}|${trim.toFixed(4)}|${outW}x${outH}|${removeBg ? `bg:${tol}` : 'solid'}`
+  try {
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const idx = row * cols + col
+        const baseKey = `${params.imageUrl}|${rows}x${cols}|${idx}|${trim.toFixed(4)}|${outW}x${outH}|${removeBg ? `bg:${tol}` : 'solid'}`
 
-      let baseCanvas = BASE_TILE_CACHE.get(baseKey)
-      if (baseCanvas) {
-        putLru(BASE_TILE_CACHE, baseKey, baseCanvas, MAX_BASE_TILE_CACHE)
-      } else {
-        baseCanvas = document.createElement('canvas')
-        baseCanvas.width = outW
-        baseCanvas.height = outH
-        const baseCtx = baseCanvas.getContext('2d', { willReadFrequently: true })
-        if (!baseCtx) throw new Error('浏览器不支持 Canvas 切图')
+        let baseCanvas = BASE_TILE_CACHE.get(baseKey)
+        if (baseCanvas) {
+          putLru(BASE_TILE_CACHE, baseKey, baseCanvas, MAX_BASE_TILE_CACHE)
+        } else {
+          baseCanvas = document.createElement('canvas')
+          baseCanvas.width = outW
+          baseCanvas.height = outH
+          const baseCtx = baseCanvas.getContext('2d', { willReadFrequently: true })
+          if (!baseCtx) throw new Error('浏览器不支持 Canvas 切图')
 
-        if (!removeBg) {
-          baseCtx.fillStyle = '#FFFFFF'
-          baseCtx.fillRect(0, 0, outW, outH)
+          if (!removeBg) {
+            baseCtx.fillStyle = '#FFFFFF'
+            baseCtx.fillRect(0, 0, outW, outH)
+          }
+
+          const sx = col * cellW + insetX
+          const sy = row * cellH + insetY
+          const scale = Math.min(outW / srcW, outH / srcH)
+          const drawW = srcW * scale
+          const drawH = srcH * scale
+          const drawX = (outW - drawW) / 2
+          const drawY = (outH - drawH) / 2
+          baseCtx.drawImage(img, sx, sy, srcW, srcH, drawX, drawY, drawW, drawH)
+
+          if (removeBg) {
+            const rx = Math.max(0, Math.floor(drawX))
+            const ry = Math.max(0, Math.floor(drawY))
+            const rw = Math.min(outW - rx, Math.max(1, Math.ceil(drawX + drawW) - rx))
+            const rh = Math.min(outH - ry, Math.max(1, Math.ceil(drawY + drawH) - ry))
+            const imageData = baseCtx.getImageData(rx, ry, rw, rh)
+            floodFillRemoveBackgroundRgba(imageData.data, rw, rh, tol)
+            baseCtx.putImageData(imageData, rx, ry)
+          }
+
+          putLru(BASE_TILE_CACHE, baseKey, baseCanvas, MAX_BASE_TILE_CACHE)
         }
 
-        const sx = col * cellW + insetX
-        const sy = row * cellH + insetY
-        const scale = Math.min(outW / srcW, outH / srcH)
-        const drawW = srcW * scale
-        const drawH = srcH * scale
-        const drawX = (outW - drawW) / 2
-        const drawY = (outH - drawH) / 2
-        baseCtx.drawImage(img, sx, sy, srcW, srcH, drawX, drawY, drawW, drawH)
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          baseCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png')
+        })
+        const dataUrl = URL.createObjectURL(blob)
 
-        if (removeBg) {
-          const rx = Math.max(0, Math.floor(drawX))
-          const ry = Math.max(0, Math.floor(drawY))
-          const rw = Math.min(outW - rx, Math.max(1, Math.ceil(drawX + drawW) - rx))
-          const rh = Math.min(outH - ry, Math.max(1, Math.ceil(drawY + drawH) - ry))
-          const imageData = baseCtx.getImageData(rx, ry, rw, rh)
-          floodFillRemoveBackgroundRgba(imageData.data, rw, rh, tol)
-          baseCtx.putImageData(imageData, rx, ry)
-        }
-
-        putLru(BASE_TILE_CACHE, baseKey, baseCanvas, MAX_BASE_TILE_CACHE)
+        tiles.push({
+          index: idx + 1,
+          label: params.labels?.[idx] || `分格 ${String(idx + 1).padStart(2, '0')}`,
+          dataUrl,
+          blob,
+          baseCanvas,
+        })
       }
-
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        baseCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png')
-      })
-      const dataUrl = URL.createObjectURL(blob)
-
-      tiles.push({
-        index: idx + 1,
-        label: params.labels?.[idx] || `分格 ${String(idx + 1).padStart(2, '0')}`,
-        dataUrl,
-        blob,
-        baseCanvas,
-      })
     }
+  } catch (err) {
+    for (const tile of tiles) {
+      URL.revokeObjectURL(tile.dataUrl)
+    }
+    throw err
   }
 
   return tiles
@@ -770,7 +808,12 @@ export async function renderStickerTileBlob(params: {
   )
 
   return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png')
+    canvas.toBlob((b) => {
+      canvas.width = 0
+      canvas.height = 0
+      if (b) resolve(b)
+      else reject(new Error('PNG 编码失败'))
+    }, 'image/png')
   })
 }
 
@@ -779,10 +822,13 @@ export async function renderStickerTileBlob(params: {
  */
 export async function extractPaletteFromImageUrl(imageUrl: string, count = 5): Promise<string[]> {
   const img = await loadImageSafe(imageUrl)
+  const natW = img.naturalWidth || img.width
+  const natH = img.naturalHeight || img.height
+  if (natW <= 0 || natH <= 0) return []
   const maxDim = 320
-  const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1))
-  const w = Math.max(16, Math.round((img.naturalWidth || 256) * scale))
-  const h = Math.max(16, Math.round((img.naturalHeight || 256) * scale))
+  const scale = Math.min(1, maxDim / Math.max(natW, natH))
+  const w = Math.max(16, Math.round(natW * scale))
+  const h = Math.max(16, Math.round(natH * scale))
 
   const canvas = document.createElement('canvas')
   canvas.width = w
@@ -791,12 +837,19 @@ export async function extractPaletteFromImageUrl(imageUrl: string, count = 5): P
   if (!ctx) return []
   ctx.drawImage(img, 0, 0, w, h)
   const { data } = ctx.getImageData(0, 0, w, h)
+  canvas.width = 0
+  canvas.height = 0
   return extractDominantPaletteFromRgba(data, w, h, count)
 }
 
 function canvasToPngBlob(canvas: HTMLCanvasElement, errMsg = 'PNG 导出失败'): Promise<Blob> {
   return new Promise((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(errMsg))), 'image/png')
+    canvas.toBlob((b) => {
+      canvas.width = 0
+      canvas.height = 0
+      if (b) resolve(b)
+      else reject(new Error(errMsg))
+    }, 'image/png')
   })
 }
 
@@ -810,8 +863,13 @@ export async function renderCharacterSpecCardPng(params: {
   palette: readonly string[]
 }): Promise<Blob> {
   const img = await loadImageSafe(params.imageUrl)
-  const w = Math.min(1920, img.naturalWidth || 1600)
-  const h = Math.round(w * ((img.naturalHeight || 900) / Math.max(1, img.naturalWidth || 1600)))
+  const natW = img.naturalWidth || img.width
+  const natH = img.naturalHeight || img.height
+  if (natW <= 0 || natH <= 0) {
+    throw new Error('图片未加载完成或尺寸异常，无法导出设定卡')
+  }
+  const w = Math.min(1920, natW)
+  const h = Math.max(1, Math.round(w * (natH / natW)))
   const footerH = 116
   const pad = Math.min(28, Math.max(16, Math.round(w * 0.025)))
 
@@ -890,6 +948,9 @@ export async function renderTransparentImagePng(
   const img = await loadImageSafe(imageUrl)
   const w = img.naturalWidth || img.width
   const h = img.naturalHeight || img.height
+  if (w <= 0 || h <= 0) {
+    throw new Error('图片尺寸异常，无法导出透明图')
+  }
   const canvas = document.createElement('canvas')
   canvas.width = w
   canvas.height = h

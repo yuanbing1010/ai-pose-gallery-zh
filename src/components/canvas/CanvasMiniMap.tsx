@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useEffect, useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { getNodeDimensions } from './canvasEngine'
 import type { CanvasEdge, CanvasNode } from './types'
 
@@ -73,14 +73,29 @@ export const CanvasMiniMap = memo(function CanvasMiniMap({
     }
   }, [nodes, pan, zoom, viewportSize, measuredHeights])
 
-  const jumpFromPointer = (clientX: number, clientY: number) => {
+  const svgRectRef = useRef<DOMRect | null>(null)
+  const dragBoundsRef = useRef<{ minX: number; minY: number; scale: number; offsetX: number; offsetY: number } | null>(null)
+  const moveRafRef = useRef<number | null>(null)
+  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (moveRafRef.current !== null) cancelAnimationFrame(moveRafRef.current)
+    }
+  }, [])
+
+  const jumpFromPointer = (clientX: number, clientY: number, forceFreshRect = false) => {
     const svg = svgRef.current
     if (!svg) return
-    const rect = svg.getBoundingClientRect()
+    const rect =
+      !forceFreshRect && svgRectRef.current
+        ? svgRectRef.current
+        : (svgRectRef.current = svg.getBoundingClientRect())
+    const activeBounds = dragBoundsRef.current ?? bounds
     const mx = clientX - rect.left
     const my = clientY - rect.top
-    const wx = (mx - bounds.offsetX) / bounds.scale + bounds.minX
-    const wy = (my - bounds.offsetY) / bounds.scale + bounds.minY
+    const wx = (mx - activeBounds.offsetX) / activeBounds.scale + activeBounds.minX
+    const wy = (my - activeBounds.offsetY) / activeBounds.scale + activeBounds.minY
     onJumpToWorldCenter(wx, wy)
   }
 
@@ -92,7 +107,7 @@ export const CanvasMiniMap = memo(function CanvasMiniMap({
       className="atelier-glass pointer-events-auto overflow-hidden rounded-2xl border border-[#E5A918]/30 p-1.5 shadow-[0_14px_34px_rgba(20,18,14,0.14)] dark:shadow-[0_14px_34px_rgba(0,0,0,0.52)]"
     >
       <div className="mb-1 flex items-center justify-between px-1 text-xs text-muted-foreground">
-        <span className="font-semibold text-[#855B00] dark:text-[#E5A918]">小地图</span>
+        <span className="font-semibold text-[#855B00] dark:text-[#F5C443]">小地图</span>
         <span className="font-mono tabular-nums">{nodes.length} 节点</span>
       </div>
       <svg
@@ -102,22 +117,62 @@ export const CanvasMiniMap = memo(function CanvasMiniMap({
         width={MAP_W}
         height={MAP_H}
         onPointerDown={(e: ReactPointerEvent<SVGSVGElement>) => {
+          if (e.pointerType === 'mouse' && e.button !== 0) return
           e.stopPropagation()
           e.currentTarget.setPointerCapture(e.pointerId)
           draggingRef.current = true
-          jumpFromPointer(e.clientX, e.clientY)
+          dragBoundsRef.current = {
+            minX: bounds.minX,
+            minY: bounds.minY,
+            scale: bounds.scale,
+            offsetX: bounds.offsetX,
+            offsetY: bounds.offsetY,
+          }
+          jumpFromPointer(e.clientX, e.clientY, true)
         }}
         onPointerMove={(e) => {
           if (!draggingRef.current) return
-          jumpFromPointer(e.clientX, e.clientY)
+          pendingMoveRef.current = { x: e.clientX, y: e.clientY }
+          if (moveRafRef.current === null) {
+            moveRafRef.current = requestAnimationFrame(() => {
+              moveRafRef.current = null
+              const pt = pendingMoveRef.current
+              pendingMoveRef.current = null
+              if (pt && draggingRef.current) jumpFromPointer(pt.x, pt.y)
+            })
+          }
         }}
         onPointerUp={() => {
+          if (moveRafRef.current !== null) {
+            cancelAnimationFrame(moveRafRef.current)
+            moveRafRef.current = null
+          }
+          pendingMoveRef.current = null
           draggingRef.current = false
+          dragBoundsRef.current = null
+          svgRectRef.current = null
         }}
         onPointerCancel={() => {
+          if (moveRafRef.current !== null) {
+            cancelAnimationFrame(moveRafRef.current)
+            moveRafRef.current = null
+          }
+          pendingMoveRef.current = null
           draggingRef.current = false
+          dragBoundsRef.current = null
+          svgRectRef.current = null
         }}
-        className="block cursor-crosshair rounded-xl bg-[#EAE5DC] dark:bg-[#161513]"
+        onLostPointerCapture={() => {
+          if (moveRafRef.current !== null) {
+            cancelAnimationFrame(moveRafRef.current)
+            moveRafRef.current = null
+          }
+          pendingMoveRef.current = null
+          draggingRef.current = false
+          dragBoundsRef.current = null
+          svgRectRef.current = null
+        }}
+        className="block touch-none cursor-crosshair rounded-xl bg-[#EAE5DC] dark:bg-[#161513]"
       >
         {/* 连线缩略 */}
         {edges.map((edge) => {

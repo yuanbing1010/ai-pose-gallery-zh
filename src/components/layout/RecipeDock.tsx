@@ -71,7 +71,8 @@ function SlotSparkBurst({ slot, burstKey }: { slot: CoreSlot; burstKey: number }
 }
 
 export function RecipeDock() {
-  const { pathname, searchStr } = useLocation()
+  const pathname = useLocation({ select: (l) => l.pathname })
+  const isRedrawPick = useLocation({ select: (l) => l.searchStr.includes('pickFor=redraw') })
   const { recipe, hasRunningJob } = useStudioShallow((s) => ({
     recipe: s.recipe,
     hasRunningJob:
@@ -222,7 +223,7 @@ export function RecipeDock() {
   }, [ctaIgniteKey])
 
   // 严格白名单：仅在三大参考库与盲盒抽卡页出现，且转绘选图模式 (?pickFor=redraw) 下隐藏
-  if ((!isHome && !isReferenceLibrary) || searchStr.includes('pickFor=redraw')) {
+  if ((!isHome && !isReferenceLibrary) || isRedrawPick) {
     return null
   }
 
@@ -399,7 +400,7 @@ export function RecipeDock() {
                         aria-label={`检查姿势参考：${recipe.pose.姿势名称}`}
                         className={cn(
                           'block h-[58px] w-[44px] cursor-pointer overflow-hidden rounded-lg border border-[#D9381E]/55 shadow-xs ring-1 ring-[#D9381E]/30 transition-transform duration-180 ease-[var(--ease-out)] hover:scale-[1.03] hover:ring-[#D9381E]/75 sm:h-[92px] sm:w-[70px] sm:rounded-xl',
-                          recipe.pose.useDepth ? 'bg-[#2B2B32]' : 'bg-[#F5F2EB] dark:bg-[#EAE5DA]'
+                          recipe.pose.useDepth ? 'bg-[#22211E]' : 'bg-[#F5F2EB] dark:bg-[#EAE5DA]'
                         )}
                       >
                         <img
@@ -416,7 +417,7 @@ export function RecipeDock() {
                           alt={recipe.pose.姿势名称}
                           className={cn(
                             'h-20 w-15 shrink-0 rounded-xl border border-border object-contain',
-                            recipe.pose.useDepth ? 'bg-[#2B2B32]' : 'bg-white'
+                            recipe.pose.useDepth ? 'bg-[#22211E]' : 'bg-white'
                           )}
                         />
                         <div className="min-w-0 flex-1 space-y-1">
@@ -476,7 +477,7 @@ export function RecipeDock() {
                         'absolute bottom-1 left-1 z-10 hidden h-5 items-center rounded-md px-1.5 text-xs font-bold leading-none shadow-xs backdrop-blur-xs transition-colors sm:inline-flex',
                         recipe.pose.useDepth
                           ? 'bg-[#C42F16] text-white'
-                          : 'border border-white/15 bg-zinc-900/82 text-white hover:bg-zinc-900'
+                          : 'border border-white/15 bg-[#1A1916]/85 text-white hover:bg-[#1A1916]'
                       )}
                     >
                       {recipe.pose.useDepth ? '深' : '原'}
@@ -540,7 +541,7 @@ export function RecipeDock() {
                           className={cn(
                             'size-full',
                             isContainCostumeSource(recipe.costume.source)
-                              ? 'bg-[#DFDFE2] object-contain dark:bg-[#232328]'
+                              ? 'bg-[#ECE9E2] object-contain dark:bg-[#1E1D1A]'
                               : 'object-cover object-[50%_15%]'
                           )}
                         />
@@ -885,10 +886,7 @@ export function RecipeDock() {
                       className="relative z-10 size-3.5 shrink-0 sm:size-4"
                       size={16}
                     />
-                    <span className="relative z-10 sm:hidden">
-                      {`去创作台 (${coreSlotsFilled + extraCount})`}
-                    </span>
-                    <span className="relative z-10 hidden sm:inline">
+                    <span className="relative z-10">
                       {`去创作台 (${coreSlotsFilled + extraCount})`}
                     </span>
                     <ArrowRightIcon className="relative z-10 size-3.5 shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-hover:translate-x-0.5" />

@@ -48,7 +48,6 @@ import {
   SparklesIcon,
   Trash2Icon,
   UploadIcon,
-  WandSparklesIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
@@ -67,6 +66,7 @@ import { BrushPickerDock } from '@/components/studio/BrushPickerDock'
 import { Button } from '@/components/ui/button'
 import {
   createUserAssetApi,
+  ApiError,
   fetchCharactersApi,
   fetchGenerationByIdApi,
   startGenerationStreamApi,
@@ -81,7 +81,7 @@ import {
   playMechanicalSwitch,
 } from '@/lib/tactileFoley'
 import { cn, formatShortcut } from '@/lib/utils'
-import { useStudio } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import type { KitGenerationPayload } from '../../../shared/characterKit'
 import {
   getEffectiveProfileCreditCost,
@@ -359,13 +359,21 @@ function SortableSeatCard({
     disabled: running,
   })
   const style = SEAT_STYLE[seat]
+  const registerCardElRef = useRef(registerCardEl)
+  useEffect(() => {
+    registerCardElRef.current = registerCardEl
+  }, [registerCardEl])
+  const mergedCardRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      setNodeRef(el)
+      registerCardElRef.current(el)
+    },
+    [setNodeRef]
+  )
 
   return (
     <div
-      ref={(el) => {
-        setNodeRef(el)
-        registerCardEl(el)
-      }}
+      ref={mergedCardRef}
       style={{
         transform: CSS.Transform.toString(transform),
         transition,
@@ -557,15 +565,29 @@ export function TwoShotWorkshop({
   const prefersReduced = useReducedMotion()
   const {
     user,
+    bootstrapLoaded,
     providers,
     providersLoaded,
     selectedProvider,
     selectedProfileByProvider,
     selectedResolutionByProfile,
+    history,
+    platform,
+  } = useStudioShallow((s) => ({
+    user: s.user,
+    bootstrapLoaded: s.bootstrapLoaded,
+    providers: s.providers,
+    providersLoaded: s.providersLoaded,
+    selectedProvider: s.selectedProvider,
+    selectedProfileByProvider: s.selectedProfileByProvider,
+    selectedResolutionByProfile: s.selectedResolutionByProfile,
+    history: s.history,
+    platform: s.platform,
+  }))
+  const {
     setSelectedProvider,
     setSelectedProfileForProvider,
     setSelectedResolutionForProfile,
-    history,
     openAuthModal,
     openAccountModal,
     clearRecipe,
@@ -576,7 +598,7 @@ export function TwoShotWorkshop({
     setRemixGallerySource,
     refreshBootstrap,
     refreshHistory,
-  } = useStudio()
+  } = useStudioActions()
 
   const savedDraft = useMemo(() => readSavedDraft(), [])
   const restoredUserIdRef = useRef<string | null>(
@@ -667,7 +689,11 @@ export function TwoShotWorkshop({
       : []
   )
   const [activeShotId, setActiveShotId] = useState<string | null>(() =>
-    typeof savedDraft?.activeShotId === 'string' ? savedDraft.activeShotId : null
+    initialSourceUrl || initialCompRefUrl
+      ? null
+      : typeof savedDraft?.activeShotId === 'string'
+        ? savedDraft.activeShotId
+        : null
   )
   const [savingVaultJobId, setSavingVaultJobId] = useState<string | null>(null)
   const [savedVaultJobIds, setSavedVaultJobIds] = useState<Record<string, boolean>>({})
@@ -696,7 +722,7 @@ export function TwoShotWorkshop({
   const activeSeats = useMemo(() => CAST_SEAT_ORDER.slice(0, castCount), [castCount])
 
   const userCharactersQuery = useQuery({
-    queryKey: ['user-characters', Boolean(user)],
+    queryKey: ['user-characters', user?.id ?? null],
     enabled: Boolean(user),
     staleTime: 30_000,
     queryFn: () => fetchCharactersApi(),
@@ -711,11 +737,25 @@ export function TwoShotWorkshop({
     const targetUrl = char.anchorUrl || char.coverUrl
     const alreadySeat = activeSeats.find((s) => castBySeat[s]?.previewUrl === targetUrl)
     if (alreadySeat) {
-      toast.info(`@${char.name} 已在席位 ${alreadySeat}`)
+      playBrassDialTick()
+      setCastBySeat((prev) => {
+        const next = { ...prev }
+        delete next[alreadySeat]
+        return next
+      })
       return
     }
     const emptySeat = activeSeats.find((s) => !castBySeat[s])
-    const targetSeat = emptySeat ?? lastFocusedSeatRef.current ?? 'A'
+    let targetSeat: CastSeatId
+    if (emptySeat) {
+      targetSeat = emptySeat
+    } else if (castCount < 4) {
+      const nextSeat = CAST_SEAT_ORDER[castCount]!
+      setCastCount(castCount + 1)
+      targetSeat = nextSeat
+    } else {
+      targetSeat = lastFocusedSeatRef.current ?? 'A'
+    }
     playBrassDialTick()
     setCastBySeat((prev) => ({
       ...prev,
@@ -746,25 +786,46 @@ export function TwoShotWorkshop({
     img.src = url
   }, [])
 
+  const authPromptedRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!bootstrapLoaded || user) return
+    const privateUrl =
+      initialSourceUrl?.startsWith('/api/files/')
+        ? initialSourceUrl
+        : initialCompRefUrl?.startsWith('/api/files/')
+          ? initialCompRefUrl
+          : null
+    if (!privateUrl || authPromptedRef.current === privateUrl) return
+    authPromptedRef.current = privateUrl
+    toast.info('请先登录后继续加载带入参考图')
+    openAuthModal('login')
+  }, [bootstrapLoaded, user, initialSourceUrl, initialCompRefUrl, openAuthModal])
+
   // 路由 ?source= / ?compRef= 变化时同步
   useEffect(() => {
     if (!initialSourceUrl || initialSourceUrl === syncedInitialSourceRef.current) return
+    if (initialSourceUrl.startsWith('/api/files/') && !user) return
     syncedInitialSourceRef.current = initialSourceUrl
+    setActiveShotId(null)
+    setErrorMessage('')
     setCastBySeat((prev) => {
       const seats = CAST_SEAT_ORDER.slice(0, castCount)
       if (seats.some((s) => prev[s]?.previewUrl === initialSourceUrl)) return prev
       const emptySeat = seats.find((s) => !prev[s]) ?? 'A'
       return {
         ...prev,
-        [emptySeat]: makeDraftFromUrl(initialSourceUrl, `角色 ${emptySeat}`, '传入参考'),
+        [emptySeat]: makeDraftFromUrl(initialSourceUrl, `角色 ${emptySeat}`, '站内带入'),
       }
     })
-  }, [initialSourceUrl, castCount])
+  }, [initialSourceUrl, castCount, user])
 
   useEffect(() => {
     if (!initialCompRefUrl) return
+    if (initialCompRefUrl.startsWith('/api/files/') && !user) return
     if (initialCompRefUrl !== syncedInitialCompRef.current) {
       syncedInitialCompRef.current = initialCompRefUrl
+      setActiveShotId(null)
+      setErrorMessage('')
       setCompRef(
         makeDraftFromUrl(
           initialCompRefUrl,
@@ -775,9 +836,9 @@ export function TwoShotWorkshop({
       setLayout('single')
     }
     syncAspectRatioFromUrl(initialCompRefUrl, true)
-  }, [initialCompRefUrl, initialCompRefLabel, syncAspectRatioFromUrl])
+  }, [initialCompRefUrl, initialCompRefLabel, syncAspectRatioFromUrl, user])
 
-  // 账号切换或退出登录时清理草稿缓存与上一用户的现场
+  // 账号切换、退出登录或过期会话重载时清理草稿缓存与上一用户的现场
   useEffect(() => {
     const curUserId = user?.id ?? null
     const prevUserId = prevUserIdRef.current
@@ -786,7 +847,8 @@ export function TwoShotWorkshop({
       (curUserId !== null &&
         restoredUserIdRef.current !== null &&
         restoredUserIdRef.current !== curUserId) ||
-      (prevUserId !== null && curUserId === null)
+      (prevUserId !== null && curUserId === null) ||
+      (bootstrapLoaded && curUserId === null && restoredUserIdRef.current !== null)
     if (switchedAccount) {
       restoredUserIdRef.current = curUserId
       try {
@@ -817,7 +879,7 @@ export function TwoShotWorkshop({
     } else if (curUserId !== null && restoredUserIdRef.current === null) {
       restoredUserIdRef.current = curUserId
     }
-  }, [user?.id])
+  }, [bootstrapLoaded, user?.id])
 
   // 自动回收已被替换或清空的本地 ObjectURL
   useEffect(() => {
@@ -911,6 +973,7 @@ export function TwoShotWorkshop({
     const target = pendingJob
     let cancelled = false
     let round = 0
+    let consecutiveErrors = 0
 
     const poll = async () => {
       if (cancelled || !mountedRef.current) return
@@ -925,6 +988,7 @@ export function TwoShotWorkshop({
       }
       try {
         const { job } = await fetchGenerationByIdApi(target.jobId)
+        consecutiveErrors = 0
         if (cancelled || !mountedRef.current) return
         if (job.status === 'succeeded' && job.imageUrl) {
           const shot: SessionShot = {
@@ -967,10 +1031,34 @@ export function TwoShotWorkshop({
           void refreshBootstrap()
           return
         }
-        setProgressMsg(job.status === 'queued' ? '云端排队中…' : '正在绘制多人合影…')
+        if (job.status === 'queued') {
+          const ahead = Math.max(0, job.queueInfo?.aheadCount ?? 0)
+          setProgressMsg(ahead > 0 ? `云端排队中（前方 ${ahead} 项）…` : '云端排队中，即将开始绘制…')
+        } else {
+          setProgressMsg(job.liveProgress?.message || '正在绘制多人合影…')
+        }
         pollTimerRef.current = window.setTimeout(() => void poll(), 2500)
-      } catch {
+      } catch (err) {
         if (cancelled || !mountedRef.current) return
+        const isFatal =
+          err instanceof ApiError &&
+          (err.status === 401 || err.status === 403 || err.status === 404)
+        consecutiveErrors += 1
+        if (isFatal || consecutiveErrors >= 3) {
+          patchTwoShotDraft((prev) => ({ ...prev, pendingJob: null }))
+          setPendingJob(null)
+          setRunning(false)
+          setProgressMsg('')
+          const msg =
+            err instanceof ApiError && err.status === 401
+              ? '登录已失效，请重新登录'
+              : err instanceof ApiError && err.status === 404
+                ? '云端任务记录不存在'
+                : '网络连接中断，可稍后到「我的作品」查看成图'
+          setErrorMessage(msg)
+          toast.error(msg)
+          return
+        }
         pollTimerRef.current = window.setTimeout(() => void poll(), 3500)
       }
     }
@@ -1004,7 +1092,11 @@ export function TwoShotWorkshop({
       if (!prov.enabled || !prov.configured) continue
       for (const prof of prov.models) {
         if (!prof.enabled || !prof.configured) continue
-        const compat = getProfileModeCompatibility(prof, 'recipe', { textFallbackEnabled: false })
+        const compat = getProfileModeCompatibility(prof, 'recipe', {
+          textFallbackEnabled: false,
+          refCount: 2,
+          autoStitchSupported: true,
+        })
         if (!compat.compatible) continue
         const chosenRes =
           selectedResolutionByProfile[prof.profileId] ??
@@ -1054,6 +1146,7 @@ export function TwoShotWorkshop({
     }
     for (const h of recentSucceededWorks) {
       if (seen.has(h.id)) continue
+      if (h.snapshot?.sourceKind !== 'kit') continue
       const summary = h.recipeSummary || ''
       if (!summary.includes('合影')) continue
       seen.add(h.id)
@@ -1095,19 +1188,37 @@ export function TwoShotWorkshop({
   const activeLayoutSpec = TWO_SHOT_LAYOUTS.find((l) => l.id === layout) ?? TWO_SHOT_LAYOUTS[0]!
   const activeLayoutLabel = activeLayoutSpec.label
   const creditCost = activeBrush?.cost ?? 0
+  const loadedCastCount = activeSeats.filter((seat) => Boolean(castBySeat[seat])).length
   const totalRefCount =
-    castCount +
+    loadedCastCount +
     (layout === 'single' && compRef ? 1 : 0) +
     (layout !== 'photobooth' && sceneRef ? 1 : 0)
-  // shortcut: 前端按当前后端硬上限（Grok 5 / Seedream 6）提示，若后续后台透出单画笔 maxImages 可改为直接读取
+  const stitchedThreshold = activeBrush?.profile.stitchedAboveRefCount ?? null
+  const autoStitchSupported = Boolean(
+    activeBrush?.profile.needsStitchedSheet || typeof stitchedThreshold === 'number'
+  )
   const providerMaxRefs =
-    activeBrush?.providerId === 'grok' ? 5 : activeBrush?.providerId === 'seedream' ? 6 : 10
-  const exceedsBrushRefCap = Boolean(activeBrush && totalRefCount > providerMaxRefs)
+    activeBrush?.profile.maxRefImages ??
+    (activeBrush?.providerId === 'grok'
+      ? 5
+      : activeBrush?.providerId === 'seedream'
+        ? 6
+        : 10)
+  const exceedsBrushRefCap = Boolean(
+    activeBrush && !autoStitchSupported && totalRefCount > providerMaxRefs
+  )
+  const willAutoStitch = Boolean(
+    activeBrush &&
+      totalRefCount >= 2 &&
+      (platform.sendStitchedSheet ||
+        activeBrush.profile.needsStitchedSheet ||
+        (typeof stitchedThreshold === 'number' && totalRefCount > stitchedThreshold))
+  )
   const refLimitNotice =
     activeBrush && exceedsBrushRefCap
       ? `当前画笔最多接收 ${providerMaxRefs} 张参考图，已装入 ${totalRefCount} 张，请移除多余参考或切换画笔`
-      : activeBrush && activeBrush.profile.needsStitchedSheet
-        ? '当前画笔对多图支持较弱，建议切换其他画笔'
+      : willAutoStitch
+        ? '当前画笔将合并参考图生成，细节还原度可能略降，可切换多图画笔'
         : ''
 
   const setDraftForSlot = useCallback((slot: SlotTarget, draft: RoleDraft | null) => {
@@ -1359,7 +1470,7 @@ export function TwoShotWorkshop({
         label: title.trim().slice(0, 18) || fallback,
         sourceBadge:
           sourceBadge ||
-          (sourceKind === 'vault' ? '素材' : sourceKind === 'works' ? '作品集' : '画廊'),
+          (sourceKind === 'vault' ? '我的素材' : sourceKind === 'works' ? '我的作品' : '画廊'),
       })
       if (pickerTarget === 'compRef') {
         syncAspectRatioFromUrl(imageUrl)
@@ -1563,6 +1674,24 @@ export function TwoShotWorkshop({
         url: castUploaded[idx]!.url,
       }))
 
+      const recipeForGeneration = { portrait: null, costume: null, pose: null, extraImages }
+      let stitchedR2Key: string | undefined
+      if (willAutoStitch) {
+        setProgressMsg('正在拼合多角色参考图…')
+        const { dataUrlToBlob, stitchRecipeCanvas } = await import('@/services/aiGenerator')
+        const stitchMax = activeBrush.profile.maxInputSize
+        const stitchedDataUrl = await stitchRecipeCanvas(recipeForGeneration, {
+          sanitizeForCloud: true,
+          ...(stitchMax ? { maxWidth: stitchMax.width, maxHeight: stitchMax.height } : {}),
+        })
+        const stitchedRes = await uploadReferenceFileApi({
+          file: dataUrlToBlob(stitchedDataUrl),
+          filename: 'stitched.jpg',
+          purpose: 'stitched',
+        })
+        stitchedR2Key = stitchedRes.r2Key
+      }
+
       setProgressMsg('正在绘制多人合影…')
       const res = await startGenerationStreamApi(
         {
@@ -1572,12 +1701,14 @@ export function TwoShotWorkshop({
           kitLabel: summary.slice(0, 48),
           kitPayload,
           userPrompt: '',
+          sceneNote: chosenStory,
           provider: activeBrush.providerId,
           modelProfileId: activeBrush.profile.profileId,
           resolution: activeBrush.resolution ?? undefined,
           stylePreset: 'none',
           aspectRatio: chosenRatio,
-          recipe: { portrait: null, costume: null, pose: null, extraImages },
+          recipe: recipeForGeneration,
+          ...(stitchedR2Key ? { stitchedR2Key } : {}),
         },
         {
           signal: controller.signal,
@@ -1619,20 +1750,52 @@ export function TwoShotWorkshop({
           setPendingJob(nextPending)
           setProgressMsg(queuedMsg)
         }
+        let consecutiveErrors = 0
         for (let round = 0; round < 90; round++) {
           if (controller.signal.aborted || !mountedRef.current) return
           await new Promise((r) => window.setTimeout(r, 2500))
           if (controller.signal.aborted || !mountedRef.current) return
-          const { job } = await fetchGenerationByIdApi(res.job.id)
-          if (job.status === 'succeeded' && job.imageUrl) {
-            finalJob = job
+          let polledJob: GenerationHistoryItem
+          try {
+            const { job } = await fetchGenerationByIdApi(res.job.id)
+            polledJob = job
+            consecutiveErrors = 0
+          } catch (pollErr) {
+            const isFatal =
+              pollErr instanceof ApiError &&
+              (pollErr.status === 401 || pollErr.status === 403 || pollErr.status === 404)
+            consecutiveErrors += 1
+            if (isFatal || consecutiveErrors >= 6) {
+              throw new Error(
+                pollErr instanceof ApiError && pollErr.status === 401
+                  ? '登录状态已过期，请重新登录后查看进度'
+                  : '网络波动导致进度查询中断，请稍后在「我的作品」查看结果'
+              )
+            }
+            continue
+          }
+          if (polledJob.status === 'succeeded' && polledJob.imageUrl) {
+            finalJob = polledJob
             break
           }
-          if (job.status === 'failed' || job.status === 'cancelled') {
-            throw new Error(job.errorMessage || '合影生成失败，积分已全额退还')
+          if (polledJob.status === 'failed' || polledJob.status === 'cancelled') {
+            throw new Error(
+              polledJob.errorMessage ||
+                (polledJob.status === 'cancelled' ? '任务已取消' : '合影生成失败，积分已全额退还')
+            )
+          }
+          if (mountedRef.current) {
+            const nextAhead = Math.max(0, polledJob.queueInfo?.aheadCount ?? 0)
+            const nextMsg =
+              polledJob.status === 'queued'
+                ? nextAhead > 0
+                  ? `云端排队中（前方 ${nextAhead} 项）…`
+                  : '云端排队中…'
+                : polledJob.liveProgress?.message || '正在绘制多人合影…'
+            setProgressMsg(nextMsg)
           }
         }
-        if (!finalJob) throw new Error('生成超时，请稍后在作品集中查看')
+        if (!finalJob) throw new Error('生成超时，请稍后在「我的作品」中查看')
       }
 
       if (controller.signal.aborted) return
@@ -1784,12 +1947,12 @@ export function TwoShotWorkshop({
         onDragLeave={() => setDragTarget((cur) => (cur === slot ? null : cur))}
         onDrop={handleDropOnSlot(slot)}
         className={cn(
-          'min-w-0 flex-1 rounded-xl border transition-colors',
+          'min-w-0 flex-1 rounded-xl border p-1.5 transition-colors',
           isDropOver
             ? 'border-[#E5A918] bg-[#E5A918]/[0.06]'
             : draft
-              ? 'border-[#E5A918]/55 bg-card/90 p-1.5'
-              : 'border-dashed border-border/85 bg-secondary/25 p-1.5'
+              ? 'border-[#E5A918]/55 bg-card/90'
+              : 'border-dashed border-border/85 bg-secondary/25'
         )}
       >
         <input
@@ -1906,10 +2069,10 @@ export function TwoShotWorkshop({
         )}
       </header>
 
-      {/* 主工作区：与其余 AI 工具统一 12 列和纸玻璃双栏（左 5 列控台 + 右 7 列实时取景/成片台） */}
+      {/* 主工作区：与其余 4 个工坊统一 12 列和纸玻璃双栏（左 7 列实时取景/成片台 + 右 5 列控台与主按钮） */}
       <div className="grid items-start gap-5 lg:grid-cols-12 lg:gap-6">
-        {/* 左栏（5 列） */}
-        <section className="atelier-glass relative flex flex-col gap-5 rounded-[22px] p-4 sm:p-5 lg:col-span-5">
+        {/* 右栏（5 列，桌面端排右侧与其余工坊一致） */}
+        <section className="atelier-glass relative flex flex-col gap-5 rounded-[22px] p-4 sm:p-5 lg:order-2 lg:col-span-5">
           <span
             aria-hidden="true"
             className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px] rounded-t-[22px]"
@@ -1953,7 +2116,7 @@ export function TwoShotWorkshop({
 
             {user && userCharacters.length > 0 && (
               <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                <span className="shrink-0 text-xs font-medium text-muted-foreground">我的演员</span>
+                <span className="shrink-0 text-xs font-medium text-muted-foreground">我的演员卡</span>
                 {userCharacters.slice(0, 12).map((char) => {
                   const seatUrl = char.anchorUrl || char.coverUrl
                   const assignedSeat = activeSeats.find((s) => castBySeat[s]?.previewUrl === seatUrl)
@@ -1974,6 +2137,8 @@ export function TwoShotWorkshop({
                       <img
                         src={char.coverUrl}
                         alt={char.name}
+                        loading="lazy"
+                        decoding="async"
                         className="size-6 rounded-full object-cover object-top"
                       />
                       <span className="max-w-[72px] truncate">{char.name}</span>
@@ -1993,7 +2158,7 @@ export function TwoShotWorkshop({
               collisionDetection={closestCenter}
               onDragEnd={handleSeatDragEnd}
             >
-              <SortableContext items={[...activeSeats]} strategy={rectSortingStrategy}>
+              <SortableContext items={activeSeats as unknown as string[]} strategy={rectSortingStrategy}>
                 <div className="grid grid-cols-2 gap-2.5">
                   {activeSeats.map((seat) => (
                     <SortableSeatCard
@@ -2056,7 +2221,7 @@ export function TwoShotWorkshop({
             <div
               role="radiogroup"
               aria-label="成片形态"
-              className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+              className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4"
             >
               {TWO_SHOT_LAYOUTS.map((item) => {
                 const active = item.id === layout
@@ -2311,6 +2476,8 @@ export function TwoShotWorkshop({
                 setSelectedProvider(providerId)
                 setSelectedProfileForProvider(providerId, profileId)
               }}
+              refCount={Math.max(2, totalRefCount)}
+              autoStitchSupported={true}
               disabled={running}
               open={brushDrawerOpen}
               onOpenChange={setBrushDrawerOpen}
@@ -2361,10 +2528,10 @@ export function TwoShotWorkshop({
           </div>
         </section>
 
-        {/* 右栏（7 列）：通栏顶条 + 实时取景预览 / 成片台（首屏饱满 + 吸顶跟随） */}
+        {/* 左栏（7 列，桌面端排左侧与其余工坊一致）：通栏顶条 + 实时取景预览 / 成片台 */}
         <section
           ref={stageSectionRef}
-          className="atelier-glass relative flex min-h-[360px] flex-col overflow-hidden rounded-[22px] lg:sticky lg:top-20 lg:col-span-7 lg:min-h-[600px]"
+          className="atelier-glass relative flex min-h-[360px] flex-col overflow-hidden rounded-[22px] lg:order-1 lg:sticky lg:top-20 lg:col-span-7 lg:min-h-[600px]"
         >
           <span
             aria-hidden="true"
@@ -2782,6 +2949,8 @@ export function TwoShotWorkshop({
                       <img
                         src={shot.job.imageUrl}
                         alt={shot.summary}
+                        loading="lazy"
+                        decoding="async"
                         className="size-full object-cover"
                       />
                     </button>
@@ -2859,7 +3028,7 @@ export function TwoShotWorkshop({
                   onClick={handleSendToStudio}
                   className="h-8.5 rounded-full px-3 text-xs font-medium"
                 >
-                  <WandSparklesIcon className="size-3.5" />
+                  <SparklesIcon className="size-3.5" />
                   <span>发创作台</span>
                 </Button>
               </div>

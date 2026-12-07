@@ -176,6 +176,21 @@
     100% { opacity: 0; transform: translate3d(calc(var(--note-dx, 6px) * 1.15), -24px, 0px) rotate(0deg) scale(0.42); }
 }
 
+@keyframes st-open-voxel-step {
+    0% { opacity: 0; transform: translate3d(0px, 0px, 0px) scale(0.32) rotate(-14deg); }
+    18% { opacity: 0.96; transform: translate3d(calc(var(--vx-dx, 5px) * 0.55), calc(var(--vx-dy, -6px) * 0.55), 0px) scale(1.08) rotate(0deg); }
+    52% { opacity: 0.94; transform: translate3d(var(--vx-dx, 5px), var(--vx-dy, -6px), 0px) scale(1) rotate(0deg); }
+    78% { opacity: 0.78; transform: translate3d(calc(var(--vx-dx, 5px) * 1.25), calc(var(--vx-dy, -6px) * 1.25), 0px) scale(0.88) rotate(12deg); }
+    100% { opacity: 0; transform: translate3d(calc(var(--vx-dx, 5px) * 1.5), calc(var(--vx-dy, -6px) * 1.5), 0px) scale(0.32) rotate(22deg); }
+}
+
+@keyframes st-open-glyph-pulse {
+    0% { opacity: 0; transform: translate3d(0px, 2px, 0px) scale(0.45); }
+    22% { opacity: 0.95; transform: translate3d(calc(var(--vx-dx, 5px) * 0.45), calc(var(--vx-dy, -5px) * 0.45), 0px) scale(1.05); }
+    64% { opacity: 0.88; transform: translate3d(var(--vx-dx, 5px), var(--vx-dy, -5px), 0px) scale(0.98); }
+    100% { opacity: 0; transform: translate3d(calc(var(--vx-dx, 5px) * 1.25), calc(var(--vx-dy, -5px) * 1.25), 0px) scale(0.45); }
+}
+
 .st-sprite-perspective {
     perspective: 520px;
     perspective-origin: 50% 46%;
@@ -237,6 +252,14 @@
     opacity: 0;
     animation: st-muse-note-dance var(--note-dur, 3s) ease-in-out var(--note-delay, 0s) both infinite;
 }
+.st-open-voxel {
+    opacity: 0;
+    animation: st-open-voxel-step var(--vx-dur, 3s) cubic-bezier(0.22, 1, 0.36, 1) var(--vx-delay, 0s) both infinite;
+}
+.st-open-glyph {
+    opacity: 0;
+    animation: st-open-glyph-pulse var(--vx-dur, 3.2s) ease-in-out var(--vx-delay, 0s) both infinite;
+}
 
 .st-float-0 { animation: st-float-0 3.6s ease-in-out infinite; }
 .st-float-1 { animation: st-float-1 4.1s ease-in-out -1.1s infinite; }
@@ -274,7 +297,9 @@
     .st-muse-silk-comet,
     .st-muse-orbit-front,
     .st-muse-orbit-back,
-    .st-muse-note {
+    .st-muse-note,
+    .st-open-voxel,
+    .st-open-glyph {
         animation: none !important;
     }
     .st-sprite-rig {
@@ -451,6 +476,8 @@
 .is-offscreen .st-muse-orbit-front,
 .is-offscreen .st-muse-orbit-back,
 .is-offscreen .st-muse-note,
+.is-offscreen .st-open-voxel,
+.is-offscreen .st-open-glyph,
 .is-offscreen .st-float-0,
 .is-offscreen .st-float-1,
 .is-offscreen .st-float-2,

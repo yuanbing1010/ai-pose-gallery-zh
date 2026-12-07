@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import {
   type InfiniteData,
   keepPreviousData,
@@ -16,11 +16,12 @@ import {
   SparklesIcon,
   XIcon,
 } from 'lucide-react'
-import { motion } from 'motion/react'
 import { EmptyState } from '@/components/common/EmptyState'
 import { GalleryDensityControl } from '@/components/common/GalleryDensityControl'
+import { HorizontalFilterStrip } from '@/components/common/HorizontalFilterStrip'
 import { ImageViewer } from '@/components/common/ImageViewer'
 import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
+import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 import { GalleryDetailDialog } from '@/components/gallery/GalleryDetailDialog'
 import { GalleryMasonryCard } from '@/components/gallery/GalleryMasonryCard'
 import { GalleryMineSection } from '@/components/gallery/GalleryMineSection'
@@ -49,9 +50,9 @@ import {
   withdrawMyGalleryItemApi,
 } from '@/lib/apiClient'
 import { useGalleryDesktopCols } from '@/lib/galleryDensity'
-import { MOTION_SPRING_CRISP, prefersReducedMotionNow } from '@/lib/motionTokens'
+import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
-import { playBrassDialTick, playInkStamp, playMechanicalSwitch } from '@/lib/tactileFoley'
+import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { GALLERY_CATEGORIES } from '../../../shared/studio'
@@ -71,6 +72,7 @@ import {
   GALLERY_PAGE_SIZE,
   KIND_OPTIONS,
   MINE_PAGE_SIZE,
+  resolveGalleryRemixStudioMode,
   SORT_OPTIONS,
   type GalleryMainTab,
   type GalleryRemixOptions,
@@ -192,6 +194,7 @@ export function GalleryExperience() {
   const setSearchQuery = (next: string) => {
     pendingQueryRef.current = next.trim()
     updateGallerySearch({ q: next })
+    scrollGalleryToTop()
   }
 
   // 灵感画廊筛选状态（与 URL 查询参数双向同步）
@@ -269,7 +272,7 @@ export function GalleryExperience() {
           target.tagName === 'TEXTAREA' ||
           target.isContentEditable)
       if (isEditable || e.metaKey || e.ctrlKey || e.altKey) return
-      if (document.querySelector('[role="dialog"]')) return
+      if (document.querySelector('[data-slot="dialog-content"], [data-slot="alert-dialog-content"]')) return
       if (e.key === '/') {
         e.preventDefault()
         handleShortcutPublic('search')
@@ -374,7 +377,7 @@ export function GalleryExperience() {
   }, [urlItemId, publicItems, mySubmissions, myBookmarks])
 
   const deepLinkItemQuery = useQuery({
-    queryKey: ['gallery-item-detail', urlItemId],
+    queryKey: ['gallery-item-detail', urlItemId, user?.id ?? 'anon'],
     queryFn: () => fetchGalleryItemDetailApi(urlItemId!),
     enabled: Boolean(urlItemId && activeItemSnapshot?.id !== urlItemId && !localMatchedItem),
     retry: false,
@@ -497,8 +500,8 @@ export function GalleryExperience() {
             : old
       )
     }
-    queryClient.setQueryData<{ item: GalleryItemDTO }>(
-      ['gallery-item-detail', itemId],
+    queryClient.setQueriesData<{ item: GalleryItemDTO }>(
+      { queryKey: ['gallery-item-detail', itemId] },
       (old) => (old ? { item: { ...old.item, ...patch } } : old)
     )
   }
@@ -583,14 +586,42 @@ export function GalleryExperience() {
   const handleRemix = (item: GalleryItemDTO, options?: GalleryRemixOptions) => {
     applyGalleryRemix(item, options)
     setActiveItemSnapshot(null)
-    void navigate({ to: '/studio' })
+    const nextMode = resolveGalleryRemixStudioMode(item, options)
+    void navigate({ to: '/studio', search: { mode: nextMode } })
   }
+
+  const cardHandlersRef = useRef({
+    openDetail: handleOpenDetail,
+    toggleLike: handleToggleLike,
+    toggleBookmark: handleToggleBookmark,
+    remix: handleRemix,
+  })
+  useEffect(() => {
+    cardHandlersRef.current = {
+      openDetail: handleOpenDetail,
+      toggleLike: handleToggleLike,
+      toggleBookmark: handleToggleBookmark,
+      remix: handleRemix,
+    }
+  })
+  const stableOpenDetail = useCallback((item: GalleryItemDTO) => {
+    cardHandlersRef.current.openDetail(item)
+  }, [])
+  const stableToggleLike = useCallback((item: GalleryItemDTO) => {
+    void cardHandlersRef.current.toggleLike(item)
+  }, [])
+  const stableToggleBookmark = useCallback((item: GalleryItemDTO) => {
+    void cardHandlersRef.current.toggleBookmark(item)
+  }, [])
+  const stableRemix = useCallback((item: GalleryItemDTO, options?: GalleryRemixOptions) => {
+    cardHandlersRef.current.remix(item, options)
+  }, [])
 
   const handleWithdraw = async (item: GalleryItemDTO): Promise<boolean> => {
     setBusyMineId(item.id)
     try {
       await withdrawMyGalleryItemApi(item.id)
-      toast.success('已撤回公开展示')
+      toast.success(item.status === 'pending' ? '已撤回投稿审核' : '已撤回公开展示')
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['gallery-mine'] }),
         queryClient.invalidateQueries({ queryKey: ['gallery-public'] }),
@@ -645,7 +676,7 @@ export function GalleryExperience() {
             'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
             popoverFilterCount > 0
               ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
-              : 'atelier-glass text-foreground hover:border-foreground/35'
+              : 'border-border/80 bg-card/90 text-foreground hover:border-foreground/35'
           )}
         >
           <SlidersHorizontalIcon className="size-3.5" />
@@ -759,7 +790,7 @@ export function GalleryExperience() {
       <header className="relative w-full border-b border-border/75 py-3.5 sm:py-4">
         <div className="mx-auto flex w-full max-w-[1476px] flex-wrap items-center justify-between gap-3 px-3 sm:px-5 lg:px-7">
           <div className="flex items-center gap-3">
-            <h1 className="ed-display-serif text-2xl text-foreground sm:text-[38px]">
+            <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
               画廊
             </h1>
             {(() => {
@@ -779,47 +810,18 @@ export function GalleryExperience() {
             })()}
           </div>
 
-          <div role="tablist" aria-label="画廊分区" className="ks-recess flex shrink-0 items-center gap-1 rounded-full p-1">
-            {(
-              [
-                ['public', '广场'],
-                ['bookmarks', '收藏'],
-                ['submissions', '投稿'],
-              ] as const
-            ).map(([key, label], idx) => {
-              const active = mainTab === key
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    if (!active) {
-                      playMechanicalSwitch(0.96 + idx * 0.05)
-                      setMainTab(key)
-                    }
-                  }}
-                  className={cn(
-                    'relative inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs transition-colors sm:px-4',
-                    active
-                      ? 'font-semibold text-background dark:text-[#F5C443]'
-                      : 'font-medium text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="gallery-main-tab-pill"
-                      transition={prefersReducedMotionNow() ? { duration: 0 } : MOTION_SPRING_CRISP}
-                      aria-hidden="true"
-                      className="absolute inset-0 rounded-full bg-foreground shadow-sm dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
-                    />
-                  )}
-                  <span className="relative z-10">{label}</span>
-                </button>
-              )
-            })}
-          </div>
+          <SegmentedTabs
+            items={[
+              { id: 'public' as const, label: '广场' },
+              { id: 'bookmarks' as const, label: '收藏' },
+              { id: 'submissions' as const, label: '投稿' },
+            ]}
+            value={mainTab}
+            onChange={setMainTab}
+            layoutId="gallery-main-tab-pill"
+            ariaLabel="画廊分区"
+            foley="switch"
+          />
         </div>
       </header>
 
@@ -827,9 +829,9 @@ export function GalleryExperience() {
       {mainTab === 'public' ? (
         <>
           {/* 通栏吸顶工具栏：分类 + 搜索 + 换一批 + 筛选 + 列数（无缝贴合顶栏底部，滚动不夹缝露图） */}
-          <div className="w-full border-b border-border/60 bg-background/94 backdrop-blur-md lg:sticky lg:top-[4.5rem] lg:z-20">
+          <div className="w-full border-b border-border/60 bg-background/94 backdrop-blur-md lg:sticky lg:top-[68px] lg:z-20">
             <div className="mx-auto flex w-full max-w-[1476px] flex-col gap-3 px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 lg:px-7 lg:pt-3.5 lg:pb-3">
-              <div className="ed-fade-mask-x no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overscroll-x-contain pr-10">
+              <HorizontalFilterStrip className="min-w-0 flex-1">
                 {(['全部', ...GALLERY_CATEGORIES] as const).map((cat) => {
                   const active = categoryFilter === cat
                   return (
@@ -845,15 +847,15 @@ export function GalleryExperience() {
                       className={cn(
                         'inline-flex h-8.5 shrink-0 cursor-pointer items-center rounded-full border px-3.5 text-xs whitespace-nowrap transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]',
                         active
-                          ? 'border-[#E5A918]/70 bg-[#E5A918]/18 font-semibold text-foreground dark:text-[#F5C443]'
-                          : 'atelier-glass font-medium text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+                          ? 'border-foreground bg-foreground font-semibold text-background dark:border-[#E5A918]/70 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
+                          : 'border-border/80 bg-card/90 font-medium text-muted-foreground hover:border-foreground/30 hover:text-foreground'
                       )}
                     >
                       {cat === '全部' ? '全部分类' : cat}
                     </button>
                   )
                 })}
-              </div>
+              </HorizontalFilterStrip>
 
               <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto">
                 <form
@@ -879,7 +881,7 @@ export function GalleryExperience() {
                       }
                     }}
                     placeholder="搜索作品或作者…"
-                    className="atelier-glass h-9 w-full rounded-full pr-7 pl-9 text-base shadow-none sm:w-52 sm:text-xs lg:w-60"
+                    className="h-9 w-full rounded-full border-border/80 bg-card/90 pr-7 pl-9 text-base shadow-none sm:w-52 sm:text-xs lg:w-60"
                   />
                   {searchInput && (
                     <button
@@ -902,7 +904,7 @@ export function GalleryExperience() {
                     title="换一批推荐"
                     aria-label="换一批"
                     onClick={rerollShuffle}
-                    className="atelier-glass inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-foreground transition-[scale,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/35 active:scale-[0.96]"
+                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-3 text-xs font-medium text-foreground transition-[scale,border-color,color] duration-150 ease-[var(--ease-out)] hover:border-foreground/35 active:scale-[0.96]"
                   >
                     <ShuffleIcon
                       className={cn(
@@ -1101,10 +1103,10 @@ export function GalleryExperience() {
                         key={item.id}
                         item={item}
                         index={idx}
-                        onOpenDetail={handleOpenDetail}
-                        onToggleLike={(it) => void handleToggleLike(it)}
-                        onToggleBookmark={(it) => void handleToggleBookmark(it)}
-                        onRemix={handleRemix}
+                        onOpenDetail={stableOpenDetail}
+                        onToggleLike={stableToggleLike}
+                        onToggleBookmark={stableToggleBookmark}
+                        onRemix={stableRemix}
                       />
                     ))}
                   </div>
@@ -1116,6 +1118,17 @@ export function GalleryExperience() {
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <LoaderCircleIcon className="size-3.5 animate-spin" />
                     <span>加载更多作品…</span>
+                  </div>
+                ) : publicQuery.isFetchNextPageError ? (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <span>加载更多作品失败</span>
+                    <button
+                      type="button"
+                      onClick={() => void publicQuery.fetchNextPage()}
+                      className="inline-flex h-7 cursor-pointer items-center rounded-full border border-border bg-card px-3 font-semibold text-foreground hover:bg-secondary"
+                    >
+                      重试加载
+                    </button>
                   </div>
                 ) : !hasMorePublic && publicItems.length > 0 ? (
                   <span className="text-xs text-muted-foreground">
@@ -1153,10 +1166,10 @@ export function GalleryExperience() {
           }}
           onSwitchToPublic={() => setMainTab('public')}
           onOpenAuth={() => openAuthModal('login')}
-          onOpenDetail={handleOpenDetail}
-          onToggleLike={(it) => void handleToggleLike(it)}
-          onToggleBookmark={(it) => void handleToggleBookmark(it)}
-          onRemix={handleRemix}
+          onOpenDetail={stableOpenDetail}
+          onToggleLike={stableToggleLike}
+          onToggleBookmark={stableToggleBookmark}
+          onRemix={stableRemix}
           onRetryBookmarks={() => void bookmarksQuery.refetch()}
           onLoadMoreBookmarks={() => void bookmarksQuery.fetchNextPage()}
           onRetrySubmissions={() => void mineQuery.refetch()}
@@ -1236,11 +1249,17 @@ export function GalleryExperience() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {pendingMineAction?.type === 'withdraw' ? '确认撤回公开展示？' : '确认删除此投稿记录？'}
+              {pendingMineAction?.type === 'withdraw'
+                ? pendingMineAction.item.status === 'pending'
+                  ? '确认撤回投稿审核？'
+                  : '确认撤回公开展示？'
+                : '确认删除此投稿记录？'}
             </AlertDialogTitle>
             <AlertDialogDescription className="text-xs leading-relaxed">
               {pendingMineAction?.type === 'withdraw'
-                ? `撤回后「${cleanGalleryTitle(pendingMineAction.item.title)}」将从画廊下架（你的云端原始作品仍会保留）。`
+                ? pendingMineAction.item.status === 'pending'
+                  ? `撤回后「${cleanGalleryTitle(pendingMineAction.item.title)}」将取消审核（你的云端原始作品仍会保留）。`
+                  : `撤回后「${cleanGalleryTitle(pendingMineAction.item.title)}」将从画廊下架（你的云端原始作品仍会保留）。`
                 : `将永久删除投稿「${cleanGalleryTitle(pendingMineAction?.item.title)}」及其点赞、评论记录，删除后不可恢复。`}
             </AlertDialogDescription>
           </AlertDialogHeader>

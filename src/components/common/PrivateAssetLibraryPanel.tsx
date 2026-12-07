@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { motion } from 'motion/react'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -16,7 +16,6 @@ import {
   SparklesIcon,
   Trash2Icon,
   UploadIcon,
-  UsersRoundIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
@@ -43,7 +42,6 @@ import {
 } from '@/lib/apiClient'
 import { CARD_ACCENT_PALETTES, type CardAccent } from '@/lib/cardAccents'
 import { galleryGridClassName, type GalleryDesktopCols } from '@/lib/galleryDensity'
-import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { downloadFileName, uploadedReferences } from '@/lib/recipeImages'
 import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
@@ -218,9 +216,14 @@ export function LibraryScopeToggle({
   onChange: (next: LibraryScope) => void
 }) {
   return (
-    <div className="inline-flex h-10 shrink-0 items-center rounded-full border border-border bg-card p-0.5">
+    <div
+      role="group"
+      aria-label="图库范围"
+      className="inline-flex h-10 shrink-0 items-center rounded-full border border-border bg-card p-0.5"
+    >
       <button
         type="button"
+        aria-pressed={value === 'public'}
         onClick={() => {
           playBrassDialTick()
           onChange('public')
@@ -236,6 +239,7 @@ export function LibraryScopeToggle({
       </button>
       <button
         type="button"
+        aria-pressed={value === 'private'}
         onClick={() => {
           playBrassDialTick()
           onChange('private')
@@ -247,7 +251,12 @@ export function LibraryScopeToggle({
             : 'text-muted-foreground hover:text-foreground'
         )}
       >
-        <FolderHeartIcon className="size-3.5 text-[#D9381E]" />
+        <FolderHeartIcon
+          className={cn(
+            'size-3.5',
+            value === 'private' ? 'text-current' : 'text-[#D9381E]'
+          )}
+        />
         <span>我的素材</span>
       </button>
     </div>
@@ -268,6 +277,7 @@ export function PrivateAssetLibraryPanel({
   onClearSearch?: () => void
 }) {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { user, recipe } = useStudioShallow((s) => ({
     user: s.user,
     recipe: s.recipe,
@@ -336,6 +346,14 @@ export function PrivateAssetLibraryPanel({
   useEffect(() => {
     if (!effectiveViewerOpen || viewerIndex === null || visibleAssets.length <= 1) return
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return
+      }
       if (viewerStageMode === 'zoom') return
       if (e.key === 'ArrowRight') {
         e.preventDefault()
@@ -410,6 +428,7 @@ export function PrivateAssetLibraryPanel({
         })
       }
       setAssets((prev) => [created.asset, ...prev])
+      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
       playInkStamp()
       toast.success(`已上传到我的${dimName}素材`)
     } catch (err) {
@@ -439,6 +458,7 @@ export function PrivateAssetLibraryPanel({
         itemId: `priv_${asset.id}`,
         label: asset.title,
         url: asset.imageUrl,
+        r2Key: asset.r2Key ?? undefined,
       })
       playInkStamp()
       setViewerOpen(false)
@@ -483,6 +503,7 @@ export function PrivateAssetLibraryPanel({
       if (res.asset) {
         setAssets((prev) => prev.map((a) => (a.id === asset.id ? res.asset! : a)))
       }
+      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
       toast.success('已重命名')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '重命名失败')
@@ -500,6 +521,7 @@ export function PrivateAssetLibraryPanel({
       await deleteUserAssetApi(target.id)
       removeRecipeAssetByUrl(target.imageUrl || '', target.id)
       setAssets((prev) => prev.filter((a) => a.id !== target.id))
+      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
       setPendingDelete(null)
       setViewerOpen(false)
       setViewerNav({ index: null, dir: 1 })
@@ -633,7 +655,7 @@ export function PrivateAssetLibraryPanel({
             return (
               <figure
                 key={asset.id}
-                className="group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.985] motion-reduce:transform-none"
+                className="group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 motion-reduce:transform-none"
               >
                 <div
                   className={cn(
@@ -694,18 +716,18 @@ export function PrivateAssetLibraryPanel({
                           'flex size-7 items-center justify-center rounded-full shadow-sm transition-colors sm:size-7.5',
                           active
                             ? 'bg-[#C42F16] text-white ring-2 ring-background'
-                            : 'ks-liquid-glass-dark hover:bg-[#C42F16]'
+                            : 'bg-[#121110]/82 text-[#f7f4ec] ring-1 ring-white/18 hover:bg-[#C42F16]'
                         )}
                       >
-                        <motion.span
+                        <span
                           key={active ? 'checked' : 'plus'}
-                          initial={false}
-                          animate={active ? { scale: [0.8, 1.12, 1] } : { scale: 1 }}
-                          transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
-                          className="inline-flex items-center justify-center"
+                          className={cn(
+                            'inline-flex items-center justify-center',
+                            active && 'pick-pop-anim'
+                          )}
                         >
                           {active ? <CheckIcon className="size-3.5 stroke-[2.5]" /> : <PlusIcon className="size-3.5" />}
-                        </motion.span>
+                        </span>
                       </span>
                     </button>
                   </div>
@@ -910,12 +932,7 @@ export function PrivateAssetLibraryPanel({
                   <div className="text-xs font-medium tracking-wide text-muted-foreground">
                     直接用于创作
                   </div>
-                  <div
-                    className={cn(
-                      'grid gap-2',
-                      dimension === 'pose' ? 'grid-cols-2' : 'grid-cols-1'
-                    )}
-                  >
+                  <div className="grid grid-cols-1 gap-2">
                     <button
                       type="button"
                       onClick={() => {
@@ -924,6 +941,7 @@ export function PrivateAssetLibraryPanel({
                           itemId: `priv_${currentAsset.id}`,
                           label: currentAsset.title,
                           url: imageUrl,
+                          r2Key: currentAsset.r2Key ?? undefined,
                         })
                         setViewerOpen(false)
                         void navigate({ to: '/studio' })
@@ -933,22 +951,6 @@ export function PrivateAssetLibraryPanel({
                       <SparklesIcon className="size-3.5 text-muted-foreground" />
                       <span>创作台转绘</span>
                     </button>
-                    {dimension === 'pose' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setViewerOpen(false)
-                          void navigate({
-                            to: '/group-shot',
-                            search: { compRef: imageUrl, compLabel: currentAsset.title },
-                          })
-                        }}
-                        className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
-                      >
-                        <UsersRoundIcon className="size-3.5 text-muted-foreground" />
-                        <span>用此姿势拍合影</span>
-                      </button>
-                    )}
                   </div>
                 </div>
               ) : undefined
@@ -978,7 +980,7 @@ export function PrivateAssetLibraryPanel({
                 e.preventDefault()
                 void handleDeleteConfirm()
               }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              className="bg-destructive text-white hover:bg-destructive/90"
             >
               {deleting ? '删除中…' : '确认删除'}
             </AlertDialogAction>

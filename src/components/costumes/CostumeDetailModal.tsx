@@ -356,7 +356,7 @@ export function CostumeDetailModal({
                       onClick={() => onSelectSimilar(simIdx)}
                       className={cn(
                         'group relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-lg border border-border transition-[transform,border-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/45 active:scale-[0.96]',
-                        sim.source === 'shisei' ? 'bg-[#E6E6E8] dark:bg-[#232328]' : 'bg-muted/40'
+                        sim.source === 'shisei' ? 'bg-[#ECE9E2] dark:bg-[#1E1D1A]' : 'bg-muted/40'
                       )}
                     >
                       <img

@@ -10,11 +10,10 @@ import {
   ImageIcon,
   ImageOffIcon,
   RotateCwIcon,
-  UsersRoundIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ANGLES, posesQuery } from '@/api/gallery'
 import { EmptyState } from '@/components/common/EmptyState'
 import { GalleryDensityControl } from '@/components/common/GalleryDensityControl'
@@ -52,6 +51,113 @@ import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import type { PoseGroup, PoseItem } from '@/types/gallery'
 
+const POSE_CRIMSON_MUTED_ACCENT = {
+  ...getPoseAccent('双人缠绵', '双人缠绵'),
+  dot: 'bg-[#9B4D5B]',
+}
+
+const PoseGridCard = memo(function PoseGridCard({
+  group,
+  item,
+  gIdx,
+  activeLayerIsDepth,
+  picked,
+  secondaryPickedLabel,
+  isRedrawPick,
+  angle,
+  onPick,
+  onOpenViewer,
+}: {
+  group: PoseGroup
+  item: PoseItem
+  gIdx: number
+  activeLayerIsDepth: boolean
+  picked: boolean
+  secondaryPickedLabel?: string
+  isRedrawPick: boolean
+  angle: string
+  onPick: (item: PoseItem, isDepth: boolean) => void
+  onOpenViewer: (groupIndex: number, item: PoseItem) => void
+}) {
+  const isCardPose = item.source === 'x-community'
+  const rawAccent = getPoseAccent(group.category, group.system, gIdx)
+  const accent = rawAccent.dot === 'bg-[#D9381E]' ? POSE_CRIMSON_MUTED_ACCENT : rawAccent
+  const bounds = getPoseFrameBounds(item.id)
+  const frontSrc = referenceImageUrl(poseThumbPath(item, activeLayerIsDepth))
+  const showExplicitAngle = Boolean(angle || (item.id !== group.order[0]?.id && item.角度))
+
+  const handlePickToggle = useCallback(() => {
+    onPick(item, activeLayerIsDepth)
+  }, [onPick, item, activeLayerIsDepth])
+
+  const handleOpen = useCallback(() => {
+    onOpenViewer(gIdx, item)
+  }, [onOpenViewer, gIdx, item])
+
+  return (
+    <GalleryHoloCard
+      title={group.name}
+      index={gIdx % 60}
+      picked={picked}
+      accent={accent}
+      footerMeta={
+        showExplicitAngle
+          ? item.角度 || angle
+          : group.order.length > 1
+            ? `${group.order.length}视角`
+            : undefined
+      }
+      secondaryPickedLabel={secondaryPickedLabel}
+      pickLabel={isRedrawPick ? '选为参考' : '加入配方'}
+      pickedLabel={isRedrawPick ? '已选为参考' : '移除已选'}
+      onPickToggle={handlePickToggle}
+      onOpenViewer={handleOpen}
+      media={
+        isCardPose ? (
+          <div className="relative aspect-square w-full overflow-hidden bg-[#F4F1EA] dark:bg-[#1E1D1A]">
+            <PoseCardImage
+              key={frontSrc}
+              src={frontSrc}
+              alt={group.name}
+              loading={gIdx < 6 ? 'eager' : 'lazy'}
+              fetchPriority={gIdx < 4 ? 'high' : undefined}
+              className="pointer-events-none block size-full select-none object-contain"
+            />
+          </div>
+        ) : (
+          <div
+            style={{ aspectRatio: `${POSE_THUMB_WIDTH} / ${bounds.cropH}` }}
+            className={cn(
+              'relative w-full overflow-hidden',
+              activeLayerIsDepth ? 'bg-[#22211E]' : 'bg-[#FAF9F5] dark:bg-[#E7E4DC]'
+            )}
+          >
+            <PoseCardImage
+              key={frontSrc}
+              src={frontSrc}
+              alt={group.name}
+              loading={gIdx < 6 ? 'eager' : 'lazy'}
+              fetchPriority={gIdx < 4 ? 'high' : undefined}
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: `${-(bounds.y1 / bounds.cropH) * 100}%`,
+                width: '100%',
+                height: `${(POSE_THUMB_HEIGHT / bounds.cropH) * 100}%`,
+                maxWidth: 'none',
+              }}
+              className={cn(
+                'pointer-events-none block select-none object-cover',
+                !activeLayerIsDepth && 'dark:brightness-[0.88] dark:contrast-[1.04] dark:sepia-[0.06]'
+              )}
+            />
+          </div>
+        )
+      }
+    />
+  )
+})
+
 export interface PosesSearchParams {
   line?: string
   source?: PoseSourceFilter
@@ -78,7 +184,8 @@ export const Route = createFileRoute('/poses')({
     if (raw.pickFor === 'redraw') out.pickFor = 'redraw'
     return out
   },
-  loader: ({ context }) => context.queryClient.ensureQueryData(posesQuery),
+  loader: ({ context, preload }) =>
+    preload ? undefined : context.queryClient.ensureQueryData(posesQuery),
   pendingComponent: () => (
     <div className="space-y-5">
       <div className="flex flex-col justify-between gap-4 border-b border-border/80 pb-5 lg:flex-row lg:items-end">
@@ -437,7 +544,11 @@ function PosesPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return
-      if (viewer && viewerOpen) {
+      const target = e.target as HTMLElement | null
+      const typing =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      if (!typing && viewer && viewerOpen) {
         const viewerHasDepth = viewer.item.source !== 'x-community' && hasPoseDepthMap(viewer.item)
         const activeStageMode = viewerStageMode === 'compare' && !viewerHasDepth ? 'frame' : viewerStageMode
         if (activeStageMode === 'zoom' || activeStageMode === 'compare') return
@@ -476,10 +587,6 @@ function PosesPage() {
         }
       }
 
-      const target = e.target as HTMLElement | null
-      const typing =
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
       const hasOpenDialog = Boolean(document.querySelector('[role="dialog"]'))
 
       if (
@@ -562,6 +669,23 @@ function PosesPage() {
     }
     return columns
   }, [filteredGroups, shown, masonryCols, angle, q])
+
+  const poseCardHandlersRef = useRef({
+    pick: handlePickPose,
+    open: openViewer,
+  })
+  useEffect(() => {
+    poseCardHandlersRef.current = {
+      pick: handlePickPose,
+      open: openViewer,
+    }
+  })
+  const handlePoseCardPick = useCallback((item: PoseItem, isDepth: boolean) => {
+    poseCardHandlersRef.current.pick(item, isDepth)
+  }, [])
+  const handlePoseCardOpenViewer = useCallback((groupIndex: number, item: PoseItem) => {
+    poseCardHandlersRef.current.open({ groupIndex, item })
+  }, [])
 
   const lineShortLabel = (label: string) =>
     label
@@ -742,7 +866,7 @@ function PosesPage() {
               setSourceFilter('all')
               setShown(60)
             }}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-foreground bg-foreground px-3 py-1.5 text-xs font-medium text-background transition-opacity hover:opacity-90 dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]"
+            className="inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-foreground bg-foreground px-3.5 text-xs font-medium text-background transition-opacity hover:opacity-90 dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]"
           >
             <span>来源：{allPoseSources.find((s) => s.id === sourceFilter)?.label || sourceFilter}</span>
             <XIcon className="size-3" />
@@ -757,7 +881,7 @@ function PosesPage() {
             setShown(60)
           }}
           className={cn(
-            'shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+            'inline-flex h-8.5 shrink-0 cursor-pointer items-center rounded-full border px-3.5 text-xs font-medium transition-colors',
             activeCategory === 'all'
               ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
               : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
@@ -778,7 +902,7 @@ function PosesPage() {
                 setShown(60)
               }}
               className={cn(
-                'shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                'inline-flex h-8.5 shrink-0 cursor-pointer items-center rounded-full border px-3.5 text-xs font-medium transition-colors',
                 isActive
                   ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                   : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
@@ -828,76 +952,19 @@ function PosesPage() {
                 const secondaryPickedLabel = picked
                   ? undefined
                   : getSecondaryPickedLabel(group, item, activeLayerIsDepth)
-                const rawAccent = getPoseAccent(group.category, group.system, gIdx)
-                // 未选卡片避免使用与「已选」朱红撞色的圆点
-                const accent =
-                  rawAccent.dot === 'bg-[#D9381E]'
-                    ? { ...rawAccent, dot: 'bg-[#9B4D5B]' }
-                    : rawAccent
-                const bounds = getPoseFrameBounds(item.id)
-                const frontSrc = referenceImageUrl(poseThumbPath(item, activeLayerIsDepth))
-                const showExplicitAngle = Boolean(angle || (item.id !== group.order[0]?.id && item.角度))
                 return (
-                  <GalleryHoloCard
+                  <PoseGridCard
                     key={group.key}
-                    title={group.name}
-                    index={gIdx % 60}
+                    group={group}
+                    item={item}
+                    gIdx={gIdx}
+                    activeLayerIsDepth={activeLayerIsDepth}
                     picked={picked}
-                    accent={accent}
-                    footerMeta={
-                      showExplicitAngle
-                        ? item.角度 || angle
-                        : group.order.length > 1
-                          ? `${group.order.length}视角`
-                          : undefined
-                    }
                     secondaryPickedLabel={secondaryPickedLabel}
-                    pickLabel={isRedrawPick ? '选为参考' : '加入配方'}
-                    pickedLabel={isRedrawPick ? '已选为参考' : '已选入'}
-                    onPickToggle={() => handlePickPose(item, activeLayerIsDepth)}
-                    onOpenViewer={() => openViewer({ groupIndex: gIdx, item })}
-                    media={
-                      isCardPose ? (
-                        <div className="relative aspect-square w-full overflow-hidden bg-[#F4F1EA] dark:bg-[#232328]">
-                          <PoseCardImage
-                            key={frontSrc}
-                            src={frontSrc}
-                            alt={group.name}
-                            loading={gIdx < 6 ? 'eager' : 'lazy'}
-                            fetchPriority={gIdx < 4 ? 'high' : undefined}
-                            className="pointer-events-none block size-full select-none object-contain"
-                          />
-                        </div>
-                      ) : (
-                        <div
-                          style={{ aspectRatio: `${POSE_THUMB_WIDTH} / ${bounds.cropH}` }}
-                          className={cn(
-                            'relative w-full overflow-hidden',
-                            activeLayerIsDepth ? 'bg-[#2B2B32]' : 'bg-[#FAF9F5] dark:bg-[#E7E4DC]'
-                          )}
-                        >
-                          <PoseCardImage
-                            key={frontSrc}
-                            src={frontSrc}
-                            alt={group.name}
-                            loading={gIdx < 6 ? 'eager' : 'lazy'}
-                            fetchPriority={gIdx < 4 ? 'high' : undefined}
-                            style={{
-                              position: 'absolute',
-                              left: 0,
-                              top: `${-(bounds.y1 / bounds.cropH) * 100}%`,
-                              width: '100%',
-                              height: `${(POSE_THUMB_HEIGHT / bounds.cropH) * 100}%`,
-                              maxWidth: 'none',
-                            }}
-                            className={cn(
-                              'pointer-events-none block select-none object-cover',
-                              !activeLayerIsDepth && 'dark:brightness-[0.88] dark:contrast-[1.04] dark:sepia-[0.06]'
-                            )}
-                          />
-                        </div>
-                      )
-                    }
+                    isRedrawPick={isRedrawPick}
+                    angle={angle}
+                    onPick={handlePoseCardPick}
+                    onOpenViewer={handlePoseCardOpenViewer}
                   />
                 )
               })}
@@ -1202,31 +1269,6 @@ function PosesPage() {
                     </dd>
                   </dl>
                 </div>
-
-                {!isRedrawPick && (
-                  <div className="space-y-2">
-                    <div className="text-xs font-medium tracking-wide text-muted-foreground">
-                      用于多人创作
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setViewerOpen(false)
-                        void navigate({
-                          to: '/group-shot',
-                          search: {
-                            compRef: referenceImageUrl(poseImagePath(it, false)),
-                            compLabel: it.姿势名称,
-                          },
-                        })
-                      }}
-                      className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
-                    >
-                      <UsersRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                      <span>用此姿势拍合影</span>
-                    </button>
-                  </div>
-                )}
               </div>
             }
           />

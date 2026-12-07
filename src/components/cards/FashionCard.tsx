@@ -1,8 +1,7 @@
 import { memo, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
-import { motion } from 'motion/react'
 import { CheckIcon, ImageOffIcon, LayersIcon, PlusIcon, RotateCwIcon } from 'lucide-react'
 import { isContainCostumeSource } from '@/lib/costumeSources'
-import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
+import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import { playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -11,17 +10,19 @@ import type { CostumeItem } from '@/types/gallery'
 export interface FashionCardProps {
   item: CostumeItem
   index?: number
+  listIndex?: number
   aspect?: '2/3' | '3/4'
   pickMode?: 'recipe' | 'redraw'
   picked: boolean
   secondaryPickedLabel?: string
   eager?: boolean
-  onTogglePick: () => void
-  onOpenViewer: () => void
+  onTogglePick: (item: CostumeItem) => void
+  onOpenViewer: (index: number) => void
 }
 
 export const FashionCard = memo(function FashionCard({
   item,
+  listIndex = 0,
   aspect = '2/3',
   pickMode = 'recipe',
   picked,
@@ -57,7 +58,7 @@ export const FashionCard = memo(function FashionCard({
   const handleTogglePick = (e: MouseEvent) => {
     e.stopPropagation()
     playInkStamp()
-    onTogglePick()
+    onTogglePick(item)
   }
 
   const handlePointerEnter = () => {
@@ -87,7 +88,7 @@ export const FashionCard = memo(function FashionCard({
   }
 
   return (
-    <figure className="md-tile-enter group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.985] motion-reduce:transform-none">
+    <figure className="cv-card md-tile-enter group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.985] motion-reduce:transform-none">
       <div
         ref={cardRef}
         onPointerEnter={handlePointerEnter}
@@ -122,7 +123,7 @@ export const FashionCard = memo(function FashionCard({
             'relative w-full overflow-hidden',
             aspect === '3/4' ? 'aspect-[3/4]' : 'aspect-[2/3]',
             isShisei
-              ? 'bg-[#E6E6E8] dark:bg-[#232328]'
+              ? 'bg-[#ECE9E2] dark:bg-[#1E1D1A]'
               : 'bg-muted/35'
           )}
         >
@@ -147,7 +148,7 @@ export const FashionCard = memo(function FashionCard({
             <button
               type="button"
               aria-label={`查看服装详情：${item.服装名称}`}
-              onClick={onOpenViewer}
+              onClick={() => onOpenViewer(listIndex)}
               className="relative block size-full cursor-zoom-in overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-inset"
             >
               <img
@@ -168,7 +169,7 @@ export const FashionCard = memo(function FashionCard({
 
           {picked && viewCount > 1 && (
             <div className="pointer-events-none absolute bottom-2 left-2 z-[4] opacity-100 transition-opacity duration-200 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100">
-              <span className="ks-liquid-glass-dark inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-xs font-medium">
+              <span className="inline-flex h-6 items-center gap-1 rounded-full bg-[#121110]/82 px-2 font-mono text-xs font-medium text-[#f7f4ec] shadow-sm ring-1 ring-white/18">
                 <LayersIcon className="size-3" />
                 <span>{viewCount}</span>
               </span>
@@ -209,18 +210,18 @@ export const FashionCard = memo(function FashionCard({
                 'flex size-8 items-center justify-center rounded-full shadow-sm transition-colors sm:size-7.5',
                 picked
                   ? 'bg-[#C42F16] text-white ring-2 ring-background'
-                  : 'ks-liquid-glass-dark hover:bg-[#C42F16]'
+                  : 'bg-[#121110]/82 text-[#f7f4ec] ring-1 ring-white/18 hover:bg-[#C42F16]'
               )}
             >
-              <motion.span
+              <span
                 key={picked ? 'checked' : 'plus'}
-                initial={false}
-                animate={picked ? { scale: [0.8, 1.12, 1] } : { scale: 1 }}
-                transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
-                className="inline-flex items-center justify-center"
+                className={cn(
+                  'inline-flex items-center justify-center',
+                  picked && 'pick-pop-anim'
+                )}
               >
                 {picked ? <CheckIcon className="size-3.5 stroke-[2.5]" /> : <PlusIcon className="size-3.5" />}
-              </motion.span>
+              </span>
             </span>
           </button>
         </div>
@@ -228,7 +229,7 @@ export const FashionCard = memo(function FashionCard({
         <button
           type="button"
           title={item.服装名称}
-          onClick={onOpenViewer}
+          onClick={() => onOpenViewer(listIndex)}
           className="w-full cursor-zoom-in border-t border-border/80 bg-card px-3 py-2 text-left transition-colors hover:bg-muted/35"
         >
           <div className="flex items-center justify-between gap-2">

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   type ReactNode,
@@ -107,9 +108,9 @@ export function InteractiveRecipeFan({
 
         const frameClass =
           variant === 'darkroom'
-            ? 'rounded-2xl border border-white/15 bg-zinc-950/90 shadow-[0_18px_40px_rgba(0,0,0,0.6)]'
+            ? 'rounded-2xl border border-white/15 bg-[#121110]/90 shadow-[0_18px_40px_rgba(0,0,0,0.6)]'
             : variant === 'lookbook'
-              ? 'rounded-[22px] border-[3px] border-white bg-white shadow-[0_14px_34px_rgba(0,0,0,0.12)] dark:border-zinc-800 dark:bg-zinc-900'
+              ? 'rounded-[22px] border-[3px] border-white bg-white shadow-[0_14px_34px_rgba(0,0,0,0.12)] dark:border-[#2C2A26] dark:bg-[#1A1916]'
               : variant === 'editorial'
                 ? 'rounded-2xl border border-border bg-card shadow-lg'
                 : 'rounded-xl border border-border bg-card shadow-md'
@@ -176,7 +177,7 @@ export function InteractiveRecipeFan({
                   className={cn(
                     'h-full w-full transition-transform duration-240 ease-[var(--ease-out)] group-hover:scale-105 motion-reduce:transform-none motion-reduce:transition-none',
                     card.isDepth
-                      ? 'bg-[#2B2B32] object-contain p-1'
+                      ? 'bg-[#22211E] object-contain p-1'
                       : card.isContain
                         ? 'bg-muted/60 object-contain p-1 dark:bg-[#DFDCD4] dark:brightness-[0.86] dark:contrast-[0.96]'
                         : 'object-cover object-top dark:brightness-[0.9] dark:contrast-[0.97]'
@@ -248,14 +249,17 @@ export function DarkroomExposureReveal({
   const prefersReduced = useReducedMotion()
   const imgRef = useRef<HTMLImageElement | null>(null)
 
+  const onImageReadyEvent = useEffectEvent(() => {
+    onImageReady?.()
+  })
+
   useEffect(() => {
-    if (!onImageReady) return
     const img = imgRef.current
     if (img && img.complete && img.naturalWidth > 0) {
-      const raf = requestAnimationFrame(() => onImageReady())
+      const raf = requestAnimationFrame(() => onImageReadyEvent())
       return () => cancelAnimationFrame(raf)
     }
-  }, [previewUrl, onImageReady])
+  }, [previewUrl])
 
   return (
     <motion.div

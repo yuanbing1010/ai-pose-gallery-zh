@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   ActivityIcon,
@@ -19,7 +19,7 @@ import {
   fetchAdminQueueApi,
   reconcileAdminQueueApi,
   updateAdminSettingsApi,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import type {
   AdminQueueSnapshotDTO,
@@ -71,6 +71,18 @@ function formatWaitDuration(startMs: number, nowMs: number): string {
   return `${min}m ${rem}s`
 }
 
+function LiveWaitDuration({ startMs }: { startMs: number }) {
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.hidden) return
+      setNowMs(Date.now())
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return <>{formatWaitDuration(startMs, nowMs)}</>
+}
+
 export function AdminQueueTab({
   reloadTick,
   onLoadingChange,
@@ -86,15 +98,16 @@ export function AdminQueueTab({
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [reconciling, setReconciling] = useState(false)
   const [savingConfig, setSavingConfig] = useState(false)
-  const [clockTick, setClockTick] = useState(() => Date.now())
+  const pollingInFlightRef = useRef(false)
 
   const loadSnapshot = useCallback(
     async (opts?: { syncConfig?: boolean; silent?: boolean }) => {
+      if (opts?.silent && pollingInFlightRef.current) return
+      pollingInFlightRef.current = true
       if (!opts?.silent) onLoadingChange(true)
       try {
         const data = await fetchAdminQueueApi()
         setSnapshot(data)
-        setClockTick(Date.now())
         if (opts?.syncConfig) {
           const normalized = mergeGenerationQueueConfig(data.config)
           setDraftConfig(normalized)
@@ -105,6 +118,7 @@ export function AdminQueueTab({
           toast.error(err instanceof Error ? err.message : '加载任务队列与并发状态失败')
         }
       } finally {
+        pollingInFlightRef.current = false
         if (!opts?.silent) onLoadingChange(false)
       }
     },
@@ -127,12 +141,10 @@ export function AdminQueueTab({
     return () => window.clearInterval(timer)
   }, [autoRefresh, loadSnapshot])
 
-  useEffect(() => {
-    const timer = window.setInterval(() => setClockTick(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [])
-
-  const normalizedDraftJson = JSON.stringify(mergeGenerationQueueConfig(draftConfig))
+  const normalizedDraftJson = useMemo(
+    () => JSON.stringify(mergeGenerationQueueConfig(draftConfig)),
+    [draftConfig]
+  )
   const isDirty = Boolean(savedConfigJson && normalizedDraftJson !== savedConfigJson)
 
   useEffect(() => {
@@ -386,7 +398,7 @@ export function AdminQueueTab({
                         <AdminBadge tone={reasonMeta.tone}>{reasonMeta.label}</AdminBadge>
                       </td>
                       <td className="px-3.5 py-2.5 whitespace-nowrap">
-                        {formatWaitDuration(job.createdAt, clockTick)}
+                        <LiveWaitDuration startMs={job.createdAt} />
                       </td>
                       <td className="px-3.5 py-2.5 whitespace-nowrap">-{job.creditsCost}</td>
                       <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
@@ -476,7 +488,7 @@ export function AdminQueueTab({
                         </AdminBadge>
                       </td>
                       <td className="px-3.5 py-2.5 whitespace-nowrap">
-                        {formatWaitDuration(activeStart, clockTick)}
+                        <LiveWaitDuration startMs={activeStart} />
                       </td>
                       <td className="px-3.5 py-2.5 whitespace-nowrap">-{job.creditsCost}</td>
                       <td className="px-3.5 py-2.5 text-right whitespace-nowrap">

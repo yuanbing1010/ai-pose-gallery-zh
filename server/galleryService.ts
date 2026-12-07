@@ -216,6 +216,17 @@ export function normalizeGalleryCategory(raw?: string | null): string {
   return '时尚写真'
 }
 
+/** 按入库去向规范化分类：画廊收敛至 6 大类，服装库/姿势库保留精炼素材分类 */
+export function normalizeCategoryForAssetTarget(
+  assetTarget: GalleryAssetTarget,
+  raw?: string | null
+): string {
+  if (assetTarget === 'gallery') return normalizeGalleryCategory(raw)
+  const clean = (raw || '').trim().slice(0, 24)
+  if (clean) return clean
+  return assetTarget === 'pose' ? '姿势参考' : '穿搭参考'
+}
+
 /** 构造与 mapGalleryItemRow 一致的 SQL 作品类型条件（零迁移按原词存在性区分文生图与纯图参考） */
 export function buildGalleryKindFilterSql(rawKind: string): {
   clause: string
@@ -392,10 +403,12 @@ export function mapGalleryItemRow(
     row.external_id ||
     (row.x_tweet_id ? `${sourcePlatform === 'linux_do' ? 'linux_do' : 'x'}:${row.x_tweet_id}` : null)
 
+  const assetTarget: GalleryAssetTarget =
+    row.asset_target === 'pose' || row.asset_target === 'costume' ? row.asset_target : 'gallery'
+
   return {
     id: row.id,
-    assetTarget:
-      row.asset_target === 'pose' || row.asset_target === 'costume' ? row.asset_target : 'gallery',
+    assetTarget,
     sourceType: effectiveSourceType,
     creationKind,
     sourcePlatform,
@@ -439,7 +452,7 @@ export function mapGalleryItemRow(
     imageMime: row.image_mime || 'image/webp',
     imageBytes: Number(row.image_bytes || 0),
     tags,
-    category: normalizeGalleryCategory(row.category),
+    category: normalizeCategoryForAssetTarget(assetTarget, row.category),
     likeCount: Number(row.like_count || 0),
     bookmarkCount: Number(row.bookmark_count || 0),
     commentCount: Number(row.comment_count || 0),

@@ -140,20 +140,23 @@ export const StylePresetSelector = memo(function StylePresetSelector({
   showReferenceLocks?: boolean
 }) {
   const prefersReduced = useReducedMotion()
-  const { platform, user, activeCustomStyleCard } = useStudioShallow((s) => ({
+  const { platform, currentUserId, activeCustomStyleCard } = useStudioShallow((s) => ({
     platform: s.platform,
-    user: s.user,
+    currentUserId: s.user?.id ?? null,
     activeCustomStyleCard: s.activeCustomStyleCard,
   }))
   const { setActiveCustomStyleCard, openAuthModal } = useStudioActions()
   const [diceSpin, setDiceSpin] = useState(0)
   const [hoveredKey, setHoveredKey] = useState<string | null>(null)
-  const [styleTab, setStyleTab] = useState<'public' | 'mine'>('public')
+  const [styleTab, setStyleTab] = useState<'public' | 'mine'>(() =>
+    activeCustomStyleCard ? 'mine' : 'public'
+  )
   const [myStyleAssets, setMyStyleAssets] = useState<UserAssetDTO[]>([])
   const [loadingMyStyles, setLoadingMyStyles] = useState(false)
+  const [loadedStylesUserId, setLoadedStylesUserId] = useState<string | null>(null)
 
   const loadMyStyles = useCallback(async () => {
-    if (!user) return
+    if (!currentUserId) return
     setLoadingMyStyles(true)
     try {
       const res = await fetchUserAssetsApi('style')
@@ -161,9 +164,26 @@ export const StylePresetSelector = memo(function StylePresetSelector({
     } catch {
       // ignore transient error
     } finally {
+      setLoadedStylesUserId(currentUserId)
       setLoadingMyStyles(false)
     }
-  }, [user])
+  }, [currentUserId])
+
+  if (loadedStylesUserId !== null && loadedStylesUserId !== currentUserId) {
+    setLoadedStylesUserId(null)
+    setMyStyleAssets([])
+  }
+
+  useEffect(() => {
+    if (
+      styleTab === 'mine' &&
+      currentUserId &&
+      loadedStylesUserId !== currentUserId &&
+      !loadingMyStyles
+    ) {
+      void loadMyStyles()
+    }
+  }, [styleTab, currentUserId, loadedStylesUserId, loadingMyStyles, loadMyStyles])
 
   const visualStyles = useMemo(() => getVisualStylePresets(platform), [platform])
   const myVisualStyles = useMemo<VisualStyleItem[]>(
@@ -292,14 +312,13 @@ export const StylePresetSelector = memo(function StylePresetSelector({
                   role="tab"
                   aria-selected={active}
                   onClick={() => {
-                    if (tab.id === 'mine' && !user) {
+                    if (tab.id === 'mine' && !currentUserId) {
                       openAuthModal('login')
                       return
                     }
                     playBrassDialTick()
                     setStyleTab(tab.id)
                     setHoveredKey(null)
-                    if (tab.id === 'mine') void loadMyStyles()
                   }}
                   className={cn(
                     'relative h-full cursor-pointer rounded-full px-2.5 text-xs font-semibold transition-colors',

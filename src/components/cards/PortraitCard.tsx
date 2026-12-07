@@ -1,7 +1,6 @@
 import { memo, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
-import { motion } from 'motion/react'
 import { CheckIcon, ImageOffIcon, PlusIcon, RotateCwIcon } from 'lucide-react'
-import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
+import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import { playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -9,15 +8,17 @@ import type { PortraitItem } from '@/types/gallery'
 
 export interface PortraitCardProps {
   item: PortraitItem
+  listIndex?: number
   picked: boolean
   isRedrawPick?: boolean
   eager?: boolean
-  onTogglePick: () => void
-  onOpenViewer: () => void
+  onTogglePick: (item: PortraitItem) => void
+  onOpenViewer: (index: number) => void
 }
 
 export const PortraitCard = memo(function PortraitCard({
   item,
+  listIndex = 0,
   picked,
   isRedrawPick = false,
   eager = false,
@@ -37,7 +38,7 @@ export const PortraitCard = memo(function PortraitCard({
   const handleTogglePick = (e: MouseEvent) => {
     e.stopPropagation()
     playInkStamp()
-    onTogglePick()
+    onTogglePick(item)
   }
 
   const handlePointerEnter = () => {
@@ -67,7 +68,7 @@ export const PortraitCard = memo(function PortraitCard({
   }
 
   return (
-    <figure className="md-tile-enter group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.985] motion-reduce:transform-none">
+    <figure className="cv-card md-tile-enter group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.985] motion-reduce:transform-none">
       <div
         ref={cardRef}
         onPointerEnter={handlePointerEnter}
@@ -117,7 +118,7 @@ export const PortraitCard = memo(function PortraitCard({
             <button
               type="button"
               aria-label={`查看人像详情：${displayLabel} #${item.id}`}
-              onClick={onOpenViewer}
+              onClick={() => onOpenViewer(listIndex)}
               className="relative block size-full cursor-zoom-in overflow-hidden text-left outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-inset"
             >
               <img
@@ -167,18 +168,18 @@ export const PortraitCard = memo(function PortraitCard({
                 'flex size-7 items-center justify-center rounded-full shadow-sm transition-colors sm:size-7.5',
                 picked
                   ? 'bg-[#C42F16] text-white ring-2 ring-background'
-                  : 'ks-liquid-glass-dark hover:bg-[#C42F16]'
+                  : 'bg-[#121110]/82 text-[#f7f4ec] ring-1 ring-white/18 hover:bg-[#C42F16]'
               )}
             >
-              <motion.span
+              <span
                 key={picked ? 'checked' : 'plus'}
-                initial={false}
-                animate={picked ? { scale: [0.8, 1.12, 1] } : { scale: 1 }}
-                transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
-                className="inline-flex items-center justify-center"
+                className={cn(
+                  'inline-flex items-center justify-center',
+                  picked && 'pick-pop-anim'
+                )}
               >
                 {picked ? <CheckIcon className="size-3.5 stroke-[2.5]" /> : <PlusIcon className="size-3.5" />}
-              </motion.span>
+              </span>
             </span>
           </button>
         </div>
@@ -186,7 +187,7 @@ export const PortraitCard = memo(function PortraitCard({
         <button
           type="button"
           aria-label={`查看人像详情：${displayLabel} #${item.id}`}
-          onClick={onOpenViewer}
+          onClick={() => onOpenViewer(listIndex)}
           className="w-full cursor-zoom-in border-t border-border/80 bg-card px-3 py-2 text-left outline-none transition-colors hover:bg-muted/35 focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-inset"
         >
           <div className="flex items-center justify-between gap-2">

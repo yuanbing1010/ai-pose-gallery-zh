@@ -15,6 +15,7 @@ import {
   LogOutIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
+  TerminalSquareIcon,
   TicketIcon,
   UserRoundIcon,
 } from 'lucide-react'
@@ -66,14 +67,17 @@ function formatTime(ts: number): string {
 }
 
 export function AccountModal() {
-  const { user, wechatLogin, accountModalOpen, accountModalTab, history, historyStats } =
+  const { user, wechatLogin, accountModalOpen, accountModalTab, totalSucceededCount } =
     useStudioShallow((s) => ({
       user: s.user,
       wechatLogin: s.wechatLogin,
       accountModalOpen: s.accountModalOpen,
       accountModalTab: s.accountModalTab,
-      history: s.history,
-      historyStats: s.historyStats,
+      totalSucceededCount:
+        s.accountModalOpen && s.accountModalTab === 'overview'
+          ? (s.historyStats?.totalSucceeded ??
+            s.history.filter((h) => h.status === 'succeeded').length)
+          : 0,
     }))
   const { openAccountModal, closeAccountModal, refreshBootstrap, redeemCode, unbindWechat, logout } =
     useStudioActions()
@@ -116,6 +120,26 @@ export function AccountModal() {
     setPrevCheckinUserId(userId)
     setCheckinStatus(null)
     setCheckinError('')
+    setLedger([])
+    setLedgerError('')
+    setCode('')
+  }
+
+  const isDialogOpen = accountModalOpen && Boolean(user)
+  const [prevDialogOpen, setPrevDialogOpen] = useState(isDialogOpen)
+  if (isDialogOpen !== prevDialogOpen) {
+    setPrevDialogOpen(isDialogOpen)
+    if (!isDialogOpen) {
+      setCode('')
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmNewPassword('')
+      setShowCurPwd(false)
+      setShowNewPwd(false)
+      setShowConfirmPwd(false)
+      setBindingWechat(false)
+      setConfirmingUnbind(false)
+    }
   }
 
   useEffect(() => {
@@ -162,7 +186,12 @@ export function AccountModal() {
   }, [accountModalOpen, accountModalTab, userId, checkinReloadTick])
 
   const handleDailyCheckin = async () => {
-    if (claimingCheckin || !checkinStatus || checkinStatus.checkedInToday || checkinStatus.rewardCredits <= 0) {
+    if (
+      claimingCheckin ||
+      !checkinStatus ||
+      checkinStatus.checkedInToday ||
+      checkinStatus.baseRewardCredits <= 0
+    ) {
       return
     }
     setClaimingCheckin(true)
@@ -173,7 +202,11 @@ export function AccountModal() {
         todayDate: res.checkinDate,
         streakDays: res.streakDays,
         totalCheckins: res.totalCheckins,
-        rewardCredits: prev?.rewardCredits ?? res.credits,
+        rewardCredits: res.credits,
+        nextRewardCredits: res.nextRewardCredits,
+        baseRewardCredits: prev?.baseRewardCredits ?? res.credits,
+        streakBonusCredits: prev?.streakBonusCredits ?? 0,
+        streakMaxDays: prev?.streakMaxDays ?? 7,
         recentDates: [res.checkinDate, ...(prev?.recentDates || []).filter((d) => d !== res.checkinDate)],
       }))
       await refreshBootstrap()
@@ -283,9 +316,19 @@ export function AccountModal() {
     }
   }
 
+  const [loggingOut, setLoggingOut] = useState(false)
+
   const handleLogout = async () => {
-    await logout()
-    toast.success('已退出登录')
+    if (loggingOut) return
+    setLoggingOut(true)
+    try {
+      await logout()
+      toast.success('已退出登录')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '退出登录失败，请稍后重试')
+    } finally {
+      setLoggingOut(false)
+    }
   }
 
   const tabs: Array<{ id: AccountModalTab; label: string; icon: typeof UserRoundIcon }> = [
@@ -389,15 +432,32 @@ export function AccountModal() {
         </div>
 
         {accountModalTab === 'overview' && (() => {
-          const succeededFallback = history.filter((h) => h.status === 'succeeded').length
-          const totalSucceededCount = historyStats?.totalSucceeded ?? succeededFallback
-          const checkinUnavailable = Boolean(checkinStatus && checkinStatus.rewardCredits <= 0)
+          const checkinUnavailable = Boolean(checkinStatus && checkinStatus.baseRewardCredits <= 0)
           const checkinDisabled =
             (loadingCheckin && !checkinStatus) ||
             claimingCheckin ||
             !checkinStatus ||
             checkinStatus.checkedInToday ||
             checkinUnavailable
+          const hasStreakBonus = Boolean(
+            checkinStatus &&
+              checkinStatus.baseRewardCredits > 0 &&
+              checkinStatus.streakBonusCredits > 0 &&
+              checkinStatus.streakMaxDays >= 2
+          )
+          const streakLadderDays =
+            hasStreakBonus && checkinStatus && checkinStatus.streakMaxDays <= 7
+              ? Array.from({ length: checkinStatus.streakMaxDays }, (_, i) => i + 1)
+              : []
+          const achievedLadderDays = checkinStatus
+            ? Math.min(checkinStatus.streakDays, checkinStatus.streakMaxDays)
+            : 0
+          const todayLadderDay = checkinStatus
+            ? Math.min(
+                checkinStatus.checkedInToday ? checkinStatus.streakDays : checkinStatus.streakDays + 1,
+                checkinStatus.streakMaxDays
+              )
+            : 1
 
           return (
           <div className="space-y-4">
@@ -436,65 +496,117 @@ export function AccountModal() {
             </div>
 
             {/* 每日签到领积分 */}
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-[#FAF8F4] px-3.5 py-3 dark:bg-muted/30">
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-                  <CalendarCheck2Icon className="size-4 text-[#E5A918]" />
-                  <span>每日签到</span>
-                  {checkinStatus && checkinStatus.streakDays > 0 && (
-                    <span className="rounded-full bg-[#E5A918]/15 px-2 py-0.5 font-mono text-xs font-semibold text-[#7A5200] dark:text-[#F5C443]">
-                      连续 {checkinStatus.streakDays} 天
-                    </span>
-                  )}
+            <div className="space-y-3 rounded-xl border border-border bg-[#FAF8F4] px-3.5 py-3 dark:bg-muted/30">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-foreground">
+                    <CalendarCheck2Icon className="size-4 text-[#E5A918]" />
+                    <span>每日签到</span>
+                    {checkinStatus && checkinStatus.streakDays > 0 && (
+                      <span className="rounded-full bg-[#E5A918]/15 px-2 py-0.5 font-mono text-xs font-semibold text-[#855B00] dark:text-[#F5C443]">
+                        连续 {checkinStatus.streakDays} 天
+                      </span>
+                    )}
+                  </div>
+                  <p className={cn('text-xs', checkinError && !checkinStatus ? 'text-destructive' : 'text-muted-foreground')}>
+                    {loadingCheckin && !checkinStatus
+                      ? '正在读取签到状态…'
+                      : checkinError && !checkinStatus
+                        ? checkinError
+                        : checkinUnavailable
+                          ? '每日签到领积分暂未开启'
+                          : checkinStatus?.checkedInToday
+                            ? hasStreakBonus
+                              ? `今日已领 ${checkinStatus.rewardCredits.toLocaleString('zh-CN')} 积分 · 明日连签可领 ${checkinStatus.nextRewardCredits.toLocaleString('zh-CN')} 积分`
+                              : `今日已完成签到 · 累计签到 ${checkinStatus.totalCheckins} 天`
+                            : checkinStatus
+                              ? hasStreakBonus
+                                ? checkinStatus.nextRewardCredits > checkinStatus.rewardCredits
+                                  ? `今日可领 ${checkinStatus.rewardCredits.toLocaleString('zh-CN')} 积分 · 明日连签可领 ${checkinStatus.nextRewardCredits.toLocaleString('zh-CN')} 积分`
+                                  : `今日可领 ${checkinStatus.rewardCredits.toLocaleString('zh-CN')} 积分（已达连签上限）`
+                                : `每日签到可领 ${checkinStatus.rewardCredits.toLocaleString('zh-CN')} 积分 · 累计签到 ${checkinStatus.totalCheckins} 天`
+                              : '正在读取签到状态…'}
+                  </p>
                 </div>
-                <p className={cn('text-xs', checkinError && !checkinStatus ? 'text-destructive' : 'text-muted-foreground')}>
-                  {loadingCheckin && !checkinStatus
-                    ? '正在读取签到状态…'
-                    : checkinError && !checkinStatus
-                      ? checkinError
-                      : checkinStatus?.checkedInToday
-                        ? `今日已完成签到 · 累计签到 ${checkinStatus.totalCheckins} 天`
-                        : checkinStatus && checkinStatus.rewardCredits > 0
-                          ? `每日签到可领 ${checkinStatus.rewardCredits.toLocaleString('zh-CN')} 积分 · 累计签到 ${checkinStatus.totalCheckins} 天`
-                          : '每日签到领积分暂未开启'}
-                </p>
+                {checkinError && !checkinStatus ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setCheckinReloadTick((n) => n + 1)}
+                    className="h-8 shrink-0 rounded-full px-3.5 text-xs font-semibold"
+                  >
+                    <RotateCcwIcon className="size-3" />
+                    <span>重试</span>
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={checkinDisabled}
+                    onClick={() => void handleDailyCheckin()}
+                    className={cn(
+                      'h-8 min-w-[104px] shrink-0 rounded-full px-3.5 text-xs font-semibold tabular-nums',
+                      checkinDisabled
+                        ? 'border border-border bg-secondary text-muted-foreground'
+                        : 'skin-accent-btn border-0 text-white'
+                    )}
+                  >
+                    {claimingCheckin ? (
+                      <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    ) : loadingCheckin || !checkinStatus ? (
+                      '读取中…'
+                    ) : checkinStatus.checkedInToday ? (
+                      '今日已签'
+                    ) : checkinUnavailable ? (
+                      '暂未开启'
+                    ) : (
+                      `立即签到 +${checkinStatus.rewardCredits}`
+                    )}
+                  </Button>
+                )}
               </div>
-              {checkinError && !checkinStatus ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setCheckinReloadTick((n) => n + 1)}
-                  className="h-8 shrink-0 rounded-full px-3.5 text-xs font-semibold"
-                >
-                  <RotateCcwIcon className="size-3" />
-                  <span>重试</span>
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={checkinDisabled}
-                  onClick={() => void handleDailyCheckin()}
-                  className={cn(
-                    'h-8 min-w-[104px] shrink-0 rounded-full px-3.5 text-xs font-semibold tabular-nums',
-                    checkinDisabled
-                      ? 'border border-border bg-secondary text-muted-foreground'
-                      : 'skin-accent-btn border-0 text-white'
-                  )}
-                >
-                  {claimingCheckin ? (
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
-                  ) : loadingCheckin || !checkinStatus ? (
-                    '读取中…'
-                  ) : checkinStatus.checkedInToday ? (
-                    '今日已签'
-                  ) : checkinUnavailable ? (
-                    '暂未开启'
-                  ) : (
-                    `立即签到 +${checkinStatus.rewardCredits}`
-                  )}
-                </Button>
+
+              {hasStreakBonus && checkinStatus && (
+                streakLadderDays.length > 0 ? (
+                  <div className="grid grid-cols-4 gap-1.5 border-t border-border/70 pt-2.5 sm:grid-cols-7">
+                    {streakLadderDays.map((day) => {
+                      const dayCredits =
+                        checkinStatus.baseRewardCredits +
+                        (day - 1) * checkinStatus.streakBonusCredits
+                      const isDone = day <= achievedLadderDays
+                      const isTodayPending =
+                        !checkinStatus.checkedInToday && day === todayLadderDay
+                      return (
+                        <div
+                          key={day}
+                          className={cn(
+                            'flex flex-col items-center justify-center rounded-lg border px-1 py-1.5 text-center transition-colors',
+                            isDone
+                              ? 'border-[#E5A918]/45 bg-[#E5A918]/12 text-[#855B00] dark:border-[#E5A918]/40 dark:bg-[#E5A918]/15 dark:text-[#F5C443]'
+                              : isTodayPending
+                                ? 'border-[#B82914]/50 bg-[#B82914]/[0.07] text-foreground dark:border-[#FF7A59]/50 dark:bg-[#FF7A59]/10'
+                                : 'border-border/70 bg-card/70 text-muted-foreground'
+                          )}
+                        >
+                          <span className="text-xs leading-tight font-medium">D{day}</span>
+                          <span className="mt-0.5 font-mono text-xs leading-tight font-bold tabular-nums">
+                            +{dayCredits}
+                          </span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <p className="border-t border-border/70 pt-2 font-mono text-xs text-muted-foreground">
+                    连续签到每日递增 +{checkinStatus.streakBonusCredits} 积分，第 {checkinStatus.streakMaxDays} 天起封顶 +
+                    {(
+                      checkinStatus.baseRewardCredits +
+                      (checkinStatus.streakMaxDays - 1) * checkinStatus.streakBonusCredits
+                    ).toLocaleString('zh-CN')}{' '}
+                    积分
+                  </p>
+                )
               )}
             </div>
 
@@ -610,7 +722,7 @@ export function AccountModal() {
                 {user.role === 'admin' && (
                   <Button variant="outline" size="sm" asChild className="rounded-xl text-xs">
                     <Link to="/admin" onClick={() => closeAccountModal()}>
-                      <ShieldCheckIcon className="size-3.5" />
+                      <TerminalSquareIcon className="size-3.5" />
                       管理控制台
                     </Link>
                   </Button>
@@ -625,11 +737,12 @@ export function AccountModal() {
               <Button
                 variant="outline"
                 size="sm"
+                disabled={loggingOut}
                 onClick={() => void handleLogout()}
                 className="rounded-xl text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
                 <LogOutIcon className="size-3.5" />
-                退出登录
+                {loggingOut ? '退出中…' : '退出登录'}
               </Button>
             </div>
           </div>

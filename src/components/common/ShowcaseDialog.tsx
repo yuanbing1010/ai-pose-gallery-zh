@@ -107,7 +107,7 @@ export function ShowcaseArtworkFrame({
               src={imageUrl}
               alt={alt}
               draggable={false}
-              className="block max-h-[360px] w-auto max-w-[min(72vw,410px)] object-contain select-none sm:max-h-[440px] dark:brightness-[0.9] dark:contrast-[1.03]"
+              className="block max-h-[360px] w-auto max-w-[min(72vw,410px)] object-contain select-none sm:max-h-[440px]"
             />
             {onZoom && (
               <span
@@ -230,7 +230,7 @@ export function ShowcaseDialog({
           {/* 右侧：克制编排的信息与行动栏 */}
           <div className="flex flex-col justify-between gap-4 border-t border-border bg-card p-4 sm:gap-6 sm:p-7 md:max-h-[84dvh] md:overflow-y-auto md:overscroll-contain md:border-t-0 md:border-l lg:max-h-[82vh]">
             <div className="space-y-5">
-              <DialogHeader className="space-y-3 pr-9 text-left">
+              <DialogHeader className="space-y-3 text-left md:pr-9">
                 {(categoryLabel || secondaryTag) && (
                   <div className="flex flex-wrap items-center gap-2">
                     {categoryLabel && (
@@ -290,24 +290,31 @@ export function ShowcaseDialog({
                 <span>{pickLabel}</span>
               </button>
 
-              {!downloadExternal && (
-                <Button
-                  variant="outline"
-                  size="icon"
-                  title={downloadLabel}
-                  aria-label={downloadLabel}
-                  className="size-11 shrink-0 rounded-full"
-                  asChild
-                >
-                  <a
-                    href={downloadHref}
-                    download={downloadName}
-                    rel="noopener noreferrer"
+              {!downloadExternal && (() => {
+                const isCrossOrigin =
+                  typeof window !== 'undefined' &&
+                  /^https?:\/\//i.test(downloadHref) &&
+                  !downloadHref.startsWith(window.location.origin)
+                return (
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    title={downloadLabel}
+                    aria-label={downloadLabel}
+                    className="size-11 shrink-0 rounded-full"
+                    asChild
                   >
-                    <DownloadIcon className="size-4" />
-                  </a>
-                </Button>
-              )}
+                    <a
+                      href={downloadHref}
+                      download={isCrossOrigin ? undefined : downloadName}
+                      target={isCrossOrigin ? '_blank' : undefined}
+                      rel="noopener noreferrer"
+                    >
+                      <DownloadIcon className="size-4" />
+                    </a>
+                  </Button>
+                )
+              })()}
               <Button
                 variant="outline"
                 size="icon"

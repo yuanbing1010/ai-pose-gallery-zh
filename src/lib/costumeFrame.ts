@@ -116,22 +116,70 @@ export const COSTUME_COLOR_PRESETS: readonly CostumeColorPreset[] = [
 
 export type CostumeColorId = CostumeColorPreset['id']
 
+const COSTUME_COLOR_INDEX = new Map<
+  CostumeColorId,
+  { preset: CostumeColorPreset; tagSet: Set<string> }
+>(
+  COSTUME_COLOR_PRESETS.map((preset) => [
+    preset.id,
+    { preset, tagSet: new Set(preset.tags) },
+  ])
+)
+
 export function isCostumeColorId(val: unknown): val is CostumeColorId {
-  return typeof val === 'string' && COSTUME_COLOR_PRESETS.some((p) => p.id === val)
+  return typeof val === 'string' && COSTUME_COLOR_INDEX.has(val as CostumeColorId)
+}
+
+function matchIndexedColor(
+  item: CostumeItem,
+  entry: { preset: CostumeColorPreset; tagSet: Set<string> }
+): boolean {
+  const tags = item.标签
+  if (tags && tags.length > 0) {
+    for (let i = 0; i < tags.length; i++) {
+      if (entry.tagSet.has(tags[i]!)) return true
+    }
+  }
+  const name = item.服装名称 || ''
+  if (!name) return false
+  const { nameTerms, shiseiTerms } = entry.preset
+  for (let i = 0; i < nameTerms.length; i++) {
+    if (name.includes(nameTerms[i]!)) return true
+  }
+  if (item.source === 'shisei') {
+    for (let i = 0; i < shiseiTerms.length; i++) {
+      if (name.includes(shiseiTerms[i]!)) return true
+    }
+  }
+  return false
 }
 
 export function matchCostumeColor(item: CostumeItem, colorId?: CostumeColorId | null): boolean {
   if (!colorId) return true
-  const preset = COSTUME_COLOR_PRESETS.find((p) => p.id === colorId)
-  if (!preset) return true
-  const tags = item.标签 || []
-  if (tags.some((t) => preset.tags.includes(t))) return true
-  const name = item.服装名称 || ''
-  if (preset.nameTerms.some((term) => name.includes(term))) return true
-  if (item.source === 'shisei' && preset.shiseiTerms.some((term) => name.includes(term))) {
-    return true
+  const entry = COSTUME_COLOR_INDEX.get(colorId)
+  if (!entry) return true
+  return matchIndexedColor(item, entry)
+}
+
+/** 单趟零临时数组统计全部 9 色系命中数（替代 9 轮 .filter() 全表扫描） */
+export function countCostumeColors(
+  items: readonly CostumeItem[]
+): Array<CostumeColorPreset & { count: number }> {
+  const entries = COSTUME_COLOR_PRESETS.map((preset) => ({
+    preset,
+    indexed: COSTUME_COLOR_INDEX.get(preset.id)!,
+    count: 0,
+  }))
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
+    for (let j = 0; j < entries.length; j++) {
+      const e = entries[j]!
+      if (matchIndexedColor(item, e.indexed)) {
+        e.count += 1
+      }
+    }
   }
-  return false
+  return entries.map((e) => ({ ...e.preset, count: e.count }))
 }
 
 /**

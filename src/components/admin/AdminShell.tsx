@@ -24,7 +24,9 @@ import {
 } from 'lucide-react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { ThemeToggle } from '@/components/theme/ThemeToggle'
-import { adminLogoutApi } from '@/lib/apiClient'
+import {
+  adminLogoutApi,
+} from '@/lib/adminApiClient'
 import type { PublicUser } from '@/types/gallery'
 import { AdminCommandPalette } from './AdminCommandPalette'
 import { getAdminNavGroups, type AdminTab } from './auditHelpers'

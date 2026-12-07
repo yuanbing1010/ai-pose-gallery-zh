@@ -1,6 +1,7 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import {
+  ArrowUpRightIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ImageIcon,
@@ -9,7 +10,7 @@ import {
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { portraitsQuery } from '@/api/gallery'
 import { PortraitCard } from '@/components/cards/PortraitCard'
 import { EmptyState } from '@/components/common/EmptyState'
@@ -33,6 +34,7 @@ import { galleryGridClassName, useGalleryDesktopCols } from '@/lib/galleryDensit
 import { downloadFileName, referenceImageUrl } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
+import type { PortraitItem } from '@/types/gallery'
 
 const PORTRAIT_TRAITS = [
   { id: '波波头', pattern: /波波头/ },
@@ -83,7 +85,8 @@ export const Route = createFileRoute('/portraits')({
     if (raw.pickFor === 'redraw') out.pickFor = 'redraw'
     return out
   },
-  loader: ({ context }) => context.queryClient.ensureQueryData(portraitsQuery),
+  loader: ({ context, preload }) =>
+    preload ? undefined : context.queryClient.ensureQueryData(portraitsQuery),
   pendingComponent: () => (
     <div className="space-y-4">
       <div className="flex flex-col justify-between gap-3 border-b border-border/80 pb-4 lg:flex-row lg:items-center">
@@ -333,31 +336,42 @@ function PortraitsPage() {
     setFilterOpen(true)
   }
 
-  const sectionCounts = useMemo(
-    () => ({
-      正脸参考: portraits.filter((x) => x.分区 === '正脸参考').length,
-      造型氛围: portraits.filter((x) => x.分区 === '造型氛围').length,
-    }),
-    [portraits]
-  )
+  const sectionCounts = useMemo(() => {
+    let faceCount = 0
+    let moodCount = 0
+    for (const x of portraits) {
+      if (x.分区 === '正脸参考') faceCount += 1
+      else if (x.分区 === '造型氛围') moodCount += 1
+    }
+    return { 正脸参考: faceCount, 造型氛围: moodCount }
+  }, [portraits])
 
   const hairOptions = useMemo(() => {
-    const sub = portraits.filter(
-      (p) => (!section || p.分区 === section) && matchesPortraitTrait(p.发型名称, trait)
-    )
+    const counts = new Map<string, number>()
+    for (const p of portraits) {
+      if ((!section || p.分区 === section) && matchesPortraitTrait(p.发型名称, trait)) {
+        counts.set(p.发长, (counts.get(p.发长) || 0) + 1)
+      }
+    }
     return HAIRS.map((h) => ({
       label: h,
-      count: sub.filter((p) => p.发长 === h).length,
+      count: counts.get(h) || 0,
     }))
   }, [portraits, section, trait])
 
   const rawTraitCounts = useMemo(() => {
-    const sub = portraits.filter(
-      (p) => (!section || p.分区 === section) && (!hair || p.发长 === hair)
-    )
-    return PORTRAIT_TRAITS.map((t) => ({
+    const counts = new Array<number>(PORTRAIT_TRAITS.length).fill(0)
+    for (const p of portraits) {
+      if ((section && p.分区 !== section) || (hair && p.发长 !== hair)) continue
+      for (let i = 0; i < PORTRAIT_TRAITS.length; i++) {
+        if (PORTRAIT_TRAITS[i]!.pattern.test(p.发型名称)) {
+          counts[i] = (counts[i] || 0) + 1
+        }
+      }
+    }
+    return PORTRAIT_TRAITS.map((t, i) => ({
       id: t.id,
-      count: sub.filter((p) => t.pattern.test(p.发型名称)).length,
+      count: counts[i] || 0,
     }))
   }, [portraits, section, hair])
 
@@ -367,14 +381,11 @@ function PortraitsPage() {
   )
 
   const styleOptions = useMemo(() => {
-    const sub = portraits.filter(
-      (p) =>
-        (!section || p.分区 === section) &&
-        (!hair || p.发长 === hair) &&
-        matchesPortraitTrait(p.发型名称, trait)
-    )
     const map = new Map<string, number>()
-    for (const p of sub) {
+    for (const p of portraits) {
+      if (section && p.分区 !== section) continue
+      if (hair && p.发长 !== hair) continue
+      if (!matchesPortraitTrait(p.发型名称, trait)) continue
       if (p.发型名称 && p.发型名称 !== '标准基础款') {
         map.set(p.发型名称, (map.get(p.发型名称) || 0) + 1)
       }
@@ -405,14 +416,6 @@ function PortraitsPage() {
 
   const hasActiveFilters = Boolean(activeFilterCount > 0 || query.trim())
 
-  const allStyleCount = useMemo(() => {
-    const names = new Set<string>()
-    for (const p of portraits) {
-      if (p.发型名称 && p.发型名称 !== '标准基础款') names.add(p.发型名称)
-    }
-    return names.size
-  }, [portraits])
-
   const resetFilters = () => {
     pendingQueryRef.current = ''
     setSearchInput('')
@@ -436,12 +439,40 @@ function PortraitsPage() {
     togglePortrait(item)
   }
 
+  const cardHandlersRef = useRef({
+    pick: handlePickPortrait,
+    open: openViewer,
+  })
+  useEffect(() => {
+    cardHandlersRef.current = { pick: handlePickPortrait, open: openViewer }
+  })
+  const handleCardTogglePick = useCallback((item: PortraitItem) => {
+    cardHandlersRef.current.pick(item)
+  }, [])
+  const handleCardOpenViewer = useCallback((idx: number) => {
+    cardHandlersRef.current.open(idx)
+  }, [])
+
+  const filterSig = `${section}|${hair}|${styleName}|${query}`
+  const [prevFilterSig, setPrevFilterSig] = useState(filterSig)
+  if (filterSig !== prevFilterSig) {
+    setPrevFilterSig(filterSig)
+    if (viewerOpen) {
+      setViewerOpen(false)
+    }
+  }
+
   const currentItem = viewerIndex !== null ? filtered[viewerIndex] : null
   const effectiveViewerOpen = viewerOpen && Boolean(currentItem)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (effectiveViewerOpen && viewerIndex !== null && filtered.length > 1) {
+      if (e.defaultPrevented) return
+      const target = e.target as HTMLElement | null
+      const typing =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      if (!typing && effectiveViewerOpen && viewerIndex !== null && filtered.length > 1) {
         if (viewerStageMode === 'zoom') return
         if (e.key === 'ArrowRight') {
           e.preventDefault()
@@ -455,10 +486,6 @@ function PortraitsPage() {
         }
       }
 
-      const target = e.target as HTMLElement | null
-      const typing =
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
       const hasOpenDialog = Boolean(document.querySelector('[role="dialog"]'))
 
       if (
@@ -516,7 +543,7 @@ function PortraitsPage() {
         }))}
         searchValue={libraryScope === 'private' ? privateQuery : searchInput}
         searchPlaceholder={
-          libraryScope === 'private' ? '搜索我的人像素材…' : `搜索 ${allStyleCount} 款发型、发色或造型氛围…`
+          libraryScope === 'private' ? '搜索我的人像素材…' : '搜索发型、发色或造型…'
         }
         searchInputRef={searchInputRef}
         onSearchChange={(val) => {
@@ -549,16 +576,16 @@ function PortraitsPage() {
             <div
               role="group"
               aria-label="头发长度"
-              className="no-scrollbar inline-flex max-w-full shrink-0 items-center gap-1 self-start overflow-x-auto rounded-full border border-border/80 bg-card/90 p-1 lg:self-auto"
+              className="ks-recess no-scrollbar inline-flex max-w-full shrink-0 items-center gap-1 self-start overflow-x-auto rounded-full p-1 ring-1 ring-black/[0.06] lg:self-auto dark:ring-white/[0.08]"
             >
               <button
                 type="button"
                 aria-pressed={hair === ''}
                 onClick={() => selectHair('')}
                 className={cn(
-                  'h-7 shrink-0 cursor-pointer rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-3',
+                  'h-7.5 shrink-0 cursor-pointer rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-3',
                   hair === ''
-                    ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
+                    ? 'bg-foreground font-semibold text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
                     : 'text-muted-foreground hover:text-foreground'
                 )}
               >
@@ -575,9 +602,9 @@ function PortraitsPage() {
                     disabled={disabled}
                     onClick={() => selectHair(isActive ? '' : h.label)}
                     className={cn(
-                      'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40 sm:px-3',
+                      'inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40 sm:px-3',
                       isActive
-                        ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
+                        ? 'bg-foreground font-semibold text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
                         : 'text-muted-foreground hover:text-foreground'
                     )}
                   >
@@ -609,7 +636,7 @@ function PortraitsPage() {
             <button
               type="button"
               onClick={() => selectStyleName('all')}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-foreground bg-foreground px-3 py-1.5 text-xs font-medium text-background transition-opacity hover:opacity-90 dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]"
+              className="inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-foreground bg-foreground px-3.5 text-xs font-medium text-background transition-opacity hover:opacity-90 dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]"
             >
               <span>发型：{styleName}</span>
               <XIcon className="size-3" />
@@ -622,7 +649,7 @@ function PortraitsPage() {
               aria-pressed={trait === ''}
               onClick={() => selectTrait('')}
               className={cn(
-                'shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                'inline-flex h-8.5 shrink-0 cursor-pointer items-center rounded-full border px-3.5 text-xs font-medium transition-colors',
                 trait === ''
                   ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                   : 'border-border bg-card text-muted-foreground hover:border-foreground/30 hover:text-foreground'
@@ -641,7 +668,7 @@ function PortraitsPage() {
                 aria-pressed={isActive}
                 onClick={() => selectTrait(isActive ? '' : t.id)}
                 className={cn(
-                  'shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                  'inline-flex h-8.5 shrink-0 cursor-pointer items-center rounded-full border px-3.5 text-xs font-medium transition-colors',
                   isActive
                     ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/50 dark:bg-[#E5A918]/18 dark:text-[#F5C443]'
                     : 'border-border bg-card text-muted-foreground hover:border-foreground/30 hover:text-foreground'
@@ -659,7 +686,7 @@ function PortraitsPage() {
             <button
               type="button"
               onClick={() => openFilterAt('style')}
-              className="shrink-0 cursor-pointer rounded-full border border-dashed border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/40 hover:bg-muted"
+              className="inline-flex h-8.5 shrink-0 cursor-pointer items-center rounded-full border border-dashed border-border bg-card px-3.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/40 hover:bg-muted"
             >
               全部发型 ({styleOptions.length})
             </button>
@@ -690,6 +717,7 @@ function PortraitsPage() {
             <PortraitCard
               key={item.id}
               item={item}
+              listIndex={idx}
               isRedrawPick={isRedrawPick}
               picked={
                 isRedrawPick
@@ -697,8 +725,8 @@ function PortraitsPage() {
                   : recipe.portrait?.id === item.id
               }
               eager={idx < 6}
-              onTogglePick={() => handlePickPortrait(item)}
-              onOpenViewer={() => openViewer(idx)}
+              onTogglePick={handleCardTogglePick}
+              onOpenViewer={handleCardOpenViewer}
             />
           ))}
         </div>
@@ -840,14 +868,40 @@ function PortraitsPage() {
               )
             }
             stageFooter={
-              viewerStageMode !== 'zoom' && filtered.length > 1 ? (
-                <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono text-xs font-medium tabular-nums text-foreground backdrop-blur-md">
-                  {viewerIndex + 1} / {filtered.length}
-                </span>
+              viewerStageMode !== 'zoom' ? (
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
+                  {filtered.length > 1 && (
+                    <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono font-medium tabular-nums text-foreground backdrop-blur-md">
+                      {viewerIndex + 1} / {filtered.length}
+                    </span>
+                  )}
+                  <span className="hidden rounded-full border border-border/75 bg-background/80 px-3 py-1 backdrop-blur-md sm:inline-block">
+                    点击画框放大{filtered.length > 1 ? ' · ←/→ 切换' : ''}
+                  </span>
+                </div>
               ) : null
             }
             sidebarBody={
               <div className="space-y-5">
+                {picked && !isRedrawPick && (
+                  <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#19857B]/35 bg-[#19857B]/10 px-3.5 py-2.5 text-xs">
+                    <span className="font-semibold text-[#116E65] dark:text-[#4FD1C5]">
+                      已加入当前配方
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewerOpen(false)
+                        void navigate({ to: '/studio' })
+                      }}
+                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-foreground px-3 text-xs font-semibold text-background transition-opacity hover:opacity-90"
+                    >
+                      <span>去创作台</span>
+                      <ArrowUpRightIcon className="size-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {isNamedStyle ? (() => {
                   const isSameStyleActive = styleName === currentItem.发型名称
                   return (
@@ -879,6 +933,32 @@ function PortraitsPage() {
                     </button>
                   )
                 )}
+
+                <div className="space-y-2 border-t border-border/70 pt-4">
+                  <div className="text-xs font-medium tracking-wide text-muted-foreground">
+                    人像档案
+                  </div>
+                  <dl className="grid grid-cols-[64px_1fr] gap-y-1.5 text-xs">
+                    <dt className="text-muted-foreground">编号</dt>
+                    <dd className="font-mono text-foreground">{currentItem.id}</dd>
+                    <dt className="text-muted-foreground">分区</dt>
+                    <dd className="text-foreground">{currentItem.分区 || '通用'}</dd>
+                    {currentItem.发长 && (
+                      <>
+                        <dt className="text-muted-foreground">发长</dt>
+                        <dd className="text-foreground">{currentItem.发长}</dd>
+                      </>
+                    )}
+                    {currentItem.宽 && currentItem.高 && (
+                      <>
+                        <dt className="text-muted-foreground">尺寸</dt>
+                        <dd className="font-mono text-foreground tabular-nums">
+                          {currentItem.宽} × {currentItem.高}
+                        </dd>
+                      </>
+                    )}
+                  </dl>
+                </div>
 
                 {!isRedrawPick && (
                   <div className="space-y-2.5">

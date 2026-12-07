@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
@@ -10,16 +10,16 @@ import {
   DicesIcon,
   DownloadIcon,
   EyeIcon,
+  ImageIcon,
   ImagePlusIcon,
   ImagesIcon,
   InfoIcon,
   LayersIcon,
   LoaderCircleIcon,
-  MapPinIcon,
   MoreHorizontalIcon,
+  Paintbrush2Icon,
   PaletteIcon,
   RatioIcon,
-  RefreshCwIcon,
   Share2Icon,
   SparklesIcon,
   Trash2Icon,
@@ -48,7 +48,11 @@ import {
   StudioInlineInpaintToolbar,
   useStudioInlineInpaint,
 } from '@/components/studio/StudioInlineInpaintStage'
-import { StudioInspirationDrawer } from '@/components/studio/StudioInspirationDrawer'
+const StudioInspirationDrawer = lazy(() =>
+  import('@/components/studio/StudioInspirationDrawer').then((m) => ({
+    default: m.StudioInspirationDrawer,
+  }))
+)
 import {
   StudioCameraAndCustomStyleRow,
   StudioUnifiedAssetRail,
@@ -68,7 +72,12 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Textarea } from '@/components/ui/textarea'
-import { STUDIO_ARTISTS } from '@/lib/artists'
+import {
+  getEstimatedOutputDimensions,
+  STUDIO_ARTISTS,
+  STUDIO_ASPECT_RATIOS,
+  type StudioAspectRatio,
+} from '@/lib/artists'
 import { comparisonReferences } from '@/lib/comparisonReferences'
 import { isContainCostumeSource } from '@/lib/costumeSources'
 import { MOTION_EASE_OUT, MOTION_SPRING_CRISP } from '@/lib/motionTokens'
@@ -108,16 +117,63 @@ export function ClassicStudioLayout({
   const dockRef = useRef<HTMLDivElement | null>(null)
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null)
   const mentionBlurTimerRef = useRef<number | null>(null)
+  const promptSyncTimerRef = useRef<number | null>(null)
   const isComposingRef = useRef(false)
   useEffect(() => {
     return () => {
       if (mentionBlurTimerRef.current !== null) {
         window.clearTimeout(mentionBlurTimerRef.current)
       }
+      if (promptSyncTimerRef.current !== null) {
+        window.clearTimeout(promptSyncTimerRef.current)
+      }
     }
   }, [])
   const autoOpenedRemixIdRef = useRef<string | null>(null)
   const [inspirationDrawerOpen, setInspirationDrawerOpen] = useState(false)
+  const [inspirationDrawerMounted, setInspirationDrawerMounted] = useState(false)
+  if (inspirationDrawerOpen && !inspirationDrawerMounted) setInspirationDrawerMounted(true)
+  const [hoveredRatio, setHoveredRatio] = useState<StudioAspectRatio | null>(null)
+  const [localPrompt, setLocalPrompt] = useState(s.userPrompt)
+  const [lastSyncedStorePrompt, setLastSyncedStorePrompt] = useState(s.userPrompt)
+  if (s.userPrompt !== lastSyncedStorePrompt) {
+    setLastSyncedStorePrompt(s.userPrompt)
+    setLocalPrompt(s.userPrompt)
+  }
+
+  const flushPromptNow = (nextVal: string) => {
+    if (promptSyncTimerRef.current !== null) {
+      window.clearTimeout(promptSyncTimerRef.current)
+      promptSyncTimerRef.current = null
+    }
+    setLastSyncedStorePrompt(nextVal)
+    s.setUserPrompt(nextVal)
+  }
+
+  const schedulePromptSync = (prevVal: string, nextVal: string) => {
+    setLocalPrompt(nextVal)
+    const emptyFlipped = (prevVal.trim().length === 0) !== (nextVal.trim().length === 0)
+    const hasAtChange = prevVal.includes('@') !== nextVal.includes('@') || nextVal.endsWith('@')
+    if (emptyFlipped || hasAtChange) {
+      flushPromptNow(nextVal)
+      return
+    }
+    if (promptSyncTimerRef.current !== null) {
+      window.clearTimeout(promptSyncTimerRef.current)
+    }
+    promptSyncTimerRef.current = window.setTimeout(() => {
+      promptSyncTimerRef.current = null
+      setLastSyncedStorePrompt(nextVal)
+      s.setUserPrompt(nextVal)
+    }, 160)
+  }
+
+  const localDisplayRatio =
+    STUDIO_ASPECT_RATIOS.find((r) => r.id === (hoveredRatio ?? s.aspectRatio)) ??
+    s.displayRatio
+  const localDisplayRatioDims = hoveredRatio
+    ? getEstimatedOutputDimensions(s.selectedProvider, localDisplayRatio.id, s.activeResolution)
+    : s.displayRatioDims
   const [quickSavingCast, setQuickSavingCast] = useState(false)
   const [activeMention, setActiveMention] = useState<ActiveMentionRange | null>(null)
   const [mentionIdx, setMentionIdx] = useState(0)
@@ -156,9 +212,9 @@ export function ClassicStudioLayout({
     char: (typeof s.userCharacters)[number],
     lookItem?: (typeof char.previewItems)[number] | null
   ) => {
-    const range = activeMention ?? { start: s.userPrompt.length, end: s.userPrompt.length }
+    const range = activeMention ?? { start: localPrompt.length, end: localPrompt.length }
     const { nextText, nextCursor } = insertActorMention(
-      s.userPrompt,
+      localPrompt,
       range,
       char.name,
       lookItem && lookItem.id !== char.anchorItemId ? lookItem.title || null : null
@@ -168,7 +224,8 @@ export function ClassicStudioLayout({
     if (lookItem) {
       s.setCastLookOverride(char.id, lookItem.id === char.anchorItemId ? null : lookItem.id)
     }
-    s.setUserPrompt(nextText)
+    setLocalPrompt(nextText)
+    flushPromptNow(nextText)
     setActiveMention(null)
     setMentionExpandedCharId(null)
     setMentionIdx(0)
@@ -189,16 +246,17 @@ export function ClassicStudioLayout({
     playBrassDialTick()
     setOpenTray(null)
     const el = promptInputRef.current
-    const start = el?.selectionStart ?? s.userPrompt.length
-    const end = el?.selectionEnd ?? s.userPrompt.length
-    const before = s.userPrompt.slice(0, start)
-    const after = s.userPrompt.slice(end)
+    const start = el?.selectionStart ?? localPrompt.length
+    const end = el?.selectionEnd ?? localPrompt.length
+    const before = localPrompt.slice(0, start)
+    const after = localPrompt.slice(end)
     const needsSpace = before.length > 0 && !/[\s@]$/.test(before)
     const prefix = before.endsWith('@') ? '' : `${needsSpace ? ' ' : ''}@`
     const nextText = `${before}${prefix}${after}`
     const nextCursor = before.length + prefix.length
     if (prefix) {
-      s.setUserPrompt(nextText)
+      setLocalPrompt(nextText)
+      flushPromptNow(nextText)
     }
     setMentionExpandedCharId(null)
     setMentionIdx(0)
@@ -230,7 +288,7 @@ export function ClassicStudioLayout({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
         queryClient.invalidateQueries({
-          queryKey: ['user-character-detail', singleResultCast.characterId],
+          queryKey: ['user-character-detail', s.user?.id ?? null, singleResultCast.characterId],
         }),
       ])
       toast.success(
@@ -327,7 +385,7 @@ export function ClassicStudioLayout({
       ) {
         return
       }
-      if (openTray) {
+      if (effectiveTray) {
         setOpenTray(null)
         return
       }
@@ -335,6 +393,7 @@ export function ClassicStudioLayout({
       handleExitInpaint()
       return
     }
+    if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
     const activeEl = document.activeElement as HTMLElement | null
     const inField = Boolean(
       activeEl &&
@@ -434,7 +493,8 @@ export function ClassicStudioLayout({
   const handleHistoryArrowKey = useEffectEvent((e: KeyboardEvent) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     if (e.metaKey || e.ctrlKey || e.altKey) return
-    if (openTray !== null || inspirationDrawerOpen || s.showGeneratingState) return
+    if (openTray !== null || inspirationDrawerOpen || s.showGeneratingState || s.inpaintMode) return
+    if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
     const activeEl = document.activeElement as HTMLElement | null
     if (
       activeEl &&
@@ -551,6 +611,9 @@ export function ClassicStudioLayout({
       stylePreset: s.stylePreset,
       activeCustomStyleCard,
       activeCameraCard,
+      castLookOverrides: Object.fromEntries(
+        s.mentionedCast.map((m) => [m.character.id, m.isDefaultAnchor ? null : m.itemId])
+      ) as Record<string, string | null>,
       recipe: {
         portrait: s.recipe.portrait ?? null,
         costume: s.recipe.costume ?? null,
@@ -580,6 +643,9 @@ export function ClassicStudioLayout({
           s.setStylePreset(snapshot.stylePreset)
           setActiveCustomStyleCard(snapshot.activeCustomStyleCard)
           setActiveCameraCard(snapshot.activeCameraCard)
+          for (const [charId, itemId] of Object.entries(snapshot.castLookOverrides)) {
+            s.setCastLookOverride(charId, itemId)
+          }
           applyRecipe(snapshot.recipe)
         },
       },
@@ -734,7 +800,7 @@ export function ClassicStudioLayout({
                 {s.activeJobsCount > 0 ? (
                   <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
                 ) : (
-                  <ImagesIcon className="size-3.5 text-[#E5A918]" />
+                  <ImageIcon className="size-3.5 text-[#E5A918]" />
                 )}
                 <span className="hidden sm:inline">我的作品</span>
                 <span className="font-mono text-xs text-muted-foreground tabular-nums">
@@ -815,7 +881,7 @@ export function ClassicStudioLayout({
                   }}
                   className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-semibold text-[#D9381E] transition-colors hover:bg-[#D9381E]/12 dark:text-[#FF7A63]"
                 >
-                  <MapPinIcon className="size-3.5" />
+                  <Paintbrush2Icon className="size-3.5" />
                   <span className="hidden sm:inline">局部改图</span>
                 </button>
                 <button
@@ -842,7 +908,10 @@ export function ClassicStudioLayout({
                       type="button"
                       aria-label="更多作品操作"
                       title="更多操作"
-                      className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground md:hidden"
+                      className={cn(
+                        'inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground',
+                        s.previewResult ? 'md:hidden' : 'sm:hidden'
+                      )}
                     >
                       <MoreHorizontalIcon className="size-3.5" />
                     </button>
@@ -1009,35 +1078,21 @@ export function ClassicStudioLayout({
                   />
                 </div>
               </div>
-              {!s.showDeliveryScene && (
+              {!s.showDeliveryScene && singleResultCast && (
                 <div className="atelier-glass z-10 flex max-w-full shrink-0 flex-wrap items-center justify-center gap-1 rounded-full px-2 py-1 shadow-xs">
                   <button
                     type="button"
-                    disabled={s.showGeneratingState || s.userQueueFull}
-                    onClick={() => {
-                      playBrassDialTick()
-                      s.handleGenerate()
-                    }}
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold text-foreground transition-colors hover:bg-foreground/10 disabled:cursor-not-allowed disabled:opacity-45"
+                    disabled={quickSavingCast}
+                    onClick={() => void handleQuickArchiveToSingleCast()}
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium text-foreground/90 transition-colors hover:bg-foreground/10 hover:text-foreground disabled:opacity-50"
                   >
-                    <RefreshCwIcon className="size-3.5 text-[#D9381E]" />
-                    <span>重新生成</span>
+                    {quickSavingCast ? (
+                      <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
+                    ) : (
+                      <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                    )}
+                    <span>存入 @{singleResultCast.name}</span>
                   </button>
-                  {singleResultCast && (
-                    <button
-                      type="button"
-                      disabled={quickSavingCast}
-                      onClick={() => void handleQuickArchiveToSingleCast()}
-                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium text-foreground/90 transition-colors hover:bg-foreground/10 hover:text-foreground disabled:opacity-50"
-                    >
-                      {quickSavingCast ? (
-                        <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
-                      ) : (
-                        <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                      )}
-                      <span>存入 @{singleResultCast.name}</span>
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -1072,57 +1127,80 @@ export function ClassicStudioLayout({
               <div className="relative flex w-full max-w-lg flex-col items-center gap-5 text-center">
                 <div className="relative flex max-w-full items-center justify-center gap-3 sm:gap-6">
                   <div className="relative flex items-center">
-                    <InteractiveRecipeFan
-                      cards={
+                    {(() => {
+                      const promptRefCards = [
+                        ...s.mentionedCast.map((m) => {
+                          const url = referenceImageUrl(m.imageUrl)
+                          return {
+                            key: `cast-${m.character.id}`,
+                            label: `@${m.character.name}`,
+                            subtitle: m.lookLabel || undefined,
+                            imageUrl: url,
+                            onClick: () => s.setZoomImageUrl(url),
+                          }
+                        }),
+                        ...s.extraImages.map((extra, idx) => {
+                          const url = referenceImageUrl(extra.url)
+                          return {
+                            key: `extra-${extra.id}`,
+                            label: s.extraImages.length > 1 ? `图${idx + 1}` : '参考图',
+                            subtitle: extra.name || undefined,
+                            imageUrl: url,
+                            onClick: () => s.setZoomImageUrl(url),
+                          }
+                        }),
+                      ]
+                      const hiddenCount =
                         s.coreCount > 0
-                          ? s.recipeFanCards.map((c) => ({
-                              ...c,
-                              onClick: () => {
-                                if (c.key === 'pose' && s.recipe.pose) {
-                                  s.setZoomImageUrl(referenceImageUrl(poseImagePath(s.recipe.pose)))
-                                } else if (c.key === 'costume' && s.recipe.costume) {
-                                  s.setZoomImageUrl(
-                                    referenceImageUrl(
-                                      s.recipe.costume.预览图 || s.recipe.costume.原图 || s.recipe.costume.缩略图
-                                    )
-                                  )
-                                } else if (c.key === 'portrait' && s.recipe.portrait) {
-                                  s.setZoomImageUrl(
-                                    referenceImageUrl(s.recipe.portrait.原图 || s.recipe.portrait.缩略图)
-                                  )
-                                } else if (c.imageUrl) {
-                                  s.setZoomImageUrl(c.imageUrl)
-                                } else {
-                                  playMechanicalSwitch(1.05)
-                                  setOpenTray('assets')
-                                }
-                              },
-                            }))
-                          : s.extraImages.slice(0, MAX_VISIBLE_EXTRA_REFS).map((extra, idx) => {
-                              const url = referenceImageUrl(extra.url)
-                              return {
-                                key: `extra-${extra.id}`,
-                                label: s.extraImages.length > 1 ? `图${idx + 1}` : '参考图',
-                                subtitle: extra.name || undefined,
-                                imageUrl: url,
-                                onClick: () => s.setZoomImageUrl(url),
-                              }
-                            })
-                      }
-                      shuffleTick={s.allDiceSpin}
-                      variant={isDark ? 'darkroom' : 'lookbook'}
-                      size={s.isMobile ? 'sm' : 'lg'}
-                    />
-                    {s.coreCount === 0 && s.extraImages.length > MAX_VISIBLE_EXTRA_REFS && (
-                      <button
-                        type="button"
-                        onClick={() => toggleTray('assets')}
-                        title="查看并管理全部参考图"
-                        className="atelier-glass ml-1.5 inline-flex h-7 shrink-0 cursor-pointer items-center rounded-full px-2.5 font-mono text-xs font-bold text-[#855B00] transition-colors hover:border-[#E5A918]/60 dark:text-[#F5C443]"
-                      >
-                        +{s.extraImages.length - MAX_VISIBLE_EXTRA_REFS}
-                      </button>
-                    )}
+                          ? promptRefCards.length
+                          : Math.max(0, promptRefCards.length - MAX_VISIBLE_EXTRA_REFS)
+                      return (
+                        <>
+                          <InteractiveRecipeFan
+                            cards={
+                              s.coreCount > 0
+                                ? s.recipeFanCards.map((c) => ({
+                                    ...c,
+                                    onClick: () => {
+                                      if (c.key === 'pose' && s.recipe.pose) {
+                                        s.setZoomImageUrl(referenceImageUrl(poseImagePath(s.recipe.pose)))
+                                      } else if (c.key === 'costume' && s.recipe.costume) {
+                                        s.setZoomImageUrl(
+                                          referenceImageUrl(
+                                            s.recipe.costume.预览图 || s.recipe.costume.原图 || s.recipe.costume.缩略图
+                                          )
+                                        )
+                                      } else if (c.key === 'portrait' && s.recipe.portrait) {
+                                        s.setZoomImageUrl(
+                                          referenceImageUrl(s.recipe.portrait.原图 || s.recipe.portrait.缩略图)
+                                        )
+                                      } else if (c.imageUrl) {
+                                        s.setZoomImageUrl(c.imageUrl)
+                                      } else {
+                                        playMechanicalSwitch(1.05)
+                                        setOpenTray('assets')
+                                      }
+                                    },
+                                  }))
+                                : promptRefCards.slice(0, MAX_VISIBLE_EXTRA_REFS)
+                            }
+                            shuffleTick={s.allDiceSpin}
+                            variant={isDark ? 'darkroom' : 'lookbook'}
+                            size={s.isMobile ? 'sm' : 'lg'}
+                          />
+                          {hiddenCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => toggleTray('assets')}
+                              title="查看并管理全部参考图"
+                              className="atelier-glass ml-1.5 inline-flex h-7 shrink-0 cursor-pointer items-center rounded-full px-2.5 font-mono text-xs font-bold text-[#855B00] transition-colors hover:border-[#E5A918]/60 dark:text-[#F5C443]"
+                            >
+                              +{hiddenCount}
+                            </button>
+                          )}
+                        </>
+                      )
+                    })()}
                   </div>
 
                   <div aria-hidden="true" className="relative hidden w-10 shrink-0 items-center justify-center sm:flex">
@@ -1190,7 +1268,13 @@ export function ClassicStudioLayout({
                           : 'border-border/90 opacity-75 hover:opacity-100'
                       )}
                     >
-                      <img src={h.imageUrl} alt={h.recipeSummary} className="size-full object-cover" />
+                      <img
+                        src={h.imageUrl}
+                        alt={h.recipeSummary}
+                        loading="lazy"
+                        decoding="async"
+                        className="size-full object-cover"
+                      />
                     </motion.button>
                   )
                 })}
@@ -1228,9 +1312,11 @@ export function ClassicStudioLayout({
                         ? '选择画笔'
                         : effectiveTray === 'style'
                           ? '画风与镜头'
-                          : s.activeProfileResolutions.length >= 2
-                            ? '画幅与清晰度'
-                            : '画幅比例'}
+                          : s.inpaintMode
+                            ? '输出清晰度'
+                            : s.activeProfileResolutions.length >= 2
+                              ? '画幅与清晰度'
+                              : '画幅比例'}
                   </span>
                   <div className="flex items-center gap-1.5">
                     {effectiveTray === 'assets' && (
@@ -1244,9 +1330,9 @@ export function ClassicStudioLayout({
                         <span>随机参考</span>
                       </button>
                     )}
-                    {effectiveTray === 'ratio' && (
+                    {effectiveTray === 'ratio' && !s.inpaintMode && (
                       <span className="text-xs text-muted-foreground">
-                        {s.displayRatio.hint} · <span className="font-mono tabular-nums">{s.displayRatioDims.label}</span>
+                        {localDisplayRatio.hint} · <span className="font-mono tabular-nums">{localDisplayRatioDims.label}</span>
                       </span>
                     )}
                     <button
@@ -1279,8 +1365,14 @@ export function ClassicStudioLayout({
                     selectedProvider={s.selectedProvider}
                     selectedProfileId={s.activeProfile?.profileId ?? null}
                     selectedProfileByProvider={s.selectedProfileByProvider}
-                    studioMode={s.hasAnyRef ? 'recipe' : 'prompt'}
-                    textFallbackEnabled={s.textFallbackFeatureEnabled}
+                    studioMode={s.inpaintMode || s.hasAnyRef ? 'recipe' : 'prompt'}
+                    refCount={s.inpaintMode ? 2 : s.totalRefCount}
+                    textFallbackEnabled={
+                      s.inpaintMode ||
+                      (s.studioMode === 'prompt' && (s.extraImages.length > 0 || s.mentionedCast.length > 0))
+                        ? false
+                        : s.textFallbackFeatureEnabled
+                    }
                     activeBrushColorHex={s.activeBrushPalette?.hex}
                     activeBrushGlowHex={s.activeBrushPalette?.glowHex}
                     brushReactionTick={s.artistReturnTick}
@@ -1318,6 +1410,7 @@ export function ClassicStudioLayout({
                       s={s}
                       layoutIdPrefix="canvas-dock"
                       resolutionOnly={s.inpaintMode}
+                      onHoverRatioChange={setHoveredRatio}
                     />
                   </div>
                 )}
@@ -1353,6 +1446,7 @@ export function ClassicStudioLayout({
                     onSelectLookOverride={s.setCastLookOverride}
                     onRemoveActor={s.removeCastMention}
                     onPreviewImage={(url) => s.setZoomImageUrl(url)}
+                    className="shrink-0 flex-nowrap sm:flex-wrap"
                   />
                   {s.mentionedCast.length > 0 && inlineRefThumbs.length > 0 && (
                     <span
@@ -1405,7 +1499,7 @@ export function ClassicStudioLayout({
                     <button
                       type="button"
                       onClick={() => toggleTray('assets')}
-                      className="inline-flex h-10 shrink-0 cursor-pointer items-center rounded-xl border border-border bg-secondary/60 px-2.5 font-mono text-xs text-[#855B00] hover:border-foreground/30 dark:text-[#F5C443]"
+                      className="inline-flex h-9 shrink-0 cursor-pointer items-center rounded-xl border border-border bg-secondary/60 px-2.5 font-mono text-xs text-[#855B00] hover:border-foreground/30 sm:h-10 dark:text-[#F5C443]"
                     >
                       +{s.extraImages.length - MAX_VISIBLE_EXTRA_REFS}
                     </button>
@@ -1456,7 +1550,7 @@ export function ClassicStudioLayout({
                   aria-label="画面描述或补充要求"
                   rows={2}
                   maxLength={s.coreCount > 0 ? 500 : 8000}
-                  value={s.userPrompt}
+                  value={localPrompt}
                   onCompositionStart={() => {
                     isComposingRef.current = true
                   }}
@@ -1466,13 +1560,16 @@ export function ClassicStudioLayout({
                   }}
                   onChange={(e) => {
                     const nextVal = e.target.value
-                    s.setUserPrompt(nextVal)
+                    schedulePromptSync(localPrompt, nextVal)
                     syncMentionAtCursor(nextVal, e.target.selectionStart)
                   }}
                   onClick={(e) => {
                     syncMentionAtCursor(e.currentTarget.value, e.currentTarget.selectionStart)
                   }}
                   onBlur={() => {
+                    if (localPrompt !== lastSyncedStorePrompt) {
+                      flushPromptNow(localPrompt)
+                    }
                     if (mentionBlurTimerRef.current !== null) {
                       window.clearTimeout(mentionBlurTimerRef.current)
                     }
@@ -1486,6 +1583,7 @@ export function ClassicStudioLayout({
                     if (activeMention && s.user && !isComposingRef.current) {
                       if (e.key === 'Escape') {
                         e.preventDefault()
+                        e.stopPropagation()
                         setActiveMention(null)
                         setMentionExpandedCharId(null)
                         return
@@ -1544,6 +1642,9 @@ export function ClassicStudioLayout({
                       s.uploadingSlot === null
                     ) {
                       e.preventDefault()
+                      if (localPrompt !== lastSyncedStorePrompt) {
+                        flushPromptNow(localPrompt)
+                      }
                       s.handleGenerate()
                     }
                   }}
@@ -1556,19 +1657,19 @@ export function ClassicStudioLayout({
                   }
                   className="max-h-[112px] min-h-[46px] resize-none border-0 bg-transparent px-2 py-1.5 text-base leading-relaxed text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0 sm:text-sm"
                 />
-                {s.coreCount > 0 && s.userPrompt.length > 0 && (
+                {s.coreCount > 0 && localPrompt.length > 0 && (
                   <div
                     className={cn(
                       'px-2 pb-0.5 text-right text-xs',
-                      s.userPrompt.length > 500
+                      localPrompt.length > 500
                         ? 'font-semibold text-destructive'
-                        : s.userPrompt.length >= 450
-                          ? 'font-medium text-[#B88300] dark:text-[#F5C443]'
+                        : localPrompt.length >= 450
+                          ? 'font-medium text-[#855B00] dark:text-[#F5C443]'
                           : 'text-muted-foreground'
                     )}
                   >
-                    <span className="font-mono tabular-nums">{s.userPrompt.length}/500</span>
-                    {s.userPrompt.length > 500 && ' · 超出部分将被截断'}
+                    <span className="font-mono tabular-nums">{localPrompt.length}/500</span>
+                    {localPrompt.length > 500 && ' · 超出部分将被截断'}
                   </div>
                 )}
               </div>
@@ -1703,7 +1804,7 @@ export function ClassicStudioLayout({
                   }}
                   className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-secondary/50 px-3 text-xs font-medium whitespace-nowrap text-foreground/85 transition-colors hover:border-[#E5A918]/55 hover:text-foreground"
                 >
-                  <SparklesIcon className="size-3.5 text-[#E5A918]" />
+                  <ImagesIcon className="size-3.5 text-[#E5A918]" />
                   <span>画廊</span>
                 </button>
               </div>
@@ -1713,10 +1814,14 @@ export function ClassicStudioLayout({
         </div>
       </div>
 
-      <StudioInspirationDrawer
-        open={inspirationDrawerOpen}
-        onOpenChange={setInspirationDrawerOpen}
-      />
+      {inspirationDrawerMounted && (
+        <Suspense fallback={null}>
+          <StudioInspirationDrawer
+            open={inspirationDrawerOpen}
+            onOpenChange={setInspirationDrawerOpen}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }

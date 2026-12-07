@@ -1,8 +1,6 @@
 import { memo, type CSSProperties, type ReactNode } from 'react'
-import { motion } from 'motion/react'
 import { CheckIcon, PlusIcon } from 'lucide-react'
 import type { CardAccent } from '@/lib/cardAccents'
-import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import { playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 
@@ -43,7 +41,7 @@ export const GalleryHoloCard = memo(function GalleryHoloCard({
   return (
     <div
       style={{ '--enter-index': index } as CSSProperties}
-      className="md-tile-enter group break-inside-avoid select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 motion-reduce:transform-none"
+      className="cv-card md-tile-enter group break-inside-avoid select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 motion-reduce:transform-none"
     >
       <div
         className={cn(
@@ -83,21 +81,21 @@ export const GalleryHoloCard = memo(function GalleryHoloCard({
           >
             <span
               className={cn(
-                'flex size-8 items-center justify-center rounded-full transition-colors sm:size-7.5',
+                'flex size-8 items-center justify-center rounded-full shadow-sm transition-colors sm:size-7.5',
                 picked
                   ? 'bg-[#C42F16] text-white shadow-xs ring-2 ring-background'
-                  : 'ks-liquid-glass-dark hover:bg-[#C42F16]'
+                  : 'bg-[#121110]/82 text-[#f7f4ec] ring-1 ring-white/18 hover:bg-[#C42F16]'
               )}
             >
-              <motion.span
+              <span
                 key={picked ? 'checked' : 'plus'}
-                initial={false}
-                animate={picked ? { scale: [0.8, 1.12, 1] } : { scale: 1 }}
-                transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
-                className="inline-flex items-center justify-center"
+                className={cn(
+                  'inline-flex items-center justify-center',
+                  picked && 'pick-pop-anim'
+                )}
               >
                 {picked ? <CheckIcon className="size-3.5 stroke-[2.5]" /> : <PlusIcon className="size-3.5" />}
-              </motion.span>
+              </span>
             </span>
           </button>
         </div>

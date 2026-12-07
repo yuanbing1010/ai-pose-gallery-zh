@@ -171,7 +171,7 @@ export function GalleryMineSection({
             ) : (
               <div className="space-y-4">
                 {onChangeDensity && (
-                  <div className="flex items-center justify-end">
+                  <div className="hidden items-center justify-end lg:flex">
                     <GalleryDensityControl value={density} onChange={onChangeDensity} />
                   </div>
                 )}

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { handleGalleryReviewOutcome } from '../communityRewards'
 import type {
   AdminGalleryStatsSummary,
+  GalleryAssetTarget,
   GalleryCommentDTO,
   GalleryItemStatus,
   GallerySyncSourcePlatform,
@@ -24,8 +25,8 @@ import {
   inferAspectRatioFromDims,
   mapGalleryItemRow,
   mapXSyncSourceRow,
+  normalizeCategoryForAssetTarget,
   normalizeGalleryAspectRatio,
-  normalizeGalleryCategory,
   parseLinuxDoTopicUrl,
   parseXTweetUrl,
   resolveAndCacheAuthorAvatar,
@@ -39,11 +40,13 @@ import type { AppEnv } from '../types'
 export const adminGalleryRoutes = new Hono<AppEnv>()
 
 const VALID_STATUSES = new Set<GalleryItemStatus>(['pending', 'published', 'rejected', 'hidden'])
+const VALID_ASSET_TARGETS = new Set<GalleryAssetTarget>(['gallery', 'costume', 'pose'])
 
 adminGalleryRoutes.get('/', async (c) => {
   const status = (c.req.query('status') || 'all').trim()
   const source = (c.req.query('source') || 'all').trim()
   const kind = (c.req.query('kind') || 'all').trim()
+  const assetTarget = (c.req.query('assetTarget') || 'all').trim()
   const q = (c.req.query('q') || '').trim()
   const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || '50') || 50))
   const offset = Math.max(0, Number(c.req.query('offset') || '0') || 0)
@@ -54,6 +57,10 @@ adminGalleryRoutes.get('/', async (c) => {
   if (VALID_STATUSES.has(status as GalleryItemStatus)) {
     where.push(`status = ?`)
     binds.push(status)
+  }
+  if (VALID_ASSET_TARGETS.has(assetTarget as GalleryAssetTarget)) {
+    where.push(`asset_target = ?`)
+    binds.push(assetTarget)
   }
   if (source === 'linux_do') {
     where.push(`source_platform = 'linux_do'`)
@@ -83,6 +90,7 @@ adminGalleryRoutes.get('/', async (c) => {
       : `ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC`
 
   const hasStatusFilter = VALID_STATUSES.has(status as GalleryItemStatus)
+  const hasAssetTargetFilter = VALID_ASSET_TARGETS.has(assetTarget as GalleryAssetTarget)
   const hasSourceFilter =
     source === 'linux_do' ||
     source === 'x_sync' ||
@@ -91,6 +99,7 @@ adminGalleryRoutes.get('/', async (c) => {
   const hasKindFilter = Boolean(kindFilter)
   const activeFilterCount =
     (hasStatusFilter ? 1 : 0) +
+    (hasAssetTargetFilter ? 1 : 0) +
     (hasSourceFilter ? 1 : 0) +
     (hasKindFilter ? 1 : 0) +
     (q ? 1 : 0)
@@ -98,7 +107,7 @@ adminGalleryRoutes.get('/', async (c) => {
     activeFilterCount === 0 ||
     (activeFilterCount === 1 &&
       !q &&
-      (hasStatusFilter || hasSourceFilter || kind === 'i2i_redraw'))
+      (hasStatusFilter || hasAssetTargetFilter || hasSourceFilter || kind === 'i2i_redraw'))
 
   const [listRes, countRes, statsRes] = await Promise.all([
     c.env.DB.prepare(`SELECT * FROM gallery_items ${whereSql} ${orderSql} LIMIT ? OFFSET ?`)
@@ -120,7 +129,9 @@ adminGalleryRoutes.get('/', async (c) => {
         SUM(CASE WHEN source_platform = 'linux_do' THEN 1 ELSE 0 END) AS linux_do,
         SUM(CASE WHEN creation_kind = 'i2i_redraw' THEN 1 ELSE 0 END) AS i2i_redraw,
         SUM(CASE WHEN source_type = 'user_t2i' THEN 1 ELSE 0 END) AS user_t2i,
-        SUM(CASE WHEN source_type = 'user_recipe' THEN 1 ELSE 0 END) AS user_recipe
+        SUM(CASE WHEN source_type = 'user_recipe' THEN 1 ELSE 0 END) AS user_recipe,
+        SUM(CASE WHEN asset_target = 'costume' THEN 1 ELSE 0 END) AS costume,
+        SUM(CASE WHEN asset_target = 'pose' THEN 1 ELSE 0 END) AS pose
       FROM gallery_items`
     ).first<{
       total: number
@@ -133,6 +144,8 @@ adminGalleryRoutes.get('/', async (c) => {
       i2i_redraw: number | null
       user_t2i: number | null
       user_recipe: number | null
+      costume: number | null
+      pose: number | null
     }>(),
   ])
 
@@ -147,6 +160,8 @@ adminGalleryRoutes.get('/', async (c) => {
     i2iRedraw: Number(statsRes?.i2i_redraw ?? 0),
     userT2i: Number(statsRes?.user_t2i ?? 0),
     userRecipe: Number(statsRes?.user_recipe ?? 0),
+    costume: Number(statsRes?.costume ?? 0),
+    pose: Number(statsRes?.pose ?? 0),
   }
 
   let resolvedTotal = Number(countRes?.total ?? 0)
@@ -156,6 +171,10 @@ adminGalleryRoutes.get('/', async (c) => {
     else if (status === 'published') resolvedTotal = stats.published
     else if (status === 'rejected') resolvedTotal = stats.rejected
     else if (status === 'hidden') resolvedTotal = stats.hidden
+    else if (assetTarget === 'costume') resolvedTotal = stats.costume
+    else if (assetTarget === 'pose') resolvedTotal = stats.pose
+    else if (assetTarget === 'gallery')
+      resolvedTotal = Math.max(0, stats.total - stats.costume - stats.pose)
     else if (source === 'x_sync') resolvedTotal = stats.xSync
     else if (source === 'linux_do') resolvedTotal = stats.linuxDo
     else if (source === 'user_t2i') resolvedTotal = stats.userT2i
@@ -224,10 +243,18 @@ adminGalleryRoutes.patch('/:id', async (c) => {
         ? 1
         : 0
       : existing.prompt_public
+  const existingAssetTarget: GalleryAssetTarget =
+    existing.asset_target === 'costume' || existing.asset_target === 'pose'
+      ? existing.asset_target
+      : 'gallery'
+  const nextAssetTarget: GalleryAssetTarget =
+    typeof body.assetTarget === 'string' && VALID_ASSET_TARGETS.has(body.assetTarget as GalleryAssetTarget)
+      ? (body.assetTarget as GalleryAssetTarget)
+      : existingAssetTarget
   const nextCategory =
     typeof body.category === 'string'
-      ? normalizeGalleryCategory(body.category)
-      : existing.category
+      ? normalizeCategoryForAssetTarget(nextAssetTarget, body.category)
+      : normalizeCategoryForAssetTarget(nextAssetTarget, existing.category)
   const nextAspectRatio =
     typeof body.aspectRatio === 'string'
       ? normalizeGalleryAspectRatio(body.aspectRatio)
@@ -281,6 +308,7 @@ adminGalleryRoutes.patch('/:id', async (c) => {
   await c.env.DB.prepare(
     `UPDATE gallery_items SET
       status = ?,
+      asset_target = ?,
       creation_kind = ?,
       title = ?,
       prompt_text = ?,
@@ -300,6 +328,7 @@ adminGalleryRoutes.patch('/:id', async (c) => {
   )
     .bind(
       nextStatus,
+      nextAssetTarget,
       nextCreationKind,
       nextTitle,
       nextPromptText,
@@ -495,12 +524,29 @@ adminGalleryRoutes.post('/batch', async (c) => {
       }
     }
 
+    let batchAssetTarget: GalleryAssetTarget | undefined
+    if (patch.assetTarget !== undefined) {
+      if (
+        typeof patch.assetTarget !== 'string' ||
+        !VALID_ASSET_TARGETS.has(patch.assetTarget as GalleryAssetTarget)
+      ) {
+        return c.json({ error: { message: '无效的入库去向（仅支持画廊、服装库或姿势库）' } }, 400)
+      }
+      batchAssetTarget = patch.assetTarget as GalleryAssetTarget
+      setClauses.push('asset_target = ?')
+      setBinds.push(batchAssetTarget)
+    }
+
     if (patch.category !== undefined) {
-      if (typeof patch.category !== 'string') {
+      if (typeof patch.category !== 'string' || !patch.category.trim()) {
         return c.json({ error: { message: '无效的作品分类' } }, 400)
       }
       setClauses.push('category = ?')
-      setBinds.push(normalizeGalleryCategory(patch.category))
+      setBinds.push(
+        batchAssetTarget
+          ? normalizeCategoryForAssetTarget(batchAssetTarget, patch.category)
+          : patch.category.trim().slice(0, 24)
+      )
     }
 
     if (patch.aspectRatio !== undefined) {
@@ -870,7 +916,12 @@ adminGalleryRoutes.post('/import-post', async (c) => {
       ? normalizeGalleryAspectRatio(body.aspectRatio)
       : inferAspectRatioFromDims(width ?? undefined, height ?? undefined)
 
-  const category = normalizeGalleryCategory(
+  const assetTarget: GalleryAssetTarget =
+    typeof body.assetTarget === 'string' && VALID_ASSET_TARGETS.has(body.assetTarget as GalleryAssetTarget)
+      ? (body.assetTarget as GalleryAssetTarget)
+      : 'gallery'
+  const category = normalizeCategoryForAssetTarget(
+    assetTarget,
     typeof body.category === 'string' ? body.category : ''
   )
   const publishNow = body.publishNow !== false
@@ -949,7 +1000,7 @@ adminGalleryRoutes.post('/import-post', async (c) => {
 
   await c.env.DB.prepare(
     `INSERT INTO gallery_items (
-      id, source_type, creation_kind, source_platform, status, author_name,
+      id, asset_target, source_type, creation_kind, source_platform, status, author_name,
       x_tweet_id, x_author_handle, x_author_name, x_author_avatar, x_tweet_url,
       external_id, external_url, reference_images_json,
       title, prompt_text, prompt_zh, prompt_public, prompt_source,
@@ -957,10 +1008,11 @@ adminGalleryRoutes.post('/import-post', async (c) => {
       image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
       tags_json, category, is_featured,
       reviewed_by, reviewed_at, created_at, updated_at, published_at, shuffle_key
-    ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
+    ) VALUES (?, ?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
   )
     .bind(
       itemId,
+      assetTarget,
       creationKind,
       platform,
       status,
@@ -1121,7 +1173,12 @@ adminGalleryRoutes.post('/import-x', async (c) => {
       ? normalizeGalleryAspectRatio(body.aspectRatio)
       : inferAspectRatioFromDims(width ?? undefined, height ?? undefined)
 
-  const category = normalizeGalleryCategory(
+  const assetTarget: GalleryAssetTarget =
+    typeof body.assetTarget === 'string' && VALID_ASSET_TARGETS.has(body.assetTarget as GalleryAssetTarget)
+      ? (body.assetTarget as GalleryAssetTarget)
+      : 'gallery'
+  const category = normalizeCategoryForAssetTarget(
+    assetTarget,
     typeof body.category === 'string' ? body.category : ''
   )
   const publishNow = body.publishNow !== false

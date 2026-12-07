@@ -21,6 +21,7 @@ import {
   type MoarkChannelOptions,
   type MoarkModelCapability,
   type MuseParams,
+  type OpenParams,
   type SeedreamParams,
   type RecipeState,
   type ResolvedCastReference,
@@ -2415,8 +2416,16 @@ interface MoarkModelSpec {
   capability: MoarkModelCapability
   imageMode: 'none' | 'single' | 'dual' | 'multi'
   maxImages: number
+  maxInputWidth?: number
+  maxInputHeight?: number
+  /** 英文优先的 FLUX 多图编辑模型（如 FLUX.2-klein-4B / flux-3-image-klein / FLUX.1-Kontext-dev） */
+  preferEnglishEditGrounding?: boolean
+  /** 仅理解英文的 FLUX.1 系列（T5-XXL + CLIP-L 无法读懂中文，需纯英文指令并在含中文时自动翻译） */
+  englishOnly?: boolean
   supportsAsyncT2I?: boolean
   supportsAsyncEdit?: boolean
+  /** 高分辨率档位要求必须走异步队列（如 flux-3-image-klein 的 1.5K/2K、flux-1-schnell 的 2K） */
+  asyncRequiredResolutions?: ReadonlyArray<StudioResolution>
   sizeMode: 'none' | '1k' | '1k_2k' | '1k_1.5k_2k'
   editSizeMode?: 'none' | '1k' | '1k_2k' | '1k_1.5k_2k'
   stepField?: 'num_inference_steps' | 'steps'
@@ -2439,6 +2448,8 @@ const MOARK_MODEL_SPECS: Record<string, MoarkModelSpec> = {
     capability: 'i2i',
     imageMode: 'single',
     maxImages: 1,
+    maxInputWidth: 1024,
+    maxInputHeight: 1024,
     supportsAsyncEdit: true,
     sizeMode: 'none',
     stepField: 'num_inference_steps',
@@ -2459,11 +2470,9 @@ const MOARK_MODEL_SPECS: Record<string, MoarkModelSpec> = {
     supportsAsyncEdit: false,
     sizeMode: '1k',
     stepField: 'num_inference_steps',
-    defaultSteps: 8,
     minSteps: 4,
     maxSteps: 50,
     guidanceField: 'cfg_scale',
-    defaultGuidance: 1,
     minGuidance: 1,
     maxGuidance: 20,
     supportsNegativePrompt: true,
@@ -2473,6 +2482,8 @@ const MOARK_MODEL_SPECS: Record<string, MoarkModelSpec> = {
     capability: 'i2i',
     imageMode: 'dual',
     maxImages: 2,
+    preferEnglishEditGrounding: true,
+    englishOnly: true,
     supportsAsyncEdit: true,
     sizeMode: '1k_1.5k_2k',
     stepField: 'steps',
@@ -2521,7 +2532,9 @@ const MOARK_MODEL_SPECS: Record<string, MoarkModelSpec> = {
     capability: 't2i',
     imageMode: 'none',
     maxImages: 0,
+    englishOnly: true,
     supportsAsyncT2I: true,
+    asyncRequiredResolutions: ['2K'],
     sizeMode: '1k_1.5k_2k',
     guidanceField: 'guidance_scale',
     defaultGuidance: 7.5,
@@ -2536,7 +2549,9 @@ const MOARK_MODEL_SPECS: Record<string, MoarkModelSpec> = {
     capability: 't2i',
     imageMode: 'none',
     maxImages: 0,
+    englishOnly: true,
     supportsAsyncT2I: true,
+    asyncRequiredResolutions: ['2K'],
     sizeMode: '1k_1.5k_2k',
     guidanceField: 'guidance_scale',
     defaultGuidance: 7.5,
@@ -2562,11 +2577,16 @@ const MOARK_MODEL_SPECS: Record<string, MoarkModelSpec> = {
     minGuidance: 0,
     maxGuidance: 100,
     supportsNegativePrompt: true,
+    supportsFailoverHeader: true,
   },
   'flux.2-klein-4b': {
     capability: 'both',
     imageMode: 'multi',
     maxImages: 6,
+    maxInputWidth: 1536,
+    maxInputHeight: 1024,
+    preferEnglishEditGrounding: true,
+    englishOnly: true,
     supportsAsyncT2I: false,
     supportsAsyncEdit: false,
     sizeMode: '1k_2k',
@@ -2585,9 +2605,12 @@ const MOARK_MODEL_SPECS: Record<string, MoarkModelSpec> = {
     capability: 'both',
     imageMode: 'multi',
     maxImages: 6,
+    preferEnglishEditGrounding: true,
+    englishOnly: true,
     supportsAsyncT2I: true,
     supportsAsyncEdit: true,
-    sizeMode: '1k',
+    asyncRequiredResolutions: ['1.5K', '2K'],
+    sizeMode: '1k_1.5k_2k',
     supportsSeed: true,
   },
 }
@@ -2609,31 +2632,117 @@ function getMoarkModelSpec(modelId: string): MoarkModelSpec {
   }
 }
 
+function buildEnglishFluxEditGrounding(
+  selectedRefs: Array<{ source: ResolvedSource }>,
+  usedCollapsedStitched: boolean,
+  refsOnly?: Array<{ source: ResolvedSource }>
+): string {
+  const sourceList = usedCollapsedStitched
+    ? refsOnly && refsOnly.length > 0
+      ? refsOnly
+      : selectedRefs
+    : selectedRefs
+  if (sourceList.length === 0) return ''
+
+  let poseIdx = 0
+  let costumeIdx = 0
+  let portraitIdx = 0
+  sourceList.forEach((item, i) => {
+    const oneBased = i + 1
+    if (item.source.slot === 'pose' && !poseIdx) poseIdx = oneBased
+    else if (item.source.slot === 'costume' && !costumeIdx) costumeIdx = oneBased
+    else if (item.source.slot === 'portrait' && !portraitIdx) portraitIdx = oneBased
+  })
+  if (!poseIdx && !costumeIdx && !portraitIdx) {
+    if (usedCollapsedStitched) {
+      return 'Replace the entire multi-panel reference collage with ONE single full-frame realistic photograph (no borders, no grid, no dark frame, no text). Seamlessly combine the subjects and visual elements from each panel into one natural continuous scene.'
+    }
+    return ''
+  }
+
+  const panelName = (idx: number, total: number) => {
+    if (total === 2) return idx === 1 ? 'the left panel' : 'the right panel'
+    if (total === 3) return idx === 1 ? 'the left panel' : idx === 2 ? 'the middle panel' : 'the right panel'
+    return `panel ${idx} from the left`
+  }
+  const refLabel = (idx: number) =>
+    usedCollapsedStitched ? panelName(idx, sourceList.length) : `image ${idx}`
+
+  const clauses: string[] = []
+  if (portraitIdx) {
+    clauses.push(`the exact person (face, hair, skin tone) from ${refLabel(portraitIdx)}`)
+  } else {
+    clauses.push('a single person')
+  }
+  if (costumeIdx) {
+    clauses.push(`wearing the complete outfit from ${refLabel(costumeIdx)}`)
+  }
+  if (poseIdx) {
+    clauses.push(
+      `strictly following the body pose, framing, and arm/hand position shown in ${refLabel(poseIdx)} (real human body with two natural arms inside the sleeves, ignoring any hanging empty sleeves or standing pose in other images)`
+    )
+  }
+  if (usedCollapsedStitched) {
+    return `Replace the entire multi-panel reference collage with ONE single full-frame candid realistic photograph (no borders, no split screen, no dark frame, no text). Depict ${clauses.join(', ')}, in a clean bright natural studio setting.`
+  }
+  return `Single continuous realistic photograph of ${clauses.join(', ')}.`
+}
+
 function splitMoarkPromptAndNegative(
   rawPrompt: string,
   supportsNegativePrompt: boolean,
-  usedCollapsedStitched: boolean
+  usedCollapsedStitched: boolean,
+  opts?: {
+    preferEnglishEditGrounding?: boolean
+    englishOnly?: boolean
+    selectedRefs?: Array<{ source: ResolvedSource }>
+    refsOnly?: Array<{ source: ResolvedSource }>
+  }
 ): { prompt: string; negativePrompt: string } {
+  const preferEnglish = Boolean(opts?.preferEnglishEditGrounding)
+  const englishOnly = Boolean(opts?.englishOnly)
   let normalized = usedCollapsedStitched
-    ? rawPrompt.replace(/<IMAGE_\d+>/gi, '图1').trim()
-    : replaceImageTagsWithOneBased(rawPrompt)
+    ? rawPrompt.replace(/<IMAGE_\d+>/gi, preferEnglish ? 'image 1' : '图1').trim()
+    : preferEnglish
+      ? rawPrompt.replace(/<IMAGE_(\d+)>/gi, (_m, n) => `image ${Number(n) + 1}`)
+      : replaceImageTagsWithOneBased(rawPrompt)
   let negativePrompt = ''
 
-  if (supportsNegativePrompt) {
-    const keptLines: string[] = []
-    const negParts: string[] = []
-    for (const line of normalized.split(/\r?\n/)) {
-      const m = line.match(/^\s*(?:避免|负向提示词|负面提示词|negative[_\s]*prompt)[：:]\s*(.+)$/i)
-      if (m && m[1].trim()) {
-        negParts.push(m[1].trim())
-      } else {
-        keptLines.push(line)
-      }
+  const grounding =
+    preferEnglish && opts?.selectedRefs && opts.selectedRefs.length > 0
+      ? buildEnglishFluxEditGrounding(opts.selectedRefs, usedCollapsedStitched, opts.refsOnly)
+      : ''
+
+  // 无论模型是否支持 negative_prompt，都必须剥离「避免：...」行，防止“多余手臂/分屏”等负向词泄漏进正向提示词触发白象效应
+  const keptLines: string[] = []
+  const negParts: string[] = []
+  for (const line of normalized.split(/\r?\n/)) {
+    const m = line.match(/^\s*(?:避免|负向提示词|负面提示词|negative[_\s]*prompt)[：:]\s*(.+)$/i)
+    if (m && m[1].trim()) {
+      negParts.push(m[1].trim())
+      continue
     }
-    if (negParts.length > 0) {
-      normalized = keptLines.join('\n').trim()
-      negativePrompt = negParts.join('，').slice(0, 600)
+    // FLUX 蒸馏编辑模型对长串中文禁用约束（含“白模/线稿/分屏/垂坠袜腿”）极易反向激活，剔除通用约束墙仅留正向指令
+    if (preferEnglish && /^\s*[•\-*]?\s*约束[：:]/.test(line)) {
+      continue
     }
+    // 纯英文模型（FLUX.1-Kontext-dev）在已有英文角色绑定时，剔除中文固定配方模板行，防止中文 token 退化为乱码噪声
+    if (
+      englishOnly &&
+      grounding &&
+      /^\s*(?:请根据提供的|[•\-*]?\s*(?:姿势|服装|人物|发型)[：:])/.test(line)
+    ) {
+      continue
+    }
+    keptLines.push(line)
+  }
+  normalized = keptLines.join('\n').trim()
+  if (supportsNegativePrompt && negParts.length > 0) {
+    negativePrompt = negParts.join('，').slice(0, 600)
+  }
+
+  if (grounding) {
+    normalized = normalized ? `${grounding}\n${normalized}` : grounding
   }
 
   // MoArk Serverless API 规定 prompt 长度上限 2000 字符
@@ -2697,6 +2806,104 @@ function extractMoarkAsyncOutput(json: any): string | null {
   return extractUniversalImage(json)
 }
 
+function readImageDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.byteLength < 24) return null
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  // PNG
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { width: dv.getUint32(16, false), height: dv.getUint32(20, false) }
+  }
+  // WebP
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15])
+    if (chunk === 'VP8X' && bytes.byteLength >= 30) {
+      return {
+        width: 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16)),
+        height: 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16)),
+      }
+    }
+    if (chunk === 'VP8 ' && bytes.byteLength >= 30) {
+      return {
+        width: dv.getUint16(26, true) & 0x3fff,
+        height: dv.getUint16(28, true) & 0x3fff,
+      }
+    }
+    if (chunk === 'VP8L' && bytes.byteLength >= 25) {
+      const bits = dv.getUint32(21, true)
+      return {
+        width: (bits & 0x3fff) + 1,
+        height: ((bits >> 14) & 0x3fff) + 1,
+      }
+    }
+  }
+  // JPEG
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2
+    while (offset + 9 < bytes.byteLength) {
+      if (bytes[offset] !== 0xff) break
+      const marker = bytes[offset + 1]
+      if (marker === 0xd9 || marker === 0xda) break
+      const segLen = dv.getUint16(offset + 2, false)
+      if (segLen < 2) break
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      if (isSof && offset + 9 <= bytes.byteLength) {
+        return {
+          height: dv.getUint16(offset + 5, false),
+          width: dv.getUint16(offset + 7, false),
+        }
+      }
+      offset += 2 + segLen
+    }
+  }
+  return null
+}
+
+async function maybeFallbackGalleryThumbForMoark(
+  item: { source: ResolvedSource; ref: string; loaded?: LoadedImage },
+  maxW: number,
+  maxH: number,
+  env: Env
+): Promise<{ source: ResolvedSource; ref: string; loaded?: LoadedImage }> {
+  if (!item.loaded || item.source.kind !== 'gallery' || !item.source.path.startsWith('img/')) {
+    return item
+  }
+  const dims = readImageDimensions(item.loaded.bytes)
+  if (!dims || (dims.width <= maxW && dims.height <= maxH)) {
+    return item
+  }
+  const thumbBase = item.source.path.replace(/^img\//, 'thumbs/')
+  const stem = thumbBase.replace(/\.[^.]+$/, '')
+  const candidates = Array.from(new Set([thumbBase, `${stem}.webp`, `${stem}.jpg`]))
+  for (const candPath of candidates) {
+    try {
+      const thumbLoaded = await loadImageAsset(
+        { ...item.source, path: candPath },
+        env
+      )
+      const thumbDims = readImageDimensions(thumbLoaded.bytes)
+      if (!thumbDims || (thumbDims.width <= maxW && thumbDims.height <= maxH)) {
+        return { ...item, loaded: thumbLoaded }
+      }
+    } catch {
+      // try next extension
+    }
+  }
+  return item
+}
+
 function clampOptionalNumber(
   raw: number | undefined,
   min?: number,
@@ -2726,6 +2933,7 @@ async function runMoarkGeneration(args: {
   attemptState: { current: GenerationAttemptTrace | null }
   emitPendingFailure: (errMsg: string, retryable: boolean | null, safetyBlocked: boolean | null) => void
   onStage?: GenerationTraceContext['onStage']
+  getVisionTargets?: () => Promise<VisionFallbackTarget[]>
 }): Promise<{ res: Response; json: any; outputRef: string | null }> {
   const {
     env,
@@ -2742,6 +2950,7 @@ async function runMoarkGeneration(args: {
     attemptState,
     emitPendingFailure,
     onStage,
+    getVisionTargets,
   } = args
 
   const model = rawModel.trim() || 'FLUX.2-klein-4B'
@@ -2764,21 +2973,38 @@ async function runMoarkGeneration(args: {
   if (hasInputRefs) {
     const preferStitched = moarkOpts.moarkRefMode === 'stitched_single'
     if (spec.imageMode === 'single') {
-      if (refsOnly.length > 1 && stitchedItem) {
-        selectedRefs = [stitchedItem]
-        usedCollapsedStitched = true
+      if (refsOnly.length > 1) {
+        if (preferStitched && stitchedItem) {
+          selectedRefs = [stitchedItem]
+          usedCollapsedStitched = true
+        } else {
+          throw new UpstreamError(
+            `当前画笔仅支持单张参考图编辑（当前传入 ${refsOnly.length} 张），请保留 1 张参考图或换用 FLUX.2 Klein / FLUX.3 Klein 等多图画笔`,
+            false
+          )
+        }
       } else if (refsOnly[0] || resolvedAll[0]) {
         selectedRefs = [refsOnly[0] || resolvedAll[0]]
       }
     } else if (spec.imageMode === 'dual') {
-      if ((preferStitched || refsOnly.length > 2) && stitchedItem) {
+      if (refsOnly.length > 2) {
+        if (preferStitched && stitchedItem) {
+          selectedRefs = [stitchedItem]
+          usedCollapsedStitched = true
+        } else {
+          throw new UpstreamError(
+            `当前画笔最多支持 2 张参考图（当前传入 ${refsOnly.length} 张），请减少至 2 张以内或换用 FLUX.2 Klein / FLUX.3 Klein 等多图画笔`,
+            false
+          )
+        }
+      } else if (preferStitched && refsOnly.length > 1 && stitchedItem) {
         selectedRefs = [stitchedItem]
         usedCollapsedStitched = true
       } else {
         selectedRefs = (refsOnly.length > 0 ? refsOnly : resolvedAll).slice(0, 2)
       }
     } else {
-      if (preferStitched && refsOnly.length > 1 && stitchedItem) {
+      if ((preferStitched || refsOnly.length > spec.maxImages) && refsOnly.length > 1 && stitchedItem) {
         selectedRefs = [stitchedItem]
         usedCollapsedStitched = true
       } else {
@@ -2788,16 +3014,71 @@ async function runMoarkGeneration(args: {
   }
 
   const isEditMode = selectedRefs.length > 0
+  // 服务端兜底：若图库原图（img/...）仍超出 MoArk 输入像素上限（如历史任务重试），自动降级使用对应 thumbs/... 缩略图
+  if (isEditMode && spec.maxInputWidth && spec.maxInputHeight) {
+    selectedRefs = await Promise.all(
+      selectedRefs.map((item) =>
+        maybeFallbackGalleryThumbForMoark(item, spec.maxInputWidth!, spec.maxInputHeight!, env)
+      )
+    )
+    // 最终尺寸校验：避免超出上限的遗留任务直接撞上游英文 400
+    for (const item of selectedRefs) {
+      if (!item.loaded) continue
+      const dims = readImageDimensions(item.loaded.bytes)
+      if (dims && (dims.width > spec.maxInputWidth || dims.height > spec.maxInputHeight)) {
+        throw new UpstreamError(
+          `参考图尺寸（${dims.width}×${dims.height}）超出当前模型上限（${spec.maxInputWidth}×${spec.maxInputHeight}），请刷新页面后重试或更换较小参考图`,
+          false
+        )
+      }
+    }
+  }
+
+  const requiresAsyncForRes = Boolean(
+    resolution && spec.asyncRequiredResolutions?.includes(resolution)
+  )
   const useAsync = Boolean(
-    moarkOpts.moarkAsyncMode &&
+    (moarkOpts.moarkAsyncMode || requiresAsyncForRes) &&
       (isEditMode ? spec.supportsAsyncEdit : spec.supportsAsyncT2I)
   )
 
-  const { prompt: moarkPrompt, negativePrompt } = splitMoarkPromptAndNegative(
+  const splitPrompt = splitMoarkPromptAndNegative(
     prompt,
     Boolean(spec.supportsNegativePrompt),
-    usedCollapsedStitched
+    usedCollapsedStitched,
+    {
+      preferEnglishEditGrounding: Boolean(spec.preferEnglishEditGrounding && isEditMode),
+      englishOnly: Boolean(spec.englishOnly),
+      selectedRefs,
+      refsOnly,
+    }
   )
+  let moarkPrompt = splitPrompt.prompt
+  const negativePrompt = splitPrompt.negativePrompt
+
+  // 纯英文模型（FLUX.1-Kontext-dev / flux-1-schnell）若提示词仍含中文，借助后台多模态/文本模型快速转译为英文
+  if (spec.englishOnly && /[\u4e00-\u9fff]/.test(moarkPrompt) && getVisionTargets) {
+    try {
+      const targets = await getVisionTargets()
+      if (targets.length > 0) {
+        const translated = await runMultiImageVisionPrompt({
+          env,
+          targets,
+          images: [],
+          systemInstruction:
+            'You translate image generation and editing prompts into concise, vivid, natural English for FLUX.1 models. Preserve all image/panel references (image 1, image 2, left panel, middle panel, right panel) accurately. Output ONLY the final English prompt with no quotes or explanation.',
+          userPrompt: moarkPrompt,
+          timeoutMs: 12_000,
+        })
+        const cleanEn = translated.text.trim().replace(/^["']|["']$/g, '')
+        if (cleanEn && !/[\u4e00-\u9fff]/.test(cleanEn)) {
+          moarkPrompt = cleanEn.slice(0, 2000)
+        }
+      }
+    } catch {
+      // 翻译通道不可用时静默回退，不阻断生图主流程
+    }
+  }
 
   const activeSizeMode = isEditMode && spec.editSizeMode ? spec.editSizeMode : spec.sizeMode
   const computedSize = computeMoarkSize(activeSizeMode, aspectRatio, resolution)
@@ -2935,7 +3216,7 @@ async function runMoarkGeneration(args: {
         body: built.fd,
         auditParams: built.summary,
         modelOverride: model,
-        timeoutMs: useAsync ? 45_000 : 110_000,
+        timeoutMs: useAsync ? 45_000 : 145_000,
         triggerOverride: lastTriggerOverride,
       }))
     } else {
@@ -2949,7 +3230,7 @@ async function runMoarkGeneration(args: {
         body: JSON.stringify(payload),
         auditParams: payload,
         modelOverride: model,
-        timeoutMs: useAsync ? 45_000 : 110_000,
+        timeoutMs: useAsync ? 45_000 : 145_000,
         triggerOverride: lastTriggerOverride,
       }))
     }
@@ -3155,6 +3436,7 @@ export async function runServerGeneration(params: {
     prompt: string
   }
   traceContext?: GenerationTraceContext
+  getVisionTargets?: () => Promise<VisionFallbackTarget[]>
 }): Promise<{ bytes: Uint8Array; mime: string; ext: string }> {
   const {
     env,
@@ -3172,6 +3454,7 @@ export async function runServerGeneration(params: {
     allowZeroImages = false,
     nativeInpaint,
     traceContext,
+    getVisionTargets,
   } = params
 
   const provider = channel.providerId
@@ -3215,13 +3498,16 @@ export async function runServerGeneration(params: {
   const grokCfg: GrokParams = { ...DEFAULT_PROVIDER_PARAMS.grok, ...rawParams, ...ratioPatches.grok }
   const museCfg: MuseParams = { ...DEFAULT_PROVIDER_PARAMS.muse, ...rawParams, ...ratioPatches.muse }
   const seedreamCfg: SeedreamParams = { ...DEFAULT_PROVIDER_PARAMS.seedream, ...rawParams, ...ratioPatches.seedream }
+  const openCfg: OpenParams = { ...DEFAULT_PROVIDER_PARAMS.open, ...rawParams, ...ratioPatches.open }
 
   if (resolution === '1K' || resolution === '2K') {
     geminiCfg.imageSize = resolution
     grokCfg.resolution = resolution.toLowerCase() as '1k' | '2k'
     seedreamCfg.resolution = resolution.toLowerCase() as '1k' | '1.5k' | '2k'
+    openCfg.resolution = resolution.toLowerCase() as '1k' | '1.5k' | '2k'
   } else if (resolution === '1.5K') {
     seedreamCfg.resolution = '1.5k'
+    openCfg.resolution = '1.5k'
   }
 
   const endpointMode =
@@ -3233,7 +3519,9 @@ export async function runServerGeneration(params: {
           ? grokCfg.endpointMode
           : provider === 'muse'
             ? museCfg.endpointMode
-            : seedreamCfg.endpointMode
+            : provider === 'open'
+              ? openCfg.endpointMode
+              : seedreamCfg.endpointMode
 
   const usesMultipart =
     (endpointMode === 'moark' && allSources.length > 0) ||
@@ -3241,6 +3529,7 @@ export async function runServerGeneration(params: {
     (provider === 'gemini' && geminiCfg.endpointMode === 'openai_edits') ||
     (provider === 'grok' && grokCfg.endpointMode === 'openai_edits') ||
     (provider === 'muse' && museCfg.endpointMode === 'openai_edits') ||
+    (provider === 'open' && openCfg.endpointMode === 'openai_edits') ||
     (provider === 'seedream' && seedreamCfg.endpointMode === 'openai_edits')
 
   const forceBytes =
@@ -3249,6 +3538,7 @@ export async function runServerGeneration(params: {
     (provider === 'gpt' && gptCfg.endpointMode === 'images_edits') ||
     (provider === 'grok' && grokCfg.endpointMode === 'openai_edits') ||
     (provider === 'muse' && museCfg.endpointMode === 'openai_edits') ||
+    (provider === 'open' && openCfg.endpointMode === 'openai_edits') ||
     (provider === 'seedream' && seedreamCfg.endpointMode === 'openai_edits')
 
   const resolveRefValue = async (
@@ -3509,6 +3799,7 @@ export async function runServerGeneration(params: {
       attemptState,
       emitPendingFailure,
       onStage: traceContext?.onStage,
+      getVisionTargets,
     })
     res = moarkResult.res
     json = moarkResult.json
@@ -4295,16 +4586,17 @@ export async function runServerGeneration(params: {
   // ===========================================================================
   else {
     const v1 = normalizeV1Base(baseUrl)
+    const fallbackCfg = provider === 'open' ? openCfg : seedreamCfg
     const seedreamPrompt = replaceImageTagsWithOneBased(prompt)
     const ratio =
       aspectRatio === 'auto'
         ? null
-        : !seedreamCfg.aspectRatio || seedreamCfg.aspectRatio === 'auto'
+        : !fallbackCfg.aspectRatio || fallbackCfg.aspectRatio === 'auto'
           ? aspectRatio
-          : seedreamCfg.aspectRatio
-    const responseFormat = seedreamCfg.responseFormat || 'b64_json'
+          : fallbackCfg.aspectRatio
+    const responseFormat = fallbackCfg.responseFormat || 'b64_json'
 
-    if (seedreamCfg.endpointMode === 'openai_edits' && resolvedAll.length > 0) {
+    if (fallbackCfg.endpointMode === 'openai_edits' && resolvedAll.length > 0) {
       const fd = new FormData()
       fd.append('model', model)
       fd.append('prompt', seedreamPrompt)
@@ -4336,7 +4628,7 @@ export async function runServerGeneration(params: {
         payload.images = resolvedAll.map((item) => item.ref)
       }
       const targetUrl =
-        seedreamCfg.endpointMode === 'openai_edits_json' && resolvedAll.length > 0
+        fallbackCfg.endpointMode === 'openai_edits_json' && resolvedAll.length > 0
           ? `${v1}/images/edits`
           : `${v1}/images/generations`
       ;({ res, json } = await trackedFetch({

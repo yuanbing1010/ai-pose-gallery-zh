@@ -131,6 +131,7 @@ export interface StudioLayoutProps {
   displayRatioDims: { label: string }
 
   textFallbackFeatureEnabled: boolean
+  totalRefCount: number
   activeProfileSupportsTextFallback: boolean
   activeProfileRequiresTextFallback: boolean
   activeProfileModeCompatible: boolean

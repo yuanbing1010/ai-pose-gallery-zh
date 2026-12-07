@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ActivityIcon,
@@ -126,16 +126,24 @@ function formatNoticeTime(ts: number): string {
   })
 }
 
-export function NotificationCenter() {
+export function NotificationCenter({
+  defaultOpen = false,
+  initialUnreadCount = 0,
+}: {
+  defaultOpen?: boolean
+  initialUnreadCount?: number
+} = {}) {
   const navigate = useNavigate()
   const {
     user,
+    bootstrapLoaded,
     maintenanceMode,
     maintenanceMessage,
     feedbackRewardCredits,
     feedbackDailyLimit,
   } = useStudioShallow((s) => ({
     user: s.user,
+    bootstrapLoaded: s.bootstrapLoaded,
     maintenanceMode: Boolean(s.platform.maintenanceMode),
     maintenanceMessage: s.platform.maintenanceMessage || '',
     feedbackRewardCredits: s.platform.feedbackRewardCredits ?? 2,
@@ -143,10 +151,10 @@ export function NotificationCenter() {
   }))
   const { openAuthModal, refreshBootstrap } = useStudioActions()
 
-  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(defaultOpen)
   const [filter, setFilter] = useState<NoticeFilter>('all')
   const [items, setItems] = useState<NotificationItemDTO[]>([])
-  const [unreadCount, setUnreadCount] = useState(0)
+  const [unreadCount, setUnreadCount] = useState(initialUnreadCount)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [markingAll, setMarkingAll] = useState(false)
@@ -161,26 +169,47 @@ export function NotificationCenter() {
   const [fbContent, setFbContent] = useState('')
   const [submittingFb, setSubmittingFb] = useState(false)
 
+  const activeUserId = user?.id ?? null
+  const notifyReqIdRef = useRef(0)
+  const feedbackReqIdRef = useRef(0)
+  const [prevNotifyUserId, setPrevNotifyUserId] = useState<string | null>(activeUserId)
+  if (activeUserId !== prevNotifyUserId) {
+    setPrevNotifyUserId(activeUserId)
+    setDrawerOpen(false)
+    setItems([])
+    setUnreadCount(0)
+    setLoadError('')
+    setFeedbackOpen(false)
+    setMyFeedback([])
+    setFeedbackError('')
+    setFbTitle('')
+    setFbContent('')
+  }
+
   const loadNotifications = useCallback(async () => {
+    const reqId = ++notifyReqIdRef.current
     setLoading(true)
     setLoadError('')
     try {
       const res = await fetchNotificationsApi()
+      if (reqId !== notifyReqIdRef.current) return
       setItems(res.items || [])
       setUnreadCount(res.unreadCount || 0)
     } catch (err) {
+      if (reqId !== notifyReqIdRef.current) return
       setLoadError(err instanceof Error ? err.message : '通知加载失败，请重试')
     } finally {
-      setLoading(false)
+      if (reqId === notifyReqIdRef.current) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
+    if (!bootstrapLoaded) return
     const timer = window.setTimeout(() => {
       void loadNotifications()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [loadNotifications, user?.id])
+  }, [bootstrapLoaded, loadNotifications, user?.id])
 
   useEffect(() => {
     if (!drawerOpen) return
@@ -193,16 +222,19 @@ export function NotificationCenter() {
   const userId = user?.id ?? null
   const loadMyFeedback = useCallback(async () => {
     if (!userId) return
+    const reqId = ++feedbackReqIdRef.current
     setLoadingFeedback(true)
     setFeedbackError('')
     try {
       const res = await fetchMyFeedbackApi()
+      if (reqId !== feedbackReqIdRef.current) return
       setMyFeedback(res.items || [])
     } catch (err) {
+      if (reqId !== feedbackReqIdRef.current) return
       setMyFeedback([])
       setFeedbackError(err instanceof Error ? err.message : '反馈记录加载失败，请重试')
     } finally {
-      setLoadingFeedback(false)
+      if (reqId === feedbackReqIdRef.current) setLoadingFeedback(false)
     }
   }, [userId])
 
@@ -253,6 +285,7 @@ export function NotificationCenter() {
       toast.info('请先登录后提交反馈')
       return
     }
+    setDrawerOpen(false)
     setFeedbackView(mode)
     setFeedbackOpen(true)
   }
@@ -458,7 +491,7 @@ export function NotificationCenter() {
                     if (canMarkRead) void handleMarkOneRead(item)
                     if (item.linkPath) {
                       setDrawerOpen(false)
-                      void navigate({ to: item.linkPath })
+                      void navigate({ href: item.linkPath })
                     }
                   }
                   const clickable = canMarkRead || Boolean(item.linkPath)

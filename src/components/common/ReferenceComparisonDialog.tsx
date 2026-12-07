@@ -23,6 +23,9 @@ export function ReferenceComparisonDialog({ result, open, onOpenChange }: Props)
         <DialogPrimitive.Content
           data-slot="dialog-content"
           aria-describedby={undefined}
+          onEscapeKeyDown={(event) => {
+            event.stopPropagation()
+          }}
           onOpenAutoFocus={() => {
             returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
           }}
@@ -281,7 +284,7 @@ function ComparisonContent({ result }: { result: GenerationHistoryItem }) {
                   applyVisualSplit(liveSplitRef.current + 5, true)
                 }
               }}
-              className="pointer-events-auto relative flex h-full w-8 -translate-x-1/2 cursor-ew-resize touch-none items-center justify-center focus-visible:outline-none"
+              className="pointer-events-auto relative flex h-full w-8 -translate-x-1/2 cursor-ew-resize touch-none items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A918]"
             >
               <div className="h-full w-0.5 bg-[#C79326] shadow dark:bg-[#E5A918]" />
               <span className="absolute flex size-8 items-center justify-center rounded-full border border-border bg-background/95 text-foreground shadow-md ring-1 ring-black/10 dark:ring-white/15">
@@ -289,11 +292,11 @@ function ComparisonContent({ result }: { result: GenerationHistoryItem }) {
               </span>
             </div>
           </div>
-          <div className="pointer-events-none absolute inset-x-3 top-3 flex justify-between text-xs">
-            <span className="rounded-full border border-border/80 bg-background/85 px-2.5 py-0.5 font-medium text-foreground backdrop-blur-md">
+          <div className="pointer-events-none absolute inset-x-3 top-3 flex justify-between gap-2 text-xs">
+            <span className="max-w-[55%] truncate rounded-full border border-border/80 bg-background/85 px-2.5 py-0.5 font-medium text-foreground backdrop-blur-md">
               {reference.label}
             </span>
-            <span className="rounded-full border border-border/80 bg-background/85 px-2.5 py-0.5 font-medium text-foreground backdrop-blur-md">
+            <span className="shrink-0 rounded-full border border-border/80 bg-background/85 px-2.5 py-0.5 font-medium text-foreground backdrop-blur-md">
               生成结果
             </span>
           </div>
@@ -336,16 +339,24 @@ function ComparisonSurface({ children, label, className = '', view, update, zoom
   children: ReactNode; label: string; className?: string; view: View; update: (next: View) => void; zoomAt: (zoom: number, x?: number, y?: number) => void; onSize: (size: Dimensions) => void
 }) {
   const surface = useRef<HTMLDivElement>(null)
+  const rectRef = useRef<DOMRect | null>(null)
+  const viewRef = useRef(view)
+  useEffect(() => {
+    viewRef.current = view
+  }, [view])
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const previous = useRef<{ x: number; y: number; distance: number } | null>(null)
   const reportSize = useEffectEvent(onSize)
   useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => { reportSize({ width: entry.contentRect.width, height: entry.contentRect.height }); pointers.current.clear(); previous.current = null })
+    const observer = new ResizeObserver(([entry]) => { rectRef.current = null; reportSize({ width: entry.contentRect.width, height: entry.contentRect.height }); pointers.current.clear(); previous.current = null })
     observer.observe(surface.current!)
     return () => observer.disconnect()
   }, [])
-  const point = (clientX: number, clientY: number) => { const rect = surface.current!.getBoundingClientRect(); return { x: (clientX - rect.left) / rect.width - 0.5, y: (clientY - rect.top) / rect.height - 0.5 } }
-  const handleWheel = useEffectEvent((e: WheelEvent) => { e.preventDefault(); const p = point(e.clientX, e.clientY); zoomAt(view.zoom * Math.exp(-e.deltaY * 0.002), p.x, p.y) })
+  const point = (clientX: number, clientY: number, forceFreshRect = false) => {
+    const rect = (!forceFreshRect && rectRef.current) ? rectRef.current : (rectRef.current = surface.current!.getBoundingClientRect())
+    return { x: (clientX - rect.left) / rect.width - 0.5, y: (clientY - rect.top) / rect.height - 0.5 }
+  }
+  const handleWheel = useEffectEvent((e: WheelEvent) => { e.preventDefault(); const p = point(e.clientX, e.clientY, true); zoomAt(view.zoom * Math.exp(-e.deltaY * 0.002), p.x, p.y) })
   useEffect(() => { const el = surface.current!; const wheel = (e: WheelEvent) => handleWheel(e); el.addEventListener('wheel', wheel, { passive: false }); return () => el.removeEventListener('wheel', wheel) }, [])
   const gesture = () => {
     const points = [...pointers.current.values()]
@@ -353,7 +364,7 @@ function ComparisonSurface({ children, label, className = '', view, update, zoom
     const a = points[0], b = points[1] || a
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y) }
   }
-  const release = (e: PointerEvent<HTMLDivElement>) => { pointers.current.delete(e.pointerId); previous.current = gesture() }
+  const release = (e: PointerEvent<HTMLDivElement>) => { pointers.current.delete(e.pointerId); previous.current = gesture(); if (pointers.current.size === 0) rectRef.current = null }
   return <div ref={surface} role="region" tabIndex={0} aria-label={`${label}；共同缩放和移动`} className={`relative min-h-0 overflow-hidden rounded-2xl border border-border/75 bg-[#F2EEE6] outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring dark:bg-[#131210] ${className}`} style={{ touchAction: 'none', cursor: view.zoom > 1 ? 'grab' : 'default' }}
     onKeyDown={(e) => {
       const old = view
@@ -363,16 +374,18 @@ function ComparisonSurface({ children, label, className = '', view, update, zoom
       const delta: Record<string, [number, number]> = { ArrowLeft: [0.05, 0], ArrowRight: [-0.05, 0], ArrowUp: [0, 0.05], ArrowDown: [0, -0.05] }
       if (delta[e.key]) { e.preventDefault(); const [x, y] = delta[e.key]; update({ ...old, x: old.x + x, y: old.y + y }) }
     }}
-    onPointerDown={(e) => { if (e.button !== 0) return; e.currentTarget.focus(); e.currentTarget.setPointerCapture(e.pointerId); pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); previous.current = gesture() }}
+    onPointerDown={(e) => { if (e.button !== 0) return; rectRef.current = e.currentTarget.getBoundingClientRect(); e.currentTarget.focus(); e.currentTarget.setPointerCapture(e.pointerId); pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); previous.current = gesture() }}
     onPointerMove={(e) => {
       if (!pointers.current.has(e.pointerId)) return
       pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
-      const next = gesture(), old = previous.current, state = view
+      const next = gesture(), old = previous.current, state = viewRef.current
       if (next && old) {
         const p = point(next.x, next.y), before = point(old.x, old.y)
         const zoom = next.distance && old.distance ? Math.max(1, Math.min(8, state.zoom * next.distance / old.distance)) : state.zoom
         const ratio = zoom / state.zoom
-        update({ zoom, x: p.x - (before.x - state.x) * ratio, y: p.y - (before.y - state.y) * ratio })
+        const nextView = { zoom, x: p.x - (before.x - state.x) * ratio, y: p.y - (before.y - state.y) * ratio }
+        viewRef.current = nextView
+        update(nextView)
       }
       previous.current = next
     }} onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release}>{children}</div>

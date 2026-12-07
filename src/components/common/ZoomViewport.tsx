@@ -158,10 +158,19 @@ function ZoomSurface({
     [fit, loupeDiameter, natural.height, natural.width, size.height, size.width]
   )
 
-  const updateLoupeFromClient = (clientX: number, clientY: number, isTouch: boolean) => {
+  const viewportRectRef = useRef<DOMRect | null>(null)
+  const updateLoupeFromClient = (
+    clientX: number,
+    clientY: number,
+    isTouch: boolean,
+    forceFreshRect = false
+  ) => {
     const el = viewport.current
     if (!el || !loupeActive) return
-    const rect = el.getBoundingClientRect()
+    const rect =
+      !forceFreshRect && viewportRectRef.current
+        ? viewportRectRef.current
+        : (viewportRectRef.current = el.getBoundingClientRect())
     if (!rect.width || !rect.height) return
     const rawX = clientX - rect.left
     const rawY = clientY - rect.top
@@ -235,13 +244,31 @@ function ZoomSurface({
     const el = viewport.current
     if (!el) return
     const observer = new ResizeObserver(([entry]) => {
-      setSize({ width: entry.contentRect.width, height: entry.contentRect.height })
-      pointers.current.clear(); previous.current = null
-      current.current = { zoom: 1, x: 0, y: 0 }; setView(current.current)
+      const nextW = entry.contentRect.width
+      const nextH = entry.contentRect.height
+      setSize({ width: nextW, height: nextH })
+      pointers.current.clear()
+      previous.current = null
+      const cur = current.current
+      if (cur.zoom <= 1.001 || nextW <= 0 || nextH <= 0) {
+        current.current = { zoom: 1, x: 0, y: 0 }
+        setView(current.current)
+        return
+      }
+      const nextFit = Math.min(nextW / natural.width, nextH / natural.height)
+      const maxX = Math.max(0, (natural.width * nextFit * cur.zoom - nextW) / 2)
+      const maxY = Math.max(0, (natural.height * nextFit * cur.zoom - nextH) / 2)
+      const nextView = {
+        zoom: cur.zoom,
+        x: Math.max(-maxX, Math.min(maxX, cur.x)),
+        y: Math.max(-maxY, Math.min(maxY, cur.y)),
+      }
+      current.current = nextView
+      setView(nextView)
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [])
+  }, [natural.height, natural.width])
   const handleWheel = useEffectEvent((event: WheelEvent) => {
     event.preventDefault()
     if (loupeActive) {
@@ -335,11 +362,12 @@ function ZoomSurface({
       }}
       onPointerDown={(e) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return
+        viewportRectRef.current = e.currentTarget.getBoundingClientRect()
         e.currentTarget.focus(); e.currentTarget.setPointerCapture(e.pointerId)
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); previous.current = gesture()
         if (loupeActive && e.pointerType !== 'mouse') {
           if (pointers.current.size === 1) {
-            updateLoupeFromClient(e.clientX, e.clientY, true)
+            updateLoupeFromClient(e.clientX, e.clientY, true, true)
           } else {
             setLoupeVisible(false)
           }
@@ -360,7 +388,7 @@ function ZoomSurface({
         }
         const next = gesture(), old = previous.current
         if (next && old) {
-          const rect = e.currentTarget.getBoundingClientRect()
+          const rect = viewportRectRef.current ?? (viewportRectRef.current = e.currentTarget.getBoundingClientRect())
           const cur = current.current
           let nextZoom = cur.zoom
           let nextX = cur.x
@@ -378,6 +406,7 @@ function ZoomSurface({
         previous.current = next
       }}
       onPointerLeave={(e) => {
+        viewportRectRef.current = null
         if (e.pointerType === 'mouse') {
           loupePos.current = null
           setLoupeVisible(false)

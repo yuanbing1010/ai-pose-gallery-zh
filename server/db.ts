@@ -8,6 +8,7 @@ import {
   JOB_HEARTBEAT_STALE_MS,
   PROVIDER_META,
   PROVIDER_ORDER,
+  computeDailyCheckinReward,
   createDefaultGenerationQueueConfig,
   createDefaultPoseSanitizeConfig,
   createDefaultPromptTemplate,
@@ -19,6 +20,9 @@ import {
   sanitizeCreditLedgerNote,
   doesChannelSupportImageToImage,
   doesChannelSupportTextToImage,
+  getChannelMaxInputImageSize,
+  getChannelMaxRefImages,
+  getChannelStitchedThreshold,
   isChannelStitchedSingleMode,
   isChannelTextFallbackCapable,
   isMoarkBaseUrl,
@@ -46,6 +50,7 @@ import {
   type GenerationSnapshot,
   type GenerationStatus,
   type ImageProviderId,
+  type InviteCodeItem,
   type ModelProfileDTO,
   type PlatformConfig,
   type ProfileResolutionOption,
@@ -94,6 +99,7 @@ const DEFAULT_CREDIT_COSTS: Record<ImageProviderId, number> = {
   grok: 10,
   muse: 10,
   seedream: 10,
+  open: 0,
 }
 
 export interface UserRow {
@@ -418,6 +424,8 @@ export function getEnvFallbackApiKey(env: Env, providerId: ImageProviderId): str
       return (env.MUSE_API_KEY || '').trim()
     case 'seedream':
       return ''
+    case 'open':
+      return ''
   }
 }
 
@@ -504,6 +512,12 @@ function getDefaultProfilePreset(providerId: ImageProviderId): {
         displayName: '即梦绘境',
         badge: '多图稳',
         tagline: '中文语义理解精准 · 服饰结构与国风质感表现突出',
+      }
+    case 'open':
+      return {
+        displayName: 'FLUX.2 Klein',
+        badge: '极速',
+        tagline: '文生图与参考编辑双模极速出图，适合灵感草稿与快速迭代',
       }
   }
 }
@@ -774,6 +788,15 @@ export async function getPlatformConfig(db: D1Database): Promise<PlatformConfig>
         typeof parsed.dailyCheckinCredits === 'number' && parsed.dailyCheckinCredits >= 0
           ? Math.floor(parsed.dailyCheckinCredits)
           : DEFAULT_PLATFORM_CONFIG.dailyCheckinCredits,
+      dailyCheckinStreakBonus:
+        typeof parsed.dailyCheckinStreakBonus === 'number' && parsed.dailyCheckinStreakBonus >= 0
+          ? Math.floor(parsed.dailyCheckinStreakBonus)
+          : DEFAULT_PLATFORM_CONFIG.dailyCheckinStreakBonus,
+      dailyCheckinStreakMaxDays:
+        typeof parsed.dailyCheckinStreakMaxDays === 'number' &&
+        parsed.dailyCheckinStreakMaxDays >= 1
+          ? Math.min(30, Math.floor(parsed.dailyCheckinStreakMaxDays))
+          : DEFAULT_PLATFORM_CONFIG.dailyCheckinStreakMaxDays,
       galleryPublishRewardCredits:
         typeof parsed.galleryPublishRewardCredits === 'number' &&
         parsed.galleryPublishRewardCredits >= 0
@@ -827,6 +850,14 @@ export async function getPlatformConfig(db: D1Database): Promise<PlatformConfig>
         typeof parsed.allowRegistration === 'boolean'
           ? parsed.allowRegistration
           : DEFAULT_PLATFORM_CONFIG.allowRegistration,
+      requireInviteCode:
+        typeof parsed.requireInviteCode === 'boolean'
+          ? parsed.requireInviteCode
+          : DEFAULT_PLATFORM_CONFIG.requireInviteCode,
+      inviteCodeHint:
+        typeof parsed.inviteCodeHint === 'string'
+          ? parsed.inviteCodeHint.trim().slice(0, 200)
+          : DEFAULT_PLATFORM_CONFIG.inviteCodeHint,
       defaultStylePreset: style,
       defaultPromptPrefix:
         typeof parsed.defaultPromptPrefix === 'string'
@@ -1553,6 +1584,9 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
 
   const readyByProfile = new Map<string, number>()
   const stitchedByProfile = new Map<string, boolean>()
+  const stitchedThresholdByProfile = new Map<string, number>()
+  const maxRefImagesByProfile = new Map<string, number>()
+  const maxInputSizeByProfile = new Map<string, { width: number; height: number }>()
   const textFallbackByProfile = new Map<string, boolean>()
   const t2iByProfile = new Map<string, boolean>()
   const i2iByProfile = new Map<string, boolean>()
@@ -1571,6 +1605,35 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
     const chDescriptor = { model: effectiveModel, paramsJson: ch.params_json }
     if (isChannelStitchedSingleMode(chDescriptor, 3)) {
       stitchedByProfile.set(ch.profile_id, true)
+    }
+    const threshold = getChannelStitchedThreshold(chDescriptor)
+    if (threshold != null) {
+      const prev = stitchedThresholdByProfile.get(ch.profile_id)
+      stitchedThresholdByProfile.set(
+        ch.profile_id,
+        prev == null ? threshold : Math.min(prev, threshold)
+      )
+    }
+    const maxRefs = getChannelMaxRefImages(chDescriptor)
+    if (maxRefs != null) {
+      const prev = maxRefImagesByProfile.get(ch.profile_id)
+      maxRefImagesByProfile.set(
+        ch.profile_id,
+        prev == null ? maxRefs : Math.max(prev, maxRefs)
+      )
+    }
+    const maxInput = getChannelMaxInputImageSize(chDescriptor)
+    if (maxInput) {
+      const prev = maxInputSizeByProfile.get(ch.profile_id)
+      maxInputSizeByProfile.set(
+        ch.profile_id,
+        prev
+          ? {
+              width: Math.min(prev.width, maxInput.width),
+              height: Math.min(prev.height, maxInput.height),
+            }
+          : maxInput
+      )
     }
     if (isChannelTextFallbackCapable(chDescriptor)) {
       textFallbackByProfile.set(ch.profile_id, true)
@@ -1625,6 +1688,9 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
           .map(({ resolution, creditCost }) => ({ resolution, creditCost })),
         isDefault: prof.is_default === 1,
         needsStitchedSheet: stitchedByProfile.get(prof.id) === true,
+        stitchedAboveRefCount: stitchedThresholdByProfile.get(prof.id) ?? null,
+        maxRefImages: maxRefImagesByProfile.get(prof.id) ?? null,
+        maxInputSize: maxInputSizeByProfile.get(prof.id) ?? null,
         supportsTextFallback:
           textFallbackByProfile.get(prof.id) === true || (hasEnvFallback && prof.is_default === 1),
         supportsTextToImage,
@@ -1664,6 +1730,7 @@ export async function createUserWithBonus(
     initialCredits: number
     bonusNote?: string
     operatorId?: string | null
+    inviteCodeId?: string | null
   }
 ): Promise<PublicUser> {
   const now = Date.now()
@@ -1693,6 +1760,30 @@ export async function createUserWithBonus(
         now
       ),
   ]
+
+  if (params.inviteCodeId) {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO invite_claims (id, code_id, user_id, created_at)
+           VALUES (
+             ?,
+             (SELECT id FROM invite_codes
+              WHERE id = ? AND status = 'active' AND used_count < max_uses AND (expires_at IS NULL OR expires_at > ?)),
+             ?,
+             ?
+           )`
+        )
+        .bind(crypto.randomUUID(), params.inviteCodeId, now, params.id, now),
+      db
+        .prepare(
+          `UPDATE invite_codes
+           SET used_count = used_count + 1
+           WHERE id = ? AND status = 'active' AND used_count < max_uses AND (expires_at IS NULL OR expires_at > ?)`
+        )
+        .bind(params.inviteCodeId, now)
+    )
+  }
 
   if (credits > 0) {
     stmts.push(
@@ -2710,6 +2801,83 @@ export async function createRedeemCodesBatch(
           ) VALUES (?, ?, ?, ?, 0, ?, 'active', ?, ?, ?)`
         )
         .bind(id, code, params.credits, params.maxUses, params.expiresAt, params.note, params.createdBy, now)
+    )
+  }
+
+  await db.batch(stmts)
+  return items
+}
+
+export async function validateInviteCodeForRegister(
+  db: D1Database,
+  rawCode: string
+): Promise<{ id: string; code: string }> {
+  const cleanCode = rawCode.trim().toUpperCase()
+  if (!cleanCode) throw new Error('请输入注册邀请码')
+
+  const row = await db
+    .prepare(
+      `SELECT id, code, max_uses, used_count, expires_at, status
+       FROM invite_codes
+       WHERE code = ?`
+    )
+    .bind(cleanCode)
+    .first<{
+      id: string
+      code: string
+      max_uses: number
+      used_count: number
+      expires_at: number | null
+      status: string
+    }>()
+
+  if (!row) throw new Error('邀请码无效，请核对后重试')
+  if (row.status !== 'active') throw new Error('该邀请码已被停用')
+  if (row.expires_at && row.expires_at <= Date.now()) throw new Error('该邀请码已过期')
+  if (row.used_count >= row.max_uses) throw new Error('该邀请码名额已用完')
+  return { id: row.id, code: row.code }
+}
+
+export async function createInviteCodesBatch(
+  db: D1Database,
+  params: {
+    count: number
+    maxUses: number
+    expiresAt: number | null
+    note: string
+    prefix: string
+    createdBy: string
+  }
+): Promise<InviteCodeItem[]> {
+  const now = Date.now()
+  const items: InviteCodeItem[] = []
+  const stmts: D1PreparedStatement[] = []
+  const seen = new Set<string>()
+
+  while (items.length < params.count) {
+    const code = generateRedeemCode(params.prefix)
+    if (seen.has(code)) continue
+    seen.add(code)
+    const id = crypto.randomUUID()
+    items.push({
+      id,
+      code,
+      maxUses: params.maxUses,
+      usedCount: 0,
+      expiresAt: params.expiresAt,
+      status: 'active',
+      note: params.note,
+      createdBy: params.createdBy,
+      createdAt: now,
+    })
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO invite_codes (
+            id, code, max_uses, used_count, expires_at, status, note, created_by, created_at
+          ) VALUES (?, ?, ?, 0, ?, 'active', ?, ?, ?)`
+        )
+        .bind(id, code, params.maxUses, params.expiresAt, params.note, params.createdBy, now)
     )
   }
 
@@ -3754,6 +3922,10 @@ export async function getDailyCheckinStatus(
   streakDays: number
   totalCheckins: number
   rewardCredits: number
+  nextRewardCredits: number
+  baseRewardCredits: number
+  streakBonusCredits: number
+  streakMaxDays: number
   recentDates: string[]
 }> {
   const now = Date.now()
@@ -3764,14 +3936,14 @@ export async function getDailyCheckinStatus(
     getPlatformConfig(db),
     db
       .prepare(
-        `SELECT checkin_date, streak_days
+        `SELECT checkin_date, streak_days, credits
          FROM daily_checkins
          WHERE user_id = ?
          ORDER BY checkin_date DESC
          LIMIT 14`
       )
       .bind(userId)
-      .all<{ checkin_date: string; streak_days: number }>(),
+      .all<{ checkin_date: string; streak_days: number; credits: number }>(),
     db
       .prepare(`SELECT COUNT(*) AS total FROM daily_checkins WHERE user_id = ?`)
       .bind(userId)
@@ -3786,12 +3958,20 @@ export async function getDailyCheckinStatus(
       ? Math.max(1, Number(latest.streak_days) || 1)
       : 0
 
+  const todayTargetStreak = checkedInToday ? streakDays : streakDays + 1
+  const todayCalc = computeDailyCheckinReward(todayTargetStreak, platform)
+  const nextCalc = computeDailyCheckinReward(todayTargetStreak + 1, platform)
+
   return {
     checkedInToday,
     todayDate,
     streakDays,
     totalCheckins: Number(countRow?.total) || 0,
-    rewardCredits: Math.max(0, Math.floor(platform.dailyCheckinCredits ?? DEFAULT_PLATFORM_CONFIG.dailyCheckinCredits ?? 10)),
+    rewardCredits: checkedInToday ? Math.max(0, Number(latest?.credits) || todayCalc.total) : todayCalc.total,
+    nextRewardCredits: nextCalc.total,
+    baseRewardCredits: todayCalc.base,
+    streakBonusCredits: todayCalc.bonus,
+    streakMaxDays: todayCalc.maxDays,
     recentDates: rows.map((r) => r.checkin_date),
   }
 }
@@ -3801,6 +3981,7 @@ export async function claimDailyCheckin(
   userId: string
 ): Promise<{
   credits: number
+  nextRewardCredits: number
   streakDays: number
   totalCheckins: number
   creditBalance: number
@@ -3811,11 +3992,8 @@ export async function claimDailyCheckin(
   const yesterdayDate = getBeijingDateKey(now - 86_400_000)
 
   const platform = await getPlatformConfig(db)
-  const rewardCredits = Math.max(
-    0,
-    Math.floor(platform.dailyCheckinCredits ?? DEFAULT_PLATFORM_CONFIG.dailyCheckinCredits ?? 10)
-  )
-  if (rewardCredits <= 0) {
+  const baseCheck = computeDailyCheckinReward(1, platform)
+  if (baseCheck.base <= 0) {
     throw new Error('每日签到奖励暂未开启')
   }
 
@@ -3836,7 +4014,14 @@ export async function claimDailyCheckin(
 
   const nextStreak =
     latest?.checkin_date === yesterdayDate ? Math.max(1, Number(latest.streak_days) || 1) + 1 : 1
+  const todayCalc = computeDailyCheckinReward(nextStreak, platform)
+  const tomorrowCalc = computeDailyCheckinReward(nextStreak + 1, platform)
+  const rewardCredits = todayCalc.total
   const checkinId = crypto.randomUUID()
+  const ledgerNote =
+    todayCalc.extra > 0
+      ? `每日签到 · ${todayDate}（连续 ${nextStreak} 天，含连签加成 +${todayCalc.extra}）`
+      : `每日签到 · ${todayDate}（连续 ${nextStreak} 天）`
 
   try {
     await db.batch([
@@ -3869,7 +4054,7 @@ export async function claimDailyCheckin(
           rewardCredits,
           userId,
           checkinId,
-          `每日签到 · ${todayDate}（连续 ${nextStreak} 天）`,
+          ledgerNote,
           now
         ),
     ])
@@ -3894,6 +4079,7 @@ export async function claimDailyCheckin(
 
   return {
     credits: rewardCredits,
+    nextRewardCredits: tomorrowCalc.total,
     streakDays: nextStreak,
     totalCheckins: Number(countRow?.total) || 1,
     creditBalance: freshUser?.credit_balance ?? 0,

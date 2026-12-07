@@ -1,7 +1,7 @@
 import { Suspense, lazy, type ReactNode } from 'react'
 import { useLocation } from '@tanstack/react-router'
 import { ShowcaseNavbar } from '@/components/layout/ShowcaseNavbar'
-import { StageRouteTransition } from '@/components/motion/TactileMotion'
+import { StageRouteTransition } from '@/components/motion/StageRouteTransition'
 import { cn } from '@/lib/utils'
 
 const RecipeDock = lazy(() =>

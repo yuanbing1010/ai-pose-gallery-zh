@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -33,12 +35,19 @@ import {
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
-import { CastForgeDialog } from '@/components/cast/CastForgeDialog'
 import { ImageViewer } from '@/components/common/ImageViewer'
-import {
-  ReferenceSourcePickerDialog,
-  type SourcePickerTab,
-} from '@/components/common/ReferenceSourcePickerDialog'
+import { SegmentedTabs } from '@/components/common/SegmentedTabs'
+import type { SourcePickerTab } from '@/components/common/ReferenceSourcePickerDialog'
+import { compressReferenceBlob } from '@/services/aiGenerator'
+
+const CastForgeDialog = lazy(() =>
+  import('@/components/cast/CastForgeDialog').then((m) => ({ default: m.CastForgeDialog }))
+)
+const ReferenceSourcePickerDialog = lazy(() =>
+  import('@/components/common/ReferenceSourcePickerDialog').then((m) => ({
+    default: m.ReferenceSourcePickerDialog,
+  }))
+)
 import {
   AlertDialog,
   AlertDialogAction,
@@ -122,9 +131,9 @@ function CastDeckPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const routeSearch = Route.useSearch()
-  const { user, history } = useStudioShallow((s) => ({
+  const { user, bootstrapLoaded } = useStudioShallow((s) => ({
     user: s.user,
-    history: s.history,
+    bootstrapLoaded: s.bootstrapLoaded,
   }))
   const { openAuthModal } = useStudioActions()
 
@@ -134,7 +143,9 @@ function CastDeckPage() {
   const selectedCharId = routeSearch.id ?? null
   const [kindFilter, setKindFilter] = useState<'all' | CharacterItemKind>('all')
 
-  const [forgeOpen, setForgeOpen] = useState(Boolean(routeSearch.forge))
+  const [forgeOpen, setForgeOpen] = useState(false)
+  const [forgeMounted, setForgeMounted] = useState(false)
+  if (forgeOpen && !forgeMounted) setForgeMounted(true)
   const [forgeInitMode, setForgeInitMode] = useState<'image' | 'text'>(
     routeSearch.forge ?? 'image'
   )
@@ -142,10 +153,24 @@ function CastDeckPage() {
   const [forgeProtoR2Key, setForgeProtoR2Key] = useState<string | null>(null)
   const [forgeProtoTitle, setForgeProtoTitle] = useState(routeSearch.protoTitle ?? '')
 
-  // 响应 URL 参数唤起新建弹窗（如从画廊点击「以此图建演员卡」）
+  // 响应 URL 参数唤起新建弹窗或打开详情（未登录时保留参数并先弹出登录，登录完成后自动承接）
   const forgeRouteSig = `${routeSearch.forge || ''}::${routeSearch.proto || ''}::${routeSearch.protoTitle || ''}`
   const appliedForgeSigRef = useRef<string>('')
+  const authPromptedSigRef = useRef<string>('')
   useEffect(() => {
+    if (!bootstrapLoaded) return
+    if (!user) {
+      const authTarget = routeSearch.forge
+        ? `forge:${forgeRouteSig}`
+        : selectedCharId
+          ? `id:${selectedCharId}`
+          : ''
+      if (authTarget && authPromptedSigRef.current !== authTarget) {
+        authPromptedSigRef.current = authTarget
+        openAuthModal('login')
+      }
+      return
+    }
     if (!routeSearch.forge) {
       appliedForgeSigRef.current = ''
       return
@@ -159,7 +184,7 @@ function CastDeckPage() {
       setForgeProtoTitle(routeSearch.protoTitle ?? '')
       setForgeOpen(true)
     })
-  }, [forgeRouteSig, routeSearch.forge, routeSearch.proto, routeSearch.protoTitle])
+  }, [bootstrapLoaded, forgeRouteSig, openAuthModal, routeSearch.forge, routeSearch.proto, routeSearch.protoTitle, selectedCharId, user])
 
   const openCharacterDetail = useCallback(
     (charId: string | null) => {
@@ -212,6 +237,8 @@ function CastDeckPage() {
   const [savingName, setSavingName] = useState(false)
 
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerMounted, setPickerMounted] = useState(false)
+  if (pickerOpen && !pickerMounted) setPickerMounted(true)
   const [pickerTab, setPickerTab] = useState<SourcePickerTab>('works')
   const [uploadingImage, setUploadingImage] = useState(false)
   const [pageDragging, setPageDragging] = useState(false)
@@ -220,15 +247,21 @@ function CastDeckPage() {
   const [deletingChar, setDeletingChar] = useState(false)
   const [zoomItem, setZoomItem] = useState<{ url: string; title: string } | null>(null)
 
+  const currentUserId = user?.id ?? null
+  const [prevCastUserId, setPrevCastUserId] = useState<string | null>(currentUserId)
+  if (currentUserId !== prevCastUserId) {
+    setPrevCastUserId(currentUserId)
+    setEditingName(false)
+    setEditName('')
+    setPickerOpen(false)
+    setPendingDeleteChar(null)
+    setZoomItem(null)
+  }
+
   const multiItemUploadRef = useRef<HTMLInputElement | null>(null)
 
-  const recentSucceededWorks = useMemo(
-    () => history.filter((h) => h.status === 'succeeded' && Boolean(h.imageUrl)),
-    [history]
-  )
-
   const charactersQuery = useQuery({
-    queryKey: ['user-characters', Boolean(user)],
+    queryKey: ['user-characters', user?.id ?? null],
     enabled: Boolean(user),
     staleTime: 20_000,
     queryFn: () => fetchCharactersApi(),
@@ -256,7 +289,7 @@ function CastDeckPage() {
   const activeCharSummary = characters.find((c) => c.id === selectedCharId) ?? null
 
   const detailQuery = useQuery({
-    queryKey: ['user-character-detail', selectedCharId],
+    queryKey: ['user-character-detail', user?.id ?? null, selectedCharId],
     enabled: Boolean(user && selectedCharId),
     staleTime: 15_000,
     retry: false,
@@ -301,24 +334,27 @@ function CastDeckPage() {
   )
   const needsSheetCount = characters.length - anchoredCount
 
-  const uploadLocalImage = useCallback(async (file: File) => {
+  const uploadLocalImage = useCallback(async (file: File, manageLoading = true) => {
     if (!file.type.startsWith('image/')) {
       toast.info('请选择图片文件')
       return null
     }
-    setUploadingImage(true)
+    if (manageLoading) setUploadingImage(true)
     try {
+      const compressed = await compressReferenceBlob(file, file.name)
       const uploaded = await uploadReferenceFileApi({
-        file,
-        filename: file.name,
+        file: compressed.file,
+        filename: compressed.filename,
         purpose: 'portrait',
+        width: compressed.width,
+        height: compressed.height,
       })
       return uploaded
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '图片上传失败')
       return null
     } finally {
-      setUploadingImage(false)
+      if (manageLoading) setUploadingImage(false)
     }
   }, [])
 
@@ -354,7 +390,9 @@ function CastDeckPage() {
         }
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
-          queryClient.invalidateQueries({ queryKey: ['user-character-detail', activeChar.id] }),
+          queryClient.invalidateQueries({
+            queryKey: ['user-character-detail', user?.id ?? null, activeChar.id],
+          }),
         ])
         return true
       } catch (err) {
@@ -362,30 +400,36 @@ function CastDeckPage() {
         return false
       }
     },
-    [activeChar, effectiveKindFilter, queryClient]
+    [activeChar, effectiveKindFilter, queryClient, user?.id]
   )
 
   const handleUploadFilesBatch = useCallback(
     async (files: File[]) => {
+      if (uploadingImage) return
       const imgFiles = files.filter((f) => f.type.startsWith('image/'))
       if (imgFiles.length === 0) {
         toast.info('请上传或拖入图片文件')
         return
       }
       if (activeChar && !forgeOpen) {
+        setUploadingImage(true)
         let added = 0
-        for (const file of imgFiles.slice(0, 8)) {
-          const uploaded = await uploadLocalImage(file)
-          if (!uploaded) continue
-          const ok = await handleAttachImageToActive(
-            {
-              imageUrl: uploaded.url,
-              title: file.name.replace(/\.[^.]+$/, '').slice(0, 36),
-              r2Key: uploaded.r2Key,
-            },
-            imgFiles.length > 1
-          )
-          if (ok) added += 1
+        try {
+          for (const file of imgFiles.slice(0, 8)) {
+            const uploaded = await uploadLocalImage(file, false)
+            if (!uploaded) continue
+            const ok = await handleAttachImageToActive(
+              {
+                imageUrl: uploaded.url,
+                title: file.name.replace(/\.[^.]+$/, '').slice(0, 36),
+                r2Key: uploaded.r2Key,
+              },
+              imgFiles.length > 1
+            )
+            if (ok) added += 1
+          }
+        } finally {
+          setUploadingImage(false)
         }
         if (imgFiles.length > 1 && added > 0) {
           playInkStamp()
@@ -401,7 +445,7 @@ function CastDeckPage() {
         })
       }
     },
-    [activeChar, forgeOpen, uploadLocalImage, handleAttachImageToActive, openForge]
+    [activeChar, forgeOpen, uploadLocalImage, handleAttachImageToActive, openForge, uploadingImage]
   )
 
   // 全局粘贴图片：详情内直接添加到该演员卡，列表页自动打开新建弹窗
@@ -432,7 +476,9 @@ function CastDeckPage() {
       playInkStamp()
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
-        queryClient.invalidateQueries({ queryKey: ['user-character-detail', activeChar.id] }),
+        queryClient.invalidateQueries({
+          queryKey: ['user-character-detail', user?.id ?? null, activeChar.id],
+        }),
       ])
       toast.success('已设为封面')
     } catch (err) {
@@ -447,7 +493,9 @@ function CastDeckPage() {
       playInkStamp()
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
-        queryClient.invalidateQueries({ queryKey: ['user-character-detail', activeChar.id] }),
+        queryClient.invalidateQueries({
+          queryKey: ['user-character-detail', user?.id ?? null, activeChar.id],
+        }),
       ])
       toast.success('已设为默认参考图')
     } catch (err) {
@@ -462,7 +510,9 @@ function CastDeckPage() {
       playBrassDialTick()
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
-        queryClient.invalidateQueries({ queryKey: ['user-character-detail', activeChar.id] }),
+        queryClient.invalidateQueries({
+          queryKey: ['user-character-detail', user?.id ?? null, activeChar.id],
+        }),
       ])
       if (res.promotedToAnchor) {
         toast.success('已改为设定图并设为默认参考')
@@ -478,7 +528,9 @@ function CastDeckPage() {
       await removeCharacterItemApi(activeChar.id, item.id)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
-        queryClient.invalidateQueries({ queryKey: ['user-character-detail', activeChar.id] }),
+        queryClient.invalidateQueries({
+          queryKey: ['user-character-detail', user?.id ?? null, activeChar.id],
+        }),
       ])
       toast.success('已移出')
     } catch (err) {
@@ -502,7 +554,9 @@ function CastDeckPage() {
       await updateCharacterApi(activeChar.id, { name: clean })
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
-        queryClient.invalidateQueries({ queryKey: ['user-character-detail', activeChar.id] }),
+        queryClient.invalidateQueries({
+          queryKey: ['user-character-detail', user?.id ?? null, activeChar.id],
+        }),
       ])
       setEditingName(false)
       toast.success('已修改名称')
@@ -518,6 +572,9 @@ function CastDeckPage() {
     setDeletingChar(true)
     try {
       await deleteCharacterApi(pendingDeleteChar.id)
+      queryClient.removeQueries({
+        queryKey: ['user-character-detail', user?.id ?? null, pendingDeleteChar.id],
+      })
       await queryClient.invalidateQueries({ queryKey: ['user-characters'] })
       if (selectedCharId === pendingDeleteChar.id) openCharacterDetail(null)
       setPendingDeleteChar(null)
@@ -607,7 +664,7 @@ function CastDeckPage() {
             )}
           </div>
           <p className="text-xs text-muted-foreground">
-            在创作台和画布输入 <span className="font-mono text-foreground">@演员名</span> 直接引用
+            在创作台和无限画布输入 <span className="font-mono text-foreground">@演员名</span> 直接引用
           </p>
         </div>
 
@@ -623,10 +680,24 @@ function CastDeckPage() {
         )}
       </header>
 
-      {/* 搜索与筛选（2 位及以上时展示，避免单张卡时界面冗余） */}
+      {/* 筛选与搜索（左筛选滑槽、右搜索框，2 位及以上时展示） */}
       {user && characters.length > 1 && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex min-w-[200px] max-w-xs flex-1 items-center gap-2 rounded-full border border-border/85 bg-card px-3 py-1.5 focus-within:border-[#E5A918]/70">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="no-scrollbar max-w-full overflow-x-auto">
+            <SegmentedTabs
+              items={[
+                { id: 'all' as const, label: '全部', count: characters.length },
+                { id: 'anchored' as const, label: '有设定图', count: anchoredCount },
+                { id: 'needs-sheet' as const, label: '无设定图', count: needsSheetCount },
+              ]}
+              value={anchorFilter}
+              onChange={setAnchorFilter}
+              layoutId="cast-anchor-tabs"
+              ariaLabel="按设定图状态筛选"
+            />
+          </div>
+
+          <div className="flex h-9 w-full items-center gap-2 rounded-full border border-border/85 bg-card px-3 focus-within:border-[#E5A918]/70 sm:w-60">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               type="text"
@@ -645,36 +716,6 @@ function CastDeckPage() {
                 <XIcon className="size-3" />
               </button>
             )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {(
-              [
-                ['all', `全部 ${characters.length}`],
-                ['anchored', `有设定图 ${anchoredCount}`],
-                ['needs-sheet', `无设定图 ${needsSheetCount}`],
-              ] as const
-            ).map(([statusId, label]) => {
-              const active = anchorFilter === statusId
-              return (
-                <button
-                  key={statusId}
-                  type="button"
-                  onClick={() => {
-                    playBrassDialTick()
-                    setAnchorFilter(statusId)
-                  }}
-                  className={cn(
-                    'h-7.5 shrink-0 cursor-pointer rounded-full border px-3 text-xs font-medium transition-colors',
-                    active
-                      ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
-                      : 'border-border/80 bg-card text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {label}
-                </button>
-              )
-            })}
           </div>
         </div>
       )}
@@ -704,6 +745,25 @@ function CastDeckPage() {
           <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
           <span>读取演员卡中…</span>
         </div>
+      ) : charactersQuery.isError ? (
+        <section className="atelier-glass flex flex-col items-center justify-center gap-4 rounded-[24px] px-6 py-16 text-center">
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-foreground">演员卡加载失败</h2>
+            <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+              {charactersQuery.error instanceof Error
+                ? charactersQuery.error.message
+                : '网络连接异常，请稍后重试'}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void charactersQuery.refetch()}
+            className="h-9 rounded-full px-5 text-xs font-semibold"
+          >
+            重新加载
+          </Button>
+        </section>
       ) : characters.length === 0 ? (
         <section className="atelier-glass flex flex-col items-center justify-center gap-4 rounded-[24px] px-6 py-16 text-center">
           <div className="flex size-12 items-center justify-center rounded-full border border-border bg-secondary/60 text-[#855B00] dark:text-[#F5C443]">
@@ -787,7 +847,7 @@ function CastDeckPage() {
                       openCharacterDetail(char.id)
                     }
                   }}
-                  className="flex flex-1 cursor-pointer flex-col text-left focus-visible:outline-none"
+                  className="flex flex-1 cursor-pointer flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A918]"
                 >
                   <div
                     className={cn(
@@ -819,7 +879,7 @@ function CastDeckPage() {
                             alt={`${char.name} 设定图`}
                             loading="lazy"
                             decoding="async"
-                            className="aspect-video w-full rounded-lg bg-white object-contain"
+                            className="aspect-video w-full rounded-lg bg-white object-contain dark:bg-[#1E1D1A]"
                           />
                         </div>
                       </div>
@@ -845,7 +905,7 @@ function CastDeckPage() {
                               className={cn(
                                 'size-full',
                                 thumb.kind === 'sheet'
-                                  ? 'bg-white object-contain'
+                                  ? 'bg-white object-contain dark:bg-[#1E1D1A]'
                                   : 'object-cover object-top'
                               )}
                             />
@@ -874,7 +934,7 @@ function CastDeckPage() {
                     onClick={() => handleGoStudioWithCast(char.id)}
                     className="inline-flex h-8.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/85 bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:border-[#D9381E]/60 hover:text-[#D9381E]"
                   >
-                    <WandSparklesIcon className="size-3.5 shrink-0 text-[#D9381E]" />
+                    <SparklesIcon className="size-3.5 shrink-0 text-[#D9381E]" />
                     <span>去创作台</span>
                   </button>
 
@@ -979,8 +1039,8 @@ function CastDeckPage() {
             <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[296px_minmax(0,1fr)] md:overflow-hidden">
               {/* 左栏：封面 + 名称 + 快捷入口 */}
               <aside className="flex flex-col gap-3.5 border-b border-border/80 bg-secondary/25 p-5 md:overflow-y-auto md:border-r md:border-b-0">
-                <DialogHeader className="text-left">
-                  <DialogTitle className="sr-only">{activeChar.name}</DialogTitle>
+                <DialogHeader className="sr-only">
+                  <DialogTitle>{activeChar.name}</DialogTitle>
                 </DialogHeader>
 
                 <button
@@ -1204,7 +1264,7 @@ function CastDeckPage() {
                         search={{ characterId: activeChar.id, source: activeChar.coverUrl }}
                         className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[#19857B]/55 bg-[#19857B]/12 px-3.5 text-xs font-semibold text-[#116E65] hover:bg-[#19857B]/20 dark:text-[#5EEAD4]"
                       >
-                        <SparklesIcon className="size-3.5" />
+                        <UsersIcon className="size-3.5" />
                         <span>制作设定图</span>
                       </Link>
                     </div>
@@ -1317,16 +1377,17 @@ function CastDeckPage() {
                                 onClick={() => handleGoStudioWithCast(activeChar.id, item.id)}
                                 className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-xs font-medium text-foreground hover:text-[#D9381E]"
                               >
-                                <WandSparklesIcon className="size-3 shrink-0 text-[#D9381E]" />
+                                <SparklesIcon className="size-3 shrink-0 text-[#D9381E]" />
                                 <span className="truncate">用此图创作</span>
                               </button>
                               <div className="flex shrink-0 items-center gap-0.5">
                                 {!isAnchor && (
                                   <button
                                     type="button"
+                                    aria-label="设为默认参考图"
                                     title="设为默认参考图"
                                     onClick={() => void handleSetAsAnchor(item)}
-                                    className="inline-flex size-6.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-[#116E65] dark:hover:text-[#5EEAD4]"
+                                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-[#116E65] dark:hover:text-[#5EEAD4]"
                                   >
                                     <AnchorIcon className="size-3.5" />
                                   </button>
@@ -1334,9 +1395,10 @@ function CastDeckPage() {
                                 {!isCover && (
                                   <button
                                     type="button"
+                                    aria-label="设为封面"
                                     title="设为封面"
                                     onClick={() => void handleSetAsCover(item)}
-                                    className="inline-flex size-6.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-[#855B00] dark:hover:text-[#F5C443]"
+                                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-[#855B00] dark:hover:text-[#F5C443]"
                                   >
                                     <StarIcon className="size-3.5" />
                                   </button>
@@ -1344,13 +1406,14 @@ function CastDeckPage() {
                                 <button
                                   type="button"
                                   disabled={isOnlyItem}
+                                  aria-label="移出该图片"
                                   title={
                                     isOnlyItem
                                       ? '至少保留 1 张图片，如需移除请删除整张演员卡'
                                       : '移出'
                                   }
                                   onClick={() => void handleRemoveItem(item)}
-                                  className="inline-flex size-6.5 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35"
+                                  className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35"
                                 >
                                   <Trash2Icon className="size-3.5" />
                                 </button>
@@ -1369,38 +1432,49 @@ function CastDeckPage() {
       </Dialog>
 
       {/* 新建演员卡弹窗 */}
-      <CastForgeDialog
-        open={forgeOpen}
-        onOpenChange={handleForgeOpenChange}
-        initialMode={forgeInitMode}
-        initialProtoUrl={forgeProtoUrl}
-        initialProtoR2Key={forgeProtoR2Key}
-        initialProtoTitle={forgeProtoTitle}
-        onCreated={(created) => {
-          openCharacterDetail(created.id)
-        }}
-      />
+      {forgeMounted && (
+        <Suspense fallback={null}>
+          <CastForgeDialog
+            open={forgeOpen}
+            onOpenChange={handleForgeOpenChange}
+            initialMode={forgeInitMode}
+            initialProtoUrl={forgeProtoUrl}
+            initialProtoR2Key={forgeProtoR2Key}
+            initialProtoTitle={forgeProtoTitle}
+            onCreated={(created) => {
+              openCharacterDetail(created.id)
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* 站内选图器 */}
-      <ReferenceSourcePickerDialog
-        open={pickerOpen}
-        activeTab={pickerTab}
-        isLoggedIn={Boolean(user)}
-        recentWorks={recentSucceededWorks}
-        title="添加图片到演员卡"
-        onSelectLocalFile={(file) => {
-          void handleUploadFilesBatch([file])
-        }}
-        onTabChange={setPickerTab}
-        onOpenChange={setPickerOpen}
-        onSelectImage={(picked) => {
-          void handleAttachImageToActive({
-            imageUrl: picked.imageUrl,
-            title: picked.title,
-          })
-        }}
-        onRequestLogin={() => openAuthModal('login')}
-      />
+      {pickerMounted && (
+        <Suspense fallback={null}>
+          <ReferenceSourcePickerDialog
+            open={pickerOpen}
+            activeTab={pickerTab}
+            isLoggedIn={Boolean(user)}
+            title="添加图片到演员卡"
+            onSelectLocalFile={(file) => {
+              void handleUploadFilesBatch([file])
+            }}
+            onTabChange={setPickerTab}
+            onOpenChange={setPickerOpen}
+            onSelectImage={(picked) => {
+              const r2Key = picked.imageUrl.startsWith('/api/files/')
+                ? picked.imageUrl.slice('/api/files/'.length)
+                : null
+              void handleAttachImageToActive({
+                imageUrl: picked.imageUrl,
+                r2Key,
+                title: picked.title,
+              })
+            }}
+            onRequestLogin={() => openAuthModal('login')}
+          />
+        </Suspense>
+      )}
 
       <AlertDialog
         open={pendingDeleteChar !== null}
@@ -1412,7 +1486,7 @@ function CastDeckPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>确认删除演员卡「{pendingDeleteChar?.name}」？</AlertDialogTitle>
             <AlertDialogDescription>
-              仅删除这张演员卡，不会删除作品集或素材库里的原图。
+              仅删除这张演员卡，不会删除我的作品或我的素材里的原图。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1423,7 +1497,7 @@ function CastDeckPage() {
                 e.preventDefault()
                 void handleConfirmDeleteChar()
               }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              className="bg-destructive text-white hover:bg-destructive/90"
             >
               {deletingChar ? '删除中…' : '确认删除'}
             </AlertDialogAction>

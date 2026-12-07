@@ -34,7 +34,7 @@ import {
   updateAdminProfileApi,
   updateAdminProviderSlotApi,
   updateAdminSettingsApi,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import type {
   AdminProviderSlotDTO,
@@ -45,6 +45,7 @@ import type {
   ImageProviderId,
   ModelProfileDTO,
   MuseParams,
+  OpenParams,
   SeedreamParams,
   ProfileResolutionOption,
   ProviderChannelDTO,
@@ -371,16 +372,24 @@ export function AdminProvidersTab({
     }
   }, [savedSlotMetaKey])
 
-  const currentSlotMetaKey = JSON.stringify(
-    slots.map((sl) => ({
-      id: sl.providerId,
-      enabled: sl.enabled,
-    }))
+  const currentSlotMetaKey = useMemo(
+    () =>
+      JSON.stringify(
+        slots.map((sl) => ({
+          id: sl.providerId,
+          enabled: sl.enabled,
+        }))
+      ),
+    [slots]
   )
   const slotDirty = Boolean(savedSlotMetaKey && currentSlotMetaKey !== savedSlotMetaKey)
-  const transferDirty = Boolean(
-    savedTransferKey &&
-      JSON.stringify({ imagePassMode, sendStitchedSheet }) !== savedTransferKey
+  const transferDirty = useMemo(
+    () =>
+      Boolean(
+        savedTransferKey &&
+          JSON.stringify({ imagePassMode, sendStitchedSheet }) !== savedTransferKey
+      ),
+    [imagePassMode, savedTransferKey, sendStitchedSheet]
   )
 
   useEffect(() => {
@@ -2352,25 +2361,25 @@ export function AdminProvidersTab({
                         </>
                       )}
 
-                      {channelForm.providerId === 'seedream' && (
+                      {(channelForm.providerId === 'seedream' || channelForm.providerId === 'open') && (
                         <>
                           <AdminField label="调用端点">
                             <Select
-                              value={(channelForm.params as SeedreamParams).endpointMode}
+                              value={(channelForm.params as SeedreamParams | OpenParams).endpointMode}
                               onValueChange={handleEndpointModeChange}
                             >
                               <SelectTrigger className={`w-full ${ADMIN_SELECT_CLS}`}>
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent className="rounded-none">
+                                <SelectItem value="moark">
+                                  MoArk 模力方舟 Serverless API (/v1/...)
+                                </SelectItem>
                                 <SelectItem value="wavespeed">
                                   WaveSpeed API v3 (/api/v3/...)
                                 </SelectItem>
                                 <SelectItem value="dreamina">
                                   Dreamina 浏览器桥 (dreamina-bridge)
-                                </SelectItem>
-                                <SelectItem value="moark">
-                                  MoArk 模力方舟 Serverless API (/v1/...)
                                 </SelectItem>
                                 <SelectItem value="openai_edits_json">OpenAI Edits JSON</SelectItem>
                                 <SelectItem value="openai_edits">OpenAI Edits Multipart</SelectItem>
@@ -2383,11 +2392,11 @@ export function AdminProvidersTab({
                           {!isWaveSpeedMode && !isDreaminaMode && !isMoarkMode && (
                             <AdminField label="返回格式">
                               <Select
-                                value={(channelForm.params as SeedreamParams).responseFormat || 'b64_json'}
+                                value={(channelForm.params as SeedreamParams | OpenParams).responseFormat || 'b64_json'}
                                 onValueChange={(v) =>
                                   setChannelForm({
                                     ...channelForm,
-                                    params: { ...channelForm.params, responseFormat: v } as SeedreamParams,
+                                    params: { ...channelForm.params, responseFormat: v } as SeedreamParams | OpenParams,
                                   })
                                 }
                               >

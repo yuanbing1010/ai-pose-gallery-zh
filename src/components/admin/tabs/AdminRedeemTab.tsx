@@ -14,7 +14,7 @@ import {
   deleteAdminRedeemCodeApi,
   fetchAdminRedeemCodesApi,
   toggleAdminRedeemCodeApi,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import type { RedeemCodeItem } from '@/types/gallery'
 import {

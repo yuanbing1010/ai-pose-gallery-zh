@@ -264,7 +264,7 @@ export const SHEET_ADDONS: readonly SheetAddonSpec[] = [
         id: 'hands',
         label: '手部',
         promptEn:
-          'one single complete graceful hand close-up floating cleanly with soft fade-out at the wrist faithful to the reference (keep natural bare nails, NO extra rings unless visible, NO cropped arm stubs, and NO duplicate second hand)',
+          'one single complete natural hand close-up floating cleanly with soft fade-out at the wrist faithful to the reference character’s natural hand structure and nails (do not invent extra nail art or rings not visible in the reference, NO cropped arm stubs, and NO duplicate second hand)',
         fullBodyOnly: true,
       },
       {
@@ -311,7 +311,7 @@ export const SHEET_ADDONS: readonly SheetAddonSpec[] = [
       {
         id: 'outerwear',
         label: '外套',
-        promptEn: 'standalone study of the outer coat, shirt layer, or jacket structure matching the reference (only if visible in the reference)',
+        promptEn: 'standalone study of the outer coat or jacket structure matching the reference (only if visible in the reference)',
       },
       {
         id: 'shoes',
@@ -368,6 +368,7 @@ export const SHEET_ADDONS: readonly SheetAddonSpec[] = [
     hint: 'Q 版伴随小人',
     accentHex: '#9B4D6F',
     subSectionTitle: '姿态',
+    fullBodyOnly: true,
     defaultOptionIds: ['chibi-wave'],
     subOptions: [
       { id: 'chibi-stand', label: '站立', promptEn: 'cute standing Q-version chibi pose' },
@@ -376,7 +377,7 @@ export const SHEET_ADDONS: readonly SheetAddonSpec[] = [
       { id: 'chibi-sit', label: '坐姿', promptEn: 'relaxed seated Q-version chibi pose' },
     ],
     promptPrefix:
-      'cute stylized miniature mascot-style chibi companion illustration(s) wearing the exact simplified outfit:',
+      'cute stylized miniature mascot-style chibi companion figure(s) wearing the exact simplified outfit:',
     promptSuffix: 'inside this zone',
   },
 ]
@@ -1049,7 +1050,7 @@ export const STICKER_STYLES: readonly StickerStyleSpec[] = [
     label: '原画风',
     hint: '保持原貌比例',
     promptDirective:
-      'waist-up and head-and-shoulders expressive sticker portraits keeping the exact original realistic or anime art style, proportions, and rendering fidelity of the reference character without turning them into chibi',
+      'waist-up and head-and-shoulders expressive sticker portraits keeping the exact original photorealistic, anime, 2D illustration, or 3D art style, proportions, and rendering fidelity of the reference character without turning them into chibi',
   },
   {
     id: 'clay3d',
@@ -1771,6 +1772,10 @@ export type KitGenerationPayload =
       hasSceneRef?: boolean
       storyPrompt?: string
     }
+  | {
+      kind: 'cast-portrait'
+      brief: string
+    }
 
 /** 服务端统一编译角色设定 / 表情包 / 多人合影结构化参数为最终生图提示词（自动套用后台可配置模板） */
 export function compileKitGenerationPayload(
@@ -1810,6 +1815,10 @@ export function compileKitGenerationPayload(
       hasSceneRef: Boolean(payload.hasSceneRef),
       storyPrompt: payload.storyPrompt,
     })
+  }
+  if (payload.kind === 'cast-portrait') {
+    const cleanBrief = (payload.brief || '').replace(/\r\n?/g, '\n').trim().slice(0, 1200)
+    return `Full-body character portrait of one original character standing naturally against a clean minimal light studio background, clear unobstructed face, hairstyle, and complete outfit details: ${cleanBrief}`
   }
   return buildSingleStickerCellPrompt({
     styleId: payload.styleId,

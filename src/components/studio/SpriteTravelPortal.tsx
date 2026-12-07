@@ -163,7 +163,7 @@ export function SpriteTravelPortal({
           >
             {/* 3D 卡牌正面：成图作品 + 扫光高光 */}
             <div
-              className="absolute inset-0 overflow-hidden rounded-xl border border-border/80 bg-[#FFFDF8] p-1 dark:bg-[#1E2028]"
+              className="absolute inset-0 overflow-hidden rounded-xl border border-border/80 bg-[#FFFDF8] p-1 dark:bg-[#1E1D1A]"
               style={{ backfaceVisibility: 'hidden' }}
             >
               <img
@@ -180,7 +180,7 @@ export function SpriteTravelPortal({
 
             {/* 3D 卡牌背面：旋转翻面时一闪而过的极简收藏箔金卡背 */}
             <div
-              className="absolute inset-0 flex flex-col items-center justify-center overflow-hidden rounded-xl border-2 border-[#E5A918]/70 bg-gradient-to-br from-[#17181E] via-[#232532] to-[#0E0F14] p-3 text-center text-[#FAF8F4]"
+              className="absolute inset-0 flex flex-col items-center justify-center overflow-hidden rounded-xl border-2 border-[#E5A918]/70 bg-gradient-to-br from-[#171614] via-[#23211D] to-[#100F0D] p-3 text-center text-[#FAF8F4]"
               style={{
                 backfaceVisibility: 'hidden',
                 transform: 'rotateY(180deg)',
@@ -353,7 +353,9 @@ function SpriteTravelActor({
             : 1480
           : task.providerId === 'seedream'
             ? 620
-            : 600
+            : task.providerId === 'open'
+              ? 580
+              : 600
     const start = performance.now()
 
     const standY = { x: 0, y: 1, z: 0 }
@@ -636,6 +638,16 @@ function SpriteTravelActor({
         sx = baseSizeScale * squash
         sy = baseSizeScale / squash
         rotDeg = Math.sin(t * Math.PI * 4) * 6 * dirSign
+      } else if (task.providerId === 'open') {
+        // Open：魔方轻旋抛物滑翔，利落落位
+        const ease = 1 - Math.pow(1 - t, 2.2)
+        const arcLift = Math.sin(t * Math.PI) * 34
+        curX = lerp(fromCx, toCx, ease)
+        curY = lerp(fromCy, toCy, ease) - arcLift
+        const pop = 1 + Math.sin(t * Math.PI) * 0.08
+        sx = baseSizeScale * pop
+        sy = baseSizeScale * pop
+        rotDeg = ease * 360 * dirSign
       } else {
         // 蕉糖幻想家：原地蓄力闪烁 -> 流星闪现 -> 落地绽放
         if (t < 0.3) {

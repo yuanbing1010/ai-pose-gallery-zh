@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -23,7 +23,7 @@ import {
   fetchAdminSettingsApi,
   updateAdminSettingsApi,
   uploadAdminStylePreviewApi,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import { getStyleVisualMeta } from '@/lib/stylePresets'
 import type {
@@ -149,6 +149,83 @@ export function AdminStylesTab({
     return () => onDirtyChange?.(false)
   }, [defaultStyleDirty, onDirtyChange])
 
+  const styleCategories = useMemo(
+    () => (platformCfg ? getEffectiveStyleCategories(platformCfg) : []),
+    [platformCfg]
+  )
+  const styleSubcategories = useMemo(
+    () => (platformCfg ? getEffectiveStyleSubcategories(platformCfg) : []),
+    [platformCfg]
+  )
+  const styleCategoryMap = useMemo(
+    () => new Map(styleCategories.map((c) => [c.id, c])),
+    [styleCategories]
+  )
+  const styleSubcategoryMap = useMemo(
+    () => new Map(styleSubcategories.map((s) => [s.id, s])),
+    [styleSubcategories]
+  )
+  const styleCatalog = useMemo(
+    () => (platformCfg ? getEffectiveStyleCatalog(platformCfg) : []),
+    [platformCfg]
+  )
+
+  const effectiveFocusedCategoryId =
+    focusedCategoryId === 'all' || styleCategoryMap.has(focusedCategoryId)
+      ? focusedCategoryId
+      : 'all'
+  const visibleSubcategories = useMemo(
+    () =>
+      effectiveFocusedCategoryId === 'all'
+        ? styleSubcategories
+        : styleSubcategories.filter((s) => s.categoryId === effectiveFocusedCategoryId),
+    [effectiveFocusedCategoryId, styleSubcategories]
+  )
+
+  const effectiveAdminCatFilter =
+    adminStyleCategoryFilter === 'all' || styleCategoryMap.has(adminStyleCategoryFilter)
+      ? adminStyleCategoryFilter
+      : 'all'
+  const adminFilterSubcategories = useMemo(
+    () =>
+      effectiveAdminCatFilter === 'all'
+        ? styleSubcategories
+        : styleSubcategories.filter((s) => s.categoryId === effectiveAdminCatFilter),
+    [effectiveAdminCatFilter, styleSubcategories]
+  )
+  const effectiveAdminSubFilter =
+    adminStyleSubcategoryFilter === 'all' ||
+    adminFilterSubcategories.some((s) => s.id === adminStyleSubcategoryFilter)
+      ? adminStyleSubcategoryFilter
+      : 'all'
+
+  const deferredAdminStyleQuery = useDeferredValue(adminStyleQuery)
+  const filteredStyleCatalog = useMemo(() => {
+    const q = deferredAdminStyleQuery.trim().toLowerCase()
+    return styleCatalog.filter((item) => {
+      if (effectiveAdminCatFilter !== 'all' && item.categoryId !== effectiveAdminCatFilter) {
+        return false
+      }
+      if (effectiveAdminSubFilter !== 'all' && item.subcategoryId !== effectiveAdminSubFilter) {
+        return false
+      }
+      if (!q) return true
+      const catLabel = styleCategoryMap.get(item.categoryId)?.label || ''
+      const subLabel = styleSubcategoryMap.get(item.subcategoryId)?.label || ''
+      return [item.label, item.shortLabel || '', item.tagline || '', item.prompt, catLabel, subLabel]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    })
+  }, [
+    deferredAdminStyleQuery,
+    effectiveAdminCatFilter,
+    effectiveAdminSubFilter,
+    styleCatalog,
+    styleCategoryMap,
+    styleSubcategoryMap,
+  ])
+
   if (!platformCfg) {
     return (
       <div className="space-y-6">
@@ -159,52 +236,6 @@ export function AdminStylesTab({
       </div>
     )
   }
-
-  const styleCategories = getEffectiveStyleCategories(platformCfg)
-  const styleSubcategories = getEffectiveStyleSubcategories(platformCfg)
-  const styleCategoryMap = new Map(styleCategories.map((c) => [c.id, c]))
-  const styleSubcategoryMap = new Map(styleSubcategories.map((s) => [s.id, s]))
-  const styleCatalog = getEffectiveStyleCatalog(platformCfg)
-
-  const effectiveFocusedCategoryId =
-    focusedCategoryId === 'all' || styleCategoryMap.has(focusedCategoryId)
-      ? focusedCategoryId
-      : 'all'
-  const visibleSubcategories =
-    effectiveFocusedCategoryId === 'all'
-      ? styleSubcategories
-      : styleSubcategories.filter((s) => s.categoryId === effectiveFocusedCategoryId)
-
-  const effectiveAdminCatFilter =
-    adminStyleCategoryFilter === 'all' || styleCategoryMap.has(adminStyleCategoryFilter)
-      ? adminStyleCategoryFilter
-      : 'all'
-  const adminFilterSubcategories =
-    effectiveAdminCatFilter === 'all'
-      ? styleSubcategories
-      : styleSubcategories.filter((s) => s.categoryId === effectiveAdminCatFilter)
-  const effectiveAdminSubFilter =
-    adminStyleSubcategoryFilter === 'all' ||
-    adminFilterSubcategories.some((s) => s.id === adminStyleSubcategoryFilter)
-      ? adminStyleSubcategoryFilter
-      : 'all'
-
-  const normalizedAdminStyleQuery = adminStyleQuery.trim().toLowerCase()
-  const filteredStyleCatalog = styleCatalog.filter((item) => {
-    if (effectiveAdminCatFilter !== 'all' && item.categoryId !== effectiveAdminCatFilter) {
-      return false
-    }
-    if (effectiveAdminSubFilter !== 'all' && item.subcategoryId !== effectiveAdminSubFilter) {
-      return false
-    }
-    if (!normalizedAdminStyleQuery) return true
-    const catLabel = styleCategoryMap.get(item.categoryId)?.label || ''
-    const subLabel = styleSubcategoryMap.get(item.subcategoryId)?.label || ''
-    return [item.label, item.shortLabel || '', item.tagline || '', item.prompt, catLabel, subLabel]
-      .join(' ')
-      .toLowerCase()
-      .includes(normalizedAdminStyleQuery)
-  })
 
   const syncSavedTaxonomyState = (nextPlatform: PlatformConfig) => {
     setDefaultStyleDraft(nextPlatform.defaultStylePreset || 'none')
@@ -1132,7 +1163,7 @@ export function AdminStylesTab({
 
           {(effectiveAdminCatFilter !== 'all' ||
             effectiveAdminSubFilter !== 'all' ||
-            normalizedAdminStyleQuery.length > 0) && (
+            adminStyleQuery.trim().length > 0) && (
             <Button
               type="button"
               variant="outline"

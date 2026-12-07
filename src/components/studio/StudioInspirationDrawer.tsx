@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
+  BookmarkIcon,
   CheckIcon,
   CopyIcon,
   ImagesIcon,
@@ -14,7 +15,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
-import { fetchPublicGalleryItemsApi } from '@/lib/apiClient'
+import { fetchMyGalleryBookmarksApi, fetchPublicGalleryItemsApi } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -24,8 +25,9 @@ import type {
   GalleryItemDTO,
 } from '@/types/gallery'
 
-const KIND_OPTIONS: Array<{ id: 'all' | GalleryCreationKind; label: string }> = [
+const KIND_OPTIONS: Array<{ id: 'all' | GalleryCreationKind | 'bookmarks'; label: string }> = [
   { id: 'all', label: '全部' },
+  { id: 'bookmarks', label: '收藏' },
   { id: 't2i', label: '文生图' },
   { id: 'i2i_redraw', label: '参考转绘' },
   { id: 'visual_ref', label: '纯图参考' },
@@ -51,14 +53,15 @@ function cleanInspirationDisplayText(raw: string): string {
     .trim()
 }
 
-export function StudioInspirationDrawer({
+export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
   open,
   onOpenChange,
 }: StudioInspirationDrawerProps) {
-  const { applyGalleryRemix } = useStudioActions()
+  const userId = useStudioStore((s) => s.user?.id ?? null)
+  const { applyGalleryRemix, openAuthModal } = useStudioActions()
   const [searchInput, setSearchInput] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
-  const [kind, setKind] = useState<'all' | GalleryCreationKind>('all')
+  const [kind, setKind] = useState<'all' | GalleryCreationKind | 'bookmarks'>('all')
   const [items, setItems] = useState<GalleryItemDTO[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -71,49 +74,74 @@ export function StudioInspirationDrawer({
     return () => window.clearTimeout(t)
   }, [searchInput])
 
+  const bookmarkUserId = kind === 'bookmarks' ? userId : null
+  const reqSeqRef = useRef(0)
+
   useEffect(() => {
     if (!open) return
+    if (kind === 'bookmarks' && !bookmarkUserId) return
+    const reqSeq = ++reqSeqRef.current
     let active = true
     const timer = window.setTimeout(() => {
       setLoading(true)
-      void fetchPublicGalleryItemsApi({
-        sort: 'popular',
-        kind,
-        q: debouncedQuery || undefined,
-        limit: 24,
-        offset: 0,
-      })
+      const req =
+        kind === 'bookmarks'
+          ? fetchMyGalleryBookmarksApi(24, 0)
+          : fetchPublicGalleryItemsApi({
+              sort: 'popular',
+              kind,
+              q: debouncedQuery || undefined,
+              limit: 24,
+              offset: 0,
+            })
+      void req
         .then((res) => {
-          if (!active) return
+          if (!active || reqSeq !== reqSeqRef.current) return
           setItems(res.items || [])
           setTotal(res.total || 0)
         })
         .catch(() => {
-          if (!active) return
+          if (!active || reqSeq !== reqSeqRef.current) return
           setItems([])
           setTotal(0)
         })
         .finally(() => {
-          if (active) setLoading(false)
+          if (active && reqSeq === reqSeqRef.current) setLoading(false)
         })
     }, 0)
     return () => {
       active = false
       window.clearTimeout(timer)
     }
-  }, [open, kind, debouncedQuery])
+  }, [open, kind, debouncedQuery, bookmarkUserId])
+
+  const visibleItems = useMemo(() => {
+    if (kind !== 'bookmarks') return items
+    const q = debouncedQuery.trim().toLowerCase()
+    if (!q) return items
+    return items.filter((item) =>
+      `${item.title || ''} ${item.promptZh || ''} ${item.promptText || ''} ${item.authorName || ''} ${item.xAuthorHandle || ''}`
+        .toLowerCase()
+        .includes(q)
+    )
+  }, [kind, items, debouncedQuery])
 
   const handleLoadMore = async () => {
     if (loadingMore || items.length >= total) return
+    const reqSeq = reqSeqRef.current
     setLoadingMore(true)
     try {
-      const res = await fetchPublicGalleryItemsApi({
-        sort: 'popular',
-        kind,
-        q: debouncedQuery || undefined,
-        limit: 24,
-        offset: items.length,
-      })
+      const res =
+        kind === 'bookmarks'
+          ? await fetchMyGalleryBookmarksApi(24, items.length)
+          : await fetchPublicGalleryItemsApi({
+              sort: 'popular',
+              kind,
+              q: debouncedQuery || undefined,
+              limit: 24,
+              offset: items.length,
+            })
+      if (reqSeq !== reqSeqRef.current) return
       setItems((prev) => {
         const seen = new Set(prev.map((x) => x.id))
         const added = (res.items || []).filter((x) => !seen.has(x.id))
@@ -121,7 +149,7 @@ export function StudioInspirationDrawer({
       })
       setTotal(res.total || total)
     } finally {
-      setLoadingMore(false)
+      if (reqSeq === reqSeqRef.current) setLoadingMore(false)
     }
   }
 
@@ -147,6 +175,9 @@ export function StudioInspirationDrawer({
       activeCustomStyleCard: live.activeCustomStyleCard,
       activeCameraCard: live.activeCameraCard,
       remixGallerySource: live.remixGallerySource,
+      selectedProvider: live.selectedProvider,
+      selectedProfileByProvider: { ...live.selectedProfileByProvider },
+      textToImageMode: live.textToImageMode,
       recipe: {
         portrait: live.recipe.portrait ?? null,
         costume: live.recipe.costume ?? null,
@@ -155,7 +186,7 @@ export function StudioInspirationDrawer({
       },
     }
     playBrassDialTick()
-    applyGalleryRemix(item, options)
+    applyGalleryRemix(item, { ...options, silent: hadExisting })
     if (hadExisting) {
       toast.success('已填入画廊灵感，原有创作内容已覆盖', {
         duration: 5000,
@@ -171,6 +202,12 @@ export function StudioInspirationDrawer({
             store.setActiveCustomStyleCard(snapshot.activeCustomStyleCard)
             store.setActiveCameraCard(snapshot.activeCameraCard)
             store.setRemixGallerySource(snapshot.remixGallerySource)
+            store.setSelectedProvider(snapshot.selectedProvider)
+            const prevProf = snapshot.selectedProfileByProvider[snapshot.selectedProvider]
+            if (prevProf) {
+              store.setSelectedProfileForProvider(snapshot.selectedProvider, prevProf)
+            }
+            store.setTextToImageMode(snapshot.textToImageMode)
             store.setRecipe(snapshot.recipe)
           },
         },
@@ -221,9 +258,9 @@ export function StudioInspirationDrawer({
         <SheetHeader className="shrink-0 border-b border-border/80 px-4 py-3.5 pr-12 text-left">
           <div className="flex items-center justify-between gap-2">
             <SheetTitle className="flex items-center gap-2 text-base font-extrabold tracking-tight">
-              <SparklesIcon className="size-4 text-[#E5A918]" />
+              <ImagesIcon className="size-4 text-[#E5A918]" />
               <span>画廊</span>
-              {total > 0 && (
+              {!(kind === 'bookmarks' && !userId) && total > 0 && (
                 <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
                   {total}
                 </span>
@@ -251,13 +288,15 @@ export function StudioInspirationDrawer({
               <span>返回列表</span>
             </button>
 
-            <div className="overflow-hidden rounded-2xl border border-border bg-secondary/45">
-              <img
-                src={previewItem.imageUrl}
-                alt={previewItem.title}
-                className="max-h-[340px] w-full object-contain"
-              />
-            </div>
+            {previewItem.imageUrl ? (
+              <div className="overflow-hidden rounded-2xl border border-border bg-secondary/45">
+                <img
+                  src={previewItem.imageUrl}
+                  alt={previewItem.title}
+                  className="max-h-[340px] w-full object-contain"
+                />
+              </div>
+            ) : null}
 
             {previewItem.referenceImages && previewItem.referenceImages.length > 0 && (
               <div className="mt-3">
@@ -340,7 +379,9 @@ export function StudioInspirationDrawer({
                     : '做同款'}
                 </span>
               </Button>
-              {previewItem.referenceImages && previewItem.referenceImages.length > 0 && (
+              {previewItem.referenceImages &&
+                previewItem.referenceImages.length > 0 &&
+                Boolean(resolveItemPrompt(previewItem)) && (
                 <Button
                   type="button"
                   variant="outline"
@@ -399,21 +440,46 @@ export function StudioInspirationDrawer({
 
             {/* 网格列表 */}
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
-              {loading ? (
+              {kind === 'bookmarks' && !userId ? (
+                <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
+                  <BookmarkIcon className="size-7 text-muted-foreground/60" />
+                  <div className="text-sm font-bold text-foreground">登录后查看我的收藏</div>
+                  <p className="text-xs text-muted-foreground">收藏画廊中的作品后，可随时在此一键套用</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      onOpenChange(false)
+                      openAuthModal('login')
+                    }}
+                    className="rounded-full text-xs"
+                  >
+                    立即登录
+                  </Button>
+                </div>
+              ) : loading ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
                   <LoaderCircleIcon className="size-5 animate-spin text-[#E5A918]" />
-                  <span>正在加载画廊…</span>
+                  <span>{kind === 'bookmarks' ? '正在加载收藏…' : '正在加载画廊…'}</span>
                 </div>
-              ) : items.length === 0 ? (
+              ) : visibleItems.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
                   <ImagesIcon className="size-7 text-muted-foreground/60" />
-                  <div className="text-sm font-bold text-foreground">暂无匹配的灵感作品</div>
-                  <p className="text-xs text-muted-foreground">试试更换关键词或切换筛选条件</p>
+                  <div className="text-sm font-bold text-foreground">
+                    {kind === 'bookmarks' && items.length === 0
+                      ? '还没有收藏任何作品'
+                      : '暂无匹配的灵感作品'}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {kind === 'bookmarks' && items.length === 0
+                      ? '在画廊看到喜欢的作品时点一下收藏即可出现在这里'
+                      : '试试更换关键词或切换筛选条件'}
+                  </p>
                 </div>
               ) : (
                 <>
                   <div className="grid grid-cols-2 gap-3">
-                    {items.map((item) => (
+                    {visibleItems.map((item) => (
                       <article
                         key={item.id}
                         className="group flex flex-col overflow-hidden rounded-2xl border border-border/85 bg-card transition-colors hover:border-foreground/30"
@@ -423,13 +489,24 @@ export function StudioInspirationDrawer({
                           onClick={() => setPreviewItem(item)}
                           className="relative aspect-[4/5] w-full cursor-pointer overflow-hidden bg-secondary/50 text-left"
                         >
-                          <img
-                            src={item.thumbUrl || item.imageUrl}
-                            alt={item.title}
-                            loading="lazy"
-                            className="h-full w-full object-cover object-top transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none"
-                          />
-                          <span className="absolute top-2 left-2 rounded-full border border-border/60 bg-background/85 px-2 py-0.5 text-xs font-medium text-foreground backdrop-blur-sm">
+                          {item.thumbUrl || item.imageUrl ? (
+                            <img
+                              src={item.thumbUrl || item.imageUrl}
+                              alt={item.title}
+                              loading="lazy"
+                              decoding="async"
+                              className="h-full w-full object-cover object-top transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-[1.03] motion-reduce:transform-none"
+                            />
+                          ) : (
+                            <div className="flex size-full flex-col justify-end bg-gradient-to-b from-[#FAF7F0] to-[#F1ECE0] p-3 dark:from-[#26231F] dark:to-[#1C1A17]">
+                              <p className="line-clamp-5 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+                                {cleanInspirationDisplayText(resolveItemPrompt(item)) ||
+                                  cleanInspirationDisplayText(item.title) ||
+                                  item.title}
+                              </p>
+                            </div>
+                          )}
+                          <span className="absolute top-2 left-2 rounded-full border border-border/60 bg-background/90 px-2 py-0.5 text-xs font-medium text-foreground">
                             {kindLabel(item.creationKind)}
                           </span>
                         </button>
@@ -487,4 +564,4 @@ export function StudioInspirationDrawer({
       </SheetContent>
     </Sheet>
   )
-}
+}, (prev, next) => !prev.open && !next.open)

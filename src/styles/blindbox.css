@@ -43,8 +43,7 @@
     height: calc(var(--pw) * 0.16);
     margin: calc(var(--pw) * -0.08) 0 0 calc(var(--pw) * -0.475);
     border-radius: 50%;
-    background: radial-gradient(closest-side, rgba(25, 20, 12, 0.32), transparent);
-    filter: blur(6px);
+    background: radial-gradient(closest-side, rgba(25, 20, 12, 0.28) 0%, rgba(25, 20, 12, 0.14) 48%, transparent 100%);
     pointer-events: none;
 }
 

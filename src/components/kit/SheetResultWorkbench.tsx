@@ -77,6 +77,8 @@ export function SheetResultWorkbench({
                 <img
                   src={ver.imageUrl}
                   alt={ver.title}
+                  loading="lazy"
+                  decoding="async"
                   className="h-full w-14 rounded-lg bg-white object-cover"
                 />
                 <span className="font-mono text-xs font-medium tabular-nums">
@@ -175,7 +177,7 @@ export function SheetResultWorkbench({
               size="sm"
               disabled={exportingSpecCard}
               onClick={onExportSpecCard}
-              className="h-9 shrink-0 rounded-full bg-foreground px-4 text-xs font-semibold text-background hover:bg-foreground/90 dark:bg-[#E5A918] dark:text-[#121110]"
+              className="h-9 shrink-0 rounded-full bg-foreground px-4 text-xs font-semibold text-background hover:bg-foreground/90 dark:bg-[#E5A918] dark:text-[#121110] dark:hover:bg-[#E5A918]/90"
             >
               {exportingSpecCard ? (
                 <LoaderCircleIcon className="size-3.5 animate-spin" />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CheckIcon,
   CopyIcon,
@@ -41,7 +41,7 @@ import {
   type SupplierKeyTestResult,
   type SupplierOAuthDeviceStartResult,
   type SupplierOAuthPkceStartResult,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import type {
   ImageProviderId,
@@ -166,6 +166,21 @@ function OAuthAuthorizePanel({
   const [completingPkce, setCompletingPkce] = useState(false)
   const [importJsonText, setImportJsonText] = useState('')
   const [importingJson, setImportingJson] = useState(false)
+  const onAuthorizedExistingRef = useRef(onAuthorizedExisting)
+  const onAuthorizedDraftRef = useRef(onAuthorizedDraft)
+  useEffect(() => {
+    onAuthorizedExistingRef.current = onAuthorizedExisting
+    onAuthorizedDraftRef.current = onAuthorizedDraft
+  }, [onAuthorizedExisting, onAuthorizedDraft])
+  const pollInFlightRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const handleCompleted = useCallback(
     async (res: {
@@ -173,6 +188,7 @@ function OAuthAuthorizePanel({
       draftAccount?: DraftOAuthAccountSummary
       updatedExisting?: boolean
     }) => {
+      if (!mountedRef.current) return
       setDeviceSession(null)
       setPkceSession(null)
       setCallbackInput('')
@@ -180,21 +196,24 @@ function OAuthAuthorizePanel({
       setAccountLabel('')
       setPollingError('')
       if (res.suppliers) {
-        await onAuthorizedExisting(res.suppliers, res.updatedExisting)
+        await onAuthorizedExistingRef.current(res.suppliers, res.updatedExisting)
       } else if (res.draftAccount) {
-        onAuthorizedDraft?.(res.draftAccount)
+        onAuthorizedDraftRef.current?.(res.draftAccount)
       }
     },
-    [onAuthorizedDraft, onAuthorizedExisting]
+    []
   )
 
   const runDevicePollOnce = useCallback(
     async (sessionId: string) => {
+      if (pollInFlightRef.current || !mountedRef.current) return
+      pollInFlightRef.current = true
       try {
         const res = await pollAdminSupplierOAuthDeviceApi({
           supplierId,
           sessionId,
         })
+        if (!mountedRef.current) return
         if (res.status === 'completed') {
           await handleCompleted(res)
           toast.success(
@@ -214,7 +233,11 @@ function OAuthAuthorizePanel({
           )
         }
       } catch (err) {
-        setPollingError(err instanceof Error ? err.message : '轮询授权状态失败')
+        if (mountedRef.current) {
+          setPollingError(err instanceof Error ? err.message : '轮询授权状态失败')
+        }
+      } finally {
+        pollInFlightRef.current = false
       }
     },
     [handleCompleted, supplierId]
@@ -224,6 +247,7 @@ function OAuthAuthorizePanel({
     if (!deviceSession) return
     const intervalMs = Math.max(3, deviceSession.intervalSec || 5) * 1000
     const timer = window.setInterval(() => {
+      if (document.hidden) return
       void runDevicePollOnce(deviceSession.sessionId)
     }, intervalMs)
     return () => window.clearInterval(timer)
@@ -994,15 +1018,16 @@ export function AdminSuppliersTab({
     })
   }
 
+  const deferredModelFilter = useDeferredValue(modelQuery.filter)
   const filteredQueriedModels = useMemo(() => {
-    const q = modelQuery.filter.trim().toLowerCase()
+    const q = deferredModelFilter.trim().toLowerCase()
     if (!q) return modelQuery.models
     return modelQuery.models.filter(
       (m) =>
         m.id.toLowerCase().includes(q) ||
         (m.ownedBy ? m.ownedBy.toLowerCase().includes(q) : false)
     )
-  }, [modelQuery.filter, modelQuery.models])
+  }, [deferredModelFilter, modelQuery.models])
 
   const selectedModelSet = useMemo(
     () => new Set(supplierForm.selectedModels),

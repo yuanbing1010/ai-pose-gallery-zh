@@ -1,6 +1,7 @@
 import type { ImageProviderId } from '../../shared/studio'
+import { getStudioMuted, setStudioMuted } from '@/lib/studioMuteState'
 
-const STUDIO_MUTE_KEY = 'pose_atlas_studio_muted_v1'
+export { getStudioMuted, setStudioMuted }
 
 interface StudioAudioEngine {
   ctx: AudioContext
@@ -24,26 +25,6 @@ interface StudioAudioEngine {
 }
 
 let engine: StudioAudioEngine | null = null
-let cachedMuted: boolean | null = null
-
-export function getStudioMuted(): boolean {
-  if (cachedMuted !== null) return cachedMuted
-  try {
-    cachedMuted = localStorage.getItem(STUDIO_MUTE_KEY) === '1'
-  } catch {
-    cachedMuted = false
-  }
-  return cachedMuted
-}
-
-export function setStudioMuted(muted: boolean): void {
-  cachedMuted = muted
-  try {
-    localStorage.setItem(STUDIO_MUTE_KEY, muted ? '1' : '0')
-  } catch {
-    // ignore storage errors
-  }
-}
 
 function getOrCreateEngine(): StudioAudioEngine | null {
   if (typeof window === 'undefined') return null
@@ -146,6 +127,10 @@ export function playSpriteHover(providerId: ImageProviderId): void {
     eng.playNoiseTick({ freqFrom: 1600, freqTo: 2900, q: 2.0, gain: 0.018, dur: 0.045 })
     return
   }
+  if (providerId === 'open') {
+    eng.playTone({ freqFrom: 880, freqTo: 1108.73, type: 'triangle', gain: 0.018, dur: 0.05 })
+    return
+  }
   eng.playTone({ freqFrom: 987.77, freqTo: 1174.66, type: 'triangle', gain: 0.02, dur: 0.065 })
 }
 
@@ -177,6 +162,12 @@ export function playSpriteSelect(providerId: ImageProviderId): void {
     keys.forEach((f, idx) => {
       eng.playTone({ freqFrom: f * 0.96, freqTo: f, type: 'triangle', gain: 0.036, dur: 0.085, delay: idx * 0.038 })
     })
+    return
+  }
+  if (providerId === 'open') {
+    // Open：清脆木琴三连魔方切换音
+    eng.playTone({ freqFrom: 587.33, freqTo: 659.25, type: 'triangle', gain: 0.04, dur: 0.08 })
+    eng.playTone({ freqFrom: 880, freqTo: 987.77, type: 'sine', gain: 0.038, dur: 0.11, delay: 0.045 })
     return
   }
   // 蕉糖幻想家：三连星芒铃音
@@ -227,6 +218,16 @@ export function playSpritePoke(providerId: ImageProviderId, combo: number): void
       type: 'sine',
       gain: 0.046,
       dur: 0.095,
+    })
+    return
+  }
+  if (providerId === 'open') {
+    eng.playTone({
+      freqFrom: 740 * pitchScale,
+      freqTo: 1180 * pitchScale,
+      type: 'triangle',
+      gain: 0.044,
+      dur: 0.09,
     })
     return
   }

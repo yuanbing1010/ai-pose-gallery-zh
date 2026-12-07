@@ -2,7 +2,7 @@
  * 拟物机械微音效合成引擎（纯 Web Audio API，零外部音频依赖）
  * 所有音效严格遵循工作台静音状态 `getStudioMuted()`。
  */
-import { getStudioMuted } from '@/lib/studioAudio'
+import { getStudioMuted } from '@/lib/studioMuteState'
 
 let sharedCtx: AudioContext | null = null
 

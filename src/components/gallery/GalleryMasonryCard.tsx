@@ -5,12 +5,16 @@ import {
   HeartIcon,
   ImageOffIcon,
 } from 'lucide-react'
-import { motion } from 'motion/react'
-import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
+import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import { playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import type { GalleryItemDTO } from '@/types/gallery'
-import { cleanGalleryTitle, type GalleryRemixOptions } from './galleryUtils'
+import {
+  canPrimaryRemixGalleryItem,
+  cleanGalleryTitle,
+  hasPublicRecipeSlots,
+  type GalleryRemixOptions,
+} from './galleryUtils'
 
 export interface GalleryMasonryCardProps {
   item: GalleryItemDTO
@@ -56,13 +60,7 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
   const cardTitle = cleanGalleryTitle(item.title || item.promptText || item.promptZh)
 
   return (
-    <motion.article
-      initial={eager ? false : { opacity: 0, y: 10 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 0.05 }}
-      transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
-      className="@container/card group/card mb-5 break-inside-avoid"
-    >
+    <article className="cv-card md-tile-enter @container/card group/card mb-5 break-inside-avoid">
       {/* 画册装裱画框：轻上浮 + 指针暖金边光（缓存 rectRef 避免每帧同步布局读 + 去掉卡片级高半径 backdrop-filter 降低滚动 GPU 开销） */}
       <div
         onPointerEnter={(e) => {
@@ -120,7 +118,7 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
               <div className="flex min-h-[210px] flex-col justify-between gap-3 border border-[#E5A918]/25 bg-gradient-to-b from-[#FAF7F0] to-[#F1ECE0] p-4 pb-12 text-left dark:from-[#26231F] dark:to-[#1C1A17]">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center rounded-full border border-[#E5A918]/35 bg-[#E5A918]/12 px-2 py-0.5 text-xs font-medium text-[#9A6B08] dark:text-[#F0C24D]">
+                    <span className="inline-flex items-center rounded-full border border-[#E5A918]/35 bg-[#E5A918]/12 px-2 py-0.5 text-xs font-medium text-[#855B00] dark:text-[#F0C24D]">
                       画面描述
                     </span>
                     {item.category && (
@@ -177,7 +175,7 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
                 setHoveringPip(false)
                 setPinnedRefOnCard((prev) => !prev)
               }}
-              className="ks-liquid-glass-dark absolute top-2 left-2 z-20 flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/30 p-1 pr-2 transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/80 hover:bg-black/80 active:scale-[0.96]"
+              className="absolute top-2 left-2 z-20 flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/25 bg-[#121110]/82 p-1 pr-2 text-[#f7f4ec] shadow-sm transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/80 hover:bg-[#121110]/92 active:scale-[0.96]"
             >
               <img
                 src={
@@ -202,13 +200,13 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
           {/* 底部动作条：移动端保持画幅通透，桌面与平板可直接点击 */}
           <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-20 hidden items-center justify-end gap-1.5 opacity-100 transition-opacity duration-200 sm:flex [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/card:opacity-100 [@media(hover:hover)]:group-focus-within/card:opacity-100">
             <div className="pointer-events-auto flex max-w-full items-center justify-end gap-1.5">
-              {!(item.promptText || item.promptZh || item.sourceType === 'user_recipe') ? (
+              {!canPrimaryRemixGalleryItem(item) ? (
                 item.imageUrl && (
                   <button
                     type="button"
                     title="以此成品图作为参考图继续转绘"
                     onClick={() => onRemix(item, { useArtworkAsReference: true })}
-                    className="group inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-black/10 bg-[#FAF8F3]/95 pr-2 pl-2.5 text-xs font-bold whitespace-nowrap text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-[0.96]"
+                    className="group inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-black/10 bg-[#FAF8F3]/95 pr-2 pl-2.5 text-xs font-bold whitespace-nowrap text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.24)] transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-[0.96]"
                   >
                     <span>以此图转绘</span>
                     <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
@@ -221,7 +219,7 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
                       type="button"
                       title="连同原参考图与画面描述一起复现"
                       onClick={() => onRemix(item, { includeReferenceImages: true })}
-                      className="ks-liquid-glass-dark group hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/25 pr-2 pl-2.5 text-xs font-semibold whitespace-nowrap transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-black/85 active:scale-[0.96] @[210px]/card:inline-flex"
+                      className="group hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/22 bg-[#121110]/82 pr-2 pl-2.5 text-xs font-semibold whitespace-nowrap text-[#f7f4ec] shadow-sm transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#121110]/94 active:scale-[0.96] @[210px]/card:inline-flex"
                     >
                       <span>原图复现</span>
                       <ArrowUpRightIcon className="size-3.5 text-white/80 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
@@ -232,7 +230,7 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
                       type="button"
                       title="套用同款转绘画面描述，上传你的图片"
                       onClick={() => onRemix(item, { includeReferenceImages: false })}
-                      className="group inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-black/10 bg-[#FAF8F3]/95 pr-2 pl-2.5 text-xs font-bold whitespace-nowrap text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-[0.96]"
+                      className="group inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-black/10 bg-[#FAF8F3]/95 pr-2 pl-2.5 text-xs font-bold whitespace-nowrap text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.24)] transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-[0.96]"
                     >
                       <span>做同款</span>
                       <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
@@ -241,12 +239,12 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
                 </>
               ) : (
                 <>
-                  {item.sourceType !== 'user_recipe' && item.imageUrl && (
+                  {!hasPublicRecipeSlots(item) && item.imageUrl && (
                     <button
                       type="button"
                       title="以此成品图作为底图继续转绘"
                       onClick={() => onRemix(item, { useArtworkAsReference: true })}
-                      className="ks-liquid-glass-dark group hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/25 pr-2 pl-2.5 text-xs font-semibold whitespace-nowrap transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-black/85 active:scale-[0.96] @[210px]/card:inline-flex"
+                      className="group hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/22 bg-[#121110]/82 pr-2 pl-2.5 text-xs font-semibold whitespace-nowrap text-[#f7f4ec] shadow-sm transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#121110]/94 active:scale-[0.96] @[210px]/card:inline-flex"
                     >
                       <span>以此图转绘</span>
                       <ArrowUpRightIcon className="size-3.5 text-white/80 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
@@ -256,7 +254,7 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
                     type="button"
                     title="套用同款画面描述或参考组合生成"
                     onClick={() => onRemix(item, { includeReferenceImages: false })}
-                    className="group inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-black/10 bg-[#FAF8F3]/95 pr-2 pl-2.5 text-xs font-bold whitespace-nowrap text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.24)] backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-[0.96]"
+                    className="group inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-black/10 bg-[#FAF8F3]/95 pr-2 pl-2.5 text-xs font-bold whitespace-nowrap text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.24)] transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-[0.96]"
                   >
                     <span>做同款</span>
                     <ArrowUpRightIcon className="size-3.5 text-[#D9381E] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
@@ -280,7 +278,9 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
 
         <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
           <span className="hidden max-w-[84px] truncate @[220px]/card:inline">
-            {item.xAuthorHandle ? `@${item.xAuthorHandle}` : item.authorName}
+            {item.xAuthorHandle
+              ? `@${item.xAuthorHandle.replace(/^@+/, '')}`
+              : item.authorName}
           </span>
           <button
             type="button"
@@ -301,7 +301,7 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
             className={cn(
               '-m-1.5 inline-flex cursor-pointer items-center gap-0.5 rounded-full p-1.5 font-mono tabular-nums transition-[scale,color] duration-150 ease-[var(--ease-out)] active:scale-90',
               bookmarked
-                ? 'font-semibold text-[#B88300] dark:text-[#E5A918]'
+                ? 'font-semibold text-[#855B00] dark:text-[#F5C443]'
                 : 'text-muted-foreground hover:text-foreground'
             )}
           >
@@ -310,6 +310,6 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
           </button>
         </div>
       </div>
-    </motion.article>
+    </article>
   )
 })

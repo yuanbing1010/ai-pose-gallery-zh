@@ -18,7 +18,7 @@ import {
   bootstrapAdminApi,
   fetchAdminBootstrapStatusApi,
   fetchAdminMeApi,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { ThemeToggle } from '@/components/theme/ThemeToggle'
 import { toast } from '@/lib/notifications'
 import type { PublicUser } from '@/types/gallery'

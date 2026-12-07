@@ -64,13 +64,12 @@ import {
 } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { compressReferenceBlob } from '@/services/aiGenerator'
-import { useStudio } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
   getEffectiveProfileCreditCost,
   getProfileModeCompatibility,
   type ImageProviderId,
   type ProviderModelPublicInfo,
-  type StudioAspectRatio,
   type StudioResolution,
 } from '../../../shared/studio'
 
@@ -102,29 +101,6 @@ interface BrushChoice {
 }
 
 type StageViewMode = 'edit' | 'result' | 'compare'
-
-const ASPECT_RATIO_TARGETS: ReadonlyArray<{ id: StudioAspectRatio; ratio: number }> = [
-  { id: '1:1', ratio: 1 },
-  { id: '3:4', ratio: 3 / 4 },
-  { id: '4:3', ratio: 4 / 3 },
-  { id: '9:16', ratio: 9 / 16 },
-  { id: '16:9', ratio: 16 / 9 },
-]
-
-function pickClosestAspectRatio(w?: number, h?: number): StudioAspectRatio {
-  if (!w || !h || w <= 0 || h <= 0) return '3:4'
-  const actual = w / h
-  let best: StudioAspectRatio = '3:4'
-  let minDiff = Number.POSITIVE_INFINITY
-  for (const item of ASPECT_RATIO_TARGETS) {
-    const diff = Math.abs(Math.log(actual / item.ratio))
-    if (diff < minDiff) {
-      minDiff = diff
-      best = item.id
-    }
-  }
-  return best
-}
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -235,20 +211,32 @@ export function LocalInpaintWorkshop({
   const prefersReduced = useReducedMotion()
   const {
     user,
+    bootstrapLoaded,
     providers,
     providersLoaded,
     selectedProvider,
     selectedProfileByProvider,
     selectedResolutionByProfile,
+    history,
+  } = useStudioShallow((s) => ({
+    user: s.user,
+    bootstrapLoaded: s.bootstrapLoaded,
+    providers: s.providers,
+    providersLoaded: s.providersLoaded,
+    selectedProvider: s.selectedProvider,
+    selectedProfileByProvider: s.selectedProfileByProvider,
+    selectedResolutionByProfile: s.selectedResolutionByProfile,
+    history: s.history,
+  }))
+  const {
     setSelectedProvider,
     setSelectedProfileForProvider,
     setSelectedResolutionForProfile,
-    history,
     openAuthModal,
     openAccountModal,
     refreshBootstrap,
     refreshHistory,
-  } = useStudio()
+  } = useStudioActions()
 
   const initialSession = useMemo(() => readInpaintSession(), [])
   const shouldRestoreSession = Boolean(
@@ -307,32 +295,35 @@ export function LocalInpaintWorkshop({
   )
   const [viewerImage, setViewerImage] = useState<{ url: string; title: string } | null>(null)
 
-  // 刷新/切页保活：持久化非 blob 原图、修改记录与进行中的云端任务 ID
+  // 刷新/切页保活：防抖持久化非 blob 原图、修改记录与进行中的云端任务 ID
   useEffect(() => {
-    try {
-      const persistedUrl =
-        source?.uploadedUrl ||
-        (source && !source.previewUrl.startsWith('blob:') ? source.previewUrl : null)
-      const snapshot: InpaintSessionSnapshot = {
-        userId: user?.id ?? restoredUserIdRef.current,
-        source:
-          source && persistedUrl
-            ? {
-                id: source.id,
-                previewUrl: persistedUrl,
-                title: source.title,
-                uploadedUrl: source.uploadedUrl,
-              }
-            : null,
-        editSteps: editSteps.slice(0, 12),
-        activeStepId,
-        stageMode,
-        pendingJob,
+    const timer = window.setTimeout(() => {
+      try {
+        const persistedUrl =
+          source?.uploadedUrl ||
+          (source && !source.previewUrl.startsWith('blob:') ? source.previewUrl : null)
+        const snapshot: InpaintSessionSnapshot = {
+          userId: user?.id ?? restoredUserIdRef.current,
+          source:
+            source && persistedUrl
+              ? {
+                  id: source.id,
+                  previewUrl: persistedUrl,
+                  title: source.title,
+                  uploadedUrl: source.uploadedUrl,
+                }
+              : null,
+          editSteps: editSteps.slice(0, 12),
+          activeStepId,
+          stageMode,
+          pendingJob,
+        }
+        window.sessionStorage.setItem(INPAINT_SESSION_KEY, JSON.stringify(snapshot))
+      } catch {
+        // ignore storage quota errors
       }
-      window.sessionStorage.setItem(INPAINT_SESSION_KEY, JSON.stringify(snapshot))
-    } catch {
-      // ignore storage quota errors
-    }
+    }, 280)
+    return () => window.clearTimeout(timer)
   }, [activeStepId, editSteps, pendingJob, source, stageMode, user?.id])
 
   // 切换账号或登出时清空当前局部改图会话，防止跨账号残留私有图
@@ -342,7 +333,9 @@ export function LocalInpaintWorkshop({
       restoredUserIdRef.current !== null &&
       currentId !== null &&
       restoredUserIdRef.current !== currentId
-    const switchedOrLoggedOut = prevUserIdRef.current !== null && prevUserIdRef.current !== currentId
+    const switchedOrLoggedOut =
+      (prevUserIdRef.current !== null && prevUserIdRef.current !== currentId) ||
+      (bootstrapLoaded && currentId === null && restoredUserIdRef.current !== null)
     if (restoredMismatch || switchedOrLoggedOut) {
       restoredUserIdRef.current = null
       abortRef.current?.abort()
@@ -371,13 +364,14 @@ export function LocalInpaintWorkshop({
       }
     }
     prevUserIdRef.current = currentId
-  }, [user?.id])
+  }, [bootstrapLoaded, user?.id])
 
   // 响应路由 ?source= 参数变化（渲染期同步，避免 effect 级联重绘）
   if (initialSourceUrl !== boundInitialSource) {
     setBoundInitialSource(initialSourceUrl)
     if (
       initialSourceUrl &&
+      (!initialSourceUrl.startsWith('/api/files/') || Boolean(user)) &&
       source?.previewUrl !== initialSourceUrl &&
       source?.uploadedUrl !== initialSourceUrl
     ) {
@@ -387,6 +381,7 @@ export function LocalInpaintWorkshop({
         title: '参考图',
         uploadedUrl: initialSourceUrl.startsWith('/api/files/') ? initialSourceUrl : undefined,
       })
+      setEditSteps([])
       setStageMode('edit')
       setActiveStepId(null)
     }
@@ -415,7 +410,10 @@ export function LocalInpaintWorkshop({
       if (!prov.enabled || !prov.configured) continue
       for (const prof of prov.models) {
         if (!prof.enabled || !prof.configured) continue
-        const compat = getProfileModeCompatibility(prof, 'recipe', { textFallbackEnabled: false })
+        const compat = getProfileModeCompatibility(prof, 'recipe', {
+          textFallbackEnabled: false,
+          refCount: 2,
+        })
         if (!compat.compatible) continue
         const chosenRes =
           selectedResolutionByProfile[prof.profileId] ??
@@ -471,7 +469,7 @@ export function LocalInpaintWorkshop({
   }, [stopPolling])
 
   const loadSourceFromUrl = useCallback(
-    (url: string, title = '参考图') => {
+    (url: string, title = '参考图', options?: { keepHistory?: boolean }) => {
       if (isRunning) {
         toast.info('当前改图进行中，请完成后再换图')
         return
@@ -486,6 +484,9 @@ export function LocalInpaintWorkshop({
         title,
         uploadedUrl: url.startsWith('/api/files/') ? url : undefined,
       })
+      if (!options?.keepHistory) {
+        setEditSteps([])
+      }
       setStageMode('edit')
       setActiveStepId(null)
       playCameraShutter()
@@ -503,6 +504,7 @@ export function LocalInpaintWorkshop({
       objectUrlRef.current = null
     }
     setSource(null)
+    setEditSteps([])
     setStageMode('edit')
     setActiveStepId(null)
     playBrassDialTick()
@@ -533,6 +535,7 @@ export function LocalInpaintWorkshop({
         title: file.name.replace(/\.[^.]+$/, '') || '本地图片',
         file,
       })
+      setEditSteps([])
       setStageMode('edit')
       setActiveStepId(null)
       playCameraShutter()
@@ -712,6 +715,7 @@ export function LocalInpaintWorkshop({
     ) => {
       stopPolling()
       let round = 0
+      let consecutiveErrors = 0
       const poll = async () => {
         if (!mountedRef.current) return
         round += 1
@@ -750,7 +754,13 @@ export function LocalInpaintWorkshop({
             return
           }
           const nextQueued = job.status === 'queued'
-          const nextText = nextQueued ? '云端排队中…' : '正在绘制局部修改…'
+          const ahead = Math.max(0, job.queueInfo?.aheadCount ?? 0)
+          const nextText = nextQueued
+            ? ahead > 0
+              ? `云端排队中（前方 ${ahead} 项）…`
+              : '云端排队中…'
+            : job.liveProgress?.message || '正在绘制局部修改…'
+          consecutiveErrors = 0
           setIsQueued(nextQueued)
           setProgressText(nextText)
           setPendingJob((prev) =>
@@ -759,8 +769,27 @@ export function LocalInpaintWorkshop({
               : prev
           )
           pollTimerRef.current = window.setTimeout(() => void poll(), 2500)
-        } catch {
+        } catch (err) {
           if (!mountedRef.current) return
+          const isFatal =
+            err instanceof ApiError &&
+            (err.status === 401 || err.status === 403 || err.status === 404)
+          consecutiveErrors += 1
+          if (isFatal || consecutiveErrors >= 3) {
+            stopPolling()
+            patchInpaintSession((prev) => ({ ...prev, pendingJob: null }))
+            setPendingJob(null)
+            setIsRunning(false)
+            setIsQueued(false)
+            setActiveJobId(null)
+            setProgressText('')
+            toast.error(
+              err instanceof ApiError && err.status === 401
+                ? '登录状态已过期，请重新登录后查看进度'
+                : '进度查询中断，请稍后在「我的作品」查看结果'
+            )
+            return
+          }
           pollTimerRef.current = window.setTimeout(() => void poll(), 3500)
         }
       }
@@ -789,11 +818,21 @@ export function LocalInpaintWorkshop({
       toast.error('请先上传或选取一张需要修改的图片')
       return
     }
+    if (inpaint.imgLoadError) {
+      toast.error('原图加载失败，请重新更换参考图')
+      return
+    }
+    if (stageMode !== 'edit') {
+      setStageMode('edit')
+      toast.info('已切回标注视图，请确认涂抹或图钉后再提交')
+      return
+    }
     if (!activeBrush) {
       toast.error('当前暂无可用画笔，请稍后再试')
       return
     }
 
+    const submitUid = user?.id ?? null
     const payload = await inpaint.buildAndUploadPayload({
       isAuthenticated: Boolean(user),
       onRequireAuth: () => openAuthModal('login'),
@@ -807,7 +846,7 @@ export function LocalInpaintWorkshop({
       },
       resolveSourceUrl: ensureSourceReadyForServer,
     })
-    if (!payload) return
+    if (!payload || !mountedRef.current || prevUserIdRef.current !== submitUid) return
 
     const originPermanentUrl = payload.sourceUrl || source.uploadedUrl || source.previewUrl
     const persistedSourceSnapshot = !originPermanentUrl.startsWith('blob:')
@@ -823,10 +862,6 @@ export function LocalInpaintWorkshop({
       (payload.pins && payload.pins.length > 0
         ? payload.pins.map((p) => `${INPAINT_CIRCLED_NUMS[p.index - 1] ?? p.index}${p.note}`).join('；')
         : '局部修改')
-
-    const natW = inpaint.imageRef.current?.naturalWidth || inpaint.imgSize.w
-    const natH = inpaint.imageRef.current?.naturalHeight || inpaint.imgSize.h
-    const aspectRatio = pickClosestAspectRatio(natW, natH)
 
     stopPolling()
     abortRef.current?.abort()
@@ -846,8 +881,8 @@ export function LocalInpaintWorkshop({
           provider: activeBrush.providerId,
           modelProfileId: activeBrush.profile.profileId,
           resolution: activeBrush.resolution ?? undefined,
-          stylePreset: 'original',
-          aspectRatio,
+          stylePreset: 'none',
+          aspectRatio: 'auto',
           recipe: { portrait: null, costume: null, pose: null, extraImages: [] },
           localEdit: payload,
         },
@@ -884,9 +919,10 @@ export function LocalInpaintWorkshop({
         return
       }
 
+      const ahead = Math.max(0, result.queueInfo.aheadCount ?? Math.max(0, result.queueInfo.position - 1))
       const queuedText =
-        result.queueInfo.position > 0
-          ? `云端排队中（前方 ${result.queueInfo.position} 项）…`
+        ahead > 0
+          ? `云端排队中（前方 ${ahead} 项）…`
           : '云端排队中…'
       resumedJobIdRef.current = result.job.id
       const queuedPending: PendingInpaintJob = {
@@ -966,7 +1002,7 @@ export function LocalInpaintWorkshop({
   }
 
   const handleContinueEditFromResult = (resultUrl: string) => {
-    loadSourceFromUrl(resultUrl, '二改底图')
+    loadSourceFromUrl(resultUrl, '二改底图', { keepHistory: true })
   }
 
   const handleDownloadResult = (url: string, label: string) => {
@@ -983,7 +1019,9 @@ export function LocalInpaintWorkshop({
   const natW = inpaint.imgSize.w
   const natH = inpaint.imgSize.h
   const hasLoadedDims = Boolean(source && natW > 0 && natH > 0 && !inpaint.imgLoadError)
-  const canSubmit = Boolean(source && activeBrush && !isRunning && !inpaint.submitting)
+  const canSubmit = Boolean(
+    source && !inpaint.imgLoadError && (stageMode !== 'edit' || activeBrush) && !isRunning && !inpaint.submitting
+  )
 
   const ctaLabel = !user
     ? '登录后生成'
@@ -991,13 +1029,19 @@ export function LocalInpaintWorkshop({
       ? inpaint.submitting
         ? '上传标注…'
         : '生成中…'
-      : !activeBrush
-        ? providersLoaded
-          ? '暂无可用画笔'
-          : '加载画笔中…'
-        : activeBrush.cost > 0
-          ? `局部重绘 · ${activeBrush.cost} 积分`
-          : '局部重绘'
+      : !source
+        ? '请先放入参考图'
+        : inpaint.imgLoadError
+          ? '原图加载失败'
+          : stageMode !== 'edit'
+            ? '切回标注态继续改图'
+            : !activeBrush
+              ? providersLoaded
+                ? '暂无可用画笔'
+                : '加载画笔中…'
+              : activeBrush.cost > 0
+                ? `局部改图 · ${activeBrush.cost} 积分`
+                : '局部改图'
 
   return (
     <div className="flex w-full flex-1 flex-col gap-5">
@@ -1019,7 +1063,10 @@ export function LocalInpaintWorkshop({
           <div className="flex items-center gap-2 text-xs">
             {isRunning ? (
               <span className="ed-oval-stamp bg-card/85 text-foreground">
-                <span className="size-1.5 animate-pulse rounded-full bg-[#E5A918]" />
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 animate-pulse rounded-full bg-[#E5A918] motion-reduce:animate-none"
+                />
                 <span>{progressText || '生成中…'}</span>
               </span>
             ) : (
@@ -1040,6 +1087,7 @@ export function LocalInpaintWorkshop({
         <section
           aria-label="局部改图画布舞台"
           onDragOver={(e) => {
+            if (isRunning) return
             e.preventDefault()
             if (!dragOver) setDragOver(true)
           }}
@@ -1240,7 +1288,7 @@ export function LocalInpaintWorkshop({
                     hideHeader
                     imageFit="contain"
                     ariaLabel="拖动滑块对比原图与修改结果"
-                    viewportClassName="h-full min-h-[360px] w-full max-h-[660px]"
+                    viewportClassName="h-full min-h-[220px] w-full max-h-[660px] sm:min-h-[360px]"
                     className="h-full w-full"
                   />
                 ) : (
@@ -1314,7 +1362,7 @@ export function LocalInpaintWorkshop({
         >
           <span
             aria-hidden="true"
-            className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px]"
+            className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px] rounded-t-[22px]"
           />
           {/* 区块头：左标题，右标注状态 */}
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 pb-3">
@@ -1447,6 +1495,8 @@ export function LocalInpaintWorkshop({
                         <img
                           src={step.resultUrl}
                           alt={step.summary}
+                          loading="lazy"
+                          decoding="async"
                           className="size-full object-cover"
                         />
                         {selected && (
@@ -1487,6 +1537,7 @@ export function LocalInpaintWorkshop({
                 setSelectedProfileForProvider(providerId, profileId)
               }}
               studioMode="recipe"
+              refCount={2}
               disabled={isRunning}
               action={
                 <ViewfinderButton

@@ -10,7 +10,9 @@ import {
   ContactRoundIcon,
   CopyIcon,
   FileTextIcon,
+  FolderHeartIcon,
   HistoryIcon,
+  ImageIcon,
   ImageOffIcon,
   ImagesIcon,
   LoaderCircleIcon,
@@ -31,6 +33,7 @@ import {
 import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
 import {
   fetchCharactersApi,
+  fetchMyGalleryBookmarksApi,
   fetchPublicGalleryItemsApi,
   fetchUserAssetsApi,
 } from '@/lib/apiClient'
@@ -130,13 +133,17 @@ const DRAWER_TABS: Array<{ id: DrawerTab; label: string; icon: typeof PersonStan
   { id: 'pose', label: '姿势', icon: PersonStandingIcon },
   { id: 'costume', label: '服装', icon: ShirtIcon },
   { id: 'portrait', label: '人像', icon: UserRoundIcon },
-  { id: 'vault', label: '素材', icon: BookmarkIcon },
+  { id: 'vault', label: '素材', icon: FolderHeartIcon },
   { id: 'gallery', label: '画廊', icon: ImagesIcon },
-  { id: 'history', label: '作品', icon: HistoryIcon },
+  { id: 'history', label: '作品', icon: ImageIcon },
 ]
 
-const GALLERY_KIND_FILTERS: Array<{ id: 'all' | GalleryCreationKind; label: string }> = [
+const GALLERY_KIND_FILTERS: Array<{
+  id: 'all' | GalleryCreationKind | 'bookmarks'
+  label: string
+}> = [
   { id: 'all', label: '全部' },
+  { id: 'bookmarks', label: '收藏' },
   { id: 't2i', label: '文生图' },
   { id: 'i2i_redraw', label: '转绘' },
   { id: 'visual_ref', label: '纯图参考' },
@@ -203,7 +210,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [poseDepthDefault, setPoseDepthDefault] = useState(false)
-  const [galleryKind, setGalleryKind] = useState<'all' | GalleryCreationKind>('all')
+  const [galleryKind, setGalleryKind] = useState<'all' | GalleryCreationKind | 'bookmarks'>('all')
   const [galleryItems, setGalleryItems] = useState<GalleryItemDTO[]>([])
   const [galleryTotal, setGalleryTotal] = useState(0)
   const [galleryLoading, setGalleryLoading] = useState(false)
@@ -230,63 +237,87 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
     staleTime: 25_000,
   })
   const castRes = useQuery({
-    queryKey: ['user-characters', Boolean(user)],
+    queryKey: ['user-characters', user?.id ?? null],
     queryFn: () => fetchCharactersApi(),
     enabled: open && tab === 'cast' && Boolean(user),
     staleTime: 20_000,
   })
 
+  const galleryReqSeqRef = useRef(0)
+
   useEffect(() => {
     if (!open || tab !== 'gallery') return
+    if (galleryKind === 'bookmarks' && !user) return
+    const reqSeq = ++galleryReqSeqRef.current
     let alive = true
     const timer = window.setTimeout(() => {
       setGalleryLoading(true)
       setGalleryError(null)
-      void fetchPublicGalleryItemsApi({
-        source: 'all',
-        kind: galleryKind,
-        category: '全部',
-        sort: 'featured',
-        aspectRatio: 'all',
-        q: debouncedSearch || undefined,
-        limit: 24,
-        offset: 0,
-      })
+      const req =
+        galleryKind === 'bookmarks'
+          ? fetchMyGalleryBookmarksApi(24, 0)
+          : fetchPublicGalleryItemsApi({
+              source: 'all',
+              kind: galleryKind,
+              category: '全部',
+              sort: 'featured',
+              aspectRatio: 'all',
+              q: debouncedSearch || undefined,
+              limit: 24,
+              offset: 0,
+            })
+      void req
         .then((res) => {
-          if (!alive) return
+          if (!alive || reqSeq !== galleryReqSeqRef.current) return
           setGalleryItems(res.items || [])
           setGalleryTotal(res.total || 0)
         })
         .catch((err) => {
-          if (!alive) return
+          if (!alive || reqSeq !== galleryReqSeqRef.current) return
           setGalleryItems([])
           setGalleryTotal(0)
           setGalleryError(err instanceof Error ? err.message : '画廊加载失败，请重试')
         })
         .finally(() => {
-          if (alive) setGalleryLoading(false)
+          if (alive && reqSeq === galleryReqSeqRef.current) setGalleryLoading(false)
         })
     }, 0)
     return () => {
       alive = false
       window.clearTimeout(timer)
     }
-  }, [open, tab, galleryKind, debouncedSearch, galleryRetryTick])
+  }, [open, tab, galleryKind, debouncedSearch, galleryRetryTick, user])
+
+  const visibleGalleryItems = useMemo(() => {
+    if (galleryKind !== 'bookmarks') return galleryItems
+    const q = debouncedSearch.trim().toLowerCase()
+    if (!q) return galleryItems
+    return galleryItems.filter((item) =>
+      `${item.title || ''} ${item.promptZh || ''} ${item.promptText || ''} ${item.authorName || ''} ${item.xAuthorHandle || ''}`
+        .toLowerCase()
+        .includes(q)
+    )
+  }, [galleryKind, galleryItems, debouncedSearch])
 
   const handleLoadMoreGallery = async () => {
     if (galleryLoadingMore || galleryItems.length >= galleryTotal) return
+    const reqSeq = galleryReqSeqRef.current
     setGalleryLoadingMore(true)
     try {
-      const res = await fetchPublicGalleryItemsApi({
-        source: 'all',
-        kind: galleryKind,
-        category: '全部',
-        sort: 'featured',
-        aspectRatio: 'all',
-        q: debouncedSearch || undefined,
-        limit: 24,
-        offset: galleryItems.length,
-      })
+      const res =
+        galleryKind === 'bookmarks'
+          ? await fetchMyGalleryBookmarksApi(24, galleryItems.length)
+          : await fetchPublicGalleryItemsApi({
+              source: 'all',
+              kind: galleryKind,
+              category: '全部',
+              sort: 'featured',
+              aspectRatio: 'all',
+              q: debouncedSearch || undefined,
+              limit: 24,
+              offset: galleryItems.length,
+            })
+      if (reqSeq !== galleryReqSeqRef.current) return
       setGalleryItems((prev) => {
         const seen = new Set(prev.map((x) => x.id))
         const added = (res.items || []).filter((x) => !seen.has(x.id))
@@ -294,9 +325,11 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
       })
       setGalleryTotal(res.total || galleryTotal)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载更多失败，请重试')
+      if (reqSeq === galleryReqSeqRef.current) {
+        toast.error(err instanceof Error ? err.message : '加载更多失败，请重试')
+      }
     } finally {
-      setGalleryLoadingMore(false)
+      if (reqSeq === galleryReqSeqRef.current) setGalleryLoadingMore(false)
     }
   }
 
@@ -623,7 +656,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                           draggable
                           onDragStart={(e) => attachAssetDragPayload(e, payload)}
                           onClick={() => onInsert(payload)}
-                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65"
                         >
                           <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
                             <DrawerThumbImage
@@ -699,7 +732,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                           draggable
                           onDragStart={(e) => attachAssetDragPayload(e, payload)}
                           onClick={() => onInsert(payload)}
-                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#2DD4BF]/65 active:scale-[0.98]"
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[border-color] duration-150 ease-[var(--ease-out)] hover:border-[#2DD4BF]/65"
                         >
                           <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
                             <DrawerThumbImage
@@ -777,7 +810,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                           draggable
                           onDragStart={(e) => attachAssetDragPayload(e, payload)}
                           onClick={() => onInsert(payload)}
-                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65"
                         >
                           <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
                             <DrawerThumbImage
@@ -806,10 +839,22 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
             )}
 
             {tab === 'gallery' && (
-              galleryLoading ? (
+              galleryKind === 'bookmarks' && !user ? (
+                <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-xs text-muted-foreground">
+                  <BookmarkIcon className="size-6 opacity-60" />
+                  <span>登录后可查看你在画廊收藏的作品</span>
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal('login')}
+                    className="inline-flex h-8 cursor-pointer items-center rounded-full bg-foreground px-4 text-xs font-semibold text-background hover:opacity-90"
+                  >
+                    立即登录
+                  </button>
+                </div>
+              ) : galleryLoading ? (
                 <div className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
                   <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
-                  <span>加载画廊灵感中…</span>
+                  <span>{galleryKind === 'bookmarks' ? '加载收藏中…' : '加载画廊灵感中…'}</span>
                 </div>
               ) : galleryError ? (
                 <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
@@ -823,14 +868,18 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                     <span>重新加载</span>
                   </button>
                 </div>
-              ) : galleryItems.length === 0 ? (
+              ) : visibleGalleryItems.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground">
                   <ImagesIcon className="size-6 opacity-60" />
-                  <span>暂无匹配的画廊灵感</span>
+                  <span>
+                    {galleryKind === 'bookmarks' && galleryItems.length === 0
+                      ? '还没有收藏任何画廊作品'
+                      : '暂无匹配的画廊灵感'}
+                  </span>
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {galleryItems.map((item) => {
+                  {visibleGalleryItems.map((item) => {
                     const promptText = item.promptPublic
                       ? (item.promptText || item.promptZh || '').trim()
                       : ''
@@ -1058,6 +1107,18 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                   <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
                   <span>加载演员卡中…</span>
                 </div>
+              ) : castRes.isError ? (
+                <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
+                  <span>加载演员卡失败，请重试</span>
+                  <button
+                    type="button"
+                    onClick={() => void castRes.refetch()}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary"
+                  >
+                    <RotateCcwIcon className="size-3.5" />
+                    <span>重试</span>
+                  </button>
+                </div>
               ) : (() => {
                 const q = debouncedSearch.toLowerCase()
                 const list = (castRes.data?.characters ?? []).filter((c) => {
@@ -1120,7 +1181,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                           draggable
                           onDragStart={(e) => attachAssetDragPayload(e, buildCastPayload())}
                           onClick={() => onInsert(buildCastPayload())}
-                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65"
                         >
                           <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
                             <DrawerThumbImage
@@ -1348,7 +1409,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                               draggable
                               onDragStart={(e) => attachAssetDragPayload(e, buildVaultPayload())}
                               onClick={() => onInsert(buildVaultPayload())}
-                              className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
+                              className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65"
                             >
                               <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
                                 <DrawerThumbImage
@@ -1432,7 +1493,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                           draggable
                           onDragStart={(e) => attachAssetDragPayload(e, payload)}
                           onClick={() => onInsert(payload)}
-                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[scale,border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65 active:scale-[0.98]"
+                          className="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-secondary/45 text-left transition-[border-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/65"
                         >
                           <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
                             <DrawerThumbImage
@@ -1463,5 +1524,13 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
         </motion.aside>
       )}
     </AnimatePresence>
+  )
+}, (prev, next) => {
+  if (!prev.open && !next.open) return true
+  return (
+    prev.open === next.open &&
+    prev.requestedTab === next.requestedTab &&
+    prev.history === next.history &&
+    prev.activeFillTargetLabel === next.activeFillTargetLabel
   )
 })

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { motion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import {
   BanIcon,
   CheckIcon,
@@ -14,8 +14,8 @@ import {
   EyeIcon,
   ImagePlusIcon,
   LoaderCircleIcon,
-  MapPinIcon,
   MoreHorizontalIcon,
+  Paintbrush2Icon,
   RotateCcwIcon,
   ScissorsIcon,
   Share2Icon,
@@ -112,7 +112,7 @@ const STATUS_META = {
   },
 } as const
 
-export function WorkDetailDialog({
+function WorkDetailDialogInner({
   item,
   open,
   onOpenChange,
@@ -134,46 +134,57 @@ export function WorkDetailDialog({
   onCancelQueued,
   onDelete,
 }: WorkDetailDialogProps) {
+  const prefersReduced = useReducedMotion()
   const [copiedRecipeForId, setCopiedRecipeForId] = useState<string | null>(null)
   const [confirmRegenOpen, setConfirmRegenOpen] = useState(false)
   const [saveCharOpen, setSaveCharOpen] = useState(false)
+  const [saveCharMounted, setSaveCharMounted] = useState(false)
+  if (saveCharOpen && !saveCharMounted) setSaveCharMounted(true)
+
+  const triggerPrev = useEffectEvent(() => onPrev?.())
+  const triggerNext = useEffectEvent(() => onNext?.())
 
   useEffect(() => {
     if (!open || saveCharOpen || confirmRegenOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
+      if (document.querySelectorAll('[data-slot="dialog-content"]').length > 1) return
       const el = document.activeElement
       if (
         el &&
         (el.tagName === 'INPUT' ||
           el.tagName === 'TEXTAREA' ||
           el.tagName === 'SELECT' ||
+          el.getAttribute('role') === 'slider' ||
           (el as HTMLElement).isContentEditable)
       ) {
         return
       }
-      if (e.key === 'ArrowLeft' && canPrev && onPrev) {
+      if (e.key === 'ArrowLeft' && canPrev) {
         e.preventDefault()
-        onPrev()
-      } else if (e.key === 'ArrowRight' && canNext && onNext) {
+        triggerPrev()
+      } else if (e.key === 'ArrowRight' && canNext) {
         e.preventDefault()
-        onNext()
+        triggerNext()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, saveCharOpen, confirmRegenOpen, canPrev, canNext, onPrev, onNext])
+  }, [open, saveCharOpen, confirmRegenOpen, canPrev, canNext])
+
+  const refs = useMemo(() => (item ? comparisonReferences(item) : []), [item])
 
   if (!item) return null
 
   const statusMeta = STATUS_META[item.status] ?? STATUS_META.succeeded
   const styleItem =
-    item.stylePreset === 'none'
+    item.stylePreset === 'none' || item.stylePreset === 'original'
       ? null
       : styleCatalog.find((s) => s.id === item.stylePreset) ?? null
   const hasCustomStyle = Boolean(item.snapshot?.customStyleDirective?.trim())
   const styleLabel =
-    item.stylePreset !== 'none'
-      ? styleItem?.label || item.stylePreset
+    item.stylePreset !== 'none' && item.stylePreset !== 'original'
+      ? styleItem?.label || '自定义画风'
       : hasCustomStyle
         ? '自定义画风'
         : NONE_STYLE_PRESET.label
@@ -185,8 +196,8 @@ export function WorkDetailDialog({
     return preset?.title || '自定义镜头'
   })()
   const durationLabel = formatJobDuration(item.startedAt ?? item.createdAt, item.finishedAt)
-  const refs = comparisonReferences(item)
   const isKitJob = item.snapshot?.sourceKind === 'kit'
+  const isLocalEditJob = Boolean(item.snapshot?.localEdit)
   const isRunningJob = item.status === 'processing' || item.status === 'queued'
   const isPromptMode = item.snapshot?.generationMode === 'prompt'
   const userPrompt = isPromptMode ? item.snapshot?.userPrompt?.trim() || '' : ''
@@ -228,13 +239,17 @@ export function WorkDetailDialog({
       >
         <div className="relative grid md:h-[min(86dvh,760px)] md:grid-cols-[1.28fr_360px]">
           {/* 左侧：作品展示区 */}
-          <div className="relative flex min-h-[300px] flex-col items-center justify-center overflow-hidden bg-secondary/55 p-4 pt-14 sm:min-h-[420px] sm:p-6 sm:pt-16 dark:bg-black/60">
+          <div className="relative flex min-h-[300px] flex-col items-center justify-center overflow-hidden bg-secondary/55 p-4 pt-14 sm:min-h-[420px] sm:p-6 sm:pt-16 dark:bg-[#121110]/85">
             {/* 左上角尺寸/比例徽章 */}
             <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 sm:top-4 sm:left-4">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background/90 px-2.5 py-1 font-mono text-xs font-semibold text-foreground backdrop-blur-md">
                 <span>{dims.label}</span>
-                <span className="text-muted-foreground">·</span>
-                <span>{formatAspectRatioLabel(item.aspectRatio)}</span>
+                {item.aspectRatio !== 'auto' && (
+                  <>
+                    <span className="text-muted-foreground">·</span>
+                    <span>{formatAspectRatioLabel(item.aspectRatio)}</span>
+                  </>
+                )}
                 {item.resolution && (
                   <>
                     <span className="text-muted-foreground">·</span>
@@ -289,7 +304,7 @@ export function WorkDetailDialog({
               <DialogClose asChild>
                 <button
                   type="button"
-                  aria-label="关闭任务详情"
+                  aria-label="关闭作品详情"
                   className="relative flex size-8 items-center justify-center rounded-full border border-border bg-background/90 text-muted-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1.5 before:content-[''] hover:bg-muted hover:text-foreground active:scale-[0.96] md:hidden"
                 >
                   <XIcon className="size-4" />
@@ -328,9 +343,9 @@ export function WorkDetailDialog({
               >
                 <motion.img
                   key={item.id}
-                  initial={{ opacity: 0, scale: 0.985 }}
+                  initial={prefersReduced ? false : { opacity: 0, scale: 0.985 }}
                   animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
+                  transition={prefersReduced ? { duration: 0 } : { duration: 0.16, ease: MOTION_EASE_OUT }}
                   src={item.imageUrl}
                   alt={item.recipeSummary}
                   className="max-h-[54dvh] max-w-full rounded-xl border border-border/70 object-contain shadow-lg transition-[filter] duration-150 group-hover:brightness-[1.02] md:max-h-[72dvh]"
@@ -360,12 +375,14 @@ export function WorkDetailDialog({
               </div>
             ) : item.status === 'queued' ? (
               <div className="flex max-w-xs flex-col items-center gap-3 text-center">
-                <ClockIcon className="size-8 text-[#B88300] dark:text-[#E5A918]" />
+                <ClockIcon className="size-8 text-[#855B00] dark:text-[#E5A918]" />
                 <div className="text-sm font-bold text-foreground">
                   排队第 {item.queueInfo?.position ?? '—'} 位
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  前面还有 {item.queueInfo?.aheadCount ?? 0} 个任务等待中
+                  {(item.queueInfo?.aheadCount ?? 0) > 0
+                    ? `前面还有 ${item.queueInfo!.aheadCount} 个任务等待中`
+                    : '即将开始生成'}
                 </p>
                 <div className="flex items-center gap-2">
                   {onFocusMonitor && (
@@ -510,6 +527,8 @@ export function WorkDetailDialog({
                         <img
                           src={ref.url}
                           alt={ref.label}
+                          loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover object-top transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-105 motion-reduce:transform-none dark:brightness-[0.9] dark:contrast-[0.97]"
                         />
                         <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 via-black/45 to-transparent px-1.5 pt-3 pb-1 text-center text-xs font-medium text-white">
@@ -551,9 +570,14 @@ export function WorkDetailDialog({
 
                   <div className="rounded-xl border border-border/80 bg-secondary/55 px-3 py-2 dark:bg-muted/35">
                     <div className="text-xs text-muted-foreground">比例与档位</div>
-                    <div className="mt-0.5 truncate font-mono text-xs font-bold text-foreground">
+                    <div className="mt-0.5 truncate text-xs font-bold text-foreground">
                       {formatAspectRatioLabel(item.aspectRatio)}
-                      {item.resolution ? ` · ${item.resolution}` : ''}
+                      {item.resolution ? (
+                        <>
+                          {' · '}
+                          <span className="font-mono tabular-nums">{item.resolution}</span>
+                        </>
+                      ) : null}
                     </div>
                   </div>
 
@@ -586,7 +610,7 @@ export function WorkDetailDialog({
                 )}
               </div>
 
-              {item.snapshot?.recipe && !isKitJob && (
+              {item.snapshot?.recipe && !isKitJob && !isLocalEditJob && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     type="button"
@@ -631,7 +655,7 @@ export function WorkDetailDialog({
                     }}
                     className="h-8 flex-1 rounded-xl border-[#D9381E]/35 text-xs font-semibold text-[#D9381E] hover:bg-[#D9381E]/10 dark:text-[#FF7A63]"
                   >
-                    <MapPinIcon className="size-3.5" />
+                    <Paintbrush2Icon className="size-3.5" />
                     <span>局部改图</span>
                   </Button>
                 )}
@@ -782,14 +806,21 @@ export function WorkDetailDialog({
         </AlertDialogContent>
       </AlertDialog>
 
-      <SaveToCharacterDialog
-        open={saveCharOpen}
-        onOpenChange={setSaveCharOpen}
-        imageUrl={item.imageUrl}
-        defaultTitle={item.recipeSummary || ''}
-        defaultKind="work"
-        sourceJobId={item.id}
-      />
+      {saveCharMounted && (
+        <SaveToCharacterDialog
+          open={saveCharOpen}
+          onOpenChange={setSaveCharOpen}
+          imageUrl={item.imageUrl}
+          defaultTitle={item.recipeSummary || ''}
+          defaultKind="work"
+          sourceJobId={item.id}
+        />
+      )}
     </Dialog>
   )
 }
+
+export const WorkDetailDialog = memo(
+  WorkDetailDialogInner,
+  (prev, next) => !prev.open && !next.open
+)

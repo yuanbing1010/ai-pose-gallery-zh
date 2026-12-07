@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { motion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import {
   EyeIcon,
   GlobeIcon,
@@ -64,6 +64,7 @@ export function PoseFilterModal({
   resultCount,
   onReset,
 }: PoseFilterModalProps) {
+  const prefersReduced = useReducedMotion()
   const [section, setSection] = useState<SectionKey>('all')
   const [filterSearch, setFilterSearch] = useState('')
 
@@ -118,6 +119,7 @@ export function PoseFilterModal({
           <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
           <input
             type="text"
+            aria-label="搜索姿势筛选项"
             value={filterSearch}
             onChange={(e) => setFilterSearch(e.target.value)}
             placeholder="搜索姿势体系、素材来源、动作分类或视角…"
@@ -135,6 +137,7 @@ export function PoseFilterModal({
           )}
           <button
             type="button"
+            aria-label="关闭筛选弹窗"
             onClick={() => onOpenChange(false)}
             className="shrink-0 cursor-pointer rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground transition-[transform,scale,translate,color] duration-150 ease-[var(--ease-out)] hover:text-foreground active:scale-[0.96]"
           >
@@ -162,7 +165,7 @@ export function PoseFilterModal({
                   {active && (
                     <motion.span
                       layoutId="pose-filter-rail"
-                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                      transition={prefersReduced ? { duration: 0 } : { type: 'spring', stiffness: 460, damping: 34 }}
                       className="absolute inset-0 rounded-[10px] bg-muted"
                     />
                   )}
@@ -448,6 +451,7 @@ export function PoseFilterModal({
           </button>
           <button
             type="button"
+            aria-label="关闭筛选弹窗"
             onClick={() => onOpenChange(false)}
             className="h-9 cursor-pointer rounded-full bg-primary px-5 text-xs font-semibold text-primary-foreground transition-[transform,scale,translate,opacity] duration-150 hover:opacity-90 active:scale-[0.97]"
           >

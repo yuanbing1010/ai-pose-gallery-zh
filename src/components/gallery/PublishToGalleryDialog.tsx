@@ -61,7 +61,7 @@ function PublishFormContent({
   const canSharePrompt = isPromptMode && Boolean(shareablePrompt)
 
   const workKindLabel = isKitWork
-    ? '套组工具作品'
+    ? '工坊作品'
     : isPromptMode
       ? hasCastRefs && !canSharePrompt
         ? '纯图参考'
@@ -158,9 +158,14 @@ function PublishFormContent({
         </div>
 
         <div className="space-y-1.5">
-          <Label className="text-xs font-semibold">画廊分类</Label>
+          <Label htmlFor="publish-gallery-category" className="text-xs font-semibold">
+            画廊分类
+          </Label>
           <Select value={category} onValueChange={setCategory}>
-            <SelectTrigger className="h-9 w-full rounded-xl border-border bg-secondary/40 text-xs dark:border-border dark:bg-secondary/40">
+            <SelectTrigger
+              id="publish-gallery-category"
+              className="h-9 w-full rounded-xl border-border bg-secondary/40 text-xs dark:border-border dark:bg-secondary/40"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -177,12 +182,18 @@ function PublishFormContent({
           <div className="space-y-3 rounded-2xl border border-border/80 bg-secondary/50 p-3.5">
             <div className="flex items-center justify-between gap-3">
               <div className="space-y-0.5">
-                <div className="text-xs font-semibold text-foreground">公开我的画面描述</div>
+                <Label htmlFor="publish-prompt-public" className="cursor-pointer text-xs font-semibold text-foreground">
+                  公开我的画面描述
+                </Label>
                 <div className="text-xs text-muted-foreground">
                   开启后，其他用户可查看你的画面描述并一键「做同款」
                 </div>
               </div>
-              <Switch checked={promptPublic} onCheckedChange={setPromptPublic} />
+              <Switch
+                id="publish-prompt-public"
+                checked={promptPublic}
+                onCheckedChange={setPromptPublic}
+              />
             </div>
           </div>
         )}
@@ -270,7 +281,7 @@ export function PublishToGalleryDialog({
           </DialogDescription>
         </DialogHeader>
         <PublishFormContent
-          key={`${renderJob.id}-${open ? 'open' : 'closed'}`}
+          key={renderJob.id}
           job={renderJob}
           onOpenChange={onOpenChange}
           onPublished={onPublished}

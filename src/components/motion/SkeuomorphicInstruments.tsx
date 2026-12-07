@@ -248,10 +248,23 @@ export function OpticalSplitCurtain({
     }
   }
 
-  const updateFromClientX = (clientX: number, commitState = false) => {
+  const dragRectRef = useRef<DOMRect | null>(null)
+  const moveRafRef = useRef<number | null>(null)
+  const pendingClientXRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (moveRafRef.current !== null) cancelAnimationFrame(moveRafRef.current)
+    }
+  }, [])
+
+  const updateFromClientX = (clientX: number, commitState = false, forceFreshRect = false) => {
     const el = containerRef.current
     if (!el) return
-    const rect = el.getBoundingClientRect()
+    const rect =
+      !forceFreshRect && dragRectRef.current
+        ? dragRectRef.current
+        : (dragRectRef.current = el.getBoundingClientRect())
     if (!rect.width) return
     const raw = ((clientX - rect.left) / rect.width) * 100
     const clamped = Math.min(94, Math.max(6, Math.round(raw)))
@@ -263,6 +276,14 @@ export function OpticalSplitCurtain({
     if (!draggingRef.current) return
     draggingRef.current = false
     activePointerIdRef.current = null
+    dragRectRef.current = null
+    if (moveRafRef.current !== null) {
+      cancelAnimationFrame(moveRafRef.current)
+      moveRafRef.current = null
+      const pendingX = pendingClientXRef.current
+      pendingClientXRef.current = null
+      if (pendingX !== null) updateFromClientX(pendingX, false, true)
+    }
     setPercent(livePercentRef.current)
   }
 
@@ -313,11 +334,19 @@ export function OpticalSplitCurtain({
           activePointerIdRef.current = e.pointerId
           e.currentTarget.setPointerCapture(e.pointerId)
           draggingRef.current = true
-          updateFromClientX(e.clientX, false)
+          updateFromClientX(e.clientX, false, true)
         }}
         onPointerMove={(e) => {
           if (!draggingRef.current || activePointerIdRef.current !== e.pointerId) return
-          updateFromClientX(e.clientX, false)
+          pendingClientXRef.current = e.clientX
+          if (moveRafRef.current === null) {
+            moveRafRef.current = requestAnimationFrame(() => {
+              moveRafRef.current = null
+              const x = pendingClientXRef.current
+              pendingClientXRef.current = null
+              if (x !== null && draggingRef.current) updateFromClientX(x, false)
+            })
+          }
         }}
         onPointerUp={(e) => {
           if (activePointerIdRef.current === e.pointerId) commitDragEnd()
@@ -344,7 +373,7 @@ export function OpticalSplitCurtain({
         }}
         className={cn(
           'relative h-[220px] w-full cursor-ew-resize touch-pan-y overflow-hidden rounded-[14px] border border-border/70 select-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:outline-none sm:h-[260px]',
-          backdropTone === 'neutral' ? 'bg-secondary/75 dark:bg-[#16161B]' : 'bg-white',
+          backdropTone === 'neutral' ? 'bg-secondary/75 dark:bg-[#161513]' : 'bg-white',
           viewportClassName
         )}
       >
@@ -366,7 +395,7 @@ export function OpticalSplitCurtain({
           ref={clipLayerRef}
           className={cn(
             'pointer-events-none absolute inset-0 overflow-hidden',
-            backdropTone === 'neutral' ? 'bg-secondary/75 dark:bg-[#16161B]' : 'bg-[#141311]'
+            backdropTone === 'neutral' ? 'bg-secondary/75 dark:bg-[#161513]' : 'bg-[#141311]'
           )}
           style={{ clipPath: `inset(0 ${100 - percent}% 0 0)` }}
         >

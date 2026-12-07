@@ -65,6 +65,34 @@ export function checkMaskCanvasHasAlpha(canvas: HTMLCanvasElement | null): boole
   return false
 }
 
+function drawSingleInpaintStroke(
+  ctx: CanvasRenderingContext2D,
+  s: InpaintStrokePath
+): void {
+  if (s.points.length === 0) return
+  ctx.save()
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.globalCompositeOperation = s.mode === 'erase' ? 'destination-out' : 'source-over'
+  ctx.strokeStyle = 'rgba(217, 56, 30, 0.50)'
+  ctx.fillStyle = 'rgba(217, 56, 30, 0.50)'
+  ctx.lineWidth = s.size
+
+  if (s.points.length === 1) {
+    ctx.beginPath()
+    ctx.arc(s.points[0].x, s.points[0].y, s.size / 2, 0, Math.PI * 2)
+    ctx.fill()
+  } else {
+    ctx.beginPath()
+    ctx.moveTo(s.points[0].x, s.points[0].y)
+    for (let i = 1; i < s.points.length; i++) {
+      ctx.lineTo(s.points[i].x, s.points[i].y)
+    }
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
 export function redrawInpaintMaskCanvas(
   canvas: HTMLCanvasElement | null,
   strokes: ReadonlyArray<InpaintStrokePath>
@@ -73,31 +101,43 @@ export function redrawInpaintMaskCanvas(
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   ctx.clearRect(0, 0, canvas.width, canvas.height)
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
-
   for (const s of strokes) {
-    if (s.points.length === 0) continue
-    ctx.save()
-    ctx.globalCompositeOperation = s.mode === 'erase' ? 'destination-out' : 'source-over'
-    ctx.strokeStyle = 'rgba(217, 56, 30, 0.50)'
-    ctx.fillStyle = 'rgba(217, 56, 30, 0.50)'
-    ctx.lineWidth = s.size
-
-    if (s.points.length === 1) {
-      ctx.beginPath()
-      ctx.arc(s.points[0].x, s.points[0].y, s.size / 2, 0, Math.PI * 2)
-      ctx.fill()
-    } else {
-      ctx.beginPath()
-      ctx.moveTo(s.points[0].x, s.points[0].y)
-      for (let i = 1; i < s.points.length; i++) {
-        ctx.lineTo(s.points[i].x, s.points[i].y)
-      }
-      ctx.stroke()
-    }
-    ctx.restore()
+    drawSingleInpaintStroke(ctx, s)
   }
+}
+
+/** 抓取已提交历史蒙版的离屏快照，供涂抹过程 O(1) 增量叠加当前笔触（避免 4K 每帧重放全部历史笔触） */
+export function snapshotInpaintMaskCanvas(
+  source: HTMLCanvasElement | null,
+  targetSnapshot: HTMLCanvasElement | null
+): HTMLCanvasElement | null {
+  if (!source || source.width === 0 || source.height === 0) return targetSnapshot
+  const snap = targetSnapshot ?? document.createElement('canvas')
+  if (snap.width !== source.width || snap.height !== source.height) {
+    snap.width = source.width
+    snap.height = source.height
+  }
+  const sctx = snap.getContext('2d')
+  if (!sctx) return snap
+  sctx.clearRect(0, 0, snap.width, snap.height)
+  sctx.drawImage(source, 0, 0)
+  return snap
+}
+
+/** 基于已提交快照 O(1) 叠加单条正在绘制的笔触（完整保留半透明叠加与 destination-out 擦除语义） */
+export function redrawInpaintMaskFromSnapshot(
+  canvas: HTMLCanvasElement | null,
+  snapshot: HTMLCanvasElement | null,
+  activeStroke: InpaintStrokePath
+): void {
+  if (!canvas) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  if (snapshot && snapshot.width === canvas.width && snapshot.height === canvas.height) {
+    ctx.drawImage(snapshot, 0, 0)
+  }
+  drawSingleInpaintStroke(ctx, activeStroke)
 }
 
 /**
@@ -130,17 +170,20 @@ export async function renderAnnotatedGuideBlob(params: {
 
   ctx.drawImage(imgEl, 0, 0, outW, outH)
 
-  if (maskCanvas && hasVisibleMask) {
+  if (maskCanvas && hasVisibleMask && maskCanvas.width > 0 && maskCanvas.height > 0) {
     ctx.save()
     ctx.globalAlpha = 0.82
     ctx.drawImage(maskCanvas, 0, 0, outW, outH)
     ctx.restore()
   }
 
-  // 绘制干净的高对比度编号图钉（仅圆点与序号，不在画面角落印任何文字条）
-  if (pins.length > 0) {
+  // 绘制干净的高对比度编号图钉（与提交给后端的 normalizedPins 口径一致，忽略空备注图钉）
+  const activePins = pins
+    .map((pin, idx) => ({ pin, number: idx + 1 }))
+    .filter(({ pin }) => pin.note.trim().length > 0)
+  if (activePins.length > 0) {
     const r = Math.max(15, Math.round(Math.min(outW, outH) * 0.025))
-    pins.forEach((pin, idx) => {
+    activePins.forEach(({ pin, number }) => {
       const px = pin.nx * outW
       const py = pin.ny * outH
 
@@ -159,7 +202,7 @@ export async function renderAnnotatedGuideBlob(params: {
       ctx.font = `700 ${Math.round(r * 1.15)}px "JetBrains Mono", sans-serif`
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
-      ctx.fillText(String(idx + 1), px, py + 1)
+      ctx.fillText(String(number), px, py + 1)
       ctx.restore()
     })
   }
@@ -181,7 +224,15 @@ export async function renderNativeAlphaMaskBlob(params: {
   hasVisibleMask: boolean
 }): Promise<Blob | null> {
   const { imgEl, maskCanvas, hasVisibleMask } = params
-  if (!hasVisibleMask || !maskCanvas || !imgEl.complete || imgEl.naturalWidth === 0) {
+  if (
+    !hasVisibleMask ||
+    !maskCanvas ||
+    maskCanvas.width === 0 ||
+    maskCanvas.height === 0 ||
+    !imgEl.complete ||
+    imgEl.naturalWidth === 0 ||
+    imgEl.naturalHeight === 0
+  ) {
     return null
   }
 
@@ -201,7 +252,7 @@ export async function renderNativeAlphaMaskBlob(params: {
   const alphaPunch = document.createElement('canvas')
   alphaPunch.width = outW
   alphaPunch.height = outH
-  const pctx = alphaPunch.getContext('2d')
+  const pctx = alphaPunch.getContext('2d', { willReadFrequently: true })
   if (!pctx) return null
   pctx.drawImage(maskCanvas, 0, 0, outW, outH)
   const imgData = pctx.getImageData(0, 0, outW, outH)
@@ -220,9 +271,15 @@ export async function renderNativeAlphaMaskBlob(params: {
 
   ctx.globalCompositeOperation = 'destination-out'
   ctx.drawImage(alphaPunch, 0, 0, outW, outH)
+  alphaPunch.width = 0
+  alphaPunch.height = 0
 
   return new Promise((resolve) => {
-    offscreen.toBlob((blob) => resolve(blob), 'image/png')
+    offscreen.toBlob((blob) => {
+      offscreen.width = 0
+      offscreen.height = 0
+      resolve(blob)
+    }, 'image/png')
   })
 }
 

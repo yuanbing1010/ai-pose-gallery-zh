@@ -1,5 +1,9 @@
 import {
+  lazy,
+  memo,
+  Suspense,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -28,14 +32,17 @@ import { GoldenThreadTheater } from '@/components/home/GoldenThreadTheater'
 import type { HomeSpriteSpec } from '@/components/home/homeSprites'
 import { NAV_ITEM_BY_PATH } from '@/components/layout/nav'
 import {
-  EditorialTextEffect,
   InkRevealParagraph,
   KineticRollText,
   ViewfinderButton,
   ViewfinderCorners,
 } from '@/components/motion/SignatureBlocks'
 import type { SpritePoseTarget } from '@/components/studio/ArtistMesh3D'
-import { ArtistSprite3D, type PointerTiltState } from '@/components/studio/ArtistSprite3D'
+import type { PointerTiltState } from '@/components/studio/ArtistSprite3D'
+
+const ArtistSprite3D = lazy(() =>
+  import('@/components/studio/ArtistSprite3D').then((m) => ({ default: m.ArtistSprite3D }))
+)
 import {
   MOTION_EASE_OUT,
   MOTION_SPRING_SCROLL,
@@ -71,12 +78,14 @@ function ShowcasePlateImage({
   src,
   alt,
   loading,
+  fetchPriority,
   draggable,
   className,
 }: {
   src: string
   alt: string
   loading: 'eager' | 'lazy'
+  fetchPriority?: 'high' | 'low' | 'auto'
   draggable?: boolean
   className?: string
 }) {
@@ -94,6 +103,7 @@ function ShowcasePlateImage({
       src={src}
       alt={alt}
       loading={loading}
+      fetchPriority={fetchPriority}
       decoding="async"
       draggable={draggable}
       onError={() => setFailed(true)}
@@ -261,29 +271,38 @@ function HeroSpriteSlot({
           compact ? 'h-[64px] w-[54px] sm:h-[76px] sm:w-[70px]' : 'h-[68px] w-[62px] sm:h-[82px] sm:w-[82px]'
         )}
       >
-        <ArtistSprite3D
-          providerId={sprite.providerId}
-          selected={isSelected}
-          hovered={isHovered}
-          generating={isSelected && isTyping}
-          holdingBrush
-          traveling
-          pointerTiltRef={pointerTiltRef}
-          overridePoseRef={overridePoseRef}
-          pokedCombo={pokeCombo}
-          reactionTick={reactionTick}
-          brushColorHex={sprite.brushColorHex}
-          brushGlowHex={sprite.brushGlowHex}
-          size="md"
-          className={cn(
-            'transition-transform duration-200 ease-[var(--ease-out)] group-hover:-translate-y-1.5 motion-reduce:transform-none motion-reduce:transition-none',
-            compact
-              ? 'scale-[0.66] sm:scale-[0.78]'
-              : isSelected
-                ? 'scale-[0.78] sm:scale-[0.94]'
-                : 'scale-[0.7] opacity-90 hover:opacity-100 sm:scale-[0.84]'
-          )}
-        />
+        <Suspense
+          fallback={
+            <span
+              aria-hidden="true"
+              className="inline-block size-12 rounded-full bg-muted/40"
+            />
+          }
+        >
+          <ArtistSprite3D
+            providerId={sprite.providerId}
+            selected={isSelected}
+            hovered={isHovered}
+            generating={isSelected && isTyping}
+            holdingBrush
+            traveling
+            pointerTiltRef={pointerTiltRef}
+            overridePoseRef={overridePoseRef}
+            pokedCombo={pokeCombo}
+            reactionTick={reactionTick}
+            brushColorHex={sprite.brushColorHex}
+            brushGlowHex={sprite.brushGlowHex}
+            size="md"
+            className={cn(
+              'transition-transform duration-200 ease-[var(--ease-out)] group-hover:-translate-y-1.5 motion-reduce:transform-none motion-reduce:transition-none',
+              compact
+                ? 'scale-[0.66] sm:scale-[0.78]'
+                : isSelected
+                  ? 'scale-[0.78] sm:scale-[0.94]'
+                  : 'scale-[0.7] opacity-90 hover:opacity-100 sm:scale-[0.84]'
+            )}
+          />
+        </Suspense>
       </button>
 
       {/* 精灵脚下公开模型短名 + 极细待命色点指示器（与精灵握笔留足净空） */}
@@ -369,9 +388,10 @@ const FLOATING_CARD_LAYOUT = [
 ] as const
 
 /** 单张带滚轮径向飞散与多层纸面浮影的桌面作品卡 */
-function FloatingDeskPlate({
+const FloatingDeskPlate = memo(function FloatingDeskPlate({
   plate,
   layout,
+  idx,
   zIndex,
   scrollProgress,
   prefersReduced,
@@ -379,6 +399,7 @@ function FloatingDeskPlate({
 }: {
   plate: DarkroomPlate
   layout: (typeof FLOATING_CARD_LAYOUT)[number]
+  idx: number
   zIndex: number
   scrollProgress: ReturnType<typeof useSpring>
   prefersReduced: boolean | null
@@ -410,7 +431,7 @@ function FloatingDeskPlate({
     <motion.div
       style={{ x: burstX, y: burstY, rotate: burstRotate, opacity: burstOpacity, zIndex }}
       className={cn(
-        'pointer-events-auto absolute hidden xl:block',
+        'pointer-events-auto absolute',
         layout.posClass,
         layout.widthClass,
         layout.hideClass
@@ -434,10 +455,11 @@ function FloatingDeskPlate({
             src={plate.imageUrl}
             alt={plate.title}
             draggable={false}
-            loading="lazy"
+            loading="eager"
+            fetchPriority={idx < 2 ? 'high' : undefined}
             className="pointer-events-none size-full object-cover object-top transition-transform duration-300 ease-[var(--ease-out)] group-hover:scale-[1.04] motion-reduce:transform-none"
           />
-          <span className="pointer-events-none absolute right-2 bottom-2 inline-flex h-7 items-center gap-1 rounded-full bg-foreground/85 px-2.5 text-xs font-semibold text-background opacity-100 backdrop-blur-md transition-[opacity,background-color,color] duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-hover:bg-[#c42f16] group-hover:text-white group-focus-visible:opacity-100">
+          <span className="pointer-events-none absolute right-2 bottom-2 inline-flex h-7 items-center gap-1 rounded-full bg-foreground/90 px-2.5 text-xs font-semibold text-background opacity-100 transition-[opacity,background-color,color] duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-hover:bg-[#c42f16] group-hover:text-white group-focus-visible:opacity-100">
             <WandSparklesIcon className="size-3" />
             <span>{actionLabel}</span>
           </span>
@@ -445,10 +467,123 @@ function FloatingDeskPlate({
       </motion.button>
     </motion.div>
   )
+})
+
+/** 仅在 xl+ 桌面视口挂载的 6 块首屏飞散样片层（避免移动端与小屏注册 useScroll/useSpring 与挂载 6 块隐藏 DOM） */
+const DesktopFloatingDeskPlates = memo(function DesktopFloatingDeskPlates({
+  heroRef,
+  plates,
+  prefersReduced,
+  onQuickRemixPlate,
+}: {
+  heroRef: RefObject<HTMLElement | null>
+  plates: DarkroomPlate[]
+  prefersReduced: boolean | null
+  onQuickRemixPlate: (plate: DarkroomPlate) => void
+}) {
+  const { scrollYProgress: heroScrollRaw } = useScroll({
+    target: heroRef,
+    offset: ['start start', 'end start'],
+  })
+  const heroScroll = useSpring(heroScrollRaw, MOTION_SPRING_SCROLL)
+  const deskPlates = useMemo(() => plates.slice(0, 6), [plates])
+
+  return (
+    <div className="pointer-events-none absolute inset-0 mx-auto max-w-[1520px]">
+      {deskPlates.map((plate, idx) => {
+        const layout = FLOATING_CARD_LAYOUT[idx]
+        if (!layout) return null
+        return (
+          <FloatingDeskPlate
+            key={plate.id}
+            plate={plate}
+            layout={layout}
+            idx={idx}
+            zIndex={12 + idx}
+            scrollProgress={heroScroll}
+            prefersReduced={prefersReduced}
+            onQuickRemix={onQuickRemixPlate}
+          />
+        )
+      })}
+    </div>
+  )
+})
+
+function CinemaRibbonRows({
+  ribbonRef,
+  ribbonRowA,
+  ribbonRowB,
+  prefersReduced,
+  onQuickRemixPlate,
+}: {
+  ribbonRef: RefObject<HTMLElement | null>
+  ribbonRowA: DarkroomPlate[]
+  ribbonRowB: DarkroomPlate[]
+  prefersReduced: boolean
+  onQuickRemixPlate: (plate: DarkroomPlate) => void
+}) {
+  const { scrollYProgress: ribbonScrollRaw } = useScroll({
+    target: ribbonRef,
+    offset: ['start end', 'end start'],
+  })
+  const ribbonSmooth = useSpring(ribbonScrollRaw, MOTION_SPRING_SCROLL)
+  const topRowX = useTransform(ribbonSmooth, [0, 1], [-24, -280])
+  const bottomRowX = useTransform(ribbonSmooth, [0, 1], [-280, -24])
+
+  const renderCard = (plate: DarkroomPlate, key: string) => (
+    <motion.button
+      key={key}
+      type="button"
+      onClick={() => onQuickRemixPlate(plate)}
+      whileHover={prefersReduced ? undefined : { y: -5, scale: 1.02 }}
+      whileTap={prefersReduced ? undefined : { scale: 0.97 }}
+      transition={MOTION_SPRING_TACTILE}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') playBrassDialTick()
+      }}
+      className="group relative w-[200px] shrink-0 cursor-pointer overflow-hidden rounded-[16px] bg-card p-1.5 text-left shadow-[0px_0px_0px_1px_rgba(0,0,0,0.06),0px_1px_1px_-0.5px_rgba(0,0,0,0.06),0px_3px_3px_-1.5px_rgba(0,0,0,0.06),0px_6px_6px_-3px_rgba(0,0,0,0.06),0px_12px_12px_-6px_rgba(0,0,0,0.06)] focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none sm:w-[232px] dark:ring-1 dark:ring-white/10 dark:shadow-[0_18px_40px_-16px_rgba(0,0,0,0.65)]"
+    >
+      <div className="relative aspect-[4/5] overflow-hidden rounded-[11px] bg-muted">
+        <ShowcasePlateImage
+          key={plate.imageUrl}
+          src={plate.imageUrl}
+          alt={plate.title}
+          loading="lazy"
+          className="size-full object-cover object-top transition-transform duration-220 ease-[var(--ease-out)] group-hover:scale-105 motion-reduce:transform-none motion-reduce:transition-none"
+        />
+        <span className="pointer-events-none absolute right-2 bottom-2 inline-flex h-7 items-center gap-1 rounded-full bg-[#121110]/86 px-2.5 text-xs font-semibold text-white opacity-100 transition-[opacity,background-color] duration-150 ease-[var(--ease-out)] [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-hover:bg-[#c42f16] group-focus-visible:opacity-100">
+          <WandSparklesIcon className="size-3" />
+          <span>{plate.canRemix ? '做同款' : plate.galleryItem ? '看详情' : '看素材'}</span>
+        </span>
+      </div>
+      <div className="mt-1.5 flex items-center justify-between gap-2 px-1.5 pb-0.5 text-xs">
+        <span className="truncate font-semibold text-foreground">{plate.title}</span>
+        <span className="shrink-0 text-muted-foreground">{plate.tag}</span>
+      </div>
+    </motion.button>
+  )
+
+  return (
+    <div
+      style={{
+        maskImage: 'linear-gradient(to right, transparent, black 5%, black 95%, transparent)',
+        WebkitMaskImage: 'linear-gradient(to right, transparent, black 5%, black 95%, transparent)',
+      }}
+      className="w-full space-y-5 py-3"
+    >
+      <motion.div style={{ x: topRowX }} className="flex w-max gap-4">
+        {ribbonRowA.map((plate, i) => renderCard(plate, `row-a-${plate.id}-${i}`))}
+      </motion.div>
+      <motion.div style={{ x: bottomRowX }} className="flex w-max gap-4">
+        {ribbonRowB.map((plate, i) => renderCard(plate, `row-b-${plate.id}-${i}`))}
+      </motion.div>
+    </div>
+  )
 }
 
-/** 独立子组件：仅在 plates 非空时挂载，保证 useScroll target ref 100% 已水合不报控制台错 */
-function ScrollCinemaRibbon({
+/** 独立子组件：仅在 plates 非空时挂载，memo 隔离首页输入框打字重渲染 */
+const ScrollCinemaRibbon = memo(function ScrollCinemaRibbon({
   plates,
   prefersReduced,
   onQuickRemixPlate,
@@ -458,25 +593,23 @@ function ScrollCinemaRibbon({
   onQuickRemixPlate: (plate: DarkroomPlate) => void
 }) {
   const ribbonRef = useRef<HTMLElement | null>(null)
-  const { scrollYProgress: ribbonScrollRaw } = useScroll({
-    target: ribbonRef,
-    offset: ['start end', 'end start'],
-  })
-  const ribbonSmooth = useSpring(ribbonScrollRaw, MOTION_SPRING_SCROLL)
-  // 行程全程保持负偏移，避免任意视口与滚动进度下左侧露出空白缺口
-  const topRowX = useTransform(ribbonSmooth, [0, 1], prefersReduced ? [0, 0] : [-24, -280])
-  const bottomRowX = useTransform(ribbonSmooth, [0, 1], prefersReduced ? [0, 0] : [-280, -24])
 
-  // 与首屏前 6 张漂浮样片错开切片，并让上下两行尽量不重复同图
-  const ribbonPool = plates.length >= 12 ? [...plates.slice(6), ...plates.slice(0, 6)] : plates
-  const half = Math.ceil(ribbonPool.length / 2)
-  const rawRowA = ribbonPool.slice(0, Math.max(7, half))
-  const rawRowB =
-    ribbonPool.length > 7
-      ? [...ribbonPool.slice(half), ...ribbonPool.slice(0, Math.max(0, 7 - (ribbonPool.length - half)))]
-      : ribbonPool
-  const ribbonRowA = rawRowA.length < 10 ? [...rawRowA, ...rawRowA] : rawRowA
-  const ribbonRowB = rawRowB.length < 10 ? [...rawRowB, ...rawRowB] : rawRowB
+  const { ribbonRowA, ribbonRowB } = useMemo(() => {
+    const ribbonPool = plates.length >= 12 ? [...plates.slice(6), ...plates.slice(0, 6)] : plates
+    const half = Math.ceil(ribbonPool.length / 2)
+    const rawRowA = ribbonPool.slice(0, Math.max(7, half))
+    const rawRowB =
+      ribbonPool.length > 7
+        ? [
+            ...ribbonPool.slice(half),
+            ...ribbonPool.slice(0, Math.max(0, 7 - (ribbonPool.length - half))),
+          ]
+        : ribbonPool
+    return {
+      ribbonRowA: rawRowA.length < 10 ? [...rawRowA, ...rawRowA] : rawRowA,
+      ribbonRowB: rawRowB.length < 10 ? [...rawRowB, ...rawRowB] : rawRowB,
+    }
+  }, [plates])
 
   return (
     <section
@@ -485,7 +618,7 @@ function ScrollCinemaRibbon({
     >
       <div className="mx-auto mb-8 flex w-full max-w-[1476px] flex-wrap items-end justify-between gap-5 px-3 sm:px-5 lg:px-7">
         <div className="space-y-2">
-          <h2 className="ed-display-serif text-3xl text-foreground sm:text-[40px]">
+          <h2 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
             灵感在流动。
           </h2>
           <InkRevealParagraph
@@ -512,95 +645,60 @@ function ScrollCinemaRibbon({
         </motion.div>
       </div>
 
-      <div
-        style={{
-          perspective: '1200px',
-          maskImage: 'linear-gradient(to right, transparent, black 5%, black 95%, transparent)',
-          WebkitMaskImage: 'linear-gradient(to right, transparent, black 5%, black 95%, transparent)',
-        }}
-        className="w-full space-y-5 py-3"
-      >
-        <motion.div style={{ x: topRowX }} className="flex w-max gap-4">
-          {ribbonRowA.map((plate, i) => (
-            <motion.button
-              key={`row-a-${plate.id}-${i}`}
-              type="button"
-              onClick={() => onQuickRemixPlate(plate)}
-              whileHover={prefersReduced ? undefined : { y: -5, scale: 1.02 }}
-              whileTap={prefersReduced ? undefined : { scale: 0.97 }}
-              transition={MOTION_SPRING_TACTILE}
-              onPointerEnter={(e) => {
-                if (e.pointerType === 'mouse') playBrassDialTick()
-              }}
-              className="group relative w-[200px] shrink-0 cursor-pointer overflow-hidden rounded-[16px] bg-card p-1.5 text-left shadow-[0px_0px_0px_1px_rgba(0,0,0,0.06),0px_1px_1px_-0.5px_rgba(0,0,0,0.06),0px_3px_3px_-1.5px_rgba(0,0,0,0.06),0px_6px_6px_-3px_rgba(0,0,0,0.06),0px_12px_12px_-6px_rgba(0,0,0,0.06)] sm:w-[232px] dark:ring-1 dark:ring-white/10 dark:shadow-[0_18px_40px_-16px_rgba(0,0,0,0.65)]"
-            >
-              <div className="relative aspect-[4/5] overflow-hidden rounded-[11px] bg-muted">
-                <ShowcasePlateImage
-                  key={plate.imageUrl}
-                  src={plate.imageUrl}
-                  alt={plate.title}
-                  loading="lazy"
-                  className="size-full object-cover object-top transition-transform duration-220 ease-[var(--ease-out)] group-hover:scale-105 motion-reduce:transform-none motion-reduce:transition-none"
-                />
-                <span className="pointer-events-none absolute right-2 bottom-2 inline-flex h-7 items-center gap-1 rounded-full bg-[#121110]/76 px-2.5 text-xs font-semibold text-white opacity-100 backdrop-blur-md transition-[opacity,background-color] duration-150 ease-[var(--ease-out)] [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-hover:bg-[#c42f16] group-focus-visible:opacity-100">
-                  <WandSparklesIcon className="size-3" />
-                  <span>{plate.canRemix ? '做同款' : '逛画廊'}</span>
-                </span>
-              </div>
-              <div className="mt-1.5 flex items-center justify-between gap-2 px-1.5 pb-0.5 text-xs">
-                <span className="truncate font-semibold text-foreground">{plate.title}</span>
-                <span className="shrink-0 text-muted-foreground">{plate.tag}</span>
-              </div>
-            </motion.button>
-          ))}
-        </motion.div>
-
-        <motion.div style={{ x: bottomRowX }} className="flex w-max gap-4">
-          {ribbonRowB.map((plate, i) => (
-            <motion.button
-              key={`row-b-${plate.id}-${i}`}
-              type="button"
-              onClick={() => onQuickRemixPlate(plate)}
-              whileHover={prefersReduced ? undefined : { y: -5, scale: 1.02 }}
-              whileTap={prefersReduced ? undefined : { scale: 0.97 }}
-              transition={MOTION_SPRING_TACTILE}
-              onPointerEnter={(e) => {
-                if (e.pointerType === 'mouse') playBrassDialTick()
-              }}
-              className="group relative w-[200px] shrink-0 cursor-pointer overflow-hidden rounded-[16px] bg-card p-1.5 text-left shadow-[0px_0px_0px_1px_rgba(0,0,0,0.06),0px_1px_1px_-0.5px_rgba(0,0,0,0.06),0px_3px_3px_-1.5px_rgba(0,0,0,0.06),0px_6px_6px_-3px_rgba(0,0,0,0.06),0px_12px_12px_-6px_rgba(0,0,0,0.06)] sm:w-[232px] dark:ring-1 dark:ring-white/10 dark:shadow-[0_18px_40px_-16px_rgba(0,0,0,0.65)]"
-            >
-              <div className="relative aspect-[4/5] overflow-hidden rounded-[11px] bg-muted">
-                <ShowcasePlateImage
-                  key={plate.imageUrl}
-                  src={plate.imageUrl}
-                  alt={plate.title}
-                  loading="lazy"
-                  className="size-full object-cover object-top transition-transform duration-220 ease-[var(--ease-out)] group-hover:scale-105 motion-reduce:transform-none motion-reduce:transition-none"
-                />
-                <span className="pointer-events-none absolute right-2 bottom-2 inline-flex h-7 items-center gap-1 rounded-full bg-[#121110]/76 px-2.5 text-xs font-semibold text-white opacity-100 backdrop-blur-md transition-[opacity,background-color] duration-150 ease-[var(--ease-out)] [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-hover:bg-[#c42f16] group-focus-visible:opacity-100">
-                  <WandSparklesIcon className="size-3" />
-                  <span>{plate.canRemix ? '做同款' : '逛画廊'}</span>
-                </span>
-              </div>
-              <div className="mt-1.5 flex items-center justify-between gap-2 px-1.5 pb-0.5 text-xs">
-                <span className="truncate font-semibold text-foreground">{plate.title}</span>
-                <span className="shrink-0 text-muted-foreground">{plate.tag}</span>
-              </div>
-            </motion.button>
-          ))}
-        </motion.div>
-      </div>
+      {prefersReduced ? (
+        <div
+          style={{
+            maskImage: 'linear-gradient(to right, transparent, black 5%, black 95%, transparent)',
+            WebkitMaskImage:
+              'linear-gradient(to right, transparent, black 5%, black 95%, transparent)',
+          }}
+          className="w-full space-y-5 overflow-x-auto py-3"
+        >
+          <div className="flex w-max gap-4 px-4">
+            {ribbonRowA.map((plate, i) => (
+              <button
+                key={`row-a-${plate.id}-${i}`}
+                type="button"
+                onClick={() => onQuickRemixPlate(plate)}
+                className="group relative w-[200px] shrink-0 cursor-pointer overflow-hidden rounded-[16px] bg-card p-1.5 text-left shadow-sm focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none sm:w-[232px] dark:ring-1 dark:ring-white/10"
+              >
+                <div className="relative aspect-[4/5] overflow-hidden rounded-[11px] bg-muted">
+                  <ShowcasePlateImage
+                    key={plate.imageUrl}
+                    src={plate.imageUrl}
+                    alt={plate.title}
+                    loading="lazy"
+                    className="size-full object-cover object-top"
+                  />
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2 px-1.5 pb-0.5 text-xs">
+                  <span className="truncate font-semibold text-foreground">{plate.title}</span>
+                  <span className="shrink-0 text-muted-foreground">{plate.tag}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <CinemaRibbonRows
+          ribbonRef={ribbonRef}
+          ribbonRowA={ribbonRowA}
+          ribbonRowB={ribbonRowB}
+          prefersReduced={false}
+          onQuickRemixPlate={onQuickRemixPlate}
+        />
+      )}
     </section>
   )
-}
+})
 
 const HOME_WORKSHOPS = [
   { to: '/canvas' as const, accentClass: 'text-[#C42F16] dark:text-[#FF7A63]' },
   { to: '/extract' as const, accentClass: 'text-[#855B00] dark:text-[#F5C443]' },
+  { to: '/inpaint' as const, accentClass: 'text-[#116E65] dark:text-[#4FD1C5]' },
   { to: '/character-sheet' as const, accentClass: 'text-[#116E65] dark:text-[#4FD1C5]' },
   { to: '/stickers' as const, accentClass: 'text-[#C42F16] dark:text-[#FF7A63]' },
   { to: '/group-shot' as const, accentClass: 'text-[#855B00] dark:text-[#F5C443]' },
-  { to: '/blindbox' as const, accentClass: 'text-[#116E65] dark:text-[#4FD1C5]' },
 ].map(({ to, accentClass }) => ({
   to,
   accentClass,
@@ -609,8 +707,12 @@ const HOME_WORKSHOPS = [
   icon: NAV_ITEM_BY_PATH[to].icon,
 }))
 
-/** 垂类工坊与画布编辑部目录带：6 项对称 2×3 极细框线格，无冗余编号，全断点横竖线完整 */
-function AtelierWorkshopsStrip({ prefersReduced }: { prefersReduced: boolean | null }) {
+/** 垂类工坊与画布编辑部目录带：6 项对称 2×3 极细框线格，memo 隔离打字重渲染 */
+const AtelierWorkshopsStrip = memo(function AtelierWorkshopsStrip({
+  prefersReduced,
+}: {
+  prefersReduced: boolean | null
+}) {
   return (
     <section className="relative w-full border-t border-border/60 py-14 lg:py-18">
       <div className="mx-auto w-full max-w-[1476px] px-3 sm:px-5 lg:px-7">
@@ -620,7 +722,7 @@ function AtelierWorkshopsStrip({ prefersReduced }: { prefersReduced: boolean | n
               专事专器，各自成局。
             </h2>
               <p className="text-sm text-muted-foreground">
-              画布、拆图、设定、表情包、多人合影与盲盒，按意图直达。
+              无限画布、逆向拆图、局部改图、角色设定、表情包与多人合影，按意图直达。
             </p>
           </div>
         </div>
@@ -677,7 +779,7 @@ function AtelierWorkshopsStrip({ prefersReduced }: { prefersReduced: boolean | n
       </div>
     </section>
   )
-}
+})
 
 export function LivingDarkroomStage({
   plates,
@@ -712,11 +814,18 @@ export function LivingDarkroomStage({
     }
   }, [])
 
-  const { scrollYProgress: heroScrollRaw } = useScroll({
-    target: heroRef,
-    offset: ['start start', 'end start'],
-  })
-  const heroScroll = useSpring(heroScrollRaw, MOTION_SPRING_SCROLL)
+  const [isDesktopXl, setIsDesktopXl] = useState(() =>
+    typeof window === 'undefined' ? false : window.matchMedia('(min-width: 1280px)').matches
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mq = window.matchMedia('(min-width: 1280px)')
+    const sync = () => setIsDesktopXl(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [])
 
   const heroRectRef = useRef<DOMRect | null>(null)
   const heroMoveRafRef = useRef<number | null>(null)
@@ -789,18 +898,18 @@ export function LivingDarkroomStage({
   const handleSpriteClick = (sprite: HomeSpriteSpec) => {
     unlockStudioAudio()
     const alreadySelected = sprite.providerId === selectedSpriteId
+    const nextCombo = (pokedState[sprite.providerId]?.combo ?? 0) + 1
+    if (alreadySelected) {
+      playSpritePoke(sprite.providerId, nextCombo)
+    } else {
+      playSpriteSelect(sprite.providerId)
+    }
     setPokedState((prev) => {
       const cur = prev[sprite.providerId]
-      const nextCombo = (cur?.combo ?? 0) + 1
-      if (alreadySelected) {
-        playSpritePoke(sprite.providerId, nextCombo)
-      } else {
-        playSpriteSelect(sprite.providerId)
-      }
       return {
         ...prev,
         [sprite.providerId]: {
-          combo: nextCombo,
+          combo: (cur?.combo ?? 0) + 1,
           tick: (cur?.tick ?? 0) + 1,
         },
       }
@@ -816,7 +925,6 @@ export function LivingDarkroomStage({
     onLaunchStudio()
   }
 
-  const deskPlates = plates.slice(0, 6)
   const selectedSpriteIdx = Math.max(
     0,
     sprites.findIndex((s) => s.providerId === selectedSpriteId)
@@ -847,34 +955,23 @@ export function LivingDarkroomStage({
           className="pointer-events-none absolute top-0 left-0 z-0 size-[640px]"
         />
 
-        {/* 四周 6 张随滚径向飞散的立体作品样片 */}
-        <div className="pointer-events-none absolute inset-0 mx-auto max-w-[1520px]">
-          {deskPlates.map((plate, idx) => {
-            const layout = FLOATING_CARD_LAYOUT[idx]
-            if (!layout) return null
-            return (
-              <FloatingDeskPlate
-                key={plate.id}
-                plate={plate}
-                layout={layout}
-                zIndex={12 + idx}
-                scrollProgress={heroScroll}
-                prefersReduced={prefersReduced}
-                onQuickRemix={onQuickRemixPlate}
-              />
-            )
-          })}
-        </div>
+        {/* 仅在 xl+ 桌面视口挂载四周 6 张随滚径向飞散的立体作品样片 */}
+        {isDesktopXl && plates.length > 0 && (
+          <DesktopFloatingDeskPlates
+            heroRef={heroRef}
+            plates={plates}
+            prefersReduced={prefersReduced}
+            onQuickRemixPlate={onQuickRemixPlate}
+          />
+        )}
 
-        {/* 中央主角：东方画册宋体宣言 + 活物 3D 模型精灵 + 悬浮指令胶囊 */}
+        {/* 中央主角：首屏主标题立即可见（零 opacity:0 遮挡，优先 LCP） + 3D 模型精灵 + 悬浮指令胶囊 */}
         <div className="relative z-30 mx-auto flex w-full max-w-[760px] flex-col items-center text-center">
           <h1 className="ed-display-serif text-[2.5rem] leading-[1.14] text-foreground sm:text-6xl lg:text-[68px]">
-            <EditorialTextEffect text="让每一束灵感，" />
+            让每一束灵感，
             <br />
-            <EditorialTextEffect text="落笔" delay={0.08} />
-            <span className="mx-1 text-[#855B00] dark:text-[#F5C443]">
-              <EditorialTextEffect text="成画" delay={0.14} />
-            </span>
+            落笔
+            <span className="mx-1 text-[#855B00] dark:text-[#F5C443]">成画</span>
             。
           </h1>
 
@@ -966,7 +1063,7 @@ export function LivingDarkroomStage({
                   }}
                   placeholder={
                     activeSprite
-                      ? `用 ${activeSprite.modelShortName} 描述你想生成的画面…`
+                      ? `描述你想生成的画面，交由 ${activeSprite.modelShortName} 绘制…`
                       : '描述你想生成的画面…'
                   }
                   className="h-12 min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-sm"
@@ -984,7 +1081,7 @@ export function LivingDarkroomStage({
                   className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-secondary/85 px-3.5 text-xs font-medium text-foreground/85 transition-[scale,background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-secondary hover:text-foreground active:scale-[0.97]"
                 >
                   <ImagePlusIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                  <span>带图重绘</span>
+                  <span>参考转绘</span>
                 </button>
 
                 <ViewfinderButton

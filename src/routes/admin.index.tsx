@@ -9,8 +9,10 @@ import {
   type AdminConfirmAction,
   type AdminTab,
 } from '@/components/admin/auditHelpers'
-import { fetchAdminMeApi } from '@/lib/apiClient'
-import { useStudio } from '@/store/studioStore'
+import {
+  fetchAdminMeApi,
+} from '@/lib/adminApiClient'
+import { useStudioActions } from '@/store/studioStore'
 import type { ImageProviderId, PublicUser } from '@/types/gallery'
 
 const AdminOverviewTab = lazy(() =>
@@ -97,7 +99,7 @@ function AdminHomePage() {
     },
     [navigate]
   )
-  const { refreshBootstrap } = useStudio()
+  const { refreshBootstrap } = useStudioActions()
 
   const [sessionChecking, setSessionChecking] = useState(true)
   const [adminUser, setAdminUser] = useState<PublicUser | null>(null)
@@ -232,19 +234,18 @@ function AdminHomePage() {
       onQuickCreateUser={handleQuickCreateUser}
       onBeforeLeave={handleBeforeLeave}
     >
-      {tab === 'overview' && (
-        <AdminOverviewTab
-          reloadTick={reloadTick}
-          onLoadingChange={setLoading}
-          onConfirm={setConfirmAction}
-          onSelectTab={handleSelectTab}
-          onQuickCreateUser={handleQuickCreateUser}
-        />
-      )}
+      <Suspense fallback={tabFallback}>
+        {tab === 'overview' && (
+          <AdminOverviewTab
+            reloadTick={reloadTick}
+            onLoadingChange={setLoading}
+            onConfirm={setConfirmAction}
+            onSelectTab={handleSelectTab}
+            onQuickCreateUser={handleQuickCreateUser}
+          />
+        )}
 
-      {tab !== 'overview' && (
-        <Suspense fallback={tabFallback}>
-          {tab === 'users' && (
+        {tab === 'users' && (
             <AdminUsersTab
               currentUser={adminUser}
               reloadTick={reloadTick}
@@ -365,8 +366,7 @@ function AdminHomePage() {
               onDirtyChange={setTabDirty}
             />
           )}
-        </Suspense>
-      )}
+      </Suspense>
 
       <AdminConfirmDialog
         action={confirmAction}

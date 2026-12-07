@@ -1,5 +1,7 @@
 import {
+  COSTUME_MATERIAL_CATEGORIES,
   GALLERY_CATEGORIES,
+  POSE_MATERIAL_CATEGORIES,
   mergeVisionFallbackConfig,
   resolveGalleryModelBadge,
   type AiParsePostResult,
@@ -47,6 +49,7 @@ const PROVIDER_MODEL_ALIASES: Record<string, string> = {
   gemini: 'Gemini / Imagen / Nano Banana / Banana',
   seedream: 'Seedream / 即梦 / Doubao / Jimeng',
   muse: 'Muse / Muse-Image',
+  open: 'Open / FLUX / Qwen-Image / LongCat / Z-Image / Kolors',
 }
 
 const AI_PARSER_SYSTEM_PROMPT = `You are a precision multimodal curator for an AI image generation prompt gallery.
@@ -68,7 +71,7 @@ Your task is to analyze BOTH the text AND the actual visual content of every ima
     {
       "creationKind": "t2i" | "i2i_redraw",
       "assetTarget": "gallery" | "pose" | "costume",
-      "materialCategory": "仅当 assetTarget 为 pose 或 costume 时填写精炼中文分类（姿势如：站姿/坐姿/跪蹲/躺卧/动态/双人互动/半身特写；服装如：日常穿搭/礼服裙装/制服职业/国风汉服/运动休闲/泳装私房/二次元服装）；gallery 时留空",
+      "materialCategory": "仅当 assetTarget 为 pose 或 costume 时填写精炼中文分类（姿势：${POSE_MATERIAL_CATEGORIES.join('/')}；服装：${COSTUME_MATERIAL_CATEGORIES.join('/')}）；gallery 时留空",
       "resultImageIndex": 0,
       "referenceImageIndices": [],
       "title": "简短有质感的中文作品标题（6~24字）",
@@ -91,10 +94,14 @@ General classification rules (apply automatically to any creator or source):
    - SINGLE-PROMPT MULTI-IMAGE RULE (CRITICAL): When a post provides ONE original prompt and MULTIPLE finished artwork images (and does NOT explicitly assign different prompts to different images), EVERY finished artwork image in "works" MUST share that SAME original prompt via "sharedPrompt" + "promptOriginal": "@shared" and "promptSource": "original". NEVER assign the original prompt only to 1-2 images and set "promptSource": "ai_inferred" for the remaining images — even if those images vary in pose, framing, seed, lighting, outfit, or model!
    - Use "promptSource": "ai_inferred" ONLY when the post has NO written prompt at all (e.g. image-only showcase or pure chatter without a prompt), OR when the post explicitly states a specific image has no prompt. In that case, put ONLY concise Chinese search keywords (20~45 characters covering subject, outfit, pose, scene, lighting, style) into "promptOriginal" for internal search indexing — do NOT write a long reverse-engineered prompt.
    - Do NOT reject valid art/fashion/cosplay/portrait works for stylistic or maturity preferences.
-   - Routing pose cards & costume cards (IMPORTANT):
-     * Set "assetTarget": "pose" ONLY when the image is explicitly a POSE REFERENCE CARD / pose sheet / multi-angle pose template / stick-figure or mannequin pose chart / titled "姿势卡 / Pose Ref / Pose Sheet" intended as a reusable body pose reference.
-     * Set "assetTarget": "costume" ONLY when the image is explicitly a COSTUME / OUTFIT REFERENCE CARD / clothing breakdown sheet / flatlay outfit card / character outfit turnaround / titled "服装卡 / 穿搭卡 / Outfit Ref / Costume Sheet" intended as a reusable wardrobe reference.
-     * Normal finished portraits/illustrations/fashion photos (even with nice clothes or poses) MUST keep "assetTarget": "gallery".
+   - Routing pose & costume material libraries (CRITICAL — evaluate BOTH visual content AND post theme, for single images as well as multi-panel grids!):
+     * Set "assetTarget": "costume" whenever the image or post is primarily a reusable OUTFIT / CLOTHING / WARDROBE REFERENCE (NOT only multi-panel grids — single full-frame outfit photos count too!):
+       1) Visual signals: faceless / blank-face / headless / transparent / plastic mannequins or dress forms wearing outfits (无脸模特 / 假人模特 / 透明人台 / 服装展示架 / 试衣间人台), flatlay / isolated / hanging garment photos, clothing breakdown sheets, character outfit turnarounds, or multi-outfit grids (九宫格穿搭 / N款服装). NEVER hallucinate "精致面部细节" on a faceless mannequin!
+       2) Post-theme / intent signals: posts explicitly themed around picking, trying on, or showcasing outfits/wardrobes for AI characters (e.g. 試着室 / 试衣间换装 / コーデN選 / 服を選んで / 試着してみて / 穿搭合集 / 服装精选 / 服装参考 / 服装卡 / 穿搭卡 / 服设 / 换装素材 / Outfit Collection / Costume Sheet / Wardrobe). If a post is an outfit/fitting-room catalog pack of multiple images, route EVERY outfit image in "works" to "costume". If a post pairs a mannequin/flatlay garment card with a real-faced try-on demo, route the garment card to "costume" and keep the try-on result in "gallery" (or "i2i_redraw").
+     * Set "assetTarget": "pose" whenever the image or post is primarily a reusable BODY POSE / ACTION REFERENCE (both single-pose and multi-pose sheets!):
+       1) Visual signals: plain white/grey/monochrome/wooden 3D faceless mannequins, artist dolls, stick-figures, skeletons, depth/normal maps, or lineart/sketch pose figures demonstrating a body pose (白色人体模特 / 白色人偶 / 木偶 / 线稿姿势 / 3D人偶), OR multi-pose numbered compilation grids (16宫格姿势图 / 九宫格动作参考 / 动作姿势参考线稿 / 多角度动作模板).
+       2) Post-theme / intent signals: posts explicitly sharing reusable body poses/angles for AI generation (e.g. 姿势参考 / 姿势卡 / 姿势合集 / 不会摆姿势 / 动作模板 / ポーズ集 / ポーズ参考 / Pose Ref / Pose Sheet).
+     * Keep "assetTarget": "gallery" for normal finished portraits, selfies, cosplay photos, illustrations, or story scenes with a real/anime human face (even if the person wears stylish clothes, strikes a nice pose, or takes a selfie/story shot inside a fitting room such as "试衣间对镜自拍" or "试衣间剧情抓拍").
 2. AUTO-DETECT multi-model comparison posts (e.g. text lists "Image 1: Model A / Image 2: Model B ..."):
    - These are ALWAYS "t2i" with "referenceImageIndices": [] — NEVER treat other model outputs as reference images!
    - Check "ENABLED MODELS ON THIS SITE": output ONE separate entry in "works" for EVERY image whose model matches one of the enabled models on this site (skipping unsupported models), and record that image's model name in "modelName". If none explicitly match, keep all valid finished artwork images.
@@ -1588,6 +1595,7 @@ function inferModelFromRawTweetText(rawText?: string | null): string | null {
   if (/nano\s*banana|\bgemini\b|\bimagen\b/i.test(clean)) return 'Nano Banana'
   if (/\bseedream\b|即梦|\bjimeng\b/i.test(clean)) return 'Seedream'
   if (/\bmuse\b/i.test(clean)) return 'Muse'
+  if (/\bopen\b|\bflux\b|qwen[- ]?image|longcat|z[- ]?image|kolors/i.test(clean)) return 'Open'
   return null
 }
 

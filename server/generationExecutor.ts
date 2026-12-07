@@ -831,6 +831,8 @@ export async function executeGenerationJob(
             includeStitchedWithMulti: !allowZeroImages && platform.sendStitchedSheet,
             allowZeroImages,
             nativeInpaint,
+            getVisionTargets: () =>
+              resolveVisionFallbackTargets(env, mergeVisionFallbackConfig(platform.visionFallback)),
             traceContext: {
               nextAttemptIndex: () => auditTrace.attempts.length + 1,
               triggerType: step.triggerType,

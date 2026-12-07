@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react'
-import { motion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import {
   CheckIcon,
   DicesIcon,
@@ -44,6 +44,7 @@ export function StyleBrowserPanel({
     platform: s.platform,
     activeCustomStyleCard: s.activeCustomStyleCard,
   }))
+  const prefersReduced = useReducedMotion()
   const isNoneSelected = value === 'none' && !activeCustomStyleCard
   const instanceId = useId()
 
@@ -196,6 +197,7 @@ export function StyleBrowserPanel({
               src={item.preview}
               alt={item.label}
               loading="lazy"
+              decoding="async"
               className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
             />
           ) : (
@@ -216,9 +218,9 @@ export function StyleBrowserPanel({
 
           {selected && (
             <motion.span
-              initial={{ scale: 0.9, opacity: 0 }}
+              initial={prefersReduced ? false : { scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
+              transition={prefersReduced ? { duration: 0 } : { duration: 0.16, ease: MOTION_EASE_OUT }}
               aria-hidden="true"
               className="absolute top-1.5 right-1.5 flex size-4.5 items-center justify-center rounded-full bg-[var(--skin-accent)] text-white shadow-sm"
             >
@@ -269,8 +271,8 @@ export function StyleBrowserPanel({
             title={hasActiveFilter ? '在当前筛选结果中随机挑选' : '随机挑选一种画风'}
           >
             <motion.span
-              animate={{ rotate: diceSpin * 360 }}
-              transition={{ duration: 0.26, ease: MOTION_EASE_OUT }}
+              animate={prefersReduced ? undefined : { rotate: diceSpin * 360 }}
+              transition={prefersReduced ? { duration: 0 } : { duration: 0.26, ease: MOTION_EASE_OUT }}
               className="inline-flex items-center"
             >
               <DicesIcon className="size-3.5 text-[#E5A918]" />

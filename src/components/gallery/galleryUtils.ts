@@ -72,6 +72,31 @@ export function cleanGalleryTitle(raw?: string | null, fallback = '未命名作�
   return cleaned || fallback
 }
 
+export function hasPublicRecipeSlots(item: GalleryItemDTO): boolean {
+  return Boolean(
+    item.sourceType === 'user_recipe' &&
+      item.recipePublic &&
+      (item.recipePublic.pose || item.recipePublic.costume || item.recipePublic.portrait)
+  )
+}
+
+export function canPrimaryRemixGalleryItem(item: GalleryItemDTO): boolean {
+  return Boolean(item.promptText || item.promptZh || hasPublicRecipeSlots(item))
+}
+
+export function resolveGalleryRemixStudioMode(
+  item: GalleryItemDTO,
+  options?: GalleryRemixOptions
+): 'prompt' | 'edit' | 'recipe' {
+  if (hasPublicRecipeSlots(item) && !options?.useArtworkAsReference) return 'recipe'
+  const isRedraw = item.creationKind === 'i2i_redraw' || (item.referenceImages?.length ?? 0) > 0
+  if (options?.useArtworkAsReference || options?.includeReferenceImages || isRedraw) return 'edit'
+  if (item.sourceType === 'user_recipe' && !(item.promptText || item.promptZh) && item.imageUrl) {
+    return 'edit'
+  }
+  return 'prompt'
+}
+
 export function computeGalleryCols(width: number, density: GalleryDesktopCols): number {
   if (width >= 1024) return density
   if (width >= 768) return 4

@@ -123,7 +123,7 @@ components:
 
 **Creative North Star: "Kinpaku Editorial & Tactile Studio Instrument（金箔编辑部画册 × 精密实体暗房仪器）"**
 
-CASTDECK 将日本角色设定画册的温润和纸装裱质感（`Stripe Press`、`Minimal Gallery`、`Landing Love`）、编辑部双色调排印克制（`FinalLap`、`HUMAN.md`、`Curated Design`），与 `Leica / Teenage Engineering` 式精密光学暗房硬件触感融为一体。用户端覆盖首页（`/`）、三大参考图库（`/poses`、`/costumes`、`/portraits`）、配方创作台（`/studio`）、灵感画廊（`/gallery`）、盲盒抽卡（`/blindbox`）与无限画布（`/canvas`）；视觉核心始终围绕「让高密度角色参考图呼吸，让混搭与生成具备可触摸的实体反馈」。
+CASTDECK 将日本角色设定画册的温润和纸装裱质感（`Stripe Press`、`Minimal Gallery`、`Landing Love`）、编辑部双色调排印克制（`FinalLap`、`HUMAN.md`、`Curated Design`），与 `Leica / Teenage Engineering` 式精密光学硬件触感融为一体。用户端覆盖首页（`/`）、画廊（`/gallery`）、创作台（`/studio`）、工坊（`/extract`、`/inpaint`、`/character-sheet`、`/stickers`、`/group-shot`、`/canvas`）、素材库（`/poses`、`/costumes`、`/portraits`、`/blindbox`）与我的（`/works`、`/cast`、`/vault`）；视觉核心始终围绕「让高密度角色参考图呼吸，让混搭与生成具备可触摸的实体反馈」。
 
 系统存在明确的**双界面边界**：面向创作者的全部前台界面遵循本「和纸箔金 × 精密暗房」语言；独立后台 `/admin` 与 `/admin/login` 保持 **Swiss Minimalist Gallery（瑞士极简画廊风）**——`0px` 直角网格、`1px` 通栏细线、高对比黑白排印与等宽序号，不混用前台暖纸拟物阴影与圆角。
 

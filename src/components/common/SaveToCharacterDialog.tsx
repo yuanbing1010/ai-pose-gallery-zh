@@ -64,9 +64,10 @@ export function SaveToCharacterDialog({
   const [newName, setNewName] = useState('')
   const [submittingId, setSubmittingId] = useState<string | null>(null)
 
-  const [prevOpen, setPrevOpen] = useState(open)
-  if (open !== prevOpen) {
-    setPrevOpen(open)
+  const openSig = open ? `${defaultKind}|${imageUrl}|${user?.id ?? 'guest'}` : ''
+  const [prevOpenSig, setPrevOpenSig] = useState(openSig)
+  if (openSig !== prevOpenSig) {
+    setPrevOpenSig(openSig)
     if (open) {
       setItemKind(defaultKind)
       setCreatingNew(false)
@@ -75,7 +76,7 @@ export function SaveToCharacterDialog({
   }
 
   const charactersQuery = useQuery({
-    queryKey: ['user-characters', Boolean(user)],
+    queryKey: ['user-characters', user?.id ?? null],
     enabled: open && Boolean(user),
     staleTime: 20_000,
     queryFn: () => fetchCharactersApi(),
@@ -100,7 +101,10 @@ export function SaveToCharacterDialog({
         sourceAssetId,
       })
       playInkStamp()
-      await queryClient.invalidateQueries({ queryKey: ['user-characters'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
+        queryClient.invalidateQueries({ queryKey: ['user-character-detail', user?.id ?? null, character.id] }),
+      ])
       toast.success(
         res.alreadyExists
           ? `这张图已在 @${character.name} 的演员卡中`
@@ -164,7 +168,8 @@ export function SaveToCharacterDialog({
     }
   }
 
-  const showCreateForm = creatingNew || (!charactersQuery.isLoading && characters.length === 0)
+  const showCreateForm =
+    creatingNew || (!charactersQuery.isLoading && !charactersQuery.isError && characters.length === 0)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -182,7 +187,7 @@ export function SaveToCharacterDialog({
         {!user ? (
           <div className="flex flex-col items-center justify-center gap-3 px-5 py-12 text-center">
             <p className="text-xs text-muted-foreground">
-              登录后可将图片保存到个人演员卡，在创作台和画布中直接 @ 引用。
+              登录后可将图片保存到个人演员卡，在创作台和无限画布中直接 @ 引用。
             </p>
             <Button
               type="button"
@@ -248,6 +253,17 @@ export function SaveToCharacterDialog({
               <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
                 <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
                 <span>加载中…</span>
+              </div>
+            ) : charactersQuery.isError ? (
+              <div className="flex flex-col items-center justify-center gap-2.5 py-8 text-center text-xs text-muted-foreground">
+                <span>加载演员卡失败，请重试</span>
+                <button
+                  type="button"
+                  onClick={() => void charactersQuery.refetch()}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary"
+                >
+                  <span>重试</span>
+                </button>
               </div>
             ) : characters.length > 0 && !creatingNew ? (
               <div className="space-y-2.5">

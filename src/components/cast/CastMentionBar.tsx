@@ -1,6 +1,8 @@
 import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { CheckIcon, ChevronDownIcon, ContactRoundIcon, SparklesIcon, XIcon } from 'lucide-react'
+import { CheckIcon, ChevronDownIcon, ContactRoundIcon, UsersIcon, XIcon } from 'lucide-react'
+import { useStudioShallow } from '@/store/studioStore'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,16 +42,27 @@ export function CastMentionBar({
   compact = false,
   className,
 }: CastMentionBarProps) {
+  const queryClient = useQueryClient()
+  const { userId } = useStudioShallow((s) => ({ userId: s.user?.id ?? null }))
   const [loadedItemsByChar, setLoadedItemsByChar] = useState<
     Record<string, UserCharacterItemDTO[]>
   >({})
+  const [prevUserId, setPrevUserId] = useState<string | null>(userId)
+  if (userId !== prevUserId) {
+    setPrevUserId(userId)
+    setLoadedItemsByChar({})
+  }
 
   if (mentions.length === 0) return null
 
   const ensureFullItems = async (characterId: string, previewCount: number, totalCount: number) => {
-    if (loadedItemsByChar[characterId] || totalCount <= previewCount) return
+    if (totalCount <= previewCount) return
     try {
-      const detail = await fetchCharacterDetailApi(characterId)
+      const detail = await queryClient.fetchQuery({
+        queryKey: ['user-character-detail', userId, characterId],
+        staleTime: 15_000,
+        queryFn: () => fetchCharacterDetailApi(characterId),
+      })
       setLoadedItemsByChar((prev) => ({ ...prev, [characterId]: detail.items }))
     } catch {
       // fallback to previewItems silently
@@ -216,7 +229,7 @@ export function CastMentionBar({
                       search={{ characterId: char.id, source: char.coverUrl }}
                       className="flex items-center gap-1.5 text-xs font-medium text-[#116E65] dark:text-[#5EEAD4]"
                     >
-                      <SparklesIcon className="size-3.5" />
+                      <UsersIcon className="size-3.5" />
                       <span>制作设定图</span>
                     </Link>
                   </DropdownMenuItem>

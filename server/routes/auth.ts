@@ -17,6 +17,7 @@ import {
   mapUserRow,
   reapStaleProcessingJobs,
   resolveRuntimeWechatConfig,
+  validateInviteCodeForRegister,
   type UserRow,
 } from '../db'
 import { hashPassword, randomTokenHex, sha256Hex, timingSafeEqualText, verifyPassword } from '../crypto'
@@ -151,8 +152,22 @@ authRoutes.post('/auth/register', async (c) => {
 
   const displayNameRaw = typeof body.displayName === 'string' ? body.displayName.trim() : ''
   const displayName = (displayNameRaw || username).slice(0, 40)
+  const inviteCodeRaw = typeof body.inviteCode === 'string' ? body.inviteCode.trim() : ''
 
   await recordRateLimitHit(c.env.DB, regDescriptors, regRl, now)
+
+  let inviteCodeId: string | null = null
+  if (platform.requireInviteCode) {
+    try {
+      const checked = await validateInviteCodeForRegister(c.env.DB, inviteCodeRaw)
+      inviteCodeId = checked.id
+    } catch (err) {
+      return c.json(
+        { error: { message: err instanceof Error ? err.message : '邀请码无效' } },
+        400
+      )
+    }
+  }
 
   const existingName = await c.env.DB.prepare(
     `SELECT id FROM users WHERE username_lower = ?`
@@ -175,16 +190,26 @@ authRoutes.post('/auth/register', async (c) => {
   }
 
   const passwordHash = await hashPassword(password)
-  const user = await createUserWithBonus(c.env.DB, {
-    id: crypto.randomUUID(),
-    username,
-    email: emailCheck.value,
-    displayName,
-    passwordHash,
-    role: 'user',
-    initialCredits: platform.registerBonusCredits,
-    bonusNote: `新用户注册赠送 ${platform.registerBonusCredits} 积分`,
-  })
+  let user
+  try {
+    user = await createUserWithBonus(c.env.DB, {
+      id: crypto.randomUUID(),
+      username,
+      email: emailCheck.value,
+      displayName,
+      passwordHash,
+      role: 'user',
+      initialCredits: platform.registerBonusCredits,
+      bonusNote: `新用户注册赠送 ${platform.registerBonusCredits} 积分`,
+      inviteCodeId,
+    })
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : ''
+    if (inviteCodeId && /invite_claims|invite_codes|NOT NULL|CHECK/i.test(msg)) {
+      return c.json({ error: { message: '该邀请码名额已用完或已失效，请更换后重试' } }, 400)
+    }
+    throw err
+  }
 
   const { rawToken } = await createSession(c.env.DB, user.id, c.req.header('user-agent'))
   setSessionCookie(c, rawToken)
@@ -613,6 +638,15 @@ authRoutes.get('/auth/wechat/callback', async (c) => {
         buildWechatCallbackRedirect(origin, returnTo, {
           status: 'error',
           message: '当前暂未开放新用户自助注册，请联系管理员',
+        }),
+        302
+      )
+    }
+    if (platform.requireInviteCode) {
+      return c.redirect(
+        buildWechatCallbackRedirect(origin, returnTo, {
+          status: 'error',
+          message: '当前需凭邀请码通过账号密码注册',
         }),
         302
       )

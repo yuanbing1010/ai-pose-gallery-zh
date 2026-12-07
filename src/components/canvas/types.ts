@@ -69,6 +69,7 @@ export interface CanvasImageNode extends CanvasBaseNode {
   lastPromptUsed?: string
   lastProfileName?: string
   lastRefCount?: number
+  pendingLocalEdit?: import('@/types/gallery').LocalEditPayload
 }
 
 export interface CanvasGroupNode extends CanvasBaseNode {
@@ -103,6 +104,7 @@ export interface CanvasProject {
 
 export interface CanvasWorkspaceStore {
   version: 2
+  ownerUserId?: string | null
   activeProjectId: string
   projects: CanvasProject[]
 }

@@ -143,6 +143,7 @@ const POKE_LINES: Record<ImageProviderId, string[]> = {
   gemini: ['棱镜星芒充能中', '灵感色彩流动起来了', '捕捉到高光灵犀', '呀、好痒 > <', '幻彩魔法就绪 ✦'],
   muse: ['灵感波浪同频中', '灵犀笔触流动起来啦', '捕捉到一缕灵犀', '轻点！波纹会痒 > <', '灵感就绪，随时生成 ✦'],
   seedream: ['四重音浪同频中 ♪', '咚咚！灵感字节跳起来啦', '四重幻境，节奏拉满！', '别戳音柱啦，会跑调的 > <', '随时为你跃动出图 ✦'],
+  open: ['开源魔方就绪 ✦', '咔嗒！多引擎已切换', '极速草稿与精绘随心选', '别戳棱角啦，会转晕的 > <', '轻快出图，灵感随时启航 ✦'],
 }
 
 function getArtistGlowColor(providerId: ImageProviderId): string {
@@ -150,6 +151,7 @@ function getArtistGlowColor(providerId: ImageProviderId): string {
   if (providerId === 'grok') return '#78716C'
   if (providerId === 'muse') return '#B88300'
   if (providerId === 'seedream') return '#0EA5E9'
+  if (providerId === 'open') return '#10B981'
   return '#C78F00'
 }
 
@@ -276,6 +278,13 @@ const IDLE_CHOREO_SCRIPTS: Record<ImageProviderId, IdleChoreoPose[]> = {
     { id: 'precess-right', rotateY: 22, rotateX: 6, rotateZ: 7, y: -2, lookX: 0.65, lookY: -0.2, durationMs: 1550 },
     { id: 'center-a', rotateY: 0, rotateX: 0, rotateZ: 0, y: 0, lookX: 0, lookY: 0, durationMs: 2050 },
     { id: 'spin-nod', rotateY: 14, rotateX: -12, rotateZ: -5, y: -2.5, lookX: 0.4, lookY: 0.45, durationMs: 1400 },
+    CENTER_POSE,
+  ],
+  open: [
+    { id: 'cube-peek-r', rotateY: 28, rotateX: -6, rotateZ: 4, y: -1.5, lookX: 0.7, lookY: 0.18, durationMs: 1600 },
+    { id: 'center-a', rotateY: 0, rotateX: 0, rotateZ: 0, y: 0, lookX: 0, lookY: 0, durationMs: 2000 },
+    { id: 'cube-peek-l', rotateY: -28, rotateX: 8, rotateZ: -5, y: -1, lookX: -0.7, lookY: -0.22, durationMs: 1600 },
+    { id: 'cube-nod', rotateY: 10, rotateX: -14, rotateZ: 2, y: -2, lookX: 0.28, lookY: 0.5, durationMs: 1350 },
     CENTER_POSE,
   ],
 }
@@ -433,7 +442,6 @@ function MuseOrbitSatelliteSvg({
       style={{
         width: size,
         height: isCloud ? size * 0.75 : size,
-        filter: 'drop-shadow(0 1px 2px rgba(15, 23, 42, 0.22))',
       }}
     >
       {isCloud ? (
@@ -514,7 +522,7 @@ function MuseDreamCharms({
             stroke={`url(#${gradId})`}
             strokeWidth={isFront ? 1.55 : 1.15}
           />
-          {!prefersReduced && (
+          {!prefersReduced && active && (
             <ellipse
               cx="60"
               cy="68"
@@ -525,7 +533,7 @@ function MuseDreamCharms({
               strokeWidth={isFront ? 2.1 : 1.4}
               strokeLinecap="round"
               strokeDasharray="28 172"
-              opacity={isFront ? (active ? 0.95 : 0.72) : active ? 0.45 : 0.28}
+              opacity={isFront ? 0.95 : 0.45}
               className="st-muse-silk-comet"
             />
           )}
@@ -706,6 +714,185 @@ function SeedreamRhythmNotes({
   )
 }
 
+const OPEN_SOURCE_GLYPHS = [
+  {
+    kind: 'code' as const,
+    x: '0%',
+    y: '10%',
+    size: 19,
+    dx: '-6px',
+    dy: '-7px',
+    dur: '3.1s',
+    delay: '0s',
+    primary: '#059669',
+    accent: '#D97706',
+  },
+  {
+    kind: 'fork' as const,
+    x: '76%',
+    y: '6%',
+    size: 18,
+    dx: '6px',
+    dy: '-7px',
+    dur: '3.3s',
+    delay: '0.8s',
+    primary: '#D97706',
+    accent: '#10B981',
+  },
+  {
+    kind: 'braces' as const,
+    x: '1%',
+    y: '66%',
+    size: 17.5,
+    dx: '-5px',
+    dy: '5px',
+    dur: '3.0s',
+    delay: '1.55s',
+    primary: '#047857',
+    accent: '#34D399',
+  },
+  {
+    kind: 'terminal' as const,
+    x: '75%',
+    y: '65%',
+    size: 18,
+    dx: '6px',
+    dy: '5px',
+    dur: '3.2s',
+    delay: '2.25s',
+    primary: '#059669',
+    accent: '#F59E0B',
+  },
+] as const
+
+function OpenModularVoxels({
+  active,
+  isLg,
+  prefersReduced,
+}: {
+  active: boolean
+  isLg: boolean
+  prefersReduced: boolean
+}) {
+  const scaleFactor = isLg ? 1.3 : 1
+
+  return (
+    <span
+      aria-hidden="true"
+      data-particle-kind="open-source"
+      className="pointer-events-none absolute inset-[-12%] z-20"
+    >
+      {/* 暖金箔 + 翠玉开源光晕底衬（与 GPT 泡泡、Grok 黑洞、Muse 星环完全区隔） */}
+      <span
+        className="absolute inset-[10%] rounded-full"
+        style={{
+          background: active
+            ? 'radial-gradient(circle, rgba(245,196,67,0.22) 18%, rgba(16,185,129,0.19) 48%, transparent 76%)'
+            : 'radial-gradient(circle, rgba(245,196,67,0.11) 18%, rgba(16,185,129,0.1) 48%, transparent 74%)',
+        }}
+      />
+
+      {/* 4 枚高辨识度白边开源符号粒子：</>、Git 分支、{ }、>_ 终端脉冲 */}
+      {OPEN_SOURCE_GLYPHS.map((item, idx) => {
+        const px = item.size * scaleFactor
+        const motionStyle = {
+          left: item.x,
+          top: item.y,
+          opacity: prefersReduced ? 0.88 : undefined,
+          '--vx-dx': item.dx,
+          '--vx-dy': item.dy,
+          '--vx-dur': item.dur,
+          '--vx-delay': item.delay,
+        } as CSSProperties
+
+        if (item.kind === 'code') {
+          return (
+            <svg
+              key={idx}
+              viewBox="0 0 26 20"
+              fill="none"
+              className={cn('absolute overflow-visible', !prefersReduced && 'st-open-glyph')}
+              style={{ ...motionStyle, width: px * 1.24, height: px * 0.96 }}
+            >
+              <g strokeLinecap="round" strokeLinejoin="round">
+                <path d="M8.5 4.2 L2.8 10 L8.5 15.8 M17.5 4.2 L23.2 10 L17.5 15.8 M14.8 3.2 L11.2 16.8" stroke="#FFFFFF" strokeWidth="5.2" />
+                <path d="M8.5 4.2 L2.8 10 L8.5 15.8 M17.5 4.2 L23.2 10 L17.5 15.8" stroke={item.primary} strokeWidth="2.5" />
+                <path d="M14.8 3.2 L11.2 16.8" stroke={item.accent} strokeWidth="2.4" />
+              </g>
+            </svg>
+          )
+        }
+
+        if (item.kind === 'fork') {
+          return (
+            <svg
+              key={idx}
+              viewBox="0 0 22 22"
+              fill="none"
+              className={cn('absolute overflow-visible', !prefersReduced && 'st-open-voxel')}
+              style={{ ...motionStyle, width: px, height: px }}
+            >
+              <g strokeLinecap="round" strokeLinejoin="round">
+                <path d="M6.5 6.8 V15.2 M6.5 11.4 C6.5 11.4 15.5 11.4 15.5 6.8" stroke="#FFFFFF" strokeWidth="5.2" />
+                <path d="M6.5 6.8 V15.2 M6.5 11.4 C6.5 11.4 15.5 11.4 15.5 6.8" stroke={item.primary} strokeWidth="2.5" />
+              </g>
+              <circle cx="6.5" cy="4.8" r="3" fill={item.accent} stroke="#FFFFFF" strokeWidth="1.6" />
+              <circle cx="15.5" cy="4.8" r="3" fill={item.primary} stroke="#FFFFFF" strokeWidth="1.6" />
+              <circle cx="6.5" cy="17.2" r="3" fill={item.accent} stroke="#FFFFFF" strokeWidth="1.6" />
+            </svg>
+          )
+        }
+
+        if (item.kind === 'braces') {
+          return (
+            <svg
+              key={idx}
+              viewBox="0 0 24 22"
+              fill="none"
+              className={cn('absolute overflow-visible', !prefersReduced && 'st-open-voxel')}
+              style={{ ...motionStyle, width: px * 1.08, height: px }}
+            >
+              <g strokeLinecap="round" strokeLinejoin="round">
+                <path
+                  d="M9 3.5 C6.2 3.5 5.8 5.2 5.8 7.5 C5.8 9.4 4.8 10.6 3.2 11 C4.8 11.4 5.8 12.6 5.8 14.5 C5.8 16.8 6.2 18.5 9 18.5 M15 3.5 C17.8 3.5 18.2 5.2 18.2 7.5 C18.2 9.4 19.2 10.6 20.8 11 C19.2 11.4 18.2 12.6 18.2 14.5 C18.2 16.8 17.8 18.5 15 18.5"
+                  stroke="#FFFFFF"
+                  strokeWidth="5.0"
+                />
+                <path
+                  d="M9 3.5 C6.2 3.5 5.8 5.2 5.8 7.5 C5.8 9.4 4.8 10.6 3.2 11 C4.8 11.4 5.8 12.6 5.8 14.5 C5.8 16.8 6.2 18.5 9 18.5"
+                  stroke={item.primary}
+                  strokeWidth="2.4"
+                />
+                <path
+                  d="M15 3.5 C17.8 3.5 18.2 5.2 18.2 7.5 C18.2 9.4 19.2 10.6 20.8 11 C19.2 11.4 18.2 12.6 18.2 14.5 C18.2 16.8 17.8 18.5 15 18.5"
+                  stroke={item.accent}
+                  strokeWidth="2.4"
+                />
+              </g>
+            </svg>
+          )
+        }
+
+        return (
+          <svg
+            key={idx}
+            viewBox="0 0 24 20"
+            fill="none"
+            className={cn('absolute overflow-visible', !prefersReduced && 'st-open-glyph')}
+            style={{ ...motionStyle, width: px * 1.15, height: px * 0.96 }}
+          >
+            <g strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 5 L10.5 10 L4 15 M12.5 15 H20.5" stroke="#FFFFFF" strokeWidth="5.2" />
+              <path d="M4 5 L10.5 10 L4 15" stroke={item.primary} strokeWidth="2.6" />
+              <path d="M12.5 15 H20.5" stroke={item.accent} strokeWidth="2.6" />
+            </g>
+          </svg>
+        )
+      })}
+    </span>
+  )
+}
+
 function AmbientSpriteParticles({
   providerId,
   active,
@@ -791,6 +978,10 @@ function AmbientSpriteParticles({
 
   if (providerId === 'seedream') {
     return <SeedreamRhythmNotes active={active} isLg={isLg} prefersReduced={prefersReduced} />
+  }
+
+  if (providerId === 'open') {
+    return <OpenModularVoxels active={active} isLg={isLg} prefersReduced={prefersReduced} />
   }
 
   return (
@@ -1192,16 +1383,16 @@ export const ArtistSprite3D = memo(function ArtistSprite3D({
         className
       )}
     >
-      {/* 悬浮底座物理接触投影（纯合成层 scaleX 替代 width 布局重排） */}
+      {/* 悬浮底座物理接触投影（用径向渐变替代 filter: blur(4px)，视觉柔和且零 GPU 模糊滤镜开销） */}
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-1 left-1/2 rounded-full transition-[transform,opacity] duration-240 ease-[var(--ease-out)]"
+        className="pointer-events-none absolute -bottom-1.5 left-1/2 rounded-full transition-[transform,opacity] duration-240 ease-[var(--ease-out)]"
         style={{
-          width: isLg ? '72%' : '76%',
-          height: isLg ? 11 : 8,
+          width: isLg ? '84%' : '88%',
+          height: isLg ? 18 : 14,
           transform: `translateX(-50%) scaleX(${isLg || selected || hovered ? 1 : 0.79})`,
-          backgroundColor: 'rgba(20, 18, 14, 0.24)',
-          filter: 'blur(4px)',
+          background:
+            'radial-gradient(ellipse at center, rgba(20, 18, 14, 0.34) 0%, rgba(20, 18, 14, 0.14) 52%, transparent 78%)',
           opacity: disabled ? 0.14 : frustrated ? 0.18 : generating ? 0.45 : selected ? 0.38 : hovered ? 0.3 : 0.18,
         }}
       />
@@ -1536,7 +1727,7 @@ export function GeneratingSpriteStage({
       >
         <div
           className={cn(
-            'relative h-12 w-32 overflow-hidden rounded-lg border border-border/90 bg-[#FFFDF8] px-2.5 py-1.5 shadow-[0_6px_14px_-6px_rgba(20,20,18,0.22)] transition-transform duration-300 dark:bg-[#1E2028]',
+            'relative h-12 w-32 overflow-hidden rounded-lg border border-border/90 bg-[#FFFDF8] px-2.5 py-1.5 shadow-[0_6px_14px_-6px_rgba(20,20,18,0.22)] transition-transform duration-300 dark:bg-[#1E1D1A]',
             isCheering && '-translate-y-1 scale-105 border-[#E5A918]/70 shadow-md',
             isFrustrated && 'border-[#E5A918]/45 opacity-85'
           )}
@@ -1611,6 +1802,8 @@ export interface ArtistStageSelectorProps {
   selectedProfileId?: string | null
   selectedProfileByProvider?: Partial<Record<ImageProviderId, string>>
   studioMode?: StudioGenerationMode
+  refCount?: number
+  autoStitchSupported?: boolean
   textFallbackEnabled?: boolean
   activeBrushColorHex?: string
   activeBrushGlowHex?: string
@@ -1721,7 +1914,7 @@ function buildSmoothBrushFlightTrack(
   return { x, y, rotate, scale, times }
 }
 
-export function ArtistStageSelector({
+export const ArtistStageSelector = memo(function ArtistStageSelector({
   artists,
   providers,
   providersLoaded,
@@ -1729,6 +1922,8 @@ export function ArtistStageSelector({
   selectedProfileId = null,
   selectedProfileByProvider,
   studioMode,
+  refCount,
+  autoStitchSupported = false,
   textFallbackEnabled = true,
   activeBrushColorHex,
   activeBrushGlowHex,
@@ -1758,7 +1953,7 @@ export function ArtistStageSelector({
     for (const p of providers) {
       for (const m of p.models ?? []) {
         if (!m.enabled) continue
-        const lbl = m.displayName?.trim() || m.profileId
+        const lbl = m.displayName?.trim() || '默认画笔'
         if (lbl) seen.add(lbl)
       }
     }
@@ -1811,17 +2006,19 @@ export function ArtistStageSelector({
     (modelOpt: ProviderModelPublicInfo, idx: number, sourceEl?: HTMLElement | null) => {
       unlockStudioAudio()
       if (!modelOpt.configured) {
-        toast.info(`「${modelOpt.displayName || modelOpt.profileId}」暂未配置，请选择其他画笔`)
+        toast.info(`「${modelOpt.displayName || '默认画笔'}」暂未配置，请选择其他画笔`)
         return
       }
       if (studioMode) {
         const compat = getProfileModeCompatibility(modelOpt, studioMode, {
           textFallbackEnabled,
+          refCount,
+          autoStitchSupported,
         })
         if (!compat.compatible) {
           toast.info(
             compat.incompatibleReason ||
-              `「${modelOpt.displayName || modelOpt.profileId}」暂不支持当前创作方式，请选择其他画笔`
+              `「${modelOpt.displayName || '默认画笔'}」暂不支持当前创作方式，请选择其他画笔`
           )
           return
         }
@@ -1868,7 +2065,7 @@ export function ArtistStageSelector({
 
         const palette = getBrushPalette(idx)
         const nibStyle = resolveBrushNibStyle(modelOpt)
-        const label = modelOpt.displayName?.trim() || modelOpt.profileId
+        const label = modelOpt.displayName?.trim() || '默认画笔'
         const sourceWidth = fromEl.offsetWidth || Math.round(fromRect.width) || uniformBrushWidth
         const baseWidth = uniformBrushWidth
         const baseHeight = RACK_BRUSH_HEIGHT
@@ -1914,7 +2111,7 @@ export function ArtistStageSelector({
         }, 420)
       })
     },
-    [awayProviderIds, brushViewWidth, onSelectProfile, prefersReducedMotion, selectedProvider, stageContainerRef, studioMode, textFallbackEnabled, uniformBrushWidth]
+    [awayProviderIds, brushViewWidth, onSelectProfile, prefersReducedMotion, refCount, selectedProvider, stageContainerRef, studioMode, textFallbackEnabled, uniformBrushWidth]
   )
 
   return (
@@ -1937,7 +2134,7 @@ export function ArtistStageSelector({
       <div
         role="radiogroup"
         aria-label="选择生图模型"
-        className="max-@[460px]/controls:ed-fade-mask-x no-scrollbar flex snap-x gap-1.5 overflow-x-auto overscroll-x-contain pt-7 pr-6 pb-0.5 @[460px]/controls:grid @[460px]/controls:grid-cols-5 @[460px]/controls:overflow-visible @[460px]/controls:pt-7 @[460px]/controls:pr-0 @[460px]/controls:pb-0"
+        className="max-@[520px]/controls:ed-fade-mask-x no-scrollbar flex snap-x gap-1.5 overflow-x-auto overscroll-x-contain pt-7 pr-6 pb-0.5 @[520px]/controls:grid @[520px]/controls:grid-cols-6 @[520px]/controls:overflow-visible @[520px]/controls:pt-7 @[520px]/controls:pr-0 @[520px]/controls:pb-0"
       >
         {artists.map((artist, artistIdx) => {
           const pInfo = providers.find((p) => p.providerId === artist.id)
@@ -2028,6 +2225,8 @@ export function ArtistStageSelector({
           models={activeEnabledModels}
           selectedProfileId={effectiveSelectedProfileId}
           studioMode={studioMode}
+          refCount={refCount}
+          autoStitchSupported={autoStitchSupported}
           textFallbackEnabled={textFallbackEnabled}
           onPickBrush={handlePickBrush}
         />
@@ -2083,7 +2282,7 @@ export function ArtistStageSelector({
         )}
     </div>
   )
-}
+})
 
 function formatBrushModeTag(modeTag: '双模' | '仅文生图' | '仅图生图'): string {
   if (modeTag === '仅文生图') return '仅纯文字描述'
@@ -2096,6 +2295,8 @@ function ArtistBrushRack({
   models,
   selectedProfileId,
   studioMode,
+  refCount,
+  autoStitchSupported = false,
   textFallbackEnabled = true,
   onPickBrush,
 }: {
@@ -2103,6 +2304,8 @@ function ArtistBrushRack({
   models: ProviderModelPublicInfo[]
   selectedProfileId: string | null
   studioMode?: StudioGenerationMode
+  refCount?: number
+  autoStitchSupported?: boolean
   textFallbackEnabled?: boolean
   onPickBrush: (
     modelOpt: ProviderModelPublicInfo,
@@ -2125,7 +2328,11 @@ function ArtistBrushRack({
   const activeModel = models[activeIdx] ?? models[0] ?? null
   const activeCompat =
     studioMode && activeModel
-      ? getProfileModeCompatibility(activeModel, studioMode, { textFallbackEnabled })
+      ? getProfileModeCompatibility(activeModel, studioMode, {
+          textFallbackEnabled,
+          refCount,
+          autoStitchSupported,
+        })
       : null
   const activeTagline = activeModel?.tagline?.trim() || ''
 
@@ -2193,7 +2400,11 @@ function ArtistBrushRack({
       const nextModel = models[nextIdx]
       if (!nextModel) continue
       const compat = studioMode
-        ? getProfileModeCompatibility(nextModel, studioMode, { textFallbackEnabled })
+        ? getProfileModeCompatibility(nextModel, studioMode, {
+            textFallbackEnabled,
+            refCount,
+            autoStitchSupported,
+          })
         : null
       if (!nextModel.configured || (compat && !compat.compatible)) {
         if (step < models.length) continue
@@ -2219,7 +2430,7 @@ function ArtistBrushRack({
               {getProviderModelFamilyName(providerId)}
             </span>
             <span className="mx-1 text-muted-foreground/60">·</span>
-            <span>{activeModel.displayName?.trim() || activeModel.profileId}</span>
+            <span>{activeModel.displayName?.trim() || '默认画笔'}</span>
             {activeTagline && (
               <>
                 <span className="mx-1 text-muted-foreground/60">·</span>
@@ -2227,7 +2438,7 @@ function ArtistBrushRack({
               </>
             )}
           </span>
-          {activeCompat && activeCompat.modeTag !== '双模' && (
+          {activeCompat && (activeCompat.modeTag !== '双模' || activeModel.maxRefImages) && (
             <span
               className={cn(
                 'shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold leading-none',
@@ -2238,11 +2449,19 @@ function ArtistBrushRack({
                     : 'bg-foreground/[0.06] text-muted-foreground dark:bg-white/[0.08]'
               )}
             >
-              {!activeCompat.compatible
-                ? `${formatBrushModeTag(activeCompat.modeTag)} · 不适配`
-                : activeCompat.requiresTextFallback
-                  ? `${formatBrushModeTag(activeCompat.modeTag)} · 自动文字还原`
-                  : formatBrushModeTag(activeCompat.modeTag)}
+              {(() => {
+                const capLabel =
+                  !activeCompat.supportsT2I && studioMode === 'prompt'
+                    ? formatBrushModeTag(activeCompat.modeTag)
+                    : activeModel.maxRefImages === 1
+                      ? '仅单图编辑'
+                      : activeModel.maxRefImages
+                        ? `最多 ${activeModel.maxRefImages} 图`
+                        : formatBrushModeTag(activeCompat.modeTag)
+                if (!activeCompat.compatible) return `${capLabel} · 不适配`
+                if (activeCompat.requiresTextFallback) return `${capLabel} · 自动文字还原`
+                return capLabel
+              })()}
             </span>
           )}
         </div>
@@ -2261,10 +2480,14 @@ function ArtistBrushRack({
         >
         {models.map((modelOpt, idx) => {
           const palette = getBrushPalette(idx)
-          const label = modelOpt.displayName?.trim() || modelOpt.profileId
+          const label = modelOpt.displayName?.trim() || '默认画笔'
           const isActive = modelOpt.profileId === activeModel?.profileId
           const compat = studioMode
-            ? getProfileModeCompatibility(modelOpt, studioMode, { textFallbackEnabled })
+            ? getProfileModeCompatibility(modelOpt, studioMode, {
+                textFallbackEnabled,
+                refCount,
+                autoStitchSupported,
+              })
             : null
           const isUnconfigured = !modelOpt.configured
           const isIncompatible = Boolean(compat && !compat.compatible)
@@ -2272,7 +2495,7 @@ function ArtistBrushRack({
           const tooltipText = isUnconfigured
             ? `${label} · 暂未配置`
             : isIncompatible && compat
-              ? `${label} · ${formatBrushModeTag(compat.modeTag)}，当前不适配`
+              ? `${label} · ${compat.incompatibleReason || `${formatBrushModeTag(compat.modeTag)}，当前不适配`}`
               : modelOpt.tagline?.trim()
                 ? `${label} · ${modelOpt.tagline.trim()}`
                 : label
@@ -2705,23 +2928,23 @@ function ArtistPedestalCard({
         {showBrushPips && (
           <div
             aria-hidden="true"
-            className="flex max-w-full items-center justify-center gap-1 overflow-hidden px-1"
+            className="flex max-w-full items-center justify-center gap-0.5 overflow-hidden px-1"
           >
-            {models.slice(0, 8).map((modelOpt, idx) => {
+            {models.slice(0, 6).map((modelOpt, idx) => {
               const palette = getBrushPalette(idx)
               const isActivePip = modelOpt.profileId === activeModel?.profileId
               return (
                 <span
                   key={modelOpt.profileId}
                   className={cn(
-                    'h-1.5 w-2 rounded-full transition-[transform,scale,translate,background-color,opacity] duration-150 ease-[var(--ease-out)]',
+                    'h-1.5 w-1.5 rounded-full transition-[transform,scale,translate,background-color,opacity] duration-150 ease-[var(--ease-out)]',
                     isActivePip
                       ? selected
                         ? 'scale-x-[1.65] opacity-100'
                         : 'scale-x-[1.25] opacity-85'
                       : selected
-                        ? 'scale-x-[0.75] opacity-55'
-                        : 'scale-x-[0.75] opacity-35'
+                        ? 'scale-x-[0.8] opacity-55'
+                        : 'scale-x-[0.8] opacity-35'
                   )}
                   style={{
                     backgroundColor: palette.hex,
@@ -2729,8 +2952,8 @@ function ArtistPedestalCard({
                 />
               )
             })}
-            {models.length > 8 && (
-              <span className="size-1 rounded-full bg-muted-foreground/50" />
+            {models.length > 6 && (
+              <span className="size-1 shrink-0 rounded-full bg-muted-foreground/50" />
             )}
           </div>
         )}

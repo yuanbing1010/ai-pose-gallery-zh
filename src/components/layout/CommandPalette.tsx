@@ -86,12 +86,16 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
     togglePortrait,
   } = useStudioActions()
 
+  const openRef = useRef(open)
+  useEffect(() => {
+    openRef.current = open
+  }, [open])
+
   const handleOpenChange = useCallback((nextOpen: boolean) => {
+    openRef.current = nextOpen
     setOpen(nextOpen)
-    if (!nextOpen) {
-      setQuery('')
-      setActiveIndex(0)
-    }
+    setQuery('')
+    setActiveIndex(0)
   }, [])
 
   // 监听全局快捷键 Cmd/Ctrl + K 与自定义打开事件
@@ -99,20 +103,11 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        setOpen((prev) => {
-          const next = !prev
-          if (next) {
-            setQuery('')
-            setActiveIndex(0)
-          }
-          return next
-        })
+        handleOpenChange(!openRef.current)
       }
     }
     const onOpen = () => {
-      setQuery('')
-      setActiveIndex(0)
-      setOpen(true)
+      handleOpenChange(true)
     }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener(COMMAND_PALETTE_OPEN_EVENT, onOpen)
@@ -120,7 +115,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener(COMMAND_PALETTE_OPEN_EVENT, onOpen)
     }
-  }, [])
+  }, [handleOpenChange])
 
   // 打开时聚焦输入框；仅当用户实际输入搜索词时才按需加载三库约 4MB 静态数据，避免单纯按 Cmd+K 切路由触发大流量下载
   useEffect(() => {
@@ -447,19 +442,27 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
     activeEl?.scrollIntoView({ block: 'nearest' })
   }, [safeActiveIndex])
 
-  const grouped = useMemo(() => {
+  const { grouped, flatCommands } = useMemo(() => {
     const groups: Array<{ group: PaletteCommand['group']; items: Array<{ cmd: PaletteCommand; index: number }> }> = []
-    const map = new Map<PaletteCommand['group'], Array<{ cmd: PaletteCommand; index: number }>>()
-    commands.forEach((cmd, index) => {
+    const map = new Map<PaletteCommand['group'], PaletteCommand[]>()
+    for (const cmd of commands) {
       let arr = map.get(cmd.group)
       if (!arr) {
         arr = []
         map.set(cmd.group, arr)
-        groups.push({ group: cmd.group, items: arr })
       }
-      arr.push({ cmd, index })
-    })
-    return groups
+      arr.push(cmd)
+    }
+    const flat: PaletteCommand[] = []
+    for (const [group, list] of map.entries()) {
+      const items = list.map((cmd) => {
+        const index = flat.length
+        flat.push(cmd)
+        return { cmd, index }
+      })
+      groups.push({ group, items })
+    }
+    return { grouped: groups, flatCommands: flat }
   }, [commands])
 
   const isSearchFilterRoute =
@@ -523,7 +526,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
                 }
               } else if (e.key === 'Enter') {
                 e.preventDefault()
-                commands[safeActiveIndex]?.onSelect()
+                flatCommands[safeActiveIndex]?.onSelect()
               }
             }}
             placeholder="输入页面、指令，或直接搜索画廊、姿势 / 服装 / 人像…"

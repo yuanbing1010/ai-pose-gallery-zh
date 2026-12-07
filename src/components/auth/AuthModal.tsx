@@ -29,6 +29,10 @@ export function AuthModal() {
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
+  const [inviteCode, setInviteCode] = useState(() => {
+    if (typeof window === 'undefined') return ''
+    return (new URLSearchParams(window.location.search).get('invite') || '').trim().toUpperCase()
+  })
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -38,17 +42,25 @@ export function AuthModal() {
   const [wechatMode, setWechatMode] = useState(false)
 
   const wechatReady = Boolean(wechatLogin.enabled && wechatLogin.configured)
+  const requireInviteCode = Boolean(platform.requireInviteCode)
   const effectiveTab =
     bootstrapLoaded && !platform.allowRegistration ? 'login' : authModalTab
 
-  const handleOpenChange = (open: boolean) => {
-    if (!open) {
+  const [prevModalOpen, setPrevModalOpen] = useState(authModalOpen)
+  if (authModalOpen !== prevModalOpen) {
+    setPrevModalOpen(authModalOpen)
+    if (!authModalOpen) {
       setError('')
       setPassword('')
       setConfirmPassword('')
       setShowPassword(false)
       setShowConfirmPassword(false)
       setWechatMode(false)
+    }
+  }
+
+  const handleOpenChange = (open: boolean) => {
+    if (!open) {
       closeAuthModal()
     }
   }
@@ -84,6 +96,10 @@ export function AuthModal() {
 
   const handleRegister = async (e: FormEvent) => {
     e.preventDefault()
+    if (requireInviteCode && !inviteCode.trim()) {
+      setError('请输入注册邀请码')
+      return
+    }
     if (!username.trim() || !password) {
       setError('请填写用户名和密码')
       return
@@ -104,9 +120,11 @@ export function AuthModal() {
         email: email.trim() || undefined,
         displayName: displayName.trim() || undefined,
         password,
+        ...(requireInviteCode ? { inviteCode: inviteCode.trim().toUpperCase() } : {}),
       })
       setPassword('')
       setConfirmPassword('')
+      setInviteCode('')
       toast.success(
         user.creditBalance > 0
           ? `注册成功，已赠送 ${user.creditBalance.toLocaleString('zh-CN')} 积分`
@@ -133,7 +151,7 @@ export function AuthModal() {
             </DialogTitle>
           </div>
           <DialogDescription className="text-xs text-muted-foreground">
-            登录后即可使用云端生图并在多设备同步作品集，本地已选的参考草稿会自动保留。
+            登录后即可使用云端生图并在多设备同步我的作品，本地已选的参考草稿会自动保留。
           </DialogDescription>
         </DialogHeader>
 
@@ -190,7 +208,7 @@ export function AuthModal() {
         {effectiveTab === 'register' && bootstrapLoaded && platform.registerBonusCredits > 0 && (
           <div className="flex items-center gap-2 rounded-xl border border-[#E5A918]/40 bg-[#E5A918]/10 px-3 py-2 text-xs font-medium text-foreground">
             <SparklesIcon className="size-3.5 shrink-0 text-[#7A5200] dark:text-[#E5A918]" />
-            <span>新用户注册立即赠送 {platform.registerBonusCredits} 积分，立即可用！</span>
+            <span>新用户注册即赠 {platform.registerBonusCredits} 积分，立即可用</span>
           </div>
         )}
 
@@ -303,17 +321,17 @@ export function AuthModal() {
 
             {bootstrapLoaded && !platform.allowRegistration && (
               <p className="pt-1 text-center text-xs text-muted-foreground">
-                本站当前仅限受邀成员使用（暂未开放自助注册），如需账号请联系管理员创建。
+                本站当前仅限受邀成员使用，如需账号请联系管理员开通。
               </p>
             )}
           </div>
-        ) : !platform.allowRegistration ? (
+        ) : bootstrapLoaded && !platform.allowRegistration ? (
           <div className="rounded-xl border border-border bg-muted/40 p-4 text-center text-xs text-muted-foreground">
             管理员当前已关闭自助注册，请联系管理员为您开通账号。
           </div>
         ) : (
           <div className="space-y-3.5">
-            {wechatReady && (
+            {wechatReady && !requireInviteCode && (
               <>
                 <Button
                   type="button"
@@ -337,6 +355,30 @@ export function AuthModal() {
             )}
 
             <form onSubmit={handleRegister} className="space-y-3.5">
+              {requireInviteCode && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="auth-reg-invite" className="text-xs font-semibold">
+                    邀请码 <span className="text-destructive">*</span>
+                  </Label>
+                  <Input
+                    id="auth-reg-invite"
+                    autoCapitalize="characters"
+                    autoCorrect="off"
+                    enterKeyHint="next"
+                    value={inviteCode}
+                    onChange={(e) => {
+                      setInviteCode(e.target.value.toUpperCase())
+                      if (error) setError('')
+                    }}
+                    placeholder="输入注册邀请码，例如 INV-XXXX-XXXX"
+                    className="h-10 rounded-xl font-mono text-base uppercase sm:h-9 sm:text-xs"
+                  />
+                  {platform.inviteCodeHint ? (
+                    <p className="text-xs text-muted-foreground">{platform.inviteCodeHint}</p>
+                  ) : null}
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <Label htmlFor="auth-reg-username" className="text-xs font-semibold">
                   用户名 <span className="text-destructive">*</span>

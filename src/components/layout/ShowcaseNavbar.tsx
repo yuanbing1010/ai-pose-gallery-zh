@@ -33,7 +33,7 @@ import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { cn, formatShortcut } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { NAV_ITEM_BY_PATH, openGlobalCommandPalette } from './nav'
-import { NotificationCenter } from './NotificationCenter'
+import { NotificationBell } from './NotificationBell'
 
 const WORKSHOP_ITEMS = [
   { to: '/extract' as const, dividerBefore: false },
@@ -154,8 +154,8 @@ export function ShowcaseNavbar() {
                   to="/"
                   onClick={() => setMobileOpen(false)}
                   className={cn(
-                    'flex min-h-11 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors',
-                    pathname === '/' ? 'bg-foreground text-background' : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                    'flex min-h-11 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors',
+                    pathname === '/' ? 'bg-foreground text-background' : 'text-foreground hover:bg-muted/70'
                   )}
                 >
                   <HomeIcon className="size-4" />
@@ -593,7 +593,7 @@ export function ShowcaseNavbar() {
             </kbd>
           </button>
 
-          <NotificationCenter />
+          <NotificationBell />
 
           <button
             type="button"

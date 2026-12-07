@@ -361,13 +361,12 @@ export function resolveUpstreamInputs(
     promptParts.push(targetNode.localPrompt.trim())
   }
 
-  const truncatedRefCount = Math.max(0, extraImages.length - 6)
-  recipe.extraImages = extraImages.slice(0, 6)
-  const refCount =
-    (recipe.pose ? 1 : 0) +
-    (recipe.costume ? 1 : 0) +
-    (recipe.portrait ? 1 : 0) +
-    recipe.extraImages.length
+  const coreSlotCount =
+    (recipe.pose ? 1 : 0) + (recipe.costume ? 1 : 0) + (recipe.portrait ? 1 : 0)
+  const extraCap = Math.max(0, 6 - coreSlotCount)
+  const truncatedRefCount = Math.max(0, extraImages.length - extraCap)
+  recipe.extraImages = extraImages.slice(0, extraCap)
+  const refCount = coreSlotCount + recipe.extraImages.length
 
   return {
     combinedPrompt: promptParts.join('，'),

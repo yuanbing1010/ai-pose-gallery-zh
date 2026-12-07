@@ -47,6 +47,7 @@ import {
   ADMIN_SESSION_COOKIE_NAME,
   adjustUserCredits,
   computeQueuePositions,
+  createInviteCodesBatch,
   createRedeemCodesBatch,
   createSession,
   createUserWithBonus,
@@ -210,6 +211,15 @@ const ALLOWED_CHANNEL_PARAM_KEYS: Record<ImageProviderId, ReadonlySet<string>> =
     ...MOARK_CHANNEL_PARAM_KEYS,
   ]),
   seedream: new Set([
+    'endpointMode',
+    'aspectRatio',
+    'resolution',
+    'responseFormat',
+    ...WAVESPEED_CHANNEL_PARAM_KEYS,
+    ...DREAMINA_CHANNEL_PARAM_KEYS,
+    ...MOARK_CHANNEL_PARAM_KEYS,
+  ]),
+  open: new Set([
     'endpointMode',
     'aspectRatio',
     'resolution',
@@ -2870,15 +2880,31 @@ adminRoutes.put('/settings', async (c) => {
   const dailyCheckinCredits =
     body.dailyCheckinCredits !== undefined
       ? parseIntSafe(body.dailyCheckinCredits, 0, 10_000)
-      : (current.dailyCheckinCredits ?? 10)
+      : (current.dailyCheckinCredits ?? DEFAULT_PLATFORM_CONFIG.dailyCheckinCredits ?? 100)
   if (dailyCheckinCredits === null) {
     return c.json({ error: { message: '每日签到奖励积分必须为 0~10000 的整数' } }, 400)
+  }
+
+  const dailyCheckinStreakBonus =
+    body.dailyCheckinStreakBonus !== undefined
+      ? parseIntSafe(body.dailyCheckinStreakBonus, 0, 10_000)
+      : (current.dailyCheckinStreakBonus ?? DEFAULT_PLATFORM_CONFIG.dailyCheckinStreakBonus ?? 20)
+  if (dailyCheckinStreakBonus === null) {
+    return c.json({ error: { message: '连续签到每日递增积分必须为 0~10000 的整数' } }, 400)
+  }
+
+  const dailyCheckinStreakMaxDays =
+    body.dailyCheckinStreakMaxDays !== undefined
+      ? parseIntSafe(body.dailyCheckinStreakMaxDays, 1, 30)
+      : (current.dailyCheckinStreakMaxDays ?? DEFAULT_PLATFORM_CONFIG.dailyCheckinStreakMaxDays ?? 7)
+  if (dailyCheckinStreakMaxDays === null) {
+    return c.json({ error: { message: '连续签到加成封顶天数必须为 1~30 的整数' } }, 400)
   }
 
   const galleryPublishRewardCredits =
     body.galleryPublishRewardCredits !== undefined
       ? parseIntSafe(body.galleryPublishRewardCredits, 0, 10_000)
-      : (current.galleryPublishRewardCredits ?? DEFAULT_PLATFORM_CONFIG.galleryPublishRewardCredits ?? 2)
+      : (current.galleryPublishRewardCredits ?? DEFAULT_PLATFORM_CONFIG.galleryPublishRewardCredits ?? 20)
   if (galleryPublishRewardCredits === null) {
     return c.json({ error: { message: '画廊投稿过审奖励积分必须为 0~10000 的整数' } }, 400)
   }
@@ -2902,7 +2928,7 @@ adminRoutes.put('/settings', async (c) => {
   const galleryRemixRewardCredits =
     body.galleryRemixRewardCredits !== undefined
       ? parseIntSafe(body.galleryRemixRewardCredits, 0, 10_000)
-      : (current.galleryRemixRewardCredits ?? DEFAULT_PLATFORM_CONFIG.galleryRemixRewardCredits ?? 1)
+      : (current.galleryRemixRewardCredits ?? DEFAULT_PLATFORM_CONFIG.galleryRemixRewardCredits ?? 10)
   if (galleryRemixRewardCredits === null) {
     return c.json({ error: { message: '同款里程碑奖励积分必须为 0~10000 的整数' } }, 400)
   }
@@ -2918,7 +2944,7 @@ adminRoutes.put('/settings', async (c) => {
   const feedbackRewardCredits =
     body.feedbackRewardCredits !== undefined
       ? parseIntSafe(body.feedbackRewardCredits, 0, 10_000)
-      : (current.feedbackRewardCredits ?? DEFAULT_PLATFORM_CONFIG.feedbackRewardCredits ?? 2)
+      : (current.feedbackRewardCredits ?? DEFAULT_PLATFORM_CONFIG.feedbackRewardCredits ?? 20)
   if (feedbackRewardCredits === null) {
     return c.json({ error: { message: '提交意见反馈奖励积分必须为 0~10000 的整数' } }, 400)
   }
@@ -2934,7 +2960,7 @@ adminRoutes.put('/settings', async (c) => {
   const wechatBindRewardCredits =
     body.wechatBindRewardCredits !== undefined
       ? parseIntSafe(body.wechatBindRewardCredits, 0, 10_000)
-      : (current.wechatBindRewardCredits ?? DEFAULT_PLATFORM_CONFIG.wechatBindRewardCredits ?? 10)
+      : (current.wechatBindRewardCredits ?? DEFAULT_PLATFORM_CONFIG.wechatBindRewardCredits ?? 0)
   if (wechatBindRewardCredits === null) {
     return c.json({ error: { message: '首次绑定微信奖励积分必须为 0~10000 的整数' } }, 400)
   }
@@ -2942,7 +2968,7 @@ adminRoutes.put('/settings', async (c) => {
   const firstCastRewardCredits =
     body.firstCastRewardCredits !== undefined
       ? parseIntSafe(body.firstCastRewardCredits, 0, 10_000)
-      : (current.firstCastRewardCredits ?? DEFAULT_PLATFORM_CONFIG.firstCastRewardCredits ?? 5)
+      : (current.firstCastRewardCredits ?? DEFAULT_PLATFORM_CONFIG.firstCastRewardCredits ?? 50)
   if (firstCastRewardCredits === null) {
     return c.json({ error: { message: '首次创建演员卡奖励积分必须为 0~10000 的整数' } }, 400)
   }
@@ -3050,6 +3076,8 @@ adminRoutes.put('/settings', async (c) => {
   const next: PlatformConfig = {
     registerBonusCredits: bonus,
     dailyCheckinCredits,
+    dailyCheckinStreakBonus,
+    dailyCheckinStreakMaxDays,
     galleryPublishRewardCredits,
     galleryPublishDailyLimit,
     galleryRemixMilestoneStep,
@@ -3063,6 +3091,14 @@ adminRoutes.put('/settings', async (c) => {
     maintenanceMessage,
     allowRegistration:
       typeof body.allowRegistration === 'boolean' ? body.allowRegistration : current.allowRegistration,
+    requireInviteCode:
+      typeof body.requireInviteCode === 'boolean'
+        ? body.requireInviteCode
+        : Boolean(current.requireInviteCode),
+    inviteCodeHint:
+      typeof body.inviteCodeHint === 'string'
+        ? body.inviteCodeHint.trim().slice(0, 200)
+        : (current.inviteCodeHint ?? ''),
     defaultStylePreset,
     defaultPromptPrefix:
       typeof body.defaultPromptPrefix === 'string'
@@ -3811,6 +3847,172 @@ adminRoutes.delete('/redeem-codes/:id', async (c) => {
   if ((res.meta?.changes ?? 0) === 0) {
     return c.json(
       { error: { message: '兑换码不存在或已被领取使用，无法删除（可改为停用）' } },
+      409
+    )
+  }
+  return c.json({ ok: true })
+})
+
+adminRoutes.get('/invite-codes', async (c) => {
+  const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || '50') || 50))
+  const offset = Math.max(0, Number(c.req.query('offset') || '0') || 0)
+  const filter = (c.req.query('filter') || 'all').trim()
+  const q = (c.req.query('q') || '').trim().toLowerCase()
+  const now = Date.now()
+
+  const clauses: string[] = []
+  const bindings: unknown[] = []
+  if (filter === 'active') {
+    clauses.push(`status = 'active' AND used_count < max_uses AND (expires_at IS NULL OR expires_at > ?)`)
+    bindings.push(now)
+  } else if (filter === 'exhausted') {
+    clauses.push(`used_count >= max_uses`)
+  } else if (filter === 'disabled') {
+    clauses.push(`status = 'disabled'`)
+  } else if (filter === 'expired') {
+    clauses.push(`expires_at IS NOT NULL AND expires_at <= ?`)
+    bindings.push(now)
+  }
+  if (q) {
+    const pattern = `%${q}%`
+    clauses.push(`(LOWER(code) LIKE ? OR LOWER(COALESCE(note, '')) LIKE ?)`)
+    bindings.push(pattern, pattern)
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+
+  const canReuseSummary = !q
+  const [res, countRes, summaryRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT * FROM invite_codes ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`
+    )
+      .bind(...bindings, limit, offset)
+      .all<any>(),
+    canReuseSummary
+      ? Promise.resolve(null)
+      : c.env.DB.prepare(`SELECT COUNT(*) AS total FROM invite_codes ${where}`)
+          .bind(...bindings)
+          .first<{ total: number }>(),
+    c.env.DB.prepare(
+      `SELECT
+         COUNT(*) AS all_count,
+         SUM(CASE WHEN status = 'active' AND used_count < max_uses AND (expires_at IS NULL OR expires_at > ?) THEN 1 ELSE 0 END) AS active_count,
+         SUM(CASE WHEN used_count >= max_uses THEN 1 ELSE 0 END) AS exhausted_count,
+         SUM(CASE WHEN status = 'disabled' THEN 1 ELSE 0 END) AS disabled_count,
+         SUM(CASE WHEN expires_at IS NOT NULL AND expires_at <= ? THEN 1 ELSE 0 END) AS expired_count
+       FROM invite_codes`
+    )
+      .bind(now, now)
+      .first<{
+        all_count: number
+        active_count: number | null
+        exhausted_count: number | null
+        disabled_count: number | null
+        expired_count: number | null
+      }>(),
+  ])
+
+  const counts = {
+    all: summaryRes?.all_count ?? 0,
+    active: summaryRes?.active_count ?? 0,
+    exhausted: summaryRes?.exhausted_count ?? 0,
+    disabled: summaryRes?.disabled_count ?? 0,
+    expired: summaryRes?.expired_count ?? 0,
+  }
+  const resolvedTotal = canReuseSummary
+    ? filter === 'active'
+      ? counts.active
+      : filter === 'exhausted'
+        ? counts.exhausted
+        : filter === 'disabled'
+          ? counts.disabled
+          : filter === 'expired'
+            ? counts.expired
+            : counts.all
+    : countRes?.total ?? 0
+
+  c.header('Cache-Control', 'no-store')
+  return c.json({
+    codes: (res.results || []).map((r) => ({
+      id: r.id,
+      code: r.code,
+      maxUses: r.max_uses,
+      usedCount: r.used_count,
+      expiresAt: r.expires_at,
+      status: r.status,
+      note: r.note,
+      createdBy: r.created_by,
+      createdAt: r.created_at,
+    })),
+    total: resolvedTotal,
+    counts,
+  })
+})
+
+adminRoutes.post('/invite-codes', async (c) => {
+  const adminUser = c.get('adminUser')!
+  let body: Record<string, unknown>
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: { message: '请求体格式错误' } }, 400)
+  }
+
+  const count = parseIntSafe(body.count ?? 1, 1, 50)
+  const maxUses = parseIntSafe(body.maxUses ?? 1, 1, 100_000)
+  if (!count || !maxUses) {
+    return c.json({ error: { message: '数量(1~50)、可用次数(>=1)参数无效' } }, 400)
+  }
+
+  const hasExpiresDays =
+    body.expiresDays !== undefined && body.expiresDays !== null && body.expiresDays !== ''
+  const expiresDays = hasExpiresDays ? parseIntSafe(body.expiresDays, 1, 3650) : null
+  if (hasExpiresDays && expiresDays === null) {
+    return c.json({ error: { message: '有效天数需为 1~3650 的整数' } }, 400)
+  }
+  const expiresAt = expiresDays ? Date.now() + expiresDays * 24 * 60 * 60 * 1000 : null
+  const prefix = typeof body.prefix === 'string' ? body.prefix : 'INV'
+  const note = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : ''
+
+  const created = await createInviteCodesBatch(c.env.DB, {
+    count,
+    maxUses,
+    expiresAt,
+    note,
+    prefix,
+    createdBy: adminUser.id,
+  })
+  return c.json({ codes: created }, 201)
+})
+
+adminRoutes.patch('/invite-codes/:id', async (c) => {
+  const id = c.req.param('id')
+  let body: Record<string, unknown>
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: { message: '请求体格式错误' } }, 400)
+  }
+
+  if (body.status !== 'active' && body.status !== 'disabled') {
+    return c.json({ error: { message: '无效的状态值' } }, 400)
+  }
+
+  await c.env.DB.prepare(`UPDATE invite_codes SET status = ? WHERE id = ?`)
+    .bind(body.status, id)
+    .run()
+  return c.json({ ok: true })
+})
+
+adminRoutes.delete('/invite-codes/:id', async (c) => {
+  const id = c.req.param('id')
+  const res = await c.env.DB.prepare(
+    `DELETE FROM invite_codes WHERE id = ? AND used_count = 0`
+  )
+    .bind(id)
+    .run()
+  if ((res.meta?.changes ?? 0) === 0) {
+    return c.json(
+      { error: { message: '邀请码不存在或已被使用，无法删除（可改为停用）' } },
       409
     )
   }

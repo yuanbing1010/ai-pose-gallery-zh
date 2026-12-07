@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import {
   EraserIcon,
   LoaderCircleIcon,
@@ -26,6 +26,8 @@ import {
   checkMaskCanvasHasAlpha,
   prepareLocalEditPayload,
   redrawInpaintMaskCanvas,
+  redrawInpaintMaskFromSnapshot,
+  snapshotInpaintMaskCanvas,
   type InpaintEditPin,
   type InpaintStrokePath,
   type InpaintUndoSnapshot,
@@ -88,7 +90,7 @@ export function LocalInpaintDialog({
   isAuthenticated,
   creditCost,
   secondaryLabel = '带入创作台微调',
-  primaryLabel = '立即局部重绘',
+  primaryLabel = '立即局部改图',
   onBeforeUpload,
   onRequireAuth,
   onOpenChange,
@@ -103,7 +105,7 @@ export function LocalInpaintDialog({
   const draggingPinIdRef = useRef<string | null>(null)
   const pinDragSnapshotRef = useRef<{ pinId: string; nx: number; ny: number; snapshot: InpaintUndoSnapshot } | null>(null)
 
-  const [tool, setTool] = useState<'pin' | 'brush' | 'erase'>('pin')
+  const [tool, setTool] = useState<'pin' | 'brush' | 'erase'>('brush')
   const [brushSize, setBrushSize] = useState(38)
   const [strokes, setStrokes] = useState<StrokePath[]>([])
   const [pins, setPins] = useState<EditPin[]>([])
@@ -138,7 +140,7 @@ export function LocalInpaintDialog({
     setHasVisibleMask(false)
     setActivePinId(null)
     setInstruction('')
-    setTool('pin')
+    setTool('brush')
     setSubmitting(false)
     setImgLoadError(false)
     hideBrushRing()
@@ -153,7 +155,7 @@ export function LocalInpaintDialog({
     setHasVisibleMask(false)
     setActivePinId(null)
     setInstruction('')
-    setTool('pin')
+    setTool('brush')
     setSubmitting(false)
     setImgLoadError(false)
   }
@@ -163,12 +165,15 @@ export function LocalInpaintDialog({
   }
 
   useEffect(() => {
+    if (!open) return
     redrawMask(strokes)
     setHasVisibleMask(strokes.length > 0 && checkMaskCanvasHasAlpha(overlayCanvasRef.current))
-  }, [strokes, imgSize.w, imgSize.h])
+  }, [open, strokes, imgSize.w, imgSize.h])
 
   const canvasRectRef = useRef<DOMRect | null>(null)
+  const maskSnapshotRef = useRef<HTMLCanvasElement | null>(null)
   const lastRingDiaRef = useRef<number>(-1)
+  const activePointerIdRef = useRef<number | null>(null)
   const pinMoveRafRef = useRef<number | null>(null)
   const pinPendingMoveRef = useRef<{ pinId: string; nx: number; ny: number } | null>(null)
 
@@ -184,6 +189,11 @@ export function LocalInpaintDialog({
       if (pinMoveRafRef.current !== null) {
         cancelAnimationFrame(pinMoveRafRef.current)
         pinMoveRafRef.current = null
+      }
+      if (maskSnapshotRef.current) {
+        maskSnapshotRef.current.width = 0
+        maskSnapshotRef.current.height = 0
+        maskSnapshotRef.current = null
       }
     }
   }, [])
@@ -230,7 +240,9 @@ export function LocalInpaintDialog({
   }
 
   const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0 || imgLoadError) return
+    if ((e.pointerType === 'mouse' && e.button !== 0) || imgLoadError) return
+    const canvas = overlayCanvasRef.current
+    if (!canvas || canvas.width === 0 || canvas.height === 0) return
     const pt = getNormalizedPoint(e.clientX, e.clientY, true)
 
     if (tool === 'pin') {
@@ -246,8 +258,14 @@ export function LocalInpaintDialog({
       return
     }
 
+    if (activePointerIdRef.current !== null) return
+    activePointerIdRef.current = e.pointerId
     e.currentTarget.setPointerCapture(e.pointerId)
     updateBrushRingDom(pt.xPx, pt.yPx, pt.rectW)
+    maskSnapshotRef.current = snapshotInpaintMaskCanvas(
+      overlayCanvasRef.current,
+      maskSnapshotRef.current
+    )
     const scaleFactor = Math.max(0.6, imgSize.w / 640)
     const stroke: StrokePath = {
       mode: tool,
@@ -255,7 +273,7 @@ export function LocalInpaintDialog({
       points: [{ x: pt.x, y: pt.y }],
     }
     activeStrokeRef.current = stroke
-    redrawMask([...strokes, stroke])
+    redrawInpaintMaskFromSnapshot(overlayCanvasRef.current, maskSnapshotRef.current, stroke)
   }
 
   const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -264,6 +282,7 @@ export function LocalInpaintDialog({
       updateBrushRingDom(pt.xPx, pt.yPx, pt.rectW)
     }
 
+    if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return
     const current = activeStrokeRef.current
     if (!current) return
     const lastPt = current.points[current.points.length - 1]
@@ -272,12 +291,19 @@ export function LocalInpaintDialog({
     if (redrawRafRef.current === null) {
       redrawRafRef.current = requestAnimationFrame(() => {
         redrawRafRef.current = null
-        redrawMask([...strokes, current])
+        redrawInpaintMaskFromSnapshot(overlayCanvasRef.current, maskSnapshotRef.current, current)
       })
     }
   }
 
-  const handleCanvasPointerUp = () => {
+  const handleCanvasPointerUp = (e?: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (e && e.pointerType !== 'mouse') {
+      hideBrushRing()
+    }
+    if (e && activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
+      return
+    }
+    activePointerIdRef.current = null
     const finished = activeStrokeRef.current
     if (!finished) return
     activeStrokeRef.current = null
@@ -290,6 +316,7 @@ export function LocalInpaintDialog({
   }
 
   const handlePinPointerDown = (pinId: string, e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
     e.stopPropagation()
     e.currentTarget.setPointerCapture(e.pointerId)
     canvasRectRef.current = overlayCanvasRef.current?.getBoundingClientRect() ?? null
@@ -330,13 +357,27 @@ export function LocalInpaintDialog({
     if (draggingPinIdRef.current !== pinId) return
     e.stopPropagation()
     draggingPinIdRef.current = null
+    if (pinMoveRafRef.current !== null) {
+      cancelAnimationFrame(pinMoveRafRef.current)
+      pinMoveRafRef.current = null
+    }
+    const pending = pinPendingMoveRef.current
+    pinPendingMoveRef.current = null
+    if (pending && pending.pinId === pinId) {
+      setPins((prev) =>
+        prev.map((p) => (p.id === pending.pinId ? { ...p, nx: pending.nx, ny: pending.ny } : p))
+      )
+    }
     const dragSnap = pinDragSnapshotRef.current
     pinDragSnapshotRef.current = null
     if (dragSnap && dragSnap.pinId === pinId) {
       const movedPin = pins.find((p) => p.id === pinId)
+      const finalNx = pending && pending.pinId === pinId ? pending.nx : movedPin?.nx
+      const finalNy = pending && pending.pinId === pinId ? pending.ny : movedPin?.ny
       if (
-        movedPin &&
-        (Math.abs(movedPin.nx - dragSnap.nx) > 0.002 || Math.abs(movedPin.ny - dragSnap.ny) > 0.002)
+        finalNx !== undefined &&
+        finalNy !== undefined &&
+        (Math.abs(finalNx - dragSnap.nx) > 0.002 || Math.abs(finalNy - dragSnap.ny) > 0.002)
       ) {
         pushUndoSnapshot(dragSnap.snapshot.strokes, dragSnap.snapshot.pins)
       }
@@ -421,13 +462,47 @@ export function LocalInpaintDialog({
   const canUndo = undoStack.length > 0
   const hasAnyMark = hasVisibleMask || strokes.length > 0 || pins.length > 0
 
+  const handleShortcutKeyDown = useEffectEvent((e: KeyboardEvent) => {
+    if (!open || submitting) return
+    const mod = e.metaKey || e.ctrlKey
+    if (!mod) return
+    const lower = e.key.toLowerCase()
+    const target = e.target as HTMLElement | null
+    const typing =
+      target &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+    if (lower === 'z' && !e.shiftKey && !typing && undoStack.length > 0) {
+      e.preventDefault()
+      const prevSnap = undoStack[undoStack.length - 1]
+      if (!prevSnap) return
+      setUndoStack((prev) => prev.slice(0, -1))
+      setStrokes(prevSnap.strokes)
+      setPins(prevSnap.pins)
+      setActivePinId((curr) =>
+        curr && prevSnap.pins.some((p) => p.id === curr) ? curr : null
+      )
+      return
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      void handleConfirm(true)
+    }
+  })
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => handleShortcutKeyDown(e)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open])
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
-            <MapPinIcon className="size-4 text-[#D9381E]" />
-            <span>{title} · 图钉与局部涂抹</span>
+            <Paintbrush2Icon className="size-4 text-[#D9381E]" />
+            <span>{title.includes('局部改图') ? title : `${title} · 局部改图`}</span>
           </DialogTitle>
           <DialogDescription className="text-xs">
             点击画面添加编号图钉并拖动定位，或使用涂抹画笔圈出需要调整的局部区域。
@@ -443,6 +518,22 @@ export function LocalInpaintDialog({
                   <button
                     type="button"
                     onClick={() => {
+                      playMechanicalSwitch(1.02)
+                      setTool('brush')
+                    }}
+                    className={cn(
+                      'inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors',
+                      tool === 'brush'
+                        ? 'bg-foreground text-background dark:bg-[#2A2722] dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
+                        : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                    )}
+                  >
+                    <Paintbrush2Icon className="size-3.5" />
+                    <span>涂抹</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
                       playMechanicalSwitch(1.06)
                       setTool('pin')
                       hideBrushRing()
@@ -450,28 +541,12 @@ export function LocalInpaintDialog({
                     className={cn(
                       'inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors',
                       tool === 'pin'
-                        ? 'bg-[#D9381E] text-white'
+                        ? 'bg-foreground text-background dark:bg-[#2A2722] dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
                         : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                     )}
                   >
                     <MapPinIcon className="size-3.5" />
                     <span>图钉 ({pins.length}/{MAX_PINS})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playMechanicalSwitch(1.02)
-                      setTool('brush')
-                    }}
-                    className={cn(
-                      'inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors',
-                      tool === 'brush'
-                        ? 'bg-[#D9381E] text-white'
-                        : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-                    )}
-                  >
-                    <Paintbrush2Icon className="size-3.5" />
-                    <span>涂抹</span>
                   </button>
                   <button
                     type="button"
@@ -482,7 +557,7 @@ export function LocalInpaintDialog({
                     className={cn(
                       'inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors',
                       tool === 'erase'
-                        ? 'bg-foreground text-background'
+                        ? 'bg-foreground text-background dark:bg-[#2A2722] dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
                         : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                     )}
                   >
@@ -591,6 +666,7 @@ export function LocalInpaintDialog({
                       onPointerMove={handleCanvasPointerMove}
                       onPointerUp={handleCanvasPointerUp}
                       onPointerCancel={handleCanvasPointerUp}
+                      onLostPointerCapture={handleCanvasPointerUp}
                       onPointerLeave={() => {
                         canvasRectRef.current = null
                         if (!activeStrokeRef.current) hideBrushRing()
@@ -631,6 +707,7 @@ export function LocalInpaintDialog({
                           onPointerMove={(e) => handlePinPointerMove(pin.id, e)}
                           onPointerUp={(e) => handlePinPointerUp(pin.id, e)}
                           onPointerCancel={(e) => handlePinPointerUp(pin.id, e)}
+                          onLostPointerCapture={(e) => handlePinPointerUp(pin.id, e)}
                           style={{
                             left: `${pin.nx * 100}%`,
                             top: `${pin.ny * 100}%`,
@@ -730,41 +807,6 @@ export function LocalInpaintDialog({
                     }
                     className="rounded-xl text-base leading-relaxed sm:text-sm"
                   />
-                </div>
-
-                {/* 常用局部修图快捷词 */}
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-muted-foreground">快捷修图</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {[
-                      '修复此处手指与关节细节',
-                      '去掉此处杂物与背景路人',
-                      '更换为深墨黑丝绸材质',
-                      '添加精致细金饰品与柔光',
-                    ].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => {
-                          if (activePinId && pins.some((p) => p.id === activePinId)) {
-                            setPins((prev) =>
-                              prev.map((p) => (p.id === activePinId ? { ...p, note: preset } : p))
-                            )
-                          } else if (pins.length > 0) {
-                            const target = pins.find((p) => !p.note.trim()) ?? pins[pins.length - 1]!
-                            setPins((prev) =>
-                              prev.map((p) => (p.id === target.id ? { ...p, note: preset } : p))
-                            )
-                          } else {
-                            setInstruction(preset)
-                          }
-                        }}
-                        className="cursor-pointer rounded-lg border border-border bg-secondary/50 px-2.5 py-1 text-left text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
                 </div>
               </div>
             </div>

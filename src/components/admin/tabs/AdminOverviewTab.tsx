@@ -14,21 +14,12 @@ import {
   UserPlusIcon,
   UsersIcon,
 } from 'lucide-react'
-import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { Button } from '@/components/ui/button'
-import {
-  ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
-  ChartTooltip,
-  ChartTooltipContent,
-  type ChartConfig,
-} from '@/components/ui/chart'
 import {
   fetchAdminOverviewApi,
   fetchAdminR2CleanupApi,
   runAdminR2CleanupApi,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import type {
   AdminOverviewPayload,
@@ -58,16 +49,165 @@ interface AdminOverviewTabProps {
   onQuickCreateUser: () => void
 }
 
-const TREND_CHART_CONFIG = {
-  jobsSucceeded: {
-    label: '成功出图',
-    color: '#059669',
-  },
-  jobsFailed: {
-    label: '失败任务',
-    color: '#dc2626',
-  },
-} satisfies ChartConfig
+/** 瑞士极简轻量 SVG 7 日趋势面积图（替代 340KB Recharts 依赖，首屏毫秒级渲染） */
+function AdminTrendSvgChart({
+  data,
+}: {
+  data: Array<{ label: string; jobsSucceeded: number; jobsFailed: number }>
+}) {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
+  const W = 640
+  const H = 216
+  const padL = 36
+  const padR = 14
+  const padT = 14
+  const padB = 28
+  const plotW = W - padL - padR
+  const plotH = H - padT - padB
+
+  const maxVal = Math.max(
+    4,
+    ...data.map((d) => Math.max(d.jobsSucceeded || 0, d.jobsFailed || 0))
+  )
+  const yTicks = [0, Math.round(maxVal / 2), maxVal]
+  const stepX = data.length > 1 ? plotW / (data.length - 1) : 0
+  const xAt = (i: number) => (data.length > 1 ? padL + i * stepX : padL + plotW / 2)
+  const yAt = (v: number) => padT + plotH - (Math.max(0, v) / maxVal) * plotH
+
+  const buildPaths = (values: number[]) => {
+    if (values.length === 0) return { line: '', area: '' }
+    const pts = values.map((v, i) => [xAt(i), yAt(v)] as const)
+    const line = pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+    const lastX = pts[pts.length - 1]![0].toFixed(1)
+    const firstX = pts[0]![0].toFixed(1)
+    const baseY = (padT + plotH).toFixed(1)
+    const area = `${line} L${lastX},${baseY} L${firstX},${baseY} Z`
+    return { line, area }
+  }
+
+  const okPaths = buildPaths(data.map((d) => d.jobsSucceeded || 0))
+  const failPaths = buildPaths(data.map((d) => d.jobsFailed || 0))
+  const hovered = hoveredIdx !== null ? data[hoveredIdx] ?? null : null
+
+  return (
+    <div className="relative w-full select-none">
+      <div className="mb-2 flex items-center justify-between font-mono text-xs text-zinc-500 dark:text-zinc-400">
+        <div className="flex items-center gap-4">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block size-2 bg-emerald-600" />
+            <span>成功出图</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block size-2 bg-red-600" />
+            <span>失败任务</span>
+          </span>
+        </div>
+        {hovered && (
+          <span className="text-zinc-900 dark:text-zinc-100">
+            {hovered.label} · 成功 {hovered.jobsSucceeded} / 失败 {hovered.jobsFailed}
+          </span>
+        )}
+      </div>
+
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="h-[212px] w-full overflow-visible"
+        role="img"
+        aria-label="近 7 日生成任务趋势图"
+        onMouseLeave={() => setHoveredIdx(null)}
+      >
+        <defs>
+          <linearGradient id="adminTrendSuccessFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="5%" stopColor="#059669" stopOpacity={0.28} />
+            <stop offset="95%" stopColor="#059669" stopOpacity={0.02} />
+          </linearGradient>
+          <linearGradient id="adminTrendFailFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="5%" stopColor="#dc2626" stopOpacity={0.22} />
+            <stop offset="95%" stopColor="#dc2626" stopOpacity={0.02} />
+          </linearGradient>
+        </defs>
+
+        {yTicks.map((tick) => {
+          const y = yAt(tick)
+          return (
+            <g key={tick}>
+              <line
+                x1={padL}
+                x2={W - padR}
+                y1={y}
+                y2={y}
+                stroke="currentColor"
+                strokeOpacity={0.12}
+                strokeDasharray="3 3"
+              />
+              <text
+                x={padL - 8}
+                y={y + 4}
+                textAnchor="end"
+                className="fill-zinc-500 font-mono text-[11px] dark:fill-zinc-400"
+              >
+                {tick}
+              </text>
+            </g>
+          )
+        })}
+
+        <path d={okPaths.area} fill="url(#adminTrendSuccessFill)" />
+        <path d={okPaths.line} fill="none" stroke="#059669" strokeWidth={2} />
+        <path d={failPaths.area} fill="url(#adminTrendFailFill)" />
+        <path d={failPaths.line} fill="none" stroke="#dc2626" strokeWidth={1.75} />
+
+        {data.map((d, i) => {
+          const x = xAt(i)
+          const active = hoveredIdx === i
+          return (
+            <g key={d.label} onMouseEnter={() => setHoveredIdx(i)}>
+              <rect
+                x={x - Math.max(16, stepX / 2)}
+                y={padT}
+                width={Math.max(32, stepX)}
+                height={plotH + padB}
+                fill="transparent"
+              />
+              {active && (
+                <line
+                  x1={x}
+                  x2={x}
+                  y1={padT}
+                  y2={padT + plotH}
+                  stroke="currentColor"
+                  strokeOpacity={0.25}
+                />
+              )}
+              <circle
+                cx={x}
+                cy={yAt(d.jobsSucceeded || 0)}
+                r={active ? 4 : 2.5}
+                fill="#059669"
+              />
+              {(d.jobsFailed || 0) > 0 && (
+                <circle
+                  cx={x}
+                  cy={yAt(d.jobsFailed || 0)}
+                  r={active ? 3.5 : 2}
+                  fill="#dc2626"
+                />
+              )}
+              <text
+                x={x}
+                y={H - 6}
+                textAnchor="middle"
+                className="fill-zinc-500 font-mono text-[11px] dark:fill-zinc-400"
+              >
+                {d.label}
+              </text>
+            </g>
+          )
+        })}
+      </svg>
+    </div>
+  )
+}
 
 export function AdminOverviewTab({
   reloadTick,
@@ -84,12 +224,8 @@ export function AdminOverviewTab({
   const loadData = useCallback(async () => {
     onLoadingChange(true)
     try {
-      const [ov, r2] = await Promise.all([
-        fetchAdminOverviewApi(),
-        fetchAdminR2CleanupApi().catch(() => null),
-      ])
+      const ov = await fetchAdminOverviewApi()
       setOverview(ov)
-      if (r2) setR2Report(r2)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '加载总览数据失败')
     } finally {
@@ -334,51 +470,7 @@ export function AdminOverviewTab({
               NO DATA // 暂无趋势数据
             </div>
           ) : (
-            <ChartContainer config={TREND_CHART_CONFIG} className="h-[240px] w-full">
-              <AreaChart data={trend7d} margin={{ left: -16, right: 8, top: 8, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="adminTrendSuccessFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--color-jobsSucceeded)" stopOpacity={0.28} />
-                    <stop offset="95%" stopColor="var(--color-jobsSucceeded)" stopOpacity={0.02} />
-                  </linearGradient>
-                  <linearGradient id="adminTrendFailFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--color-jobsFailed)" stopOpacity={0.22} />
-                    <stop offset="95%" stopColor="var(--color-jobsFailed)" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid vertical={false} strokeDasharray="3 3" />
-                <XAxis
-                  dataKey="label"
-                  tickLine={false}
-                  axisLine={false}
-                  tickMargin={8}
-                  fontSize={12}
-                />
-                <YAxis
-                  allowDecimals={false}
-                  tickLine={false}
-                  axisLine={false}
-                  width={36}
-                  fontSize={12}
-                />
-                <ChartTooltip content={<ChartTooltipContent indicator="line" />} />
-                <ChartLegend content={<ChartLegendContent />} />
-                <Area
-                  dataKey="jobsSucceeded"
-                  type="monotone"
-                  fill="url(#adminTrendSuccessFill)"
-                  stroke="var(--color-jobsSucceeded)"
-                  strokeWidth={2}
-                />
-                <Area
-                  dataKey="jobsFailed"
-                  type="monotone"
-                  fill="url(#adminTrendFailFill)"
-                  stroke="var(--color-jobsFailed)"
-                  strokeWidth={1.75}
-                />
-              </AreaChart>
-            </ChartContainer>
+            <AdminTrendSvgChart data={trend7d} />
           )}
         </AdminPanel>
 

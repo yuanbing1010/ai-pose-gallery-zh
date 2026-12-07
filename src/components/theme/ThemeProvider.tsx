@@ -10,8 +10,8 @@ export interface ThemeTransitionOrigin {
 }
 
 const THEME_STORAGE_KEY = 'castdeck:theme:v2'
-const THEME_COLOR_LIGHT = '#f3f0ea'
-const THEME_COLOR_DARK = '#16161a'
+const THEME_COLOR_LIGHT = '#f7f6f2'
+const THEME_COLOR_DARK = '#121110'
 
 function syncDocumentTheme(resolved: 'light' | 'dark') {
   const isDark = resolved === 'dark'
@@ -41,8 +41,12 @@ const ThemeContext = createContext<ThemeState | null>(null)
 
 function readTheme(): Theme {
   if (typeof window === 'undefined') return 'light'
-  const v = localStorage.getItem(THEME_STORAGE_KEY)
-  if (v === 'light' || v === 'dark' || v === 'system') return v
+  try {
+    const v = localStorage.getItem(THEME_STORAGE_KEY)
+    if (v === 'light' || v === 'dark' || v === 'system') return v
+  } catch {
+    // ignore storage access errors in restricted webviews/private browsing
+  }
   return 'light'
 }
 
@@ -121,7 +125,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [resolvedTheme])
 
   const setTheme = (t: Theme, origin?: ThemeTransitionOrigin) => {
-    localStorage.setItem(THEME_STORAGE_KEY, t)
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, t)
+    } catch {
+      // ignore storage quota/privacy errors
+    }
     const nextResolved: 'light' | 'dark' =
       t === 'dark' || (t === 'system' && systemDark) ? 'dark' : 'light'
 

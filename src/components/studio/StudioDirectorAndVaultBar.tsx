@@ -1,8 +1,7 @@
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { motion, useReducedMotion } from 'motion/react'
 import {
-  AccessibilityIcon,
   ApertureIcon,
   CheckIcon,
   ChevronLeftIcon,
@@ -11,14 +10,18 @@ import {
   ImagePlusIcon,
   ImagesIcon,
   LoaderCircleIcon,
+  PersonStandingIcon,
   ShirtIcon,
   UserRoundIcon,
   XIcon,
 } from 'lucide-react'
-import {
-  ReferenceSourcePickerDialog,
-  type SourcePickerTab,
-} from '@/components/common/ReferenceSourcePickerDialog'
+import type { SourcePickerTab } from '@/components/common/ReferenceSourcePickerDialog'
+
+const ReferenceSourcePickerDialog = lazy(() =>
+  import('@/components/common/ReferenceSourcePickerDialog').then((m) => ({
+    default: m.ReferenceSourcePickerDialog,
+  }))
+)
 import { CameraViewfinderDiagram } from '@/components/studio/CameraViewfinderDiagram'
 import type { StudioLayoutProps } from '@/components/studio/layouts/types'
 import {
@@ -46,7 +49,7 @@ import {
 } from '@/lib/recipeImages'
 import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
 import { cn, formatShortcut } from '@/lib/utils'
-import { useStudio } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
   PUBLIC_CAMERA_PRESETS,
   type UserAssetDimension,
@@ -72,7 +75,7 @@ function parseExtraRole(name: string): {
     return {
       roleLabel: '场景',
       cleanTitle: name.slice(3).trim() || '场景参考',
-      badgeClass: 'bg-[#C87D20]/15 text-[#9A5D10] dark:text-[#F4C27A]',
+      badgeClass: 'bg-[#C87D20]/15 text-[#854D0B] dark:text-[#F4C27A]',
     }
   }
   if (name.startsWith('道具：') || name.startsWith('道具:')) {
@@ -126,8 +129,8 @@ function DockButton({
 
 export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
   const prefersReduced = useReducedMotion()
+  const { user } = useStudioShallow((st) => ({ user: st.user }))
   const {
-    user,
     openAuthModal,
     setPose,
     setCostume,
@@ -136,14 +139,19 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
     reorderExtraImages,
     setActiveCustomStyleCard,
     setActiveCameraCard,
-  } = useStudio()
+  } = useStudioActions()
 
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
+  const [sourcePickerMounted, setSourcePickerMounted] = useState(false)
+  if (sourcePickerOpen && !sourcePickerMounted) setSourcePickerMounted(true)
   const [sourcePickerTab, setSourcePickerTab] = useState<SourcePickerTab>('gallery')
 
   const recentSucceededWorks = useMemo(
-    () => s.history.filter((h) => h.status === 'succeeded' && Boolean(h.imageUrl)),
-    [s.history]
+    () =>
+      sourcePickerOpen
+        ? s.history.filter((h) => h.status === 'succeeded' && Boolean(h.imageUrl))
+        : [],
+    [sourcePickerOpen, s.history]
   )
 
   const handlePickAsset = (asset: UserAssetDTO) => {
@@ -170,6 +178,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
           name: `${DIM_LABELS[asset.dimension]}：${asset.title}`,
           url: asset.imageUrl,
           r2Key: asset.r2Key ?? undefined,
+          silent: true,
         })
       } else {
         const refs = uploadedReferences(
@@ -216,7 +225,8 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
     (poseItem ? 1 : 0) +
     (costumeItem ? 1 : 0) +
     (portraitItem ? 1 : 0) +
-    s.extraImages.length
+    s.extraImages.length +
+    s.mentionedCast.length
 
   return (
     <>
@@ -250,7 +260,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                       : 'border-border/85 bg-card text-foreground shadow-[0_1px_2px_rgba(15,13,10,0.04)] hover:border-foreground/35 hover:bg-secondary/60'
                   )}
                 >
-                  <AccessibilityIcon className="size-4 text-[#D9381E]" />
+                  <PersonStandingIcon className="size-4 text-[#D9381E]" />
                   <span>{poseItem ? '换姿势' : '选姿势'}</span>
                 </Link>
               </motion.div>
@@ -332,7 +342,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
             <span
               className={cn(
                 'text-xs font-medium',
-                activeCount > 6 ? 'text-[#B88300] dark:text-[#F5C443]' : 'text-muted-foreground'
+                activeCount > 6 ? 'text-[#855B00] dark:text-[#F5C443]' : 'text-muted-foreground'
               )}
             >
               {activeCount > 6 ? (
@@ -349,7 +359,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
         </div>
 
         {/* 动态平权已选标本条（自适应等分网格，消除桌面端右侧大留白与标题截断） */}
-        {activeCount > 0 && (
+        {Boolean(poseItem || costumeItem || portraitItem || s.extraImages.length > 0) && (
           <div className="grid grid-cols-1 gap-2 border-t border-border/65 pt-2.5 sm:grid-cols-2 md:grid-cols-3">
             {poseItem && (
               <div className="flex min-h-[68px] w-full items-center gap-2.5 rounded-2xl border border-[#D9381E]/35 bg-card p-2 pr-2.5 shadow-2xs">
@@ -358,7 +368,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                   onClick={() => s.setZoomImageUrl(poseFullUrl)}
                   className={cn(
                     'size-13 shrink-0 cursor-zoom-in overflow-hidden rounded-xl',
-                    poseItem.useDepth ? 'bg-[#2B2B32]' : 'bg-white dark:bg-[#DFDCD4]'
+                    poseItem.useDepth ? 'bg-[#22211E]' : 'bg-white dark:bg-[#DFDCD4]'
                   )}
                 >
                   <img
@@ -442,7 +452,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                     className={cn(
                       'size-full',
                       isContainCostumeSource(costumeItem.source)
-                        ? 'bg-[#DFDFE2] object-contain p-0.5 dark:bg-[#232328]'
+                        ? 'bg-[#ECE9E2] object-contain p-0.5 dark:bg-[#1E1D1A]'
                         : 'object-cover object-[50%_15%]'
                     )}
                   />
@@ -630,62 +640,52 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
         )}
       </div>
 
-      <ReferenceSourcePickerDialog
-        open={sourcePickerOpen}
-        activeTab={sourcePickerTab}
-        isLoggedIn={Boolean(user)}
-        recentWorks={recentSucceededWorks}
-        title="选择参考图"
-        onSelectVaultAsset={handlePickAsset}
-        onTabChange={setSourcePickerTab}
-        onOpenChange={setSourcePickerOpen}
-        onSelectImage={(picked) => {
-          const r2Key = picked.imageUrl.startsWith('/api/files/')
-            ? picked.imageUrl.slice('/api/files/'.length)
-            : undefined
-          if (picked.sourceBadge === '演员卡' && !s.recipe.portrait) {
-            const refs = uploadedReferences(
-              picked.title || '演员卡',
-              picked.imageUrl,
-              1024,
-              1365,
-              0,
-              r2Key
-            )
-            setPortrait(refs.portrait)
-            playInkStamp()
-            toast.success(`已将演员「${picked.title || '角色'}」装入人像槽`)
-            return
-          }
-          const refName =
-            picked.sourceKind === 'works' ? '我的作品' : picked.title || '参考图'
-          addExtraImage({
-            name: refName,
-            url: picked.imageUrl,
-            r2Key,
-          })
-          playInkStamp()
-          toast.success(
-            picked.sourceKind === 'works'
-              ? '已将作品加入参考图'
-              : `已加入参考图：「${refName}」`
-          )
-        }}
-        onRequestLogin={() => openAuthModal('login')}
-      />
+      {sourcePickerMounted && (
+        <Suspense fallback={null}>
+          <ReferenceSourcePickerDialog
+            open={sourcePickerOpen}
+            activeTab={sourcePickerTab}
+            isLoggedIn={Boolean(user)}
+            recentWorks={recentSucceededWorks}
+            title="选择参考图"
+            onSelectVaultAsset={handlePickAsset}
+            onTabChange={setSourcePickerTab}
+            onOpenChange={setSourcePickerOpen}
+            onSelectImage={(picked) => {
+              const r2Key = picked.imageUrl.startsWith('/api/files/')
+                ? picked.imageUrl.slice('/api/files/'.length)
+                : undefined
+              const refName =
+                picked.sourceKind === 'works' ? '我的作品' : picked.title || '参考图'
+              addExtraImage({
+                name: refName,
+                url: picked.imageUrl,
+                r2Key,
+                silent: true,
+              })
+              playInkStamp()
+              toast.success(
+                picked.sourceKind === 'works'
+                  ? '已将作品加入参考图'
+                  : `已加入参考图：「${refName}」`
+              )
+            }}
+            onRequestLogin={() => openAuthModal('login')}
+          />
+        </Suspense>
+      )}
     </>
   )
 }
 
 export function StudioCameraAndCustomStyleRow() {
-  const {
-    recipe,
-    activeCameraCard,
-    setActiveCameraCard,
-  } = useStudio()
+  const { hasPoseSlot, activeCameraCard } = useStudioShallow((st) => ({
+    hasPoseSlot: Boolean(st.recipe.pose),
+    activeCameraCard: st.activeCameraCard,
+  }))
+  const { setActiveCameraCard } = useStudioActions()
 
   const [cameraModalOpen, setCameraModalOpen] = useState(false)
-  const hasPoseSlot = Boolean(recipe.pose)
 
   return (
     <div className="space-y-2 py-2">

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { CheckIcon, DicesIcon, LayersIcon, Volume2Icon, VolumeXIcon, XIcon } from 'lucide-react'
+import { CheckIcon, DicesIcon, LayersIcon, SparklesIcon, Volume2Icon, VolumeXIcon, XIcon } from 'lucide-react'
 import { isContainCostumeSource } from '@/lib/costumeSources'
 import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
@@ -330,7 +330,11 @@ export function PackStage({
   const sfxRef = useRef<ReturnType<typeof createVoices>>(null)
   const prefersReduced = useReducedMotion()
   const flyTimersRef = useRef<number[]>([])
-  const pendingPackRef = useRef<{ pack: DrawnPack; written: Set<'portrait' | 'costume' | 'pose'> } | null>(null)
+  const pendingPackRef = useRef<{
+    pack: DrawnPack
+    targetSlots: Array<'portrait' | 'costume' | 'pose'>
+    written: Set<'portrait' | 'costume' | 'pose'>
+  } | null>(null)
   const onSynthesizeRef = useRef(onSynthesize)
   const onSynthesizeSlotRef = useRef(onSynthesizeSlot)
   const onRedrawRef = useRef(onRedraw)
@@ -352,8 +356,18 @@ export function PackStage({
     return () => {
       flyTimersRef.current.forEach((id) => window.clearTimeout(id))
       flyTimersRef.current = []
-      if (pendingPackRef.current && pendingPackRef.current.written.size < 3) {
-        onSynthesizeRef.current(pendingPackRef.current.pack)
+      if (pendingPackRef.current) {
+        const pending = pendingPackRef.current
+        const remaining = pending.targetSlots.filter((slot) => !pending.written.has(slot))
+        if (remaining.length > 0) {
+          if (onSynthesizeSlotRef.current) {
+            for (const slot of remaining) {
+              onSynthesizeSlotRef.current(slot, pending.pack)
+            }
+          } else if (pending.targetSlots.length === 3) {
+            onSynthesizeRef.current(pending.pack)
+          }
+        }
         pendingPackRef.current = null
       }
       sfxRef.current?.dispose()
@@ -493,7 +507,13 @@ export function PackStage({
 
     setPhase('flying')
     setInFlightSlots((prev) => ({ ...prev, ...flightMap }))
-    pendingPackRef.current = { pack: drawn, written: new Set() }
+    pendingPackRef.current = {
+      pack: drawn,
+      targetSlots: validIndices
+        .map((idx) => cardSpecs[idx]?.slotKey)
+        .filter((s): s is 'portrait' | 'costume' | 'pose' => Boolean(s)),
+      written: new Set(),
+    }
 
     requestAnimationFrame(() => {
       const landingOrder =
@@ -703,6 +723,7 @@ export function PackStage({
 
     flyTimersRef.current.forEach((id) => window.clearTimeout(id))
     flyTimersRef.current = []
+    pendingPackRef.current = null
     setFlyingClones([])
     setInFlightSlots({})
     setPhase('sealed')
@@ -1040,10 +1061,7 @@ export function PackStage({
       vy?: number
       vz?: number
     }
-    let bits: Bit[] = Array.from({ length: 180 }, (_, i) => ({
-      kind: i % 3,
-      fill: [...BANDS, '#ffffff'][i % 8],
-    }))
+    let bits: Bit[] = []
     let fxUsed = false
 
     const ensureAudio = () => {
@@ -1152,6 +1170,13 @@ export function PackStage({
     }
 
     const burstConfetti = () => {
+      if (bits.length === 0) {
+        const palette = [...BANDS, '#ffffff']
+        bits = Array.from({ length: 180 }, (_, i) => ({
+          kind: i % 3,
+          fill: palette[i % 8]!,
+        }))
+      }
       bits.forEach((b, i) => {
         if (b.age !== undefined) return
         const lx = rand(8, 92)
@@ -1201,7 +1226,7 @@ export function PackStage({
       const s = t - openedAt
       const u = PW / 100
       const a = (anchor.rz * Math.PI) / 180
-      const sh = stage.clientHeight || 580
+      const sh = stageRect.height || 580
       const roof = 60 + ((-sh / 2 - anchor.y) / Math.cos(a) + PH * (0.5 - TEAR_Y / 100)) / u
       const full = ((Y0 + R0 - roof) * ribbons[0].r) / R0 + TIP + 20
       const far = go ? reach + (full - reach) * (1 - (1 - Math.min(1, s / 0.5)) ** 2) : reach
@@ -1223,7 +1248,7 @@ export function PackStage({
         const w = (0.4 + 2 * k) * Math.sin(((d - carry) / 22 - ft * 1.4) * 2 * Math.PI + e.ph) + sway * k
         return [e.x + e.ux * d - e.uy * w, Y0 + e.uy * d + e.ux * w]
       }
-      const sw = stage.clientWidth || 860
+      const sw = stageRect.width || 860
       const side = sw / 2 / u + 14
       const fix = (v: number) => Math.round(v * 20) / 20
       const edges = lines.map((e, j) => {
@@ -1320,6 +1345,10 @@ export function PackStage({
       scene.classList.add('hp-flat')
       ensureAudio()?.swirl(ORBIT_DUR)
       for (const c of cards) {
+        if (c.el.dataset.docked === '1') {
+          c.hover = false
+          continue
+        }
         const p = c.p
         c.f = fan(c.slot)
         c.phase = 'orbit'
@@ -1349,10 +1378,10 @@ export function PackStage({
       const a = c.end + (1 - turn) * (c.even - c.end + Math.PI * 2.35)
       const sin = Math.sin(a)
       const cos = Math.cos(a)
-      const W = Math.min((stage.clientWidth || 860) * 0.34, 340)
+      const W = Math.min((stageRect.width || 860) * 0.34, 340)
       const dtFrom = Math.max(0, t - c.from)
       const mid = c.y0 + (c.vy / 9) * (1 - Math.exp(-9 * dtFrom))
-      const sh = stage.clientHeight || 580
+      const sh = stageRect.height || 580
       const cy = mid + (-sh * 0.03 - mid) * smoothstep(0, 0.42, u)
       p.x.x = c.x0 * (1 - out) + f.x * out + cos * W * ring
       p.y.x = cy * (1 - out) + f.y * out + sin * W * 0.2 * ring
@@ -1368,8 +1397,8 @@ export function PackStage({
     }
 
     const aimed = (): CardObj | null => {
-      const sw = stage.clientWidth || 860
-      const sh = stage.clientHeight || 580
+      const sw = stageRect.width || 860
+      const sh = stageRect.height || 580
       const rect = stageRect
       const px = pointer.x - rect.left
       const py = pointer.y - rect.top
@@ -1530,10 +1559,15 @@ export function PackStage({
     }
     const onStagePointerLeave = () => {
       pointer.in = false
+      if (inView && !raf && state === 'spread' && document.visibilityState === 'visible') {
+        last = performance.now()
+        raf = requestAnimationFrame(frame)
+      }
     }
     const onStageClick = (e: MouseEvent) => {
       if ((e.target as HTMLElement | null)?.closest('button, a')) return
       if (state !== 'spread') return
+      syncStageRect()
       pointer.x = e.clientX
       pointer.y = e.clientY
       const target = aimed()
@@ -1554,8 +1588,8 @@ export function PackStage({
     ro.observe(stage)
     window.addEventListener('scroll', onScrollSyncRect, { passive: true })
 
-    // 预分配弹簧数组避免 60fps 每帧构造多个临时数组造成 GC 抖动
-    const allSprings = [
+    // 预分配基础弹簧数组避免 60fps GC 抖动；开包后动态生成的 cards 弹簧在步进循环内直接迭代
+    const baseSprings = [
       ...Object.values(P),
       tear.p,
       tear.th,
@@ -1563,7 +1597,6 @@ export function PackStage({
       squeeze,
       glow,
       ...ribbons.map((b) => b.g),
-      ...cards.flatMap((c) => Object.values(c.p)),
     ]
 
     const frame = (now: number) => {
@@ -1595,7 +1628,17 @@ export function PackStage({
       const steps = Math.ceil(dt * 240)
       const h = dt / steps
       for (let i = 0; i < steps; i++) {
-        for (let j = 0; j < allSprings.length; j++) allSprings[j]!.step(h)
+        for (let j = 0; j < baseSprings.length; j++) baseSprings[j]!.step(h)
+        for (let k = 0; k < cards.length; k++) {
+          const cp = cards[k]!.p
+          cp.x.step(h)
+          cp.y.step(h)
+          cp.z.step(h)
+          cp.rx.step(h)
+          cp.ry.step(h)
+          cp.rz.step(h)
+          cp.s.step(h)
+        }
       }
 
       if (state === 'idle' && tear.p.x > 0) {
@@ -1642,7 +1685,7 @@ export function PackStage({
       if (state === 'open' && !fall && !reduce && t - openedAt > 0.02) {
         fall = { y: 0, v: (1500 * PH) / 420 }
       }
-      if (fall && fall.y < (stage.clientHeight || 600)) {
+      if (fall && fall.y < (stageRect.height || 600)) {
         fall.v += 2800 * dt
         fall.y += fall.v * dt
         P.rz.to = tear.dir * 9
@@ -1654,7 +1697,7 @@ export function PackStage({
         if (!fall && motion) {
           pack.style.setProperty('--gx', clamp(-P.ry.x * 0.12, -1.5, 3).toFixed(2))
         }
-        if (fy > (stage.clientHeight || 600)) pack.style.visibility = 'hidden'
+        if (fy > (stageRect.height || 600)) pack.style.visibility = 'hidden'
       }
 
       if (!fall) {
@@ -1688,6 +1731,10 @@ export function PackStage({
       const hot = pointer.in ? aimed() : null
       stage.style.cursor = hot ? 'pointer' : ''
       for (const c of cards) {
+        if (c.el.dataset.docked === '1') {
+          c.hover = false
+          continue
+        }
         const p = c.p
         const since = t - openedAt
         if (c.phase === 'in' && !reduce && since > c.i * 0.03) {
@@ -1735,19 +1782,20 @@ export function PackStage({
         setPhase('opened')
       }
 
-      // Canvas 2D 空气阻力彩屑粒子
+      // Canvas 2D 空气阻力彩屑粒子（无活跃粒子时跳过数组分配与 DOM 尺寸读取）
       if (fxUsed) {
         fxc.setTransform(1, 0, 0, 1, 0, 0)
         fxc.clearRect(0, 0, fx.width, fx.height)
         fxUsed = false
       }
-      const sw = stage.clientWidth || 860
-      const sh = stage.clientHeight || 580
-      const D = fx.width / sw
-      const ox = sw / 2
-      const oy = sh * 0.5
-      const R = Math.PI / 180
-      bits = bits.filter((b) => {
+      if (bits.length > 0) {
+        const sw = stageRect.width || stage.clientWidth || 860
+        const sh = stageRect.height || stage.clientHeight || 580
+        const D = fx.width / sw
+        const ox = sw / 2
+        const oy = sh * 0.5
+        const R = Math.PI / 180
+        bits = bits.filter((b) => {
         if (b.age === undefined) return true
         b.age += dt
         if (b.age < 0) return true
@@ -1790,10 +1838,35 @@ export function PackStage({
         fxUsed = true
         return true
       })
+      }
 
+      const allCardsSettled = cards.every((c) => {
+        if (c.el.dataset.docked === '1') return true
+        if (c.phase !== 'spread') return false
+        const { x, y, z, rz, rx, ry, s } = c.p
+        return (
+          Math.abs(x.to - x.x) < 0.08 &&
+          Math.abs(x.v) < 0.08 &&
+          Math.abs(y.to - y.x) < 0.08 &&
+          Math.abs(y.v) < 0.08 &&
+          Math.abs(z.to - z.x) < 0.08 &&
+          Math.abs(z.v) < 0.08 &&
+          Math.abs(rz.to - rz.x) < 0.08 &&
+          Math.abs(rx.to - rx.x) < 0.08 &&
+          Math.abs(ry.to - ry.x) < 0.08 &&
+          Math.abs(s.to - s.x) < 0.01
+        )
+      })
       const canSleep =
-        (drained && !fxUsed && !fly && glow.x < 0.005 && (!fall || fall.y >= (stage.clientHeight || 600))) ||
-        (reduce && state === 'spread' && !fxUsed && !drag && !fly && glow.x < 0.005)
+        (drained &&
+          state === 'spread' &&
+          !pointer.in &&
+          allCardsSettled &&
+          !fxUsed &&
+          !fly &&
+          glow.x < 0.005 &&
+          (!fall || fall.y >= (stageRect.height || 600))) ||
+        (reduce && state === 'spread' && !pointer.in && allCardsSettled && !fxUsed && !drag && !fly && glow.x < 0.005)
       if (canSleep && raf) {
         cancelAnimationFrame(raf)
         raf = 0
@@ -2070,7 +2143,7 @@ export function PackStage({
                       onClick={() => onRerollSlot(item.slot)}
                       className="group/card flex min-w-0 cursor-pointer flex-col items-center gap-1.5 rounded-2xl p-1 transition-transform duration-150 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.97]"
                     >
-                      <div className="relative aspect-[3/4] w-full max-w-[92px] overflow-hidden rounded-xl bg-muted shadow-xs ring-1 ring-transparent transition-all group-hover/card:ring-[#E5A918]/75">
+                      <div className="relative aspect-[3/4] w-full max-w-[92px] overflow-hidden rounded-xl bg-muted shadow-xs ring-1 ring-transparent transition-[box-shadow,border-color] group-hover/card:ring-[#E5A918]/75">
                         {thumbImg && (
                           <img
                             src={thumbImg}
@@ -2078,7 +2151,7 @@ export function PackStage({
                             className={cn(
                               'size-full',
                               isContain
-                                ? 'bg-[#e6e4de] object-contain p-1 dark:bg-[#232328]'
+                                ? 'bg-[#e6e4de] object-contain p-1 dark:bg-[#1d1c19]'
                                 : 'object-cover object-top'
                             )}
                           />
@@ -2107,7 +2180,7 @@ export function PackStage({
                             className={cn(
                               'size-full',
                               isContain
-                                ? 'bg-[#e6e4de] object-contain p-1 dark:bg-[#232328]'
+                                ? 'bg-[#e6e4de] object-contain p-1 dark:bg-[#1d1c19]'
                                 : 'object-cover object-top'
                             )}
                           />
@@ -2126,13 +2199,13 @@ export function PackStage({
                 })}
               </div>
 
-              {onGoToStudio && (
+              {onGoToStudio && variant !== 'inline' && (
                 <button
                   type="button"
                   onClick={onGoToStudio}
                   className="skin-accent-btn mt-0.5 inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border-0 px-5 text-xs font-bold text-white"
                 >
-                  <LayersIcon className="size-3.5" />
+                  <SparklesIcon className="size-3.5" />
                   <span>去创作台生成</span>
                 </button>
               )}
@@ -2144,7 +2217,7 @@ export function PackStage({
       {/* 底部操作栏 */}
       <div className="relative z-30 flex min-h-11 flex-wrap items-center justify-center gap-3 pb-1">
         <AnimatePresence>
-          {phase === 'opened' && (
+          {(phase === 'opened' || phase === 'flying') && (
             <motion.div
               initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.94 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}

@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import type { GalleryDesktopCols } from '@/lib/galleryDensity'
 import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
@@ -15,12 +16,13 @@ export function GalleryDensityControl({
   className?: string
 }) {
   const prefersReduced = useReducedMotion()
+  const pillId = useId()
   return (
     <div
       role="group"
       aria-label="桌面端网格列数"
       className={cn(
-        'hidden h-10 shrink-0 items-center rounded-full border border-border/70 bg-card/80 p-0.5 lg:inline-flex',
+        'hidden h-9 shrink-0 items-center rounded-full border border-border/70 bg-card/80 p-0.5 lg:inline-flex',
         className
       )}
     >
@@ -42,7 +44,7 @@ export function GalleryDensityControl({
           >
             {active && (
               <motion.span
-                layoutId="gallery-density-pill"
+                layoutId={`gallery-density-pill-${pillId}`}
                 transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
                 className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
               />

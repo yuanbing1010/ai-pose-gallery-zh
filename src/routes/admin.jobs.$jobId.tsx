@@ -29,8 +29,11 @@ import {
 } from '@/components/admin/auditHelpers'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { fetchAdminGenerationByIdApi, fetchAdminMeApi } from '@/lib/apiClient'
-import { useStudio } from '@/store/studioStore'
+import {
+  fetchAdminGenerationByIdApi,
+  fetchAdminMeApi,
+} from '@/lib/adminApiClient'
+import { useStudioShallow } from '@/store/studioStore'
 import type { PublicUser } from '@/types/gallery'
 import { PROVIDER_META, formatAspectRatioLabel, getStudioArtist, resolveStyleInfo } from '../../shared/studio'
 
@@ -42,7 +45,7 @@ export const Route = createFileRoute('/admin/jobs/$jobId')({
 function AdminJobDetailPage() {
   const { jobId } = Route.useParams()
   const navigate = useNavigate()
-  const { platform } = useStudio()
+  const platform = useStudioShallow((s) => s.platform)
 
   const [sessionChecking, setSessionChecking] = useState(true)
   const [adminUser, setAdminUser] = useState<PublicUser | null>(null)

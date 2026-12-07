@@ -7,7 +7,9 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { fetchAdminGenerationsApi } from '@/lib/apiClient'
+import {
+  fetchAdminGenerationsApi,
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import type { AdminJobsStatsSummary, GenerationHistoryItem } from '@/types/gallery'
 import { PROVIDER_META, PROVIDER_ORDER } from '../../../../shared/studio'

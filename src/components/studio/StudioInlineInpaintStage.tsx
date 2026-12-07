@@ -28,6 +28,8 @@ import {
   checkMaskCanvasHasAlpha,
   prepareLocalEditPayload,
   redrawInpaintMaskCanvas,
+  redrawInpaintMaskFromSnapshot,
+  snapshotInpaintMaskCanvas,
   type InpaintEditPin,
   type InpaintStrokePath,
   type InpaintUndoSnapshot,
@@ -39,7 +41,7 @@ import {
   playCameraShutter,
   playMechanicalSwitch,
 } from '@/lib/tactileFoley'
-import { cn } from '@/lib/utils'
+import { cn, formatShortcut } from '@/lib/utils'
 import type { LocalEditPayload } from '../../../shared/studio'
 import type { StudioLayoutProps } from './layouts/types'
 
@@ -59,12 +61,15 @@ export function useStudioInlineInpaint(active: boolean, imageUrl: string | null)
   const [activePinId, setActivePinId] = useState<string | null>(null)
   const [instruction, setInstruction] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [imgSize, setImgSize] = useState<{ w: number; h: number }>({ w: 768, h: 1024 })
+  const [imgSize, setImgSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 })
   const [imgLoadError, setImgLoadError] = useState(false)
   const [imgRetryKey, setImgRetryKey] = useState(0)
   const [boundUrl, setBoundUrl] = useState<string | null>(imageUrl)
 
+  const undoStackRef = useRef<Array<{ strokes: InpaintStrokePath[]; pins: InpaintEditPin[] }>>([])
+
   const reset = useCallback(() => {
+    undoStackRef.current = []
     setStrokes([])
     setPins([])
     setUndoStack([])
@@ -73,11 +78,12 @@ export function useStudioInlineInpaint(active: boolean, imageUrl: string | null)
     setInstruction('')
     setTool('brush')
     setSubmitting(false)
+    setImgSize({ w: 0, h: 0 })
     setImgLoadError(false)
   }, [])
 
-  // 切换目标图时自动清空旧标注
-  if (imageUrl !== boundUrl) {
+  // 仅在局部改图激活时，切换目标图才清空旧标注（避免关闭态切换底片触发 11 次无意义渲染期 setState）
+  if (active && imageUrl !== boundUrl) {
     setBoundUrl(imageUrl)
     setStrokes([])
     setPins([])
@@ -87,8 +93,13 @@ export function useStudioInlineInpaint(active: boolean, imageUrl: string | null)
     setInstruction('')
     setTool('brush')
     setSubmitting(false)
+    setImgSize({ w: 0, h: 0 })
     setImgLoadError(false)
   }
+
+  useEffect(() => {
+    undoStackRef.current = undoStack
+  }, [undoStack])
 
   useEffect(() => {
     if (!active) return
@@ -98,25 +109,29 @@ export function useStudioInlineInpaint(active: boolean, imageUrl: string | null)
 
   const pushUndoSnapshot = useCallback(
     (currStrokes: InpaintStrokePath[], currPins: InpaintEditPin[]) => {
-      setUndoStack((prev) => [...prev.slice(-39), { strokes: currStrokes, pins: currPins }])
+      const next = [...undoStackRef.current.slice(-39), { strokes: currStrokes, pins: currPins }]
+      undoStackRef.current = next
+      setUndoStack(next)
     },
     []
   )
 
   const undo = useCallback(() => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev
-      const last = prev[prev.length - 1]
-      setStrokes(last.strokes)
-      setPins(last.pins)
-      setActivePinId((curr) =>
-        curr && last.pins.some((p) => p.id === curr) ? curr : null
-      )
-      return prev.slice(0, -1)
-    })
+    const prev = undoStackRef.current
+    if (prev.length === 0) return
+    const last = prev[prev.length - 1]
+    const next = prev.slice(0, -1)
+    undoStackRef.current = next
+    setUndoStack(next)
+    setStrokes(last.strokes)
+    setPins(last.pins)
+    setActivePinId((curr) =>
+      curr && last.pins.some((p) => p.id === curr) ? curr : null
+    )
   }, [])
 
   const clearMarks = useCallback(() => {
+    undoStackRef.current = []
     setStrokes([])
     setPins([])
     setUndoStack([])
@@ -300,9 +315,7 @@ export function StudioInlineInpaintToolbar({
               className={cn(
                 'relative inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap transition-colors',
                 active
-                  ? item.id === 'erase'
-                    ? 'text-background dark:text-[#F5C443]'
-                    : 'text-white'
+                  ? 'text-background dark:text-[#F5C443]'
                   : 'text-muted-foreground hover:text-foreground'
               )}
             >
@@ -310,12 +323,7 @@ export function StudioInlineInpaintToolbar({
                 <motion.span
                   layoutId="studio-inline-inpaint-tool"
                   transition={pillTransition}
-                  className={cn(
-                    'pointer-events-none absolute inset-0 rounded-full shadow-xs',
-                    item.id === 'erase'
-                      ? 'bg-foreground dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/45'
-                      : 'bg-[#D9381E]'
-                  )}
+                  className="pointer-events-none absolute inset-0 rounded-full bg-foreground shadow-xs dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/45"
                 />
               )}
               <Icon className="relative z-10 size-3.5" />
@@ -350,7 +358,7 @@ export function StudioInlineInpaintToolbar({
           playBrassDialTick()
           inpaint.undo()
         }}
-        title="撤销上一步（Ctrl+Z）"
+        title={`撤销上一步（${formatShortcut('Z')}）`}
         aria-label="撤销上一步标注"
         className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground/80 transition-colors hover:bg-foreground/10 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
       >
@@ -447,6 +455,7 @@ export function StudioInlineInpaintCanvas({
   }, [hideBrushRing, inpaint.tool])
 
   const canvasRectRef = useRef<DOMRect | null>(null)
+  const maskSnapshotRef = useRef<HTMLCanvasElement | null>(null)
   const lastRingDiaRef = useRef<number>(-1)
   const pinMoveRafRef = useRef<number | null>(null)
   const pinPendingMoveRef = useRef<{ pinId: string; nx: number; ny: number } | null>(null)
@@ -463,6 +472,11 @@ export function StudioInlineInpaintCanvas({
       if (pinMoveRafRef.current !== null) {
         cancelAnimationFrame(pinMoveRafRef.current)
         pinMoveRafRef.current = null
+      }
+      if (maskSnapshotRef.current) {
+        maskSnapshotRef.current.width = 0
+        maskSnapshotRef.current.height = 0
+        maskSnapshotRef.current = null
       }
     }
   }, [])
@@ -486,7 +500,11 @@ export function StudioInlineInpaintCanvas({
     if (redrawRafRef.current !== null) return
     redrawRafRef.current = requestAnimationFrame(() => {
       redrawRafRef.current = null
-      redrawInpaintMaskCanvas(inpaint.overlayCanvasRef.current, [...inpaint.strokes, stroke])
+      redrawInpaintMaskFromSnapshot(
+        inpaint.overlayCanvasRef.current,
+        maskSnapshotRef.current,
+        stroke
+      )
     })
   }
 
@@ -540,8 +558,12 @@ export function StudioInlineInpaintCanvas({
     }
   }
 
+  const activePointerIdRef = useRef<number | null>(null)
+
   const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0 || inpaint.imgLoadError) return
+    if ((e.pointerType === 'mouse' && e.button !== 0) || inpaint.imgLoadError) return
+    const canvas = inpaint.overlayCanvasRef.current
+    if (!canvas || canvas.width === 0 || canvas.height === 0) return
     const pt = getNormalizedPoint(e.clientX, e.clientY, true)
 
     if (inpaint.tool === 'pin') {
@@ -558,8 +580,14 @@ export function StudioInlineInpaintCanvas({
       return
     }
 
+    if (activePointerIdRef.current !== null) return
+    activePointerIdRef.current = e.pointerId
     e.currentTarget.setPointerCapture(e.pointerId)
     updateBrushRingDom(pt.xPx, pt.yPx, pt.rectW)
+    maskSnapshotRef.current = snapshotInpaintMaskCanvas(
+      inpaint.overlayCanvasRef.current,
+      maskSnapshotRef.current
+    )
     const scaleFactor = Math.max(0.6, inpaint.imgSize.w / 640)
     const stroke: InpaintStrokePath = {
       mode: inpaint.tool,
@@ -567,7 +595,11 @@ export function StudioInlineInpaintCanvas({
       points: [{ x: pt.x, y: pt.y }],
     }
     activeStrokeRef.current = stroke
-    redrawInpaintMaskCanvas(inpaint.overlayCanvasRef.current, [...inpaint.strokes, stroke])
+    redrawInpaintMaskFromSnapshot(
+      inpaint.overlayCanvasRef.current,
+      maskSnapshotRef.current,
+      stroke
+    )
   }
 
   const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -576,6 +608,7 @@ export function StudioInlineInpaintCanvas({
       updateBrushRingDom(pt.xPx, pt.yPx, pt.rectW)
     }
 
+    if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return
     const current = activeStrokeRef.current
     if (!current) return
     const lastPt = current.points[current.points.length - 1]
@@ -584,7 +617,14 @@ export function StudioInlineInpaintCanvas({
     scheduleLiveRedraw(current)
   }
 
-  const handleCanvasPointerUp = () => {
+  const handleCanvasPointerUp = (e?: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (e && e.pointerType !== 'mouse') {
+      hideBrushRing()
+    }
+    if (e && activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
+      return
+    }
+    activePointerIdRef.current = null
     const finished = activeStrokeRef.current
     if (!finished) return
     activeStrokeRef.current = null
@@ -597,6 +637,7 @@ export function StudioInlineInpaintCanvas({
   }
 
   const handlePinPointerDown = (pinId: string, e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
     e.stopPropagation()
     e.currentTarget.setPointerCapture(e.pointerId)
     canvasRectRef.current = inpaint.overlayCanvasRef.current?.getBoundingClientRect() ?? null
@@ -638,13 +679,27 @@ export function StudioInlineInpaintCanvas({
     if (draggingPinIdRef.current !== pinId) return
     e.stopPropagation()
     draggingPinIdRef.current = null
+    if (pinMoveRafRef.current !== null) {
+      cancelAnimationFrame(pinMoveRafRef.current)
+      pinMoveRafRef.current = null
+    }
+    const pending = pinPendingMoveRef.current
+    pinPendingMoveRef.current = null
+    if (pending && pending.pinId === pinId) {
+      inpaint.setPins((prev) =>
+        prev.map((p) => (p.id === pending.pinId ? { ...p, nx: pending.nx, ny: pending.ny } : p))
+      )
+    }
     const dragSnap = pinDragSnapshotRef.current
     pinDragSnapshotRef.current = null
     if (dragSnap && dragSnap.pinId === pinId) {
       const movedPin = inpaint.pins.find((p) => p.id === pinId)
+      const finalNx = pending && pending.pinId === pinId ? pending.nx : movedPin?.nx
+      const finalNy = pending && pending.pinId === pinId ? pending.ny : movedPin?.ny
       if (
-        movedPin &&
-        (Math.abs(movedPin.nx - dragSnap.nx) > 0.002 || Math.abs(movedPin.ny - dragSnap.ny) > 0.002)
+        finalNx !== undefined &&
+        finalNy !== undefined &&
+        (Math.abs(finalNx - dragSnap.nx) > 0.002 || Math.abs(finalNy - dragSnap.ny) > 0.002)
       ) {
         inpaint.pushUndoSnapshot(dragSnap.snapshot.strokes, dragSnap.snapshot.pins)
       }
@@ -708,6 +763,7 @@ export function StudioInlineInpaintCanvas({
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerCancel={handleCanvasPointerUp}
+            onLostPointerCapture={handleCanvasPointerUp}
             onPointerLeave={() => {
               canvasRectRef.current = null
               if (!activeStrokeRef.current) hideBrushRing()
@@ -748,12 +804,16 @@ export function StudioInlineInpaintCanvas({
                 onPointerMove={(e) => handlePinPointerMove(pin.id, e)}
                 onPointerUp={(e) => handlePinPointerUp(pin.id, e)}
                 onPointerCancel={(e) => handlePinPointerUp(pin.id, e)}
+                onLostPointerCapture={(e) => handlePinPointerUp(pin.id, e)}
                 style={{
                   left: `${pin.nx * 100}%`,
                   top: `${pin.ny * 100}%`,
                 }}
                 className={cn(
-                  'absolute z-20 flex size-7 -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full border-2 border-white bg-[#D9381E] font-mono text-xs font-extrabold text-white shadow-md transition-transform active:cursor-grabbing',
+                  'absolute z-20 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-[#D9381E] font-mono text-xs font-extrabold text-white shadow-md transition-transform',
+                  inpaint.tool !== 'pin'
+                    ? 'pointer-events-none opacity-75'
+                    : 'cursor-grab active:cursor-grabbing',
                   isFocused ? 'scale-120 ring-4 ring-[#D9381E]/35' : 'hover:scale-110'
                 )}
               >
@@ -797,7 +857,7 @@ export function StudioInlineInpaintDock({
     !s.hydrated ||
     s.showGeneratingState ||
     s.userQueueFull ||
-    (Boolean(s.user) && !s.activeProviderReady)
+    (Boolean(s.user) && (!s.activeProviderReady || !s.activeProfileModeCompatible))
 
   return (
     <div className="atelier-glass rounded-[24px] border-[#D9381E]/35 p-2.5 shadow-[0_12px_40px_rgba(217,56,30,0.08)] sm:p-3 dark:border-[#FF7A63]/35">
@@ -923,12 +983,26 @@ export function StudioInlineInpaintDock({
               ) : !s.user ? (
                 <>
                   <LogInIcon className="size-4 shrink-0" />
-                  <span className="truncate">登录重绘 · {s.activeCost} 积分</span>
+                  <span className="truncate">
+                    {s.providersLoaded && s.activeCost > 0
+                      ? `登录改图 · ${s.activeCost} 积分`
+                      : '登录后局部改图'}
+                  </span>
                 </>
+              ) : s.userQueueFull ? (
+                <span className="truncate">队列已满</span>
+              ) : !s.activeProviderReady ? (
+                <span className="truncate">画笔暂不可用</span>
+              ) : !s.activeProfileModeCompatible ? (
+                <span className="truncate">请换支持改图的画笔</span>
+              ) : s.insufficientCredits ? (
+                <span className="truncate">积分不足（需 {s.activeCost} 积分）</span>
               ) : (
                 <>
                   <SparklesIcon className="size-4 shrink-0" />
-                  <span className="truncate">局部重绘 · {s.activeCost} 积分</span>
+                  <span className="truncate">
+                    {s.activeCost > 0 ? `局部改图 · ${s.activeCost} 积分` : '局部改图'}
+                  </span>
                 </>
               )}
             </span>
@@ -973,20 +1047,30 @@ export function StudioInlineInpaintDock({
               type="button"
               onClick={() => onToggleTray('ratio')}
               className={cn(
-                'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 font-mono text-xs font-medium whitespace-nowrap transition-colors',
+                'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors',
                 effectiveTray === 'ratio'
                   ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                   : 'border-border bg-secondary/50 text-foreground/85 hover:border-foreground/30 hover:text-foreground'
               )}
             >
               <RatioIcon className="size-3.5" />
-              <span>原比例{s.activeResolution ? ` · ${s.activeResolution}` : ''}</span>
+              <span>
+                原比例
+                {s.activeResolution ? (
+                  <>
+                    {' · '}
+                    <span className="font-mono tabular-nums">{s.activeResolution}</span>
+                  </>
+                ) : null}
+              </span>
             </button>
           )}
         </div>
 
-        <span className="hidden font-mono text-xs text-muted-foreground/75 sm:inline">
-          [ ] 调画笔 · Ctrl+Z 撤销 · Esc 退出
+        <span className="hidden text-xs text-muted-foreground/75 sm:inline">
+          <span className="font-mono">[ ]</span> 调画笔 ·{' '}
+          <span className="font-mono">{formatShortcut('Z')}</span> 撤销 ·{' '}
+          <span className="font-mono">Esc</span> 退出
         </span>
       </div>
     </div>

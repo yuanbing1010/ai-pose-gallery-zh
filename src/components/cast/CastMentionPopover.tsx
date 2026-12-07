@@ -16,6 +16,7 @@ import {
 } from '@/lib/castMentions'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
+import { useStudioShallow } from '@/store/studioStore'
 import type { CharacterItemKind, UserCharacterDTO, UserCharacterItemDTO } from '@/types/gallery'
 
 const KIND_SHORT: Record<CharacterItemKind, string> = {
@@ -54,10 +55,18 @@ export function CastMentionPopover({
   placement = 'top',
   className,
 }: CastMentionPopoverProps) {
-  const baseCandidates = useMemo(
-    () => filterMentionCandidates(mention, characters, expandedCharId),
-    [mention, characters, expandedCharId]
-  )
+  const userId = useStudioShallow((s) => s.user?.id ?? null)
+  const baseCandidates = useMemo(() => {
+    if (!open || !mention) {
+      return {
+        mode: 'actors' as const,
+        actors: [] as UserCharacterDTO[],
+        targetActor: null as UserCharacterDTO | null,
+        looks: [] as UserCharacterItemDTO[],
+      }
+    }
+    return filterMentionCandidates(mention, characters, expandedCharId)
+  }, [open, mention, characters, expandedCharId])
 
   const targetActorForDetail =
     open &&
@@ -68,8 +77,8 @@ export function CastMentionPopover({
       : null
 
   const detailQuery = useQuery({
-    queryKey: ['user-character-detail', targetActorForDetail?.id],
-    enabled: Boolean(targetActorForDetail),
+    queryKey: ['user-character-detail', userId, targetActorForDetail?.id],
+    enabled: Boolean(userId && targetActorForDetail),
     staleTime: 20_000,
     queryFn: () => fetchCharacterDetailApi(targetActorForDetail!.id),
   })
@@ -81,10 +90,11 @@ export function CastMentionPopover({
     )
   }, [characters, targetActorForDetail, detailQuery.data])
 
-  const candidates = useMemo(
-    () => filterMentionCandidates(mention, enrichedCharacters, expandedCharId),
-    [mention, enrichedCharacters, expandedCharId]
-  )
+  const candidates = useMemo(() => {
+    if (!open || !mention) return baseCandidates
+    if (enrichedCharacters === characters) return baseCandidates
+    return filterMentionCandidates(mention, enrichedCharacters, expandedCharId)
+  }, [open, mention, baseCandidates, enrichedCharacters, characters, expandedCharId])
 
   const listRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
@@ -104,12 +114,17 @@ export function CastMentionPopover({
     <div
       role="listbox"
       aria-label="选择演员"
+      data-canvas-scrollable="true"
+      data-canvas-interactive="true"
+      onPointerDown={(e) => {
+        e.stopPropagation()
+      }}
       onMouseDown={(e) => {
         // 阻止点击菜单时抢走 textarea 焦点导致光标丢失
         e.preventDefault()
       }}
       className={cn(
-        'atelier-glass absolute z-50 w-[min(340px,calc(100vw-2rem))] overflow-hidden rounded-[18px] border border-border/90 bg-card/96 shadow-[0_14px_40px_rgba(15,13,10,0.18)] backdrop-blur-xl dark:border-white/14 dark:bg-[#191815]/96 dark:shadow-[0_16px_46px_rgba(0,0,0,0.62)]',
+        'atelier-glass absolute z-50 w-[min(340px,calc(100vw-2rem))] overflow-hidden rounded-[18px] border border-border/90 bg-popover/96 shadow-[0_14px_40px_rgba(15,13,10,0.18)] backdrop-blur-xl dark:border-white/14 dark:shadow-[0_16px_46px_rgba(0,0,0,0.62)]',
         positionClass,
         className
       )}

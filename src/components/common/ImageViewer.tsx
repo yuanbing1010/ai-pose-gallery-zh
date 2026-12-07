@@ -48,16 +48,24 @@ export function ImageViewer({ open, onOpenChange, title = '图片大图预览', 
               {title}
             </DialogPrimitive.Title>
             <div className="flex shrink-0 items-center gap-2">
-              {viewportProps.imageUrl && !viewportProps.children && (
-                <a
-                  href={viewportProps.imageUrl}
-                  download={resolvedDownloadName}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-background/90 px-3.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/35 hover:bg-secondary/70"
-                >
-                  <DownloadIcon className="size-3.5" />
-                  <span>下载原图</span>
-                </a>
-              )}
+              {viewportProps.imageUrl && !viewportProps.children && (() => {
+                const isCrossOrigin =
+                  typeof window !== 'undefined' &&
+                  /^https?:\/\//i.test(viewportProps.imageUrl) &&
+                  !viewportProps.imageUrl.startsWith(window.location.origin)
+                return (
+                  <a
+                    href={viewportProps.imageUrl}
+                    download={isCrossOrigin ? undefined : resolvedDownloadName}
+                    target={isCrossOrigin ? '_blank' : undefined}
+                    rel={isCrossOrigin ? 'noopener noreferrer' : undefined}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-background/90 px-3.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/35 hover:bg-secondary/70"
+                  >
+                    <DownloadIcon className="size-3.5" />
+                    <span>下载原图</span>
+                  </a>
+                )
+              })()}
               <DialogPrimitive.Close asChild>
                 <button
                   type="button"

@@ -70,7 +70,7 @@ export const MADLIB_DIMENSIONS: readonly DimensionCatalogEntry[] = [
   {
     dimension: 'outfit',
     label: '穿搭',
-    colorHex: '#C87D20',
+    colorHex: '#9E5E0E',
     zhPatterns: [
       '新中式刺绣长裙',
       '解构西装剪裁',

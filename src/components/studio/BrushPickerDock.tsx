@@ -38,6 +38,10 @@ export interface BrushPickerDockProps {
   onSelectProfile: (providerId: ImageProviderId, profileId: string) => void
   /** 模式兼容校验：默认 'recipe'（需参考图），纯文生图场景传 'prompt' */
   studioMode?: 'recipe' | 'prompt'
+  /** 当前工作流所需参考图张数，用于过滤单图/双图上限画笔 */
+  refCount?: number
+  /** 工作流支持多图自动拼合时放行单图/双图上限校验 */
+  autoStitchSupported?: boolean
   disabled?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -77,6 +81,8 @@ export function BrushPickerDock({
   onSelectProvider,
   onSelectProfile,
   studioMode = 'recipe',
+  refCount,
+  autoStitchSupported = false,
   disabled = false,
   open: controlledOpen,
   onOpenChange,
@@ -165,6 +171,14 @@ export function BrushPickerDock({
     if (!effectiveOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (
+          document.querySelector(
+            '[data-slot="dialog-content"], [role="menu"], [role="listbox"], [data-slot="select-content"]'
+          )
+        ) {
+          return
+        }
+        e.stopPropagation()
         if (!isControlled) setUncontrolledOpen(false)
         onOpenChange?.(false)
       }
@@ -204,7 +218,11 @@ export function BrushPickerDock({
           (m) =>
             m.enabled &&
             m.configured &&
-            getProfileModeCompatibility(m, studioMode, { textFallbackEnabled: false }).compatible
+            getProfileModeCompatibility(m, studioMode, {
+              textFallbackEnabled: false,
+              refCount,
+              autoStitchSupported,
+            }).compatible
         )
     )
     if (!hasCompatible) {
@@ -221,17 +239,25 @@ export function BrushPickerDock({
   const handleSelectProfileSafe = (providerId: ImageProviderId, profileId: string) => {
     const prov = providers.find((p) => p.providerId === providerId)
     const prof = prov?.models.find((m) => m.profileId === profileId)
+    const profCompat = prof
+      ? getProfileModeCompatibility(prof, studioMode, {
+          textFallbackEnabled: false,
+          refCount,
+          autoStitchSupported,
+        })
+      : null
     if (
       !prov?.enabled ||
       !prov.configured ||
       !prof?.enabled ||
       !prof.configured ||
-      !getProfileModeCompatibility(prof, studioMode, { textFallbackEnabled: false }).compatible
+      !profCompat?.compatible
     ) {
       toast.info(
-        studioMode === 'prompt'
-          ? '该画笔仅支持参考图生图，请选择支持文生图的画笔'
-          : '该画笔仅支持纯文字描述，请选择支持参考图的画笔'
+        profCompat?.incompatibleReason ||
+          (studioMode === 'prompt'
+            ? '该画笔仅支持参考图生图，请选择支持文生图的画笔'
+            : '该画笔仅支持纯文字描述，请选择支持参考图的画笔')
       )
       return
     }
@@ -299,7 +325,12 @@ export function BrushPickerDock({
                     onClick={() => setOpen(false)}
                     className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full bg-secondary/80 text-muted-foreground hover:bg-secondary hover:text-foreground"
                   >
-                    <ChevronDownIcon className="size-4" />
+                    <ChevronDownIcon
+                      className={cn(
+                        'size-4 transition-transform',
+                        panelGeom?.placement === 'bottom' && 'rotate-180'
+                      )}
+                    />
                   </button>
                 </div>
 
@@ -311,6 +342,8 @@ export function BrushPickerDock({
                   selectedProfileId={activeProfileId}
                   selectedProfileByProvider={selectedProfileByProvider}
                   studioMode={studioMode}
+                  refCount={refCount}
+                  autoStitchSupported={autoStitchSupported}
                   textFallbackEnabled={false}
                   activeBrushColorHex={activeBrushPalette?.hex}
                   activeBrushGlowHex={activeBrushPalette?.glowHex}

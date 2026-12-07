@@ -78,6 +78,26 @@ export function detectActiveMention(text: string, cursor: number): ActiveMention
   }
 }
 
+const COMPILED_ACTOR_PATTERNS = new WeakMap<
+  readonly UserCharacterDTO[],
+  Array<{ char: UserCharacterDTO; pattern: string }>
+>()
+
+function getCompiledActorPatterns(characters: readonly UserCharacterDTO[]) {
+  let cached = COMPILED_ACTOR_PATTERNS.get(characters)
+  if (!cached) {
+    cached = [...characters]
+      .filter((c) => Boolean(c.name.trim()))
+      .sort((a, b) => b.name.length - a.name.length)
+      .map((char) => ({
+        char,
+        pattern: `@${escapeRegExp(char.name)}(?:/([^\\s@，。！？、；：,.!?;:()（）\\[\\]【】]+))?`,
+      }))
+    COMPILED_ACTOR_PATTERNS.set(characters, cached)
+  }
+  return cached
+}
+
 /**
  * 从文本中按出现顺序提取去重后的 @演员 引用（最长名字优先，避免 @林雾 与 @林雾_古风 互相截断）。
  */
@@ -89,9 +109,7 @@ export function extractMentionedActors(
 ): ActiveCastMention[] {
   if (!text || !text.includes('@') || characters.length === 0) return []
 
-  const sortedByNameLen = [...characters]
-    .filter((c) => Boolean(c.name.trim()))
-    .sort((a, b) => b.name.length - a.name.length)
+  const compiledActors = getCompiledActorPatterns(characters)
 
   const hits: Array<{
     start: number
@@ -104,9 +122,9 @@ export function extractMentionedActors(
   const isOccupied = (start: number, end: number) =>
     occupiedRanges.some(([s, e]) => start < e && end > s)
 
-  for (const char of sortedByNameLen) {
-    const escaped = escapeRegExp(char.name)
-    const re = new RegExp(`@${escaped}(?:/([^\\s@，。！？、；：,.!?;:()（）\\[\\]【】]+))?`, 'g')
+  for (const { char, pattern } of compiledActors) {
+    if (!text.includes(char.name)) continue
+    const re = new RegExp(pattern, 'g')
     let match: RegExpExecArray | null
     while ((match = re.exec(text)) !== null) {
       const start = match.index
@@ -188,6 +206,7 @@ export function toCastReferenceInputs(
   return mentions.map((m) => ({
     characterId: m.character.id,
     ...(m.isDefaultAnchor ? {} : m.itemId ? { itemId: m.itemId } : {}),
+    ...(m.imageUrl ? { imageUrl: m.imageUrl } : {}),
   }))
 }
 
@@ -209,31 +228,46 @@ export function insertActorMention(
 
 export function removeActorMention(text: string, actorName: string): string {
   const escaped = escapeRegExp(actorName)
-  const re = new RegExp(`@${escaped}(?:/[^\\s@，。！？、；：,.!?;:()（）\\[\\]【】]+)?\\s?`, 'g')
-  return text.replace(re, '').replace(/\s{2,}/g, ' ').trimStart()
+  const re = new RegExp(
+    `(^|[^A-Za-z0-9._-])@${escaped}(?:/[^\\s@，。！？、；：,.!?;:()（）\\[\\]【】]+|(?![A-Za-z0-9_\\-\u4e00-\u9fff]))[ \\t]?`,
+    'g'
+  )
+  return text
+    .replace(re, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/^[ \t]+/gm, (m, offset) => (offset === 0 ? '' : m))
 }
+
+let cachedRecentMap: Record<string, number> | null = null
 
 function readRecentMap(): Record<string, number> {
   if (typeof window === 'undefined') return {}
+  if (cachedRecentMap !== null) return cachedRecentMap
   try {
     const raw = window.localStorage.getItem(RECENT_CAST_STORAGE_KEY)
-    if (!raw) return {}
+    if (!raw) {
+      cachedRecentMap = {}
+      return cachedRecentMap
+    }
     const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {}
+    cachedRecentMap = parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {}
+    return cachedRecentMap
   } catch {
-    return {}
+    cachedRecentMap = {}
+    return cachedRecentMap
   }
 }
 
 export function recordRecentActorUse(characterId: string): void {
   if (typeof window === 'undefined' || !characterId) return
   try {
-    const map = readRecentMap()
-    map[characterId] = Date.now()
+    const map = { ...readRecentMap(), [characterId]: Date.now() }
     const entries = Object.entries(map)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 40)
-    window.localStorage.setItem(RECENT_CAST_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)))
+    const pruned = Object.fromEntries(entries)
+    cachedRecentMap = pruned
+    window.localStorage.setItem(RECENT_CAST_STORAGE_KEY, JSON.stringify(pruned))
   } catch {
     // ignore storage errors
   }
@@ -257,7 +291,7 @@ const MENTION_KIND_SHORT: Record<CharacterItemKind, string> = {
   sheet: '设定图',
   costume: '服装',
   sticker: '表情包',
-  work: '剧照',
+  work: '作品',
   other: '其他',
 }
 
@@ -276,15 +310,13 @@ export function filterMentionCandidates(
     }
   }
 
-  const slashTarget = mention.hasLookSlash
-    ? sorted.find(
-        (c) => c.name.toLowerCase() === mention.actorQuery.trim().toLowerCase()
-      ) ??
-      sorted.find((c) =>
-        c.name.toLowerCase().includes(mention.actorQuery.trim().toLowerCase())
-      ) ??
-      null
-    : null
+  const actorQ = mention.actorQuery.trim().toLowerCase()
+  const slashTarget =
+    mention.hasLookSlash && actorQ
+      ? sorted.find((c) => c.name.toLowerCase() === actorQ) ??
+        sorted.find((c) => c.name.toLowerCase().includes(actorQ)) ??
+        null
+      : null
 
   const expandedTarget =
     slashTarget ??

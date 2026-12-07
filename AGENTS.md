@@ -6,7 +6,11 @@
 
 `ai-pose-gallery-zh`（品牌名 **CASTDECK**）是一个**平等、多入口的 AI 视觉创作平台**（详见 `docs/PRODUCT-VISION-AND-ROADMAP.md`）：
 
-- **产品定位铁律（去三轨化、去配方中心化）**：底层收敛为 `Generate(prompt)`（纯文生图）与 `Edit(images[1..N], prompt)`（参考图转绘与编辑）；上层按创作意图平等承载 **灵感画廊（`/gallery`）**、**AI 创作台（`/studio`：自由文生图 / 参考图转绘编辑 / 角色配方平权）**、**无限画布（`/canvas`）**、**灵感拆图（`/extract`）** 与 **物理素材/盲盒工坊（`/poses`、`/costumes`、`/portraits`、`/blindbox`）**。**严禁在首页、导航或新增交互设计中继续把「三轨角色配方」当作全站重心或必经流程**（`RecipeDock` 仅作为素材库与盲盒的按需工具）。
+- **产品定位铁律（去三轨化、去配方中心化）**：底层收敛为 `Generate(prompt)`（纯文生图）与 `Edit(images[1..N], prompt)`（参考图转绘与编辑）；上层按创作意图平等承载 **画廊（`/gallery`）**、**创作台（`/studio`：自由文生图 / 参考图转绘编辑 / 角色配方平权）**、**工坊（`/extract` 逆向拆图、`/inpaint` 局部改图、`/character-sheet` 角色设定、`/stickers` 表情包、`/group-shot` 多人合影、`/canvas` 无限画布）**、**素材库（`/poses`、`/costumes`、`/portraits`、`/blindbox`）** 与 **我的（`/works` 我的作品、`/cast` 我的演员卡、`/vault` 我的素材）**。**严禁在首页、导航或新增交互设计中继续把「三轨角色配方」当作全站重心或必经流程**（`RecipeDock` 仅作为素材库与盲盒的按需工具）。
+- **跨会话共识与防漂移铁律（SSOT，强制）**：
+  - 全站页面规范名称、路径与图标以 `src/components/layout/nav.ts` 为唯一真相源，顶栏 5 项分组（`画廊` / `创作台` / `工坊 ▾` / `素材库 ▾` / `我的 ▾`）以 `src/components/layout/ShowcaseNavbar.tsx` 为准。
+  - **禁止以旧文档反杀新代码**：当 `AGENTS.md`、`DESIGN.md`、`.agents/skills/*/SKILL.md` 或 `docs/` 中的名称/交互描述与现行代码（尤其是 `nav.ts`）冲突时，严禁直接按旧文档把代码改回去；必须先核对 `nav.ts` 与 `git log`，有疑问先向用户确认。
+  - **改命名/改架构必须同步记忆面**：凡变更页面命名、路由拆分、导航分组或核心交互边界，结束前必须同步更新 `nav.ts`、`AGENTS.md`、`DESIGN.md`、对应 `.agents/skills/castdeck-*-maintainer/SKILL.md` 与 `index.html`，并跨代码+规则+技能全目录 grep 校验无旧称残留。
 - React 19 + TypeScript 7 + Vite 8 单页应用，TanStack Router / TanStack Query、Tailwind CSS 4、shadcn/ui。
 - 图库元数据为静态 JSON + 本地图片（约 12,000 张，仓库约 1.1 GB）；用户体系、积分账本、卡密、模型配置与生成任务保存在 **Cloudflare D1**，上传参考图与生成作品保存在 **Cloudflare R2**。
 - 后端由 `worker.ts` + `server/`（Hono）运行在 **Cloudflare Workers** 上，统一在服务端使用加密存储的厂商 API Key 代调 Google Gemini、OpenAI GPT Image、xAI Grok Imagine（支持官方与中转站，已下线前端直连代理与浏览器本地 ComfyUI 通道）。
@@ -53,7 +57,7 @@ python scripts/import_shisei_costumes.py      # 更新 Shisei 中国历代服装
 | `server/` | Cloudflare Workers 后端（Hono 路由、PBKDF2/AES-GCM 加密、D1 原子积分账本、R2 文件读写、4 家 AI 模型代调） |
 | `migrations/` | Cloudflare D1 SQL 迁移脚本（`0001_init.sql`） |
 | `worker.ts` / `wrangler.jsonc` | Cloudflare Worker 入口与 D1 (`DB`) / R2 (`BUCKET`) / 静态资源 (`ASSETS`) 绑定配置 |
-| `src/routes/` | 页面路由：`index` 首页、`gallery` 灵感画廊、`studio` AI 创作台、`canvas` 无限画布、`extract` 灵感拆图、`poses`、`costumes`、`portraits`、`blindbox`、`guide`、`admin.login`、`admin.index`、`admin.jobs.$jobId`；`__root.tsx` 是整体布局 |
+| `src/routes/` | 页面路由：`index` 首页、`gallery` 画廊、`studio` 创作台、`extract` 逆向拆图、`inpaint` 局部改图、`character-sheet` 角色设定、`stickers` 表情包、`group-shot` 多人合影、`canvas` 无限画布、`poses` / `costumes` / `portraits` / `blindbox` 素材库、`works` 我的作品、`cast` 我的演员卡、`vault` 我的素材、`status`、`admin.*`；`__root.tsx` 是整体布局 |
 | `src/api/gallery.ts` | React Query 查询、姿势分组与图库筛选辅助 |
 | `src/lib/apiClient.ts` | 前端 `/api/*` 请求与 SSE 生成流解析客户端 |
 | `src/store/studioStore.tsx` | 登录态、积分余额、平台配置、云端作品历史、草稿配方（IndexedDB 草稿 + localStorage 偏好） |
@@ -104,7 +108,7 @@ python scripts/import_shisei_costumes.py      # 更新 Shisei 中国历代服装
   - **响应式**：用户可见文案使用简体中文；布局同时考虑桌面与手机（容器查询 `@container` / `@lg/...`）。
   - **组件头部信息排布**：整站保持行为与视觉逻辑统一——一般情况下，组件/区块的**左上方**放置标题与操作按钮，**右上方**放置所选名称、状态或说明文字。
   - **工作室模型、提示词与积分展示约定（强约束，勿返工）**：
-    - **严禁在任何用户端前端页面、弹窗（含工作台、云端作品集、任务详情、筛选器、进度提示等）及非管理员 API 返回中出现旧画师花名**（`STUDIO_ARTISTS` 中的 `白匣造物主`、`星舰造像师`、`蕉糖幻想家`、`缪斯织梦师`、`旋梦造境师` / `artist.name`）、**底层上游技术模型 ID** 与**内部生图提示词/编译指令**（`prompt`、`输入内容与提示词`、`查看指令`、`展开完整提示词` 等）。用户端统一公开**模型系列名**（`PROVIDER_MODEL_LABELS`：`GPT` / `Grok` / `Banana` / `Muse` / `Seedream` 及对应系列全称）、管理员配置的画笔名称（`profileName` / `displayName`）、用户自选的配方摘要（`recipeSummary`）与补充细节（`sceneNote`）。
+    - **严禁在任何用户端前端页面、弹窗（含工作台、我的作品、任务详情、筛选器、进度提示等）及非管理员 API 返回中出现旧画师花名**（`STUDIO_ARTISTS` 中的 `白匣造物主`、`星舰造像师`、`蕉糖幻想家`、`缪斯织梦师`、`旋梦造境师` / `artist.name`）、**底层上游技术模型 ID** 与**内部生图提示词/编译指令**（`prompt`、`输入内容与提示词`、`查看指令`、`展开完整提示词` 等）。用户端统一公开**模型系列名**（`PROVIDER_MODEL_LABELS`：`GPT` / `Grok` / `Banana` / `Muse` / `Seedream` 及对应系列全称）、管理员配置的画笔名称（`profileName` / `displayName`）、用户自选的配方摘要（`recipeSummary`）与补充细节（`sceneNote`）。
     - 精灵选择卡片中**禁止在精灵头顶压铭牌遮挡动画**；模型短名统一放在精灵脚下单行 `truncate` 展示，下方画笔快捷槽仅用紧凑色阶宝石胶囊指示，避免窄卡文字堆叠溢出；**单次生成积分费用仅在最底部的生成主按钮上展示**，禁止在精灵卡片、画笔胶囊、面板右上角等各处散落显示积分费用。
   - **用户端文案、门户体验与展示素材约定（强约束，勿返工）**：
     - **做出来，不要说出来（单一命名 + 零碎碎念）**：用户端界面不是设计稿或开发文档。**严禁在标题、副标题、标签或提示条中解释设计思路、动效手法、前后端实现细节或写括号说明书**（如「AI 画纯图，前端叠字」「全纯前端实时生效，0 积分」「单选 / 可任意多选」「01 · / 02 ·」等）；**同一功能或概念在导航、页头、按钮与模块内必须只用一个规范名称**，禁止同义多称呼。
@@ -119,8 +123,12 @@ python scripts/import_shisei_costumes.py      # 更新 Shisei 中国历代服装
       3. **最窄容器与像素尺寸核算**：公共浮层/弹窗必须验证最窄调用方容器（防被窄栏宽度或 `overflow-hidden` 裁切，必要时 Portal 独立宽度）；按钮/徽章/关闭图标须核对实际高度与垂直居中，严禁把小控件撑爆容器。
       4. **跨媒介/跨场景防误伤**：编写通用生图 Prompt 模板时，必须同时检验写实摄影、二次元插画、3D 与不同性别场景，严禁把单一媒介偏向词（如 `illustration rendering`）写进通用默认模板。
       5. **横向巡检通读全区块**：执行“统一检查同类组件”时，禁止只靠 grep 扫标题行敷衍了事，必须通读每个目标组件的顶栏、主体、底栏与弹层完整交互。
-      6. **拒绝在通用图片下方平铺专用工具栏（工具拉数据，而非图推工具）**：严禁在通用成片、拆图结果、素材库弹窗或合影底部无脑平铺「角色设定 / 表情包 / 多人合影 / 灵感拆图 / 存入演员卡」等跨页工具入口（风景/海报/合影与单人角色工具语义割裂）。跨工具复用优先由目标工具页的统一选图器（读取云端作品集 / 演员卡 / 我的素材）主动拉取；仅在明确单人角色上下文（如单 `@演员` 成片归档，或 `WorkDetailDialog` / `CanvasNodeCard` 的 `···` 二级折叠菜单）克制提供。
-  - **AI 工具页边界与生图参数设计约定**：
+      6. **拒绝在通用图片下方平铺专用工具栏（工具拉数据，而非图推工具）**：严禁在通用成片、拆图结果、素材库弹窗或合影底部无脑平铺「角色设定 / 表情包 / 多人合影 / 逆向拆图 / 存入演员卡」等跨页工具入口（风景/海报/合影与单人角色工具语义割裂）。跨工具复用优先由目标工具页的统一选图器（读取我的作品 / 我的演员卡 / 我的素材）主动拉取；仅在明确单人角色上下文（如单 `@演员` 成片归档，或 `WorkDetailDialog` / `CanvasNodeCard` 的 `···` 二级折叠菜单）克制提供。
+      7. **跨页 URL 参数与会话交接闭环**：通过 `?source=` / `?cast=` / `?characterId=` / `?forge=` 接力状态时，未登录须先拦截认证；手动换图或切换主体 ID 时必须重置关联旧成图/旧版本防止串卡；站内含 `?query` 的动态跳转路径（如通知 `linkPath`）一律使用 `navigate({ href })` 而非 `navigate({ to })`。
+      8. **单一业务口径下沉与语义色校验**：画笔模式兼容、参考图上限（含 `@演员`）、排队 `aheadCount`（`0` 时不显示「前方 0 项」）与轮询容错（401/403/404 立刻中止 + 连续网络错误熔断）必须保持前后端及抽屉/主流程口径一致；禁止使用未在 `src/index.css` 声明的语义色类，暗色 `.dark` 全局底色与组件硬编码色温须严格对齐 `DESIGN.md` 暖黑曜石体系（禁止冷蓝灰 `#16161a` / `#212128` / `#232328`），浅色金字须用 `#855B00` 保障 AA 对比度。
+      9. **账号切换与缓存隔离铁律**：所有用户态 React Query 键必须包含 `user?.id`（禁止仅用布尔 `Boolean(user)`）；登出、切号、401 失效或过期会话重载时必须同步清空用户态 Query 缓存、IndexedDB/sessionStorage 草稿与弹窗流水/通知状态，防止跨号串图或卡死在「生成中…」。
+      10. **React 19 严格模式与弹窗状态防坑**：禁止在 `setState` 更新器内执行 `ref.push` / 触发其他 `setState` 副作用；禁止用 `useState(open)` 做 `open !== prevOpen` 同步（首屏 `open=true` 时永不触发，应从初始 props 初始化或按参数签名同步）；`snapshot.localEdit`（局部改图）作品未保存蒙版与图钉坐标，禁止开放整图「套用 / 重新生成」以免误扣积分。
+  - **工坊页边界与生图参数设计约定**：
     - **独立工具各自成页**：创作意图独立的工具（如 `角色设定` `/character-sheet` 与 `表情包` `/stickers`）应拆分为独立路由与导航项，通过 `?source=` 等 URL 参数跨页流转，不要用 Tab 硬拼在同一页。
     - **参数正交、原子且忠实原图**：生图选项必须完全正交、不可跨组重叠，子选项保持单一原子且男女通用（**禁止 `A与B` 捆绑**，如「手部与美甲」导致给无美甲或男性角色凭空加戏）；当某维度对当前模式不适用时（如半身视图的全身站姿）应明确置灰并在 Prompt 中剔除。
     - **尊重生图模型实际能力与安全边界**：优先提供高成功率规格（舍弃单格过小必糊的凑数选项，避免对肢体可能越界的整图做机械等分裁切）；编译英文 Prompt 时严禁使用易触发上游安全审核误杀的脱衣/内搭类措辞（如 `coat-off` / `inner layer`）；上传超大参考图前应压缩至合适分辨率以降低超时率。
@@ -146,7 +154,7 @@ pnpm lint
 
 - 管理员初始化/登录、厂商加密配置保存（不泄漏密钥）、用户注册/登录、卡密兑换与手动调积分。
 - 管理端独立会话（`/admin/login`、`pose_atlas_admin_sid`）与 11 个管理分区（`overview`/`users`/`redeem`/`suppliers`/`api`/`jobs`/`styles`/`access`/`prompts`/`sanitize`/`descriptions`）的权限校验、筛选分页及未保存离开提醒正常。
-- 生图失败自动全额退还积分、R2 文件仅本人/管理员可访问、跨设备云端作品集列表与对比正常。
+- 生图失败自动全额退还积分、R2 文件仅本人/管理员可访问、跨设备「我的作品」（`/works` 与创作台作品弹窗）列表与对比正常。
 - 部署构建用 `bash scripts/build.sh`，确认 `dist/` 包含 `data/thumbs/img`，并留意 Cloudflare 的单文件 25 MiB、文件数 20,000 限制。
 
 ## 参考文档

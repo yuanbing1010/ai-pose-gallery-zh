@@ -22,10 +22,6 @@ import {
   XCircleIcon,
   XIcon,
 } from 'lucide-react'
-import collectorScriptTemplate from '../../../../scripts/castdeck-gallery-collector.user.js?raw'
-
-const COLLECTOR_SCRIPT_VERSION =
-  collectorScriptTemplate.match(/@version\s+([^\s]+)/)?.[1] || '1.5.0'
 import { AdminPagination } from '@/components/admin/AdminPrimitives'
 import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import { SourcePlatformLogo } from '@/components/gallery/SourcePlatformIcon'
@@ -79,12 +75,18 @@ import {
   updateAdminGalleryItemApi,
   updateAdminXSyncSourceApi,
   type AdminGalleryBatchEditPatch,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
+import { invalidateExternalGalleryCaches } from '@/api/gallery'
 import { toast } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
-import { GALLERY_CATEGORIES } from '../../../../shared/studio'
+import {
+  COSTUME_MATERIAL_CATEGORIES,
+  GALLERY_CATEGORIES,
+  POSE_MATERIAL_CATEGORIES,
+} from '../../../../shared/studio'
 import type {
   AdminGalleryStatsSummary,
+  GalleryAssetTarget,
   GalleryCommentDTO,
   GalleryCreationKind,
   GalleryItemDTO,
@@ -139,6 +141,35 @@ const KIND_LABELS: Record<GalleryCreationKind, string> = {
   recipe: '角色配方',
 }
 
+const ASSET_TARGET_LABELS: Record<GalleryAssetTarget, string> = {
+  gallery: '公共画廊',
+  costume: '服装库',
+  pose: '姿势库',
+}
+
+function getCategoryOptionsForTarget(
+  target: GalleryAssetTarget,
+  currentValue?: string
+): string[] {
+  const base: readonly string[] =
+    target === 'costume'
+      ? COSTUME_MATERIAL_CATEGORIES
+      : target === 'pose'
+        ? POSE_MATERIAL_CATEGORIES
+        : GALLERY_CATEGORIES
+  const clean = (currentValue || '').trim()
+  if (clean && !base.includes(clean)) {
+    return [clean, ...base]
+  }
+  return [...base]
+}
+
+function getDefaultCategoryForTarget(target: GalleryAssetTarget): string {
+  if (target === 'costume') return '日常穿搭'
+  if (target === 'pose') return '站姿'
+  return '时尚写真'
+}
+
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -169,6 +200,7 @@ export function AdminGalleryTab({
 
   // 审核列表状态
   const [statusFilter, setStatusFilter] = useState<'all' | GalleryItemStatus>('all')
+  const [assetTargetFilter, setAssetTargetFilter] = useState<'all' | GalleryAssetTarget>('all')
   const [sourceFilter, setSourceFilter] = useState<'all' | GalleryItemSourceType>('all')
   const [kindFilter, setKindFilter] = useState<'all' | GalleryCreationKind>('all')
   const [searchInput, setSearchInput] = useState('')
@@ -189,6 +221,7 @@ export function AdminGalleryTab({
   const [batchEditOpen, setBatchEditOpen] = useState(false)
   const [batchEditSaving, setBatchEditSaving] = useState(false)
   const [batchStatus, setBatchStatus] = useState<'__keep__' | GalleryItemStatus>('__keep__')
+  const [batchAssetTarget, setBatchAssetTarget] = useState<'__keep__' | GalleryAssetTarget>('__keep__')
   const [batchCategory, setBatchCategory] = useState<string>('__keep__')
   const [batchAspectRatio, setBatchAspectRatio] = useState<'__keep__' | StudioAspectRatio>('__keep__')
   const [batchCreationKind, setBatchCreationKind] = useState<'__keep__' | 't2i' | 'i2i_redraw' | 'visual_ref'>('__keep__')
@@ -208,6 +241,7 @@ export function AdminGalleryTab({
 
   // 编辑弹窗
   const [editTarget, setEditTarget] = useState<GalleryItemDTO | null>(null)
+  const [editAssetTarget, setEditAssetTarget] = useState<GalleryAssetTarget>('gallery')
   const [editTitle, setEditTitle] = useState('')
   const [editPromptText, setEditPromptText] = useState('')
   const [editCreationKind, setEditCreationKind] = useState<GalleryCreationKind>('t2i')
@@ -309,6 +343,7 @@ export function AdminGalleryTab({
   }, [])
 
   useEffect(() => {
+    if (section !== 'moderation') return
     let active = true
     const timer = window.setTimeout(() => {
       if (!active) return
@@ -316,6 +351,7 @@ export function AdminGalleryTab({
       onLoadingChange(true)
       void fetchAdminGalleryApi({
         status: statusFilter,
+        assetTarget: assetTargetFilter,
         source: sourceFilter,
         kind: kindFilter,
         q: searchQuery,
@@ -367,7 +403,7 @@ export function AdminGalleryTab({
       active = false
       window.clearTimeout(timer)
     }
-  }, [onLoadingChange, searchQuery, sourceFilter, kindFilter, statusFilter, offset, reloadTick, localRefreshTick])
+  }, [section, onLoadingChange, searchQuery, assetTargetFilter, sourceFilter, kindFilter, statusFilter, offset, reloadTick, localRefreshTick])
 
   useEffect(() => {
     if (section !== 'x_sources' && section !== 'import_x') return
@@ -416,7 +452,7 @@ export function AdminGalleryTab({
         .finally(() => {
           if (active) setLoadingComments(false)
         })
-    }, 0)
+    }, commentSearch ? 280 : 0)
     return () => {
       active = false
       window.clearTimeout(timer)
@@ -487,6 +523,7 @@ export function AdminGalleryTab({
   const openBatchEditDialog = () => {
     if (selectedIds.length === 0 || batchBusy) return
     setBatchStatus('__keep__')
+    setBatchAssetTarget('__keep__')
     setBatchCategory('__keep__')
     setBatchAspectRatio('__keep__')
     setBatchCreationKind('__keep__')
@@ -511,6 +548,7 @@ export function AdminGalleryTab({
   )
   const batchChangedFieldCount =
     Number(batchStatus !== '__keep__') +
+    Number(batchAssetTarget !== '__keep__') +
     Number(batchCategory !== '__keep__') +
     Number(batchAspectRatio !== '__keep__') +
     Number(batchCreationKind !== '__keep__') +
@@ -532,6 +570,7 @@ export function AdminGalleryTab({
       patch.title = batchTitle.trim()
     }
     if (batchStatus !== '__keep__') patch.status = batchStatus
+    if (batchAssetTarget !== '__keep__') patch.assetTarget = batchAssetTarget
     if (batchCategory !== '__keep__') patch.category = batchCategory
     if (batchAspectRatio !== '__keep__') patch.aspectRatio = batchAspectRatio
     if (batchCreationKind !== '__keep__') patch.creationKind = batchCreationKind
@@ -563,6 +602,7 @@ export function AdminGalleryTab({
         patch,
       })
       toast.success(`已批量编辑并保存 ${res.affected} 条画廊作品`)
+      invalidateExternalGalleryCaches()
       setBatchEditOpen(false)
       clearSelection()
       await loadGallery()
@@ -610,14 +650,21 @@ export function AdminGalleryTab({
   }
 
   const openEditDialog = (item: GalleryItemDTO) => {
+    const resolvedTarget: GalleryAssetTarget =
+      item.assetTarget === 'costume' || item.assetTarget === 'pose' ? item.assetTarget : 'gallery'
     setEditTarget(item)
+    setEditAssetTarget(resolvedTarget)
     setEditTitle(item.title)
     setEditPromptText(item.promptText)
     setEditCreationKind(item.creationKind)
-    const normalizedCat = (GALLERY_CATEGORIES as readonly string[]).includes(item.category)
-      ? item.category
-      : '时尚写真'
-    setEditCategory(normalizedCat)
+    const fallbackCat = getDefaultCategoryForTarget(resolvedTarget)
+    const resolvedCat =
+      resolvedTarget === 'gallery'
+        ? (GALLERY_CATEGORIES as readonly string[]).includes(item.category)
+          ? item.category
+          : fallbackCat
+        : (item.category || '').trim() || fallbackCat
+    setEditCategory(resolvedCat)
     setEditProfileName(item.profileName || '')
     setEditAspectRatio(item.aspectRatio)
     setEditFeatured(item.isFeatured)
@@ -651,6 +698,7 @@ export function AdminGalleryTab({
     try {
       await updateAdminGalleryItemApi(editTarget.id, {
         title: editTitle.trim(),
+        assetTarget: editAssetTarget,
         ...(editTarget.sourceType !== 'user_recipe'
           ? {
               creationKind: editCreationKind,
@@ -663,7 +711,8 @@ export function AdminGalleryTab({
         isFeatured: editFeatured,
         status: editStatus,
       })
-      toast.success('画廊作品信息已保存')
+      invalidateExternalGalleryCaches()
+      toast.success('作品信息已保存')
       setEditTarget(null)
       await loadGallery()
     } catch (err) {
@@ -1110,18 +1159,23 @@ export function AdminGalleryTab({
 
   const buildPersonalizedCollectorScript = async () => {
     const currentOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173'
-    const keyRes = await fetchAdminCollectorKeyApi()
+    const [{ default: collectorScriptTemplate }, keyRes] = await Promise.all([
+      import('../../../../scripts/castdeck-gallery-collector.user.js?raw'),
+      fetchAdminCollectorKeyApi(),
+    ])
+    const version = collectorScriptTemplate.match(/@version\s+([^\s]+)/)?.[1] || '1.5.0'
     return {
       code: collectorScriptTemplate
         .replace(/__CASTDECK_ORIGIN__/g, currentOrigin)
         .replace(/__CASTDECK_INGEST_KEY__/g, keyRes.key || ''),
       key: keyRes.key || '',
+      version,
     }
   }
 
   const handleDownloadCollectorScript = async () => {
     try {
-      const { code } = await buildPersonalizedCollectorScript()
+      const { code, version } = await buildPersonalizedCollectorScript()
       const blob = new Blob([code], { type: 'application/javascript;charset=utf-8' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -1131,7 +1185,7 @@ export function AdminGalleryTab({
       URL.revokeObjectURL(url)
       setIngestKeyConfigured(true)
       toast.success(
-        `已下载油猴脚本 v${COLLECTOR_SCRIPT_VERSION}（已自动内置当前站点地址与采集密钥，安装即用）`
+        `已下载油猴脚本 v${version}（已自动内置当前站点地址与采集密钥，安装即用）`
       )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '生成脚本失败')
@@ -1140,11 +1194,11 @@ export function AdminGalleryTab({
 
   const handleCopyCollectorScript = async () => {
     try {
-      const { code } = await buildPersonalizedCollectorScript()
+      const { code, version } = await buildPersonalizedCollectorScript()
       await navigator.clipboard.writeText(code)
       setIngestKeyConfigured(true)
       toast.success(
-        `已复制油猴脚本 v${COLLECTOR_SCRIPT_VERSION} 源码（已内置站点地址与采集密钥）`
+        `已复制油猴脚本 v${version} 源码（已内置站点地址与采集密钥）`
       )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '复制脚本失败')
@@ -1454,6 +1508,33 @@ export function AdminGalleryTab({
 
             <div className="flex flex-wrap items-center gap-2">
               <Select
+                value={assetTargetFilter}
+                onValueChange={(v) => {
+                  setAssetTargetFilter(v as 'all' | GalleryAssetTarget)
+                  setOffset(0)
+                  clearSelection()
+                }}
+              >
+                <SelectTrigger className={cn(ADMIN_SELECT_CLS, 'w-32')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="rounded-none">
+                  <SelectItem value="all" className="text-xs">
+                    全部去向
+                  </SelectItem>
+                  <SelectItem value="gallery" className="text-xs">
+                    公共画廊
+                  </SelectItem>
+                  <SelectItem value="costume" className="text-xs">
+                    服装库 ({stats?.costume ?? 0})
+                  </SelectItem>
+                  <SelectItem value="pose" className="text-xs">
+                    姿势库 ({stats?.pose ?? 0})
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select
                 value={sourceFilter}
                 onValueChange={(v) => {
                   setSourceFilter(v as 'all' | GalleryItemSourceType)
@@ -1694,6 +1775,11 @@ export function AdminGalleryTab({
                         >
                           {STATUS_LABELS[item.status]}
                         </span>
+                        {item.assetTarget === 'costume' || item.assetTarget === 'pose' ? (
+                          <span className="border border-sky-700 bg-sky-500/10 px-1.5 py-0.5 text-xs font-semibold text-sky-800 dark:text-sky-300">
+                            {ASSET_TARGET_LABELS[item.assetTarget]}
+                          </span>
+                        ) : null}
                         {item.sourcePlatform === 'x' || item.sourcePlatform === 'linux_do' ? (
                           <span className="inline-flex items-center justify-center border border-border px-1.5 py-0.5">
                             <SourcePlatformLogo platform={item.sourcePlatform} />
@@ -1734,6 +1820,8 @@ export function AdminGalleryTab({
                                 <img
                                   src={item.xAuthorAvatar}
                                   alt={author.primary}
+                                  loading="lazy"
+                                  decoding="async"
                                   referrerPolicy="no-referrer"
                                   className="size-4 object-cover"
                                 />
@@ -3219,13 +3307,38 @@ export function AdminGalleryTab({
                   </Select>
                 </div>
                 <div className="space-y-1">
+                  <Label className="text-xs font-semibold">入库去向</Label>
+                  <Select
+                    value={editAssetTarget}
+                    onValueChange={(v) => {
+                      const next = v as GalleryAssetTarget
+                      setEditAssetTarget(next)
+                      const opts = getCategoryOptionsForTarget(next)
+                      if (!opts.includes(editCategory)) {
+                        setEditCategory(getDefaultCategoryForTarget(next))
+                      }
+                    }}
+                  >
+                    <SelectTrigger className={ADMIN_SELECT_CLS}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="rounded-none">
+                      {(['gallery', 'costume', 'pose'] as const).map((t) => (
+                        <SelectItem key={t} value={t} className="text-xs">
+                          {ASSET_TARGET_LABELS[t]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
                   <Label className="text-xs font-semibold">分类</Label>
                   <Select value={editCategory} onValueChange={setEditCategory}>
                     <SelectTrigger className={ADMIN_SELECT_CLS}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent className="rounded-none">
-                      {GALLERY_CATEGORIES.map((cat) => (
+                      {getCategoryOptionsForTarget(editAssetTarget, editCategory).map((cat) => (
                         <SelectItem key={cat} value={cat} className="text-xs">
                           {cat}
                         </SelectItem>
@@ -3432,6 +3545,37 @@ export function AdminGalleryTab({
               </div>
 
               <div className="space-y-1">
+                <Label className="text-xs font-semibold">入库去向</Label>
+                <Select
+                  value={batchAssetTarget}
+                  onValueChange={(v) => {
+                    const next = v as '__keep__' | GalleryAssetTarget
+                    setBatchAssetTarget(next)
+                    if (next !== '__keep__' && batchCategory !== '__keep__') {
+                      const opts = getCategoryOptionsForTarget(next)
+                      if (!opts.includes(batchCategory)) {
+                        setBatchCategory('__keep__')
+                      }
+                    }
+                  }}
+                >
+                  <SelectTrigger className={ADMIN_SELECT_CLS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-none">
+                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                      保持原样
+                    </SelectItem>
+                    {(['gallery', 'costume', 'pose'] as const).map((t) => (
+                      <SelectItem key={t} value={t} className="text-xs">
+                        {ASSET_TARGET_LABELS[t]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
                 <Label className="text-xs font-semibold">分类</Label>
                 <Select value={batchCategory} onValueChange={setBatchCategory}>
                   <SelectTrigger className={ADMIN_SELECT_CLS}>
@@ -3441,7 +3585,13 @@ export function AdminGalleryTab({
                     <SelectItem value="__keep__" className="text-xs text-muted-foreground">
                       保持原样
                     </SelectItem>
-                    {GALLERY_CATEGORIES.map((cat) => (
+                    {getCategoryOptionsForTarget(
+                      batchAssetTarget !== '__keep__'
+                        ? batchAssetTarget
+                        : assetTargetFilter !== 'all'
+                          ? assetTargetFilter
+                          : 'gallery'
+                    ).map((cat) => (
                       <SelectItem key={cat} value={cat} className="text-xs">
                         {cat}
                       </SelectItem>

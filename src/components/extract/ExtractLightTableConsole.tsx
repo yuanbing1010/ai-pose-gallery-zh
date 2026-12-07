@@ -339,7 +339,7 @@ export function ExtractLightTableConsole({
                 }
                 transition={MOTION_SPRING_TACTILE}
                 style={{ transformPerspective: 960 }}
-                className="relative inline-flex max-h-full max-w-full overflow-hidden rounded-2xl border border-border/80 bg-secondary/60 shadow-[0_22px_54px_rgba(20,18,14,0.16)] dark:border-white/12 dark:bg-black/90 dark:shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
+                className="relative inline-flex max-h-full max-w-full overflow-hidden rounded-2xl border border-border/80 bg-secondary/60 shadow-[0_22px_54px_rgba(20,18,14,0.16)] dark:border-white/12 dark:bg-[#121110]/90 dark:shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
               >
                 <button
                   type="button"

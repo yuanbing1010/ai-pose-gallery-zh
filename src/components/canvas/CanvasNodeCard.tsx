@@ -275,7 +275,7 @@ function PortHandle({
         "absolute z-30 flex size-5 -translate-y-1/2 touch-none cursor-crosshair items-center justify-center rounded-full border-2 transition-transform before:absolute before:-inset-2.5 before:content-[''] hover:scale-125",
         side === 'in' ? '-left-2.5' : '-right-2.5',
         hoveredTarget
-          ? 'scale-135 border-[#FDE68A] bg-[#D9381E] shadow-[0_0_12px_rgba(217,56,30,0.65)]'
+          ? 'scale-135 border-[#FDE68A] bg-[#D9381E] shadow-[0_4px_12px_rgba(0,0,0,0.42)]'
           : activeTarget
             ? 'scale-125 border-[#FDE68A] bg-[#D9381E] shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
             : side === 'out'
@@ -933,6 +933,8 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
               key={`${activeThumb}-${imgRetryTick}`}
               src={activeThumb}
               alt={assetNode.caption}
+              loading="lazy"
+              decoding="async"
               draggable={false}
               onError={() => setFailedThumbSrc(activeThumb)}
               onClick={(e) => {
@@ -1205,6 +1207,8 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                   key={p.nodeId}
                   src={p.thumbUrl}
                   alt={p.label}
+                  loading="lazy"
+                  decoding="async"
                   title={`已接入：${p.label}`}
                   onError={() =>
                     setBrokenPreviewIds((prev) => ({ ...prev, [p.nodeId]: true }))
@@ -1271,6 +1275,8 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                 key={`${imgNode.resultUrl}-${imgRetryTick}`}
                 src={imgNode.resultUrl}
                 alt={imgNode.title}
+                loading="lazy"
+                decoding="async"
                 draggable={false}
                 onError={() => setFailedResultSrc(imgNode.resultUrl || null)}
                 onClick={(e) => {
@@ -1578,7 +1584,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                         key={`${b.providerId}::${b.profile.profileId}`}
                         value={`${b.providerId}::${b.profile.profileId}`}
                       >
-                        {(b.profile.displayName || b.profile.profileId) + modeSuffix}
+                        {(b.profile.displayName || '默认画笔') + modeSuffix}
                       </option>
                     )
                   })}
@@ -1657,11 +1663,21 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
           <span>该画笔仅支持参考转绘，请连入参考图、@ 演员或更换画笔</span>
         </div>
       )}
+      {activeBrush && effectiveRefCount > 0 && activeBrush.profile.supportsImageToImage !== false && typeof activeBrush.profile.maxRefImages === 'number' && activeBrush.profile.maxRefImages > 0 && effectiveRefCount > activeBrush.profile.maxRefImages && (
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
+          <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>
+            {activeBrush.profile.maxRefImages === 1
+              ? `该画笔仅支持 1 张参考图（当前 ${effectiveRefCount} 张），请减少连线或更换画笔`
+              : `该画笔最多支持 ${activeBrush.profile.maxRefImages} 张参考图（当前 ${effectiveRefCount} 张），请减少连线或更换画笔`}
+          </span>
+        </div>
+      )}
       {activeBrush && effectiveRefCount > 0 && activeBrush.profile.supportsImageToImage === false && (
         <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
           <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
-            {resolved.combinedPrompt
+            {resolved.combinedPrompt || activeBrush.profile.supportsTextFallback === false
               ? '该画笔仅支持纯文生图，请断开图片/演员引用或更换画笔'
               : '纯文生图画笔 · 将自动识别参考图内容后生成'}
           </span>
@@ -1675,16 +1691,18 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
         disabled={isBusy || brushes.length === 0}
         onClick={handleRunClick}
         className={cn(
-          'group relative mt-3 flex h-9.5 w-full cursor-pointer items-center justify-center gap-1.5 overflow-hidden rounded-full text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+          'group relative mt-3 flex h-9.5 w-full cursor-pointer items-center justify-center gap-1.5 overflow-hidden rounded-full text-xs font-bold disabled:cursor-not-allowed disabled:opacity-45',
           isPrimarySelected
             ? 'skin-accent-btn'
-            : 'bg-foreground text-background hover:opacity-90'
+            : 'bg-foreground text-background transition-opacity hover:opacity-90'
         )}
       >
-        <span
-          aria-hidden="true"
-          className="ks-cta-glint pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-transparent via-white/35 to-transparent"
-        />
+        {isPrimarySelected && (
+          <span
+            aria-hidden="true"
+            className="ks-cta-glint pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-transparent via-white/35 to-transparent"
+          />
+        )}
         {!isAuthenticated ? (
           <LogInIcon className="relative z-10 size-3.5" />
         ) : imgNode.resultUrl ? (

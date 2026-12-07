@@ -47,11 +47,16 @@ export const CARD_ACCENT_PALETTES = {
 
 type PaletteKey = keyof typeof CARD_ACCENT_PALETTES
 
+const STATIC_ACCENTS: Record<PaletteKey, CardAccent> = {
+  gold: { ...CARD_ACCENT_PALETTES.gold, tilt: '' },
+  cyan: { ...CARD_ACCENT_PALETTES.cyan, tilt: '' },
+  violet: { ...CARD_ACCENT_PALETTES.violet, tilt: '' },
+  amber: { ...CARD_ACCENT_PALETTES.amber, tilt: '' },
+  crimson: { ...CARD_ACCENT_PALETTES.crimson, tilt: '' },
+}
+
 function withTilt(key: PaletteKey, _tiltSeed = 0): CardAccent {
-  return {
-    ...CARD_ACCENT_PALETTES[key],
-    tilt: '',
-  }
+  return STATIC_ACCENTS[key]
 }
 
 /**

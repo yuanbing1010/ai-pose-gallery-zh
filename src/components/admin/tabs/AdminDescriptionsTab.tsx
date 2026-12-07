@@ -34,7 +34,7 @@ import {
   transcribeAdminReferenceDescriptionApi,
   updateAdminReferenceDescriptionApi,
   updateAdminSettingsApi,
-} from '@/lib/apiClient'
+} from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
 import type {
   PlatformConfig,

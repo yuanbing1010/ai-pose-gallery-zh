@@ -1,9 +1,13 @@
-import { Suspense, lazy, useMemo, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { costumesQuery, homePreviewQuery, portraitsQuery } from '@/api/gallery'
 import type { CuratedFormulaCase } from '@/components/home/curatedFormulaCases'
 import { resolveHomeSprites } from '@/components/home/homeSprites'
+import {
+  canPrimaryRemixGalleryItem,
+  resolveGalleryRemixStudioMode,
+} from '@/components/gallery/galleryUtils'
 import {
   LivingDarkroomStage,
   type DarkroomPlate,
@@ -70,10 +74,15 @@ export function EditorialHome() {
     ? selectedProvider
     : (homeSprites[0]?.providerId ?? selectedProvider)
 
-  // 避免把画廊同款的长提示词带回首页输入框
+  // 避免把画廊同款的长提示词带回首页输入框；仅在用户主动输入时覆写原有草稿
   const [draftPrompt, setDraftPrompt] = useState(() =>
     userPrompt.length <= 80 ? userPrompt : ''
   )
+  const [promptDirty, setPromptDirty] = useState(false)
+  const draftStateRef = useRef({ draftPrompt, promptDirty, hasExistingRecipe })
+  useEffect(() => {
+    draftStateRef.current = { draftPrompt, promptDirty, hasExistingRecipe }
+  }, [draftPrompt, promptDirty, hasExistingRecipe])
   const [attributionOpen, setAttributionOpen] = useState(false)
 
   const publicGalleryRes = useQuery({
@@ -125,9 +134,7 @@ export function EditorialHome() {
         tag: it.category || '画廊',
         to: '/gallery',
         galleryItem: it,
-        canRemix: Boolean(
-          it.promptText || it.promptZh || (it.sourceType === 'user_recipe' && it.recipePublic)
-        ),
+        canRemix: canPrimaryRemixGalleryItem(it),
       }))
     }
 
@@ -157,47 +164,87 @@ export function EditorialHome() {
     return fallback
   }, [publicGalleryRes.data, samplePortraits, sampleCostumes])
 
-  const handleLaunchStudio = (mode: 'prompt' | 'edit' = 'prompt') => {
-    const trimmed = draftPrompt.trim()
-    setRemixGallerySource(null)
-    if (mode === 'prompt' && !trimmed && hasExistingRecipe) {
-      // 未输入新描述且已有未完成的参考配方时，保留现有配方直接进入创作台
+  const handleDraftPromptChange = useCallback((val: string) => {
+    setDraftPrompt(val)
+    setPromptDirty(true)
+  }, [])
+
+  const handleLaunchStudio = useCallback(
+    (mode: 'prompt' | 'edit' = 'prompt') => {
+      const { draftPrompt: curDraft, promptDirty: isDirty, hasExistingRecipe: hasRecipe } =
+        draftStateRef.current
+      const trimmed = curDraft.trim()
+      setRemixGallerySource(null)
+      if (!trimmed && !isDirty) {
+        if (mode === 'prompt' && hasRecipe) {
+          void navigate({ to: '/studio', search: { mode: 'recipe' } })
+          return
+        }
+        if (mode === 'edit' && hasRecipe) {
+          void navigate({ to: '/studio', search: { mode: 'edit' } })
+          return
+        }
+        void navigate({ to: '/studio', search: { mode } })
+        return
+      }
+      if (mode !== 'edit') {
+        clearRecipe({ silent: true })
+      }
+      dismissPreview()
+      setStudioMode('prompt')
+      if (isDirty || trimmed) {
+        setUserPrompt(trimmed)
+      }
+      void navigate({ to: '/studio', search: { mode } })
+    },
+    [clearRecipe, dismissPreview, navigate, setRemixGallerySource, setStudioMode, setUserPrompt]
+  )
+
+  const handleApplyTheaterRecipe = useCallback(
+    (item: CuratedFormulaCase) => {
+      setRemixGallerySource(null)
+      setUserPrompt('')
+      setStudioMode('recipe')
+      applyRecipe({
+        pose: { ...item.pose, useDepth: false },
+        costume: item.costume,
+        portrait: item.portrait,
+        extraImages: [],
+      })
+      setStylePreset('none')
+      setSceneNote('')
+      toast.success('已加入参考素材，进入创作台即可生成')
       void navigate({ to: '/studio', search: { mode: 'recipe' } })
-      return
-    }
-    clearRecipe({ silent: true })
-    dismissPreview()
-    setStudioMode('prompt')
-    setUserPrompt(trimmed)
-    void navigate({ to: '/studio', search: { mode } })
-  }
+    },
+    [
+      applyRecipe,
+      navigate,
+      setRemixGallerySource,
+      setSceneNote,
+      setStudioMode,
+      setStylePreset,
+      setUserPrompt,
+    ]
+  )
 
-  const handleApplyTheaterRecipe = (item: CuratedFormulaCase) => {
-    setRemixGallerySource(null)
-    setUserPrompt('')
-    setStudioMode('recipe')
-    applyRecipe({
-      pose: { ...item.pose, useDepth: false },
-      costume: item.costume,
-      portrait: item.portrait,
-      extraImages: [],
-    })
-    setStylePreset('none')
-    setSceneNote('')
-    toast.success('已加入参考素材，进入创作台即可生成')
-    void navigate({ to: '/studio', search: { mode: 'recipe' } })
-  }
-
-  const handleQuickRemixPlate = (plate: DarkroomPlate) => {
-    playMechanicalSwitch(1.05)
-    const item = plate.galleryItem
-    if (plate.canRemix && item) {
-      applyGalleryRemix(item)
-      void navigate({ to: '/studio' })
-      return
-    }
-    void navigate({ to: plate.to })
-  }
+  const handleQuickRemixPlate = useCallback(
+    (plate: DarkroomPlate) => {
+      playMechanicalSwitch(1.05)
+      const item = plate.galleryItem
+      if (plate.canRemix && item) {
+        applyGalleryRemix(item)
+        const nextMode = resolveGalleryRemixStudioMode(item)
+        void navigate({ to: '/studio', search: { mode: nextMode } })
+        return
+      }
+      if (plate.to === '/gallery' && item?.id) {
+        void navigate({ to: '/gallery', search: { item: item.id } })
+        return
+      }
+      void navigate({ to: plate.to })
+    },
+    [applyGalleryRemix, navigate]
+  )
 
   return (
     <div className="relative flex w-full flex-col overflow-x-clip">
@@ -208,7 +255,7 @@ export function EditorialHome() {
         onSelectSprite={setSelectedProvider}
         onApplyTheaterRecipe={handleApplyTheaterRecipe}
         draftPrompt={draftPrompt}
-        onDraftPromptChange={setDraftPrompt}
+        onDraftPromptChange={handleDraftPromptChange}
         onLaunchStudio={handleLaunchStudio}
         onQuickRemixPlate={handleQuickRemixPlate}
       />
