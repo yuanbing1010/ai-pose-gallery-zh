@@ -165,7 +165,7 @@ function getCategoryOptionsForTarget(
 }
 
 function getDefaultCategoryForTarget(target: GalleryAssetTarget): string {
-  if (target === 'costume') return '日常穿搭'
+  if (target === 'costume') return '秋季穿搭'
   if (target === 'pose') return '站姿'
   return '时尚写真'
 }

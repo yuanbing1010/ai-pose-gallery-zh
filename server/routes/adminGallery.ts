@@ -253,8 +253,8 @@ adminGalleryRoutes.patch('/:id', async (c) => {
       : existingAssetTarget
   const nextCategory =
     typeof body.category === 'string'
-      ? normalizeCategoryForAssetTarget(nextAssetTarget, body.category)
-      : normalizeCategoryForAssetTarget(nextAssetTarget, existing.category)
+      ? normalizeCategoryForAssetTarget(nextAssetTarget, body.category, nextTitle)
+      : normalizeCategoryForAssetTarget(nextAssetTarget, existing.category, nextTitle)
   const nextAspectRatio =
     typeof body.aspectRatio === 'string'
       ? normalizeGalleryAspectRatio(body.aspectRatio)

@@ -4097,16 +4097,99 @@ export const GALLERY_CATEGORIES = [
   '创意艺术',
 ] as const
 
+/**
+ * 服装库正交分类（复用已有 ギア / CharaDB 分类体系；仅补充现有日系三库确实缺失的「汉服・旗袍」；
+ * 画面风格「现实写真 / 动漫次元 / 中国历代」由顶栏风格板块独立承载，不混入分类）
+ */
 export const COSTUME_MATERIAL_CATEGORIES = [
-  '日常穿搭',
-  '礼服裙装',
-  '制服职业',
-  '国风汉服',
-  '运动休闲',
-  '泳装私房',
-  '二次元服装',
-  '穿搭参考',
+  '春季穿搭',
+  '夏季穿搭',
+  '秋季穿搭',
+  '冬季穿搭',
+  '通勤与职场',
+  '制服与校园风',
+  '职业与角色扮演',
+  '洛丽塔与地雷系',
+  '派对・礼服',
+  '性感穿搭',
+  '内衣・睡衣',
+  '泳装・度假',
+  '运动',
+  '奇幻',
+  '军事与科幻',
+  '偶像与舞台',
+  '和服',
+  '汉服・旗袍',
 ] as const
+
+export type CostumeMaterialCategory = (typeof COSTUME_MATERIAL_CATEGORIES)[number]
+
+const VALID_COSTUME_MATERIAL_CATEGORY_SET = new Set<string>(COSTUME_MATERIAL_CATEGORIES)
+
+const DIRECT_COSTUME_CATEGORY_ALIASES: Record<string, CostumeMaterialCategory> = {
+  礼服与派对: '派对・礼服',
+  礼服裙装: '派对・礼服',
+  泳装: '泳装・度假',
+  居家与睡衣: '内衣・睡衣',
+  私房内衣: '内衣・睡衣',
+  运动休闲: '运动',
+  丝袜搭配: '性感穿搭',
+  国风汉服: '汉服・旗袍',
+  古风国潮: '汉服・旗袍',
+}
+
+/**
+ * 将任意服装分类（含旧同步分类、画廊漏入分类、AI 自由词）严格收敛至服装库正交分类表。
+ * 对「二次元服装 / 泳装私房 / 制服职业 / 制服角色 / 日常穿搭」等混轴或粗粒度旧称，结合标题/检索词精准落位。
+ */
+export function normalizeCostumeMaterialCategory(
+  rawCategory?: string | null,
+  contextText?: string | null
+): CostumeMaterialCategory {
+  const clean = (rawCategory || '').trim()
+  const ctx = (contextText || '').trim()
+
+  if (clean && VALID_COSTUME_MATERIAL_CATEGORY_SET.has(clean)) {
+    return clean as CostumeMaterialCategory
+  }
+
+  // 直接近义别名（和服/浴衣误标国风汉服时先按和服纠偏）
+  if (clean && DIRECT_COSTUME_CATEGORY_ALIASES[clean]) {
+    if ((clean === '国风汉服' || clean === '古风国潮') && /和服|浴衣|和风|振袖|巫女/i.test(ctx)) {
+      return '和服'
+    }
+    return DIRECT_COSTUME_CATEGORY_ALIASES[clean]
+  }
+
+  // 基于款式/场合关键词正交归类（优先级：民族传统 > 泳装 > 内衣睡衣 > 洛丽塔 > 校园/职场 > 军事科幻 > 礼服 > 奇幻 > 角色扮演 > 偶像/运动 > 季节 > 性感）
+  if (ctx) {
+    if (/和服|浴衣|和风|振袖|巫女/i.test(ctx)) return '和服'
+    if (/旗袍|汉服|宋韵|唐风|明制|古风|国风|仙鹤刺绣/i.test(ctx)) return '汉服・旗袍'
+    if (/泳装|泳衣|比基尼|死库水/i.test(ctx)) return '泳装・度假'
+    if (/睡衣|睡裙|居家|内衣|文胸|胸衣|情趣|吊带袜|蕾丝吊带|透视蕾丝/i.test(ctx)) return '内衣・睡衣'
+    if (/洛丽塔|lolita|地雷系|蛋糕裙|哥特洋装|公主套装|公主裙/i.test(ctx)) return '洛丽塔与地雷系'
+    if (/水手服|JK|校服|校园|学生制服|学院/i.test(ctx)) return '制服与校园风'
+    if (/\bOL\b|职场|办公室|秘书|西装|通勤/i.test(ctx)) return '通勤与职场'
+    if (/军装|军官|战术|机甲|赛博|未来风|战斗服|战衣/i.test(ctx)) return '军事与科幻'
+    if (/婚纱|晚礼服|礼服|舞裙|女神|埃及|克利奥帕特拉|拖地长裙|开叉长裙/i.test(ctx)) return '派对・礼服'
+    if (/恶魔|魅魔|天使|女巫|法师|精灵|吸血鬼|铠甲|战甲|法杖|触手|幻想|海盗/i.test(ctx)) return '奇幻'
+    if (/女仆|护士|女警|警察|修女|兔女郎|猫娘|赛车女郎|美少女战士|角色扮演|cosplay|围裙|乔巴|医生|白大褂/i.test(ctx)) {
+      return '职业与角色扮演'
+    }
+    if (/偶像|舞台|打歌/i.test(ctx)) return '偶像与舞台'
+    if (/运动|健身|瑜伽|体操服|拉拉队/i.test(ctx)) return '运动'
+    if (/冬日|冬季|毛绒大衣|大衣|羽绒|棉服|毛领/i.test(ctx)) return '冬季穿搭'
+    if (/秋冬|秋季|毛衣|针织|风衣|皮夹克|机车|夹克|格纹短裙/i.test(ctx)) return '秋季穿搭'
+    if (/夏日|夏季|短袖|短裤套装|吊带短裤|T恤/i.test(ctx)) return '夏季穿搭'
+    if (/春日|春季|开衫|衬衫/i.test(ctx)) return '春季穿搭'
+    if (/漆皮|乳胶|皮革|束缚|高叉|透视|紧身|连体衣|丝袜|性感|猫耳|猫爪/i.test(ctx)) return '性感穿搭'
+  }
+
+  if (clean === '泳装私房') return '内衣・睡衣'
+  if (clean === '制服职业' || clean === '制服角色') return '职业与角色扮演'
+  if (clean === '日常穿搭') return '秋季穿搭'
+  return '性感穿搭'
+}
 
 export const POSE_MATERIAL_CATEGORIES = [
   '站姿',
@@ -4316,6 +4399,8 @@ export interface AiParsedGalleryWork {
   creationKind: 't2i' | 'i2i_redraw'
   assetTarget?: GalleryAssetTarget
   materialCategory?: string
+  materialStyle?: 'realistic' | 'anime'
+  gridLayout?: '3x3' | '2x2' | '2x3' | '3x2'
   resultImageIndex: number | null
   referenceImageIndices: number[]
   title: string

@@ -1484,81 +1484,13 @@ function buildGeminiRefPartLabel(source: ResolvedSource, num: number): string {
   }
 }
 
-const GEMINI_RECLINING_POSE_RE = /侧卧|仰卧|俯卧|卧姿|卧在|躺|趴|匍匐|recline|lying|prone|supine/i
-
-/** 为 Gemini 构造前置构图与机位指令，在模型读取参考图前先确立单帧空间与视角 */
-function buildGeminiLeadInstruction(
-  prompt: string,
-  aspectRatio: GenerationAspectRatio,
-): { leadInstruction: string; isVerticalReclining: boolean } {
-  if (aspectRatio === 'auto') {
-    return { isVerticalReclining: false, leadInstruction: '' }
-  }
-  const isVertical = aspectRatio === '3:4' || aspectRatio === '9:16'
-  const orientationLabel = isVertical
-    ? '竖构图'
-    : aspectRatio === '4:3' || aspectRatio === '16:9'
-      ? '横构图'
-      : '方形构图'
-  const isReclining = GEMINI_RECLINING_POSE_RE.test(prompt)
-  const isVerticalReclining = isVertical && isReclining
-
-  if (isVerticalReclining) {
-    return {
-      isVerticalReclining,
-      leadInstruction: `【单张 ${aspectRatio} 竖构图实拍构图】只生成唯一一张无缝满画幅的 ${aspectRatio} 竖幅完整照片：采用约 45° 略高斜侧俯拍的纵深机位（不要用平视正侧面，避免主体横向压扁），让侧卧的人物沿着画面斜对角线由近及远自然舒展在中下区域；画面最底部是连续延伸的近景地面与地毯质感，画面上半部分必须展示高挑连续的真实环境纵深（例如落地窗纱、高大室内绿植、墙面与顶部柔和自然光）一直贯通延伸到画幅最上边缘，上下连为同一个连续统一空间。`,
-    }
-  }
-  if (isVertical) {
-    return {
-      isVerticalReclining,
-      leadInstruction: `【单张 ${aspectRatio} 竖构图实拍构图】只生成唯一一张无缝满画幅的 ${aspectRatio} 竖幅完整照片，使用单一连续镜头呈现从画幅最顶端贯通到最底端的统一真实场景，主体比例自然协调。`,
-    }
-  }
-  return {
-    isVerticalReclining,
-    leadInstruction: `【单张 ${aspectRatio} ${orientationLabel}实拍构图】只生成唯一一张无缝满画幅的 ${aspectRatio} 完整照片，使用单一连续镜头与统一连贯的完整空间。`,
-  }
-}
-
 /**
  * 预处理 Google Gemini 生图提示词：
  * 1. 将 `<IMAGE_k>` 转换为 1 起始的 `图1/图2/...`，与附件顺序严格对齐；
- * 2. 剔除易在 Gemini/Nano Banana 注意力中反向激活分格拼图的否定词（“避免：分屏，拼图，对比图...”），
- *    并将负向防分屏条款改写为具体摄影机位与连续空间描写；
- * 3. 在提示词最前端（及参考图之前）先确立目标画幅、斜向俯拍透视与上下连续背景，避免横卧姿势在 3:4 竖框中被叠成双格。
+ * 2. 剔除易在 Gemini/Nano Banana 注意力中反向激活分格拼图的否定词（“避免：分屏，拼图，对比图...”）。
  */
-function prepareGeminiInputs(
-  prompt: string,
-  resolvedAll: Array<{ source: ResolvedSource; ref: string; loaded?: LoadedImage }>,
-  aspectRatio: GenerationAspectRatio,
-): { leadInstruction: string; geminiPrompt: string } {
-  const { leadInstruction, isVerticalReclining } = buildGeminiLeadInstruction(prompt, aspectRatio)
-  const poseIdx = resolvedAll.findIndex((item) => item.source.slot === 'pose')
-  const poseTag = poseIdx >= 0 ? `图${poseIdx + 1}` : '姿势参考图'
-
-  let normalized = replaceImageTagsWithOneBased(prompt)
-    .replace(/拼合参考图图(\d+)/g, '拼合参考图$1')
-    .replace(
-      /[，,、；;]*\s*严禁分屏[、，,]*拼贴或同人重复出现/g,
-      '，整张画面为单一镜头的连续完整实景',
-    )
-
-  if (isVerticalReclining) {
-    const poseClauseRe = new RegExp(`严格按照${poseTag}(?:\\(([^)]+)\\))?摆姿势`)
-    if (poseClauseRe.test(normalized)) {
-      normalized = normalized.replace(
-        poseClauseRe,
-        (_m, title: string | undefined) =>
-          `保持${poseTag}${title ? `（${title}）` : ''}的身体卧姿与四肢相对动作（镜头改用约 45° 斜侧俯拍纵深透视以自然充满 ${aspectRatio} 竖幅，不照搬${poseTag}的平视正侧面视角）`,
-      )
-    } else {
-      normalized = normalized.replace(
-        new RegExp(`严格按照${poseTag}`),
-        `保持${poseTag}的身体卧姿与四肢相对动作（镜头改用约 45° 斜侧俯拍纵深透视以自然充满 ${aspectRatio} 竖幅，不照搬${poseTag}的平视正侧面视角）之`,
-      )
-    }
-  }
+function prepareGeminiInputs(prompt: string): string {
+  const normalized = replaceImageTagsWithOneBased(prompt).replace(/拼合参考图图(\d+)/g, '拼合参考图$1')
 
   const filteredLines: string[] = []
   for (const line of normalized.split(/\r?\n/)) {
@@ -1576,11 +1508,7 @@ function prepareGeminiInputs(
     }
   }
 
-  const bodyText = filteredLines.join('\n').trim()
-  return {
-    leadInstruction,
-    geminiPrompt: leadInstruction ? `${leadInstruction}\n${bodyText}`.trim() : bodyText,
-  }
+  return filteredLines.join('\n').trim()
 }
 
 /** 执行 Muse 2 API 异步生图任务 (/v1/images/tasks -> 轮询 /v1/images/tasks/{task_id})，彻底规避反代长连接超时 */
@@ -4198,17 +4126,12 @@ export async function runServerGeneration(params: {
   // ===========================================================================
   else if (provider === 'gemini') {
     const geminiTimeoutMs = 110_000
-    const { leadInstruction, geminiPrompt } = prepareGeminiInputs(
-      prompt,
-      resolvedAll,
-      geminiCfg.aspectRatio,
-    )
+    const geminiPrompt = prepareGeminiInputs(prompt)
     if (geminiCfg.endpointMode === 'native') {
       const authMode = geminiCfg.authMode || 'auto'
       const { url, headers } = buildGeminiNativeAuthRequest(baseUrl, model, apiKey, authMode)
 
       const parts = [
-        ...(resolvedAll.length > 0 && leadInstruction ? [{ text: leadInstruction }] : []),
         ...resolvedAll.flatMap((item, idx) => [
           { text: buildGeminiRefPartLabel(item.source, idx + 1) },
           {

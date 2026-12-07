@@ -1,5 +1,6 @@
 import {
   GALLERY_CATEGORIES,
+  normalizeCostumeMaterialCategory,
   type GalleryAssetTarget,
   type GalleryCreationKind,
   type GalleryItemDTO,
@@ -216,15 +217,17 @@ export function normalizeGalleryCategory(raw?: string | null): string {
   return '时尚写真'
 }
 
-/** 按入库去向规范化分类：画廊收敛至 6 大类，服装库/姿势库保留精炼素材分类 */
+/** 按入库去向规范化分类：画廊收敛至 6 大类，服装库收敛至既有正交分类表，姿势库保留精炼动作分类 */
 export function normalizeCategoryForAssetTarget(
   assetTarget: GalleryAssetTarget,
-  raw?: string | null
+  raw?: string | null,
+  contextText?: string | null
 ): string {
   if (assetTarget === 'gallery') return normalizeGalleryCategory(raw)
+  if (assetTarget === 'costume') return normalizeCostumeMaterialCategory(raw, contextText)
   const clean = (raw || '').trim().slice(0, 24)
   if (clean) return clean
-  return assetTarget === 'pose' ? '姿势参考' : '穿搭参考'
+  return '姿势参考'
 }
 
 /** 构造与 mapGalleryItemRow 一致的 SQL 作品类型条件（零迁移按原词存在性区分文生图与纯图参考） */

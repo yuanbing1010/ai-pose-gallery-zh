@@ -4,6 +4,7 @@ import {
   handleGalleryLikeNotification,
 } from '../communityRewards'
 import {
+  normalizeCostumeMaterialCategory,
   prepareCastWorkForGallery,
   resolveGalleryModelBadge,
   type CostumeItem,
@@ -30,6 +31,7 @@ import {
   inferAspectRatioFromDims,
   mapGalleryItemRow,
   mapXSyncSourceRow,
+  normalizeCategoryForAssetTarget,
   normalizeGalleryAspectRatio,
   normalizeGalleryCategory,
   parseLinuxDoTopicUrl,
@@ -105,16 +107,36 @@ galleryRoutes.get('/material-cards', async (c) => {
         检索: `${poseName} ${cat} ${system} ${authorLabel} ${row.prompt_text || ''}`.toLowerCase(),
       })
     } else if (row.asset_target === 'costume') {
-      const cat = (row.category || '').trim() || '穿搭参考'
       const costumeName = title || '服装参考卡'
-      const isAnime = /动漫|二次元|cos|游戏角色/i.test(`${cat} ${costumeName} ${row.prompt_text || ''}`)
+      const cat = normalizeCostumeMaterialCategory(row.category, `${costumeName} ${row.prompt_text || ''}`)
+      let rawTags: string[] = []
+      try {
+        const parsedTags = JSON.parse(row.tags_json || '[]')
+        if (Array.isArray(parsedTags)) {
+          rawTags = parsedTags.filter((t): t is string => typeof t === 'string')
+        }
+      } catch {
+        rawTags = []
+      }
+      const isAnime = rawTags.includes('style:anime')
+        ? true
+        : rawTags.includes('style:realistic')
+          ? false
+          : /(?:二次元插画|动漫插画|动漫立绘|角色立绘|角色设计参考卡|漫画风|赛璐璐|手绘插画|anime\s*(?:style|art|illustration|character\s*sheet)|cel[- ]?shaded|2d\s*illustration)/i.test(
+              `${costumeName} ${row.prompt_text || ''}`
+            )
+      const publicTags = [
+        cat,
+        authorLabel,
+        ...rawTags.filter((t) => !/^(?:style|grid):/i.test(t)),
+      ].filter(Boolean)
       costumes.push({
         id: `xcostume_${row.id}`,
         source: 'x-community',
         一级分类: isAnime ? '二次元' : '现实',
         分类: cat,
         服装名称: costumeName,
-        标签: [cat, authorLabel].filter(Boolean),
+        标签: [...new Set(publicTags)],
         关键词: `${costumeName} ${cat} ${authorLabel}`,
         缩略图: mediaUrl,
         预览图: mediaUrl,
@@ -2107,10 +2129,18 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
           storedMain && (work.assetTarget === 'pose' || work.assetTarget === 'costume')
             ? work.assetTarget
             : 'gallery'
-        const effectiveCategory =
-          assetTarget !== 'gallery' && work.materialCategory
-            ? work.materialCategory
-            : work.category
+        const effectiveCategory = normalizeCategoryForAssetTarget(
+          assetTarget,
+          assetTarget !== 'gallery' && work.materialCategory ? work.materialCategory : work.category,
+          `${work.title} ${work.promptOriginal}`
+        )
+        const internalTags: string[] = []
+        if (assetTarget === 'costume' && work.materialStyle) {
+          internalTags.push(`style:${work.materialStyle}`)
+        }
+        if (assetTarget === 'costume' && work.gridLayout) {
+          internalTags.push(`grid:${work.gridLayout}`)
+        }
         const aspectRatio =
           work.aspectRatio || inferAspectRatioFromDims(resultInput?.width, resultInput?.height)
 
@@ -2155,7 +2185,7 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
             storedMain?.mime ?? '',
             storedMain?.bytes ?? 0,
             storedMain?.sha256 ?? null,
-            '[]',
+            JSON.stringify(internalTags),
             effectiveCategory,
             body.isFeatured === true ? 1 : 0,
             now,

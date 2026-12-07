@@ -3,6 +3,7 @@ import {
   GALLERY_CATEGORIES,
   POSE_MATERIAL_CATEGORIES,
   mergeVisionFallbackConfig,
+  normalizeCostumeMaterialCategory,
   resolveGalleryModelBadge,
   type AiParsePostResult,
   type AiParsedGalleryWork,
@@ -71,7 +72,9 @@ Your task is to analyze BOTH the text AND the actual visual content of every ima
     {
       "creationKind": "t2i" | "i2i_redraw",
       "assetTarget": "gallery" | "pose" | "costume",
-      "materialCategory": "仅当 assetTarget 为 pose 或 costume 时填写精炼中文分类（姿势：${POSE_MATERIAL_CATEGORIES.join('/')}；服装：${COSTUME_MATERIAL_CATEGORIES.join('/')}）；gallery 时留空",
+      "materialCategory": "仅当 assetTarget 为 pose 或 costume 时填写，必须严格从允许列表中选一个，严禁自造分类（姿势：${POSE_MATERIAL_CATEGORIES.join('/')}；服装：${COSTUME_MATERIAL_CATEGORIES.join('/')}）；gallery 时留空",
+      "materialStyle": "仅当 assetTarget 为 costume 时填写画面媒介风格：'realistic'（实拍/摄影/平铺/3D写实假人台，即使服装是cosplay/女仆/洛丽塔也属于 realistic）或 'anime'（纯2D动漫插画/立绘/漫画/赛璐璐）；其他留空",
+      "gridLayout": "仅当该图是无单品独立图可替代的多套服装拼接宫格图时填写 '3x3' | '2x2' | '2x3' | '3x2'；单件服装图留空",
       "resultImageIndex": 0,
       "referenceImageIndices": [],
       "title": "简短有质感的中文作品标题（6~24字）",
@@ -98,6 +101,11 @@ General classification rules (apply automatically to any creator or source):
      * Set "assetTarget": "costume" whenever the image or post is primarily a reusable OUTFIT / CLOTHING / WARDROBE REFERENCE (NOT only multi-panel grids — single full-frame outfit photos count too!):
        1) Visual signals: faceless / blank-face / headless / transparent / plastic mannequins or dress forms wearing outfits (无脸模特 / 假人模特 / 透明人台 / 服装展示架 / 试衣间人台), flatlay / isolated / hanging garment photos, clothing breakdown sheets, character outfit turnarounds, or multi-outfit grids (九宫格穿搭 / N款服装). NEVER hallucinate "精致面部细节" on a faceless mannequin!
        2) Post-theme / intent signals: posts explicitly themed around picking, trying on, or showcasing outfits/wardrobes for AI characters (e.g. 試着室 / 试衣间换装 / コーデN選 / 服を選んで / 試着してみて / 穿搭合集 / 服装精选 / 服装参考 / 服装卡 / 穿搭卡 / 服设 / 换装素材 / Outfit Collection / Costume Sheet / Wardrobe). If a post is an outfit/fitting-room catalog pack of multiple images, route EVERY outfit image in "works" to "costume". If a post pairs a mannequin/flatlay garment card with a real-faced try-on demo, route the garment card to "costume" and keep the try-on result in "gallery" (or "i2i_redraw").
+       3) MULTI-OUTFIT COLLAGE / 9-GRID DEDUP RULE (CRITICAL):
+          - If a post contains BOTH a multi-outfit summary grid/collage (e.g. 3x3 九宫格 / 2x2 四宫格总览图) AND individual single-outfit images showing those outfits, SKIP the summary grid/collage completely and ONLY output the individual single-outfit images!
+          - If a post contains BOTH a clean mannequin/flatlay 9-grid AND a real-person try-on 9-grid of the same outfits, SKIP the duplicate real-person try-on grid!
+          - Only when a post has ONLY a multi-outfit grid (with NO individual single-outfit images), keep the grid and set "gridLayout": "3x3" (or "2x2" / "2x3" / "3x2").
+          - Strictly choose "materialCategory" from the allowed orthogonal list (${COSTUME_MATERIAL_CATEGORIES.join('/')}) based on GARMENT TYPE ONLY — NEVER invent new names or use style labels like "二次元服装", "泳装私房", "日常穿搭", "礼服裙装", "制服职业". Put visual medium in "materialStyle" ("realistic" for real photos & 3D mannequins, "anime" ONLY for 2D anime/illustration/cel-shaded art).
      * Set "assetTarget": "pose" whenever the image or post is primarily a reusable BODY POSE / ACTION REFERENCE (both single-pose and multi-pose sheets!):
        1) Visual signals: plain white/grey/monochrome/wooden 3D faceless mannequins, artist dolls, stick-figures, skeletons, depth/normal maps, or lineart/sketch pose figures demonstrating a body pose (白色人体模特 / 白色人偶 / 木偶 / 线稿姿势 / 3D人偶), OR multi-pose numbered compilation grids (16宫格姿势图 / 九宫格动作参考 / 动作姿势参考线稿 / 多角度动作模板).
        2) Post-theme / intent signals: posts explicitly sharing reusable body poses/angles for AI generation (e.g. 姿势参考 / 姿势卡 / 姿势合集 / 不会摆姿势 / 动作模板 / ポーズ集 / ポーズ参考 / Pose Ref / Pose Sheet).
@@ -670,10 +678,27 @@ export async function parseRawPostWithVisionAi(
       resultImageIndex !== null && (rec.assetTarget === 'pose' || rec.assetTarget === 'costume')
         ? rec.assetTarget
         : 'gallery'
-    const materialCategory =
+    const rawMaterialCategory =
       assetTarget !== 'gallery' && typeof rec.materialCategory === 'string'
         ? rec.materialCategory.trim().slice(0, 24)
         : ''
+    const materialCategory =
+      assetTarget === 'costume'
+        ? normalizeCostumeMaterialCategory(rawMaterialCategory, `${title} ${finalPrompt}`)
+        : rawMaterialCategory
+    const materialStyle: 'realistic' | 'anime' | undefined =
+      assetTarget === 'costume' &&
+      (rec.materialStyle === 'realistic' || rec.materialStyle === 'anime')
+        ? rec.materialStyle
+        : undefined
+    const gridLayout: '3x3' | '2x2' | '2x3' | '3x2' | undefined =
+      assetTarget === 'costume' &&
+      (rec.gridLayout === '3x3' ||
+        rec.gridLayout === '2x2' ||
+        rec.gridLayout === '2x3' ||
+        rec.gridLayout === '3x2')
+        ? rec.gridLayout
+        : undefined
     const category = normalizeGalleryCategory(typeof rec.category === 'string' ? rec.category : '')
     const rawModelHint = typeof rec.modelName === 'string' ? rec.modelName.trim() : ''
     const profileName = resolveProfileNameFromModelHint(rawModelHint)
@@ -681,6 +706,8 @@ export async function parseRawPostWithVisionAi(
       creationKind,
       assetTarget,
       materialCategory: materialCategory || undefined,
+      materialStyle,
+      gridLayout,
       resultImageIndex,
       referenceImageIndices,
       title,
