@@ -713,6 +713,13 @@ const CLICK_SUBMIT = `(() => {
   return { ok: true };
 })()`
 
+const COUNT_ATTACHED_REFS = `(() => {
+  const rg = document.querySelector('[class*="reference-group"]');
+  const rgImgs = rg ? rg.querySelectorAll('img').length : 0;
+  const blobs = document.querySelectorAll('img[src^="blob:"]').length;
+  return Math.max(rgImgs, blobs);
+})()`
+
 /** 一次性向参考图槽位批量拖放参考图：按 DataTransfer 顺序并行上传、零重复胶囊，提速显著 */
 const DROP_BATCH_REFS_B64 = (items) => `(() => {
   const items = ${JSON.stringify(items)};
@@ -1423,24 +1430,69 @@ async function runJob(job, req) {
       await ensureCleanAiImagePage(session)
       const tAfterClean = Date.now()
 
-      // 先批量触发参考图并发上传，把填词与模型/比例设置重叠进上传耗时窗口内
+      // 先批量触发参考图并发上传，并确认 DOM 实际挂出对应数量的参考图（防冷启动刚水合时 drop 监听尚未就绪而静默丢图）
+      let promptAlreadyFilled = false
       if (preloadedRefs.length) {
         touch({ stage: `上传参考图（${preloadedRefs.length} 张）` })
-        const batchDrop = await session.eval(DROP_BATCH_REFS_B64(preloadedRefs))
-        if (batchDrop?.ok) {
-          pastedRefCount = batchDrop.added || preloadedRefs.length
-        } else {
-          // 找不到参考图槽位时退回贴入输入框
-          const filledFirst = await session.eval(SET_PROMPT(req.prompt))
-          if (!filledFirst?.ok) throw new Error(`无法写入提示词输入框：${filledFirst?.reason || 'unknown'}`)
-          const pasted = await session.eval(PASTE_IMAGES_B64(preloadedRefs))
-          if (!pasted?.ok) throw new Error(`参考图上传失败：${batchDrop?.reason || pasted?.reason || 'unknown'}`)
-          pastedRefCount = pasted.added || preloadedRefs.length
+        let attachedCount = 0
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const usePasteFallback = attempt === 3
+          if (!usePasteFallback) {
+            const batchDrop = await session.eval(DROP_BATCH_REFS_B64(preloadedRefs))
+            if (!batchDrop?.ok) {
+              if (!promptAlreadyFilled) {
+                const filledFirst = await session.eval(SET_PROMPT(req.prompt))
+                if (!filledFirst?.ok) throw new Error(`无法写入提示词输入框：${filledFirst?.reason || 'unknown'}`)
+                promptAlreadyFilled = true
+              }
+              const pasted = await session.eval(PASTE_IMAGES_B64(preloadedRefs))
+              if (!pasted?.ok && attempt === 3) {
+                throw new Error(`参考图上传失败：${batchDrop?.reason || pasted?.reason || 'unknown'}`)
+              }
+            }
+          } else {
+            if (!promptAlreadyFilled) {
+              const filledFirst = await session.eval(SET_PROMPT(req.prompt))
+              if (!filledFirst?.ok) throw new Error(`无法写入提示词输入框：${filledFirst?.reason || 'unknown'}`)
+              promptAlreadyFilled = true
+            }
+            await session.eval(PASTE_IMAGES_B64(preloadedRefs))
+          }
+
+          attachedCount =
+            (await waitFor(
+              async () => {
+                const n = Number((await session.eval(COUNT_ATTACHED_REFS).catch(() => 0)) || 0)
+                return n >= preloadedRefs.length ? n : null
+              },
+              { timeout: 2400, interval: 200, label: 'ref-attach-check' }
+            ).catch(async () => Number((await session.eval(COUNT_ATTACHED_REFS).catch(() => 0)) || 0))) || 0
+
+          if (attachedCount >= preloadedRefs.length) break
+          if (attachedCount > 0) {
+            // 部分图片已挂上时不要重复 drop 造成重复参考图，多等一轮看是否挂载完成
+            attachedCount =
+              (await waitFor(
+                async () => {
+                  const n = Number((await session.eval(COUNT_ATTACHED_REFS).catch(() => 0)) || 0)
+                  return n >= preloadedRefs.length ? n : null
+                },
+                { timeout: 3000, interval: 250, label: 'ref-attach-settle' }
+              ).catch(async () => Number((await session.eval(COUNT_ATTACHED_REFS).catch(() => 0)) || 0))) || 0
+            break
+          }
+          await sleep(800)
+        }
+        pastedRefCount = attachedCount
+        if (pastedRefCount < preloadedRefs.length) {
+          throw new Error(
+            `Dreamina 参考图未成功挂载（预期 ${preloadedRefs.length} 张，实际 ${pastedRefCount} 张），已中止提交避免脱离参考图生成`
+          )
         }
       }
 
       touch({ stage: '填写提示词与参数' })
-      if (!preloadedRefs.length || pastedRefCount === preloadedRefs.length) {
+      if (!promptAlreadyFilled) {
         const filled = await session.eval(SET_PROMPT(req.prompt))
         if (!filled?.ok) throw new Error(`无法写入提示词输入框：${filled?.reason || 'unknown'}`)
       }
@@ -1466,10 +1518,19 @@ async function runJob(job, req) {
 
       // 仅在参数漂移时才弹下拉重选，否则单次轻量校验跳过冗余点击
       const uiToolbar = await verifyAndFixToolbar(session, req)
+      if (preloadedRefs.length) {
+        const finalAttached = Number((await session.eval(COUNT_ATTACHED_REFS).catch(() => 0)) || 0)
+        if (finalAttached < preloadedRefs.length) {
+          throw new Error(
+            `Dreamina 提交前检测到参考图丢失（预期 ${preloadedRefs.length} 张，实际 ${finalAttached} 张），已中止提交`
+          )
+        }
+        pastedRefCount = finalAttached
+      }
       tSubmit = Date.now()
       tab.expectedRecordIds.clear()
       console.log(
-        `[dreamina-bridge] job=${job.id} tab=${tab.id} submit prepMs=${tSubmit - t0} (ref=${tAfterRef - t0} tab=${tAfterTab - tAfterRef} lock=${tLockGot - tAfterTab} clean=${tAfterClean - tLockGot} fill=${tAfterFill - tAfterClean} wait=${tSubmit - tAfterFill}) reqModel=${req.model || 'default'} uiModel="${uiToolbar?.model || ''}" uiCount="${uiToolbar?.count || ''}" refs=${pastedRefCount}`
+        `[dreamina-bridge] job=${job.id} tab=${tab.id} submit prepMs=${tSubmit - t0} (ref=${tAfterRef - t0} tab=${tAfterTab - tAfterRef} lock=${tLockGot - tAfterTab} clean=${tAfterClean - tLockGot} fill=${tAfterFill - tAfterClean} wait=${tSubmit - tAfterFill}) reqModel=${req.model || 'default'} uiModel="${uiToolbar?.model || ''}" uiCount="${uiToolbar?.count || ''}" refs=${pastedRefCount}/${preloadedRefs.length}`
       )
 
       touch({ stage: '提交生成' })

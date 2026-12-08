@@ -69,6 +69,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Textarea } from '@/components/ui/textarea'
@@ -469,6 +470,7 @@ export function ClassicStudioLayout({
       const target = e.target as HTMLElement | null
       if (!target) return
       if (
+        target.closest('[data-studio-tray]') ||
         target.closest('[data-radix-popper-content-wrapper]') ||
         target.closest('[data-slot="select-content"]') ||
         target.closest('[role="listbox"]') ||
@@ -1044,6 +1046,8 @@ export function ClassicStudioLayout({
           </div>
         </div>
 
+        {/* 主展示区 + 胶片缩略带 + 参数浮层容器：自动占据指令坞上方的精确剩余高度，确保手机端抽屉永不顶出顶部导航栏 */}
+        <div className="relative flex min-h-0 w-full flex-1 flex-col">
         {/* 主核心展示区域（高度恒定，不受抽屉开关挤压；小画家作画/交作业浮层绝对居中） */}
         <div className="relative flex min-h-0 w-full flex-1 items-center justify-center px-4 pt-20 pb-2 sm:px-8 sm:pt-16">
           {(s.showGeneratingState || s.showDeliveryScene || s.showFailedStage) && (
@@ -1225,20 +1229,6 @@ export function ClassicStudioLayout({
             )
           ) : null}
 
-          {/* 抽屉展开时的柔暗焦点遮罩（悬浮于成品图之上，点击空白即收起，成品图尺寸纹丝不动） */}
-          <AnimatePresence>
-            {effectiveTray && (
-              <motion.div
-                aria-hidden="true"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.18 }}
-                onClick={() => setOpenTray(null)}
-                className="absolute inset-0 z-25 bg-black/22 backdrop-blur-[2px] dark:bg-black/38"
-              />
-            )}
-          </AnimatePresence>
         </div>
 
         {/* ====================================================================
@@ -1247,7 +1237,7 @@ export function ClassicStudioLayout({
         {s.recentHistory.length > 0 && !s.inpaintMode && (
           <div
             className={cn(
-              'z-20 mx-auto mb-2 flex w-full max-w-[940px] items-center gap-2 px-3 sm:px-4',
+              'z-20 mx-auto mb-2 flex w-full max-w-[940px] shrink-0 items-center gap-2 px-3 sm:px-4',
               (s.showGeneratingState || s.showDeliveryScene || s.showFailedStage) && 'hidden sm:flex'
             )}
           >
@@ -1292,25 +1282,35 @@ export function ClassicStudioLayout({
           </div>
         )}
 
-        {/* ====================================================================
-         * 3. 底部居中极简悬浮指令坞 + 绝对悬浮参数抽屉（零画布跳动 + 单画师直接由画笔胶囊起飞）
-         * ==================================================================== */}
-        <div
-          ref={dockRef}
-          className="relative z-30 mx-auto w-full max-w-[940px] shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4"
-        >
-          {/* 绝对定位向上浮出的参数抽屉：锚定指令坞顶部并覆盖在成品图上方，成品图尺寸 100% 纹丝不动 */}
+        {/* 抽屉展开时的柔暗焦点遮罩（覆盖指令坞上方整片舞台，点击空白即收起，成品图尺寸纹丝不动） */}
+        <AnimatePresence>
+          {effectiveTray && (
+            <motion.div
+              aria-hidden="true"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              onClick={() => setOpenTray(null)}
+              className="absolute inset-0 z-25 bg-black/22 backdrop-blur-[2px] dark:bg-black/38"
+            />
+          )}
+        </AnimatePresence>
+
+        {/* 绝对定位锚定于指令坞上方的参数抽屉：严格受限于指令坞上方可用高度，顶栏（标题/随机参考/收起）吸顶永不被挤出视口 */}
+        <div className="pointer-events-none absolute inset-x-0 top-2 bottom-2.5 z-40 mx-auto flex w-full max-w-[940px] flex-col justify-end px-3 sm:px-4">
           <AnimatePresence>
             {effectiveTray && (
               <motion.div
+                data-studio-tray
                 key={effectiveTray}
                 initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.985 }}
                 animate={prefersReduced ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
                 exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.985 }}
                 transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
-                className="@container/controls absolute inset-x-3 bottom-full z-40 mb-2.5 max-h-[min(58dvh,430px)] origin-bottom overflow-y-auto overscroll-contain rounded-[22px] border border-border/90 bg-card/96 p-3.5 shadow-[0_-18px_60px_rgba(0,0,0,0.22)] backdrop-blur-xl sm:inset-x-4 sm:p-4 dark:border-white/14 dark:bg-[#191815]/96 dark:shadow-[0_-18px_64px_rgba(0,0,0,0.68)]"
+                className="@container/controls pointer-events-auto flex max-h-[min(100%,430px)] origin-bottom flex-col overflow-hidden rounded-[22px] border border-border/90 bg-card/96 shadow-[0_-18px_60px_rgba(0,0,0,0.22)] backdrop-blur-xl dark:border-white/14 dark:bg-[#191815]/96 dark:shadow-[0_-18px_64px_rgba(0,0,0,0.68)]"
               >
-                <div className="mb-3 flex items-center justify-between gap-2 border-b border-border/80 pb-2">
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3.5 py-2.5 sm:px-4 sm:py-3">
                   <span className="text-xs font-bold tracking-tight text-foreground">
                     {effectiveTray === 'assets'
                       ? '参考素材'
@@ -1352,6 +1352,7 @@ export function ClassicStudioLayout({
                   </div>
                 </div>
 
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-4">
                 {effectiveTray === 'assets' && (
                   <div className="space-y-2.5">
                     <StudioUnifiedAssetRail s={s} />
@@ -1420,9 +1421,20 @@ export function ClassicStudioLayout({
                     />
                   </div>
                 )}
+                </div>
               </motion.div>
             )}
           </AnimatePresence>
+        </div>
+        </div>
+
+        {/* ====================================================================
+         * 3. 底部居中极简悬浮指令坞（零画布跳动 + 单画师直接由画笔胶囊起飞）
+         * ==================================================================== */}
+        <div
+          ref={dockRef}
+          className="relative z-30 mx-auto w-full max-w-[940px] shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4"
+        >
 
           {/* 核心悬浮创作指令坞（局部改图态原地切换为局部修改指令坞，完全不碰原草稿与配方） */}
           {s.inpaintMode ? (
@@ -1685,15 +1697,15 @@ export function ClassicStudioLayout({
               </div>
             </div>
 
-            {/* 底部仪器参数触发胶囊（移动端与桌面端均自动换行，确保所有控件直观可见） */}
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-border/75 pt-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {/* 底部仪器参数触发胶囊（手机端单排展示「参考 / 画笔 / 画幅 / 更多」释放垂直画布空间，桌面端完整平铺） */}
+            <div className="mt-2 flex flex-nowrap items-center justify-between gap-1.5 border-t border-border/75 pt-2 sm:flex-wrap">
+              <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 sm:flex-initial sm:flex-wrap">
                 <button
                   type="button"
                   onClick={handleTriggerAtMentionButton}
                   title="输入 @ 引用演员卡"
                   className={cn(
-                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-colors',
+                    'hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-colors sm:inline-flex',
                     activeMention || s.mentionedCast.length > 0
                       ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                       : 'border-border bg-secondary/50 text-foreground/85 hover:border-foreground/30 hover:text-foreground'
@@ -1707,7 +1719,7 @@ export function ClassicStudioLayout({
                   type="button"
                   onClick={() => toggleTray('assets')}
                   className={cn(
-                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors',
+                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3',
                     effectiveTray === 'assets'
                       ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                       : totalAssetsCount > 0
@@ -1715,8 +1727,9 @@ export function ClassicStudioLayout({
                         : 'border-border bg-secondary/50 text-foreground/85 hover:border-foreground/30 hover:text-foreground'
                   )}
                 >
-                  <ImagePlusIcon className="size-3.5" />
-                  <span>{totalAssetsCount > 0 ? `参考 · ${totalAssetsCount}` : '添加参考'}</span>
+                  <ImagePlusIcon className="size-3.5 shrink-0" />
+                  <span className="sm:hidden">{totalAssetsCount > 0 ? `参考 · ${totalAssetsCount}` : '参考'}</span>
+                  <span className="hidden sm:inline">{totalAssetsCount > 0 ? `参考 · ${totalAssetsCount}` : '添加参考'}</span>
                 </button>
 
                 <button
@@ -1732,7 +1745,7 @@ export function ClassicStudioLayout({
                   title={activeBrushName}
                   onClick={() => toggleTray('brush')}
                   className={cn(
-                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors',
+                    'inline-flex h-8 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-colors sm:flex-initial sm:justify-start sm:px-3',
                     effectiveTray === 'brush'
                       ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                       : selectedPainterAway
@@ -1748,7 +1761,7 @@ export function ClassicStudioLayout({
                     )}
                     style={{ backgroundColor: activeBrushColor }}
                   />
-                  <span className="max-w-[140px] truncate sm:max-w-[190px]">{activeBrushName}</span>
+                  <span className="truncate sm:max-w-[190px]">{activeBrushName}</span>
                 </button>
 
                 <button
@@ -1756,7 +1769,7 @@ export function ClassicStudioLayout({
                   title={resolvedStyleChipTitle}
                   onClick={() => toggleTray('style')}
                   className={cn(
-                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors',
+                    'hidden h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:inline-flex',
                     effectiveTray === 'style'
                       ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                       : hasAnyStyleOrCamera
@@ -1777,13 +1790,13 @@ export function ClassicStudioLayout({
                   type="button"
                   onClick={() => toggleTray('ratio')}
                   className={cn(
-                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 font-mono text-xs font-medium whitespace-nowrap transition-colors',
+                    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 font-mono text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3',
                     effectiveTray === 'ratio'
                       ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                       : 'border-border bg-secondary/50 text-foreground/85 hover:border-foreground/30 hover:text-foreground'
                   )}
                 >
-                  <RatioIcon className="size-3.5" />
+                  <RatioIcon className="size-3.5 shrink-0" />
                   <span>
                     {s.aspectRatio}
                     {s.activeResolution ? ` · ${s.activeResolution}` : ''}
@@ -1791,7 +1804,91 @@ export function ClassicStudioLayout({
                 </button>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
+              {/* 手机端折叠菜单（收口 @演员 / 画风与镜头 / 画廊 / 清空） */}
+              <div className="shrink-0 sm:hidden">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="更多创作选项"
+                      title="更多选项"
+                      className={cn(
+                        'relative inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors',
+                        effectiveTray === 'style'
+                          ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
+                          : hasAnyStyleOrCamera || s.mentionedCast.length > 0
+                            ? 'border-[#E5A918]/45 bg-[#E5A918]/12 text-[#855B00] dark:text-[#F5C443]'
+                            : 'border-border bg-secondary/50 text-foreground/85 hover:border-foreground/30 hover:text-foreground'
+                      )}
+                    >
+                      <MoreHorizontalIcon className="size-4" />
+                      {(hasAnyStyleOrCamera || s.mentionedCast.length > 0) && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-1 right-1 size-1.5 rounded-full bg-[#E5A918]"
+                        />
+                      )}
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" side="top" sideOffset={8} className="w-48 rounded-2xl p-1.5">
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        window.requestAnimationFrame(() => handleTriggerAtMentionButton())
+                      }}
+                      className="cursor-pointer justify-between rounded-xl text-xs font-medium"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <AtSignIcon className="size-3.5 text-[#D9381E]" />
+                        <span>演员</span>
+                      </span>
+                      {s.mentionedCast.length > 0 && (
+                        <span className="font-mono text-xs text-[#855B00] dark:text-[#F5C443]">
+                          {s.mentionedCast.length}
+                        </span>
+                      )}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => toggleTray('style')}
+                      className="cursor-pointer justify-between gap-2 rounded-xl text-xs font-medium"
+                    >
+                      <span className="inline-flex shrink-0 items-center gap-2">
+                        <PaletteIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                        <span>画风 · 镜头</span>
+                      </span>
+                      {hasAnyStyleOrCamera && (
+                        <span className="max-w-[72px] truncate text-xs text-[#855B00] dark:text-[#F5C443]">
+                          {resolvedStyleChipLabel}
+                        </span>
+                      )}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        playBrassDialTick()
+                        setOpenTray(null)
+                        setInspirationDrawerOpen(true)
+                      }}
+                      className="cursor-pointer rounded-xl text-xs font-medium"
+                    >
+                      <ImagesIcon className="size-3.5 text-[#E5A918]" />
+                      <span>画廊</span>
+                    </DropdownMenuItem>
+                    {hasClearableContent && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onSelect={handleClearCanvasAll}
+                          className="cursor-pointer rounded-xl text-xs font-medium text-destructive focus:text-destructive"
+                        >
+                          <Trash2Icon className="size-3.5" />
+                          <span>清空当前内容</span>
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+
+              <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
                 {hasClearableContent && (
                   <TactileHoldButton
                     label="长按清空"
