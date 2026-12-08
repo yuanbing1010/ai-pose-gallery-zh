@@ -145,7 +145,7 @@ function classifySource(
   }
   if (!rawPath) return null
   const publicGalleryMediaMatch = rawPath.match(
-    /^\/api\/gallery\/media\/([a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|gif))$/i
+    /^\/api\/gallery\/(?:media|thumb)\/([a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|gif))$/i
   )
   if (publicGalleryMediaMatch && !publicGalleryMediaMatch[1].includes('..')) {
     const derivedKey = `gallery/public/${publicGalleryMediaMatch[1]}`
@@ -1470,11 +1470,11 @@ const GEMINI_LAYOUT_NEGATIVE_TERM_RE =
 function buildGeminiRefPartLabel(source: ResolvedSource, num: number): string {
   switch (source.slot) {
     case 'pose':
-      return `图${num}（姿势动作参考：仅提取人物动作骨架、四肢朝向与人数，忽略图中文字、编号及灰白模/深度图底色）：`
+      return `图${num}（姿势参考：提取人物动作姿态、朝向与构图景别，忽略文字编号及底色）：`
     case 'costume':
-      return `图${num}（服装配饰参考：仅提取服装与配饰的款式、配色和材质细节，忽略原图姿态与背景）：`
+      return `图${num}（服装参考：提取服装与配饰的款式、配色与材质细节，自然贴合人物可见身体，忽略原图姿态与背景）：`
     case 'portrait':
-      return `图${num}（人像外貌参考：仅提取脸型五官、神态与发型发色，忽略原图构图与穿搭）：`
+      return `图${num}（人像参考：提取脸型五官、神态与发型发色，忽略原图构图与穿搭）：`
     case 'stitched':
       return `图${num}（分区拼合参考：仅提取各区要素，彻底去除边框、分隔线与标注文字，融合生成唯一单幅连续画面）：`
     default:
@@ -2615,12 +2615,12 @@ function buildEnglishFluxEditGrounding(
     ? `the exact person (face, hair, skin tone) from ${refLabel(portraitIdx)}`
     : 'a single real person'
   const outfitClause = costumeIdx
-    ? `, wearing the complete outfit and accessories from ${refLabel(costumeIdx)} naturally fitted onto the posed body`
+    ? `, wearing the outfit and accessories from ${refLabel(costumeIdx)} naturally fitted to the visible body`
     : ''
 
   if (poseIdx) {
     const poseTarget = poseHint ? `${refLabel(poseIdx)} (${poseHint})` : refLabel(poseIdx)
-    const poseLead = `Recreate the exact body posture, limb and hand placement, head tilt, and camera framing of the pose reference in ${poseTarget} as a real photograph depicting ${personClause}${outfitClause}`
+    const poseLead = `Recreate the body posture, natural adult proportions, limb placement, head tilt, and framing of ${poseTarget} as a real photograph of ${personClause}${outfitClause}`
     if (usedCollapsedStitched) {
       return `Replace the entire multi-panel reference collage with ONE single full-frame candid realistic photograph. ${poseLead}, in a clean bright natural studio setting.`
     }
@@ -3060,7 +3060,7 @@ async function runMoarkGeneration(args: {
           targets,
           images: visionImages,
           systemInstruction: hasPoseVision
-            ? 'You write concise, vivid, positive-only English prompts for FLUX multi-image editing. Preserve every image/panel reference (image 1, image 2, image 3, left panel, middle panel, right panel) accurately. Inspect the attached pose reference image and explicitly describe the exact camera angle, framing (e.g. full-body head to toe), body posture (sitting on floor, kneeling, bending forward, crouching, etc.), torso lean, head tilt, exact leg/knee/foot placement, exact arm/elbow/hand placement, and floor/surface contact in concrete neutral English. Translate any Chinese details into natural English. Use strictly positive phrasing (never write "no", "not", "without", "ignoring", "mannequin", "sketch", "line art", or "standing" unless the pose is actually standing upright). Output ONLY the final English prompt under 1200 characters with no quotes or explanation.'
+            ? 'You write concise, vivid, positive-only English prompts for FLUX multi-image editing. Preserve every image/panel reference (image 1, image 2, image 3, left panel, middle panel, right panel) accurately. Inspect the attached pose reference image and explicitly describe the exact camera angle, framing (e.g. upper-body half-shot cropped at hips, medium shot, or full-body head to toe), body posture (sitting on floor, kneeling, bending forward, crouching, etc.), torso lean, head tilt, exact visible limb/hand placement, and natural adult proportions in concrete neutral English. Translate any Chinese details into natural English. Use strictly positive phrasing (never write "no", "not", "without", "ignoring", "mannequin", "sketch", "line art", or "standing" unless the pose is actually standing upright). Output ONLY the final English prompt under 1200 characters with no quotes or explanation.'
             : 'You translate image generation and editing prompts into concise, vivid, natural English for FLUX models. Preserve all image/panel references (image 1, image 2, left panel, middle panel, right panel) accurately. Output ONLY the final English prompt with no quotes or explanation.',
           userPrompt: moarkPrompt,
           timeoutMs: 12_000,

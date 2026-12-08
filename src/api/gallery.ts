@@ -13,7 +13,6 @@ export const PREFERRED_POSE_LINE_ORDER = [
   '上半身单人',
   '全身单人・性感系',
   '双人缠绵',
-  '姿势参考卡',
 ] as const
 
 export function buildPoseGroups(items: PoseItem[]): { items: PoseItem[]; groups: PoseGroup[]; lines: string[] } {

@@ -64,7 +64,6 @@ import {
   InteractiveRecipeFan,
 } from '@/components/motion/TactileMotion'
 import { TactileHoldButton } from '@/components/motion/SignatureBlocks'
-import { MechanicalCameraShutter } from '@/components/motion/SkeuomorphicInstruments'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -752,14 +751,11 @@ export function ClassicStudioLayout({
             : 'radial-gradient(74% 58% at 50% 30%, rgba(255,255,255,0.82) 0%, rgba(229,169,24,0.07) 48%, transparent 78%)',
         }}
       >
-        {/* 暖金箔点阵呼吸场 */}
+        {/* 暖金箔点阵呼吸场（待小精灵落位舞台后再淡入，避免点击瞬间分配全屏高分画布拖慢起飞首帧） */}
         <DarkroomDotMatrixField
-          active={s.showGeneratingState || s.showForegroundQueued}
+          active={(s.showGeneratingState && !s.isEnteringMonitor) || s.showForegroundQueued}
           mode={s.showForegroundQueued ? 'ripple' : 'warp'}
         />
-
-        {/* 8 叶片徕卡机械快门 */}
-        <MechanicalCameraShutter triggerTick={s.shutterTick} />
 
         {/* 全屏拖入图片时的投片吸附反馈层 */}
         <AnimatePresence>
@@ -1282,22 +1278,25 @@ export function ClassicStudioLayout({
           </div>
         )}
 
-        {/* 抽屉展开时的柔暗焦点遮罩（覆盖指令坞上方整片舞台，点击空白即收起，成品图尺寸纹丝不动） */}
-        <AnimatePresence>
-          {effectiveTray && (
-            <motion.div
-              aria-hidden="true"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.18 }}
-              onClick={() => setOpenTray(null)}
-              className="absolute inset-0 z-25 bg-black/22 backdrop-blur-[2px] dark:bg-black/38"
-            />
-          )}
-        </AnimatePresence>
+        {/* 抽屉展开时的柔暗焦点遮罩（生图启动瞬间直接卸载，避免退场模糊遮罩与精灵起飞抢占合成帧） */}
+        {!isBusyStage && (
+          <AnimatePresence>
+            {effectiveTray && (
+              <motion.div
+                aria-hidden="true"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={() => setOpenTray(null)}
+                className="absolute inset-0 z-25 bg-black/22 backdrop-blur-[2px] dark:bg-black/38"
+              />
+            )}
+          </AnimatePresence>
+        )}
 
-        {/* 绝对定位锚定于指令坞上方的参数抽屉：严格受限于指令坞上方可用高度，顶栏（标题/随机参考/收起）吸顶永不被挤出视口 */}
+        {/* 绝对定位锚定于指令坞上方的参数抽屉：生图启动时立即卸载，避免 6 个 3D 画布与 backdrop-blur 退场阻塞精灵起飞 */}
+        {!isBusyStage && (
         <div className="pointer-events-none absolute inset-x-0 top-2 bottom-2.5 z-40 mx-auto flex w-full max-w-[940px] flex-col justify-end px-3 sm:px-4">
           <AnimatePresence>
             {effectiveTray && (
@@ -1426,6 +1425,7 @@ export function ClassicStudioLayout({
             )}
           </AnimatePresence>
         </div>
+        )}
         </div>
 
         {/* ====================================================================

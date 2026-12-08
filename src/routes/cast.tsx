@@ -83,6 +83,7 @@ import {
   uploadReferenceFileApi,
 } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
+import { toPrivateThumbUrl } from '@/lib/recipeImages'
 import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
 import { cn, formatShortcut } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
@@ -856,7 +857,7 @@ function CastDeckPage() {
                     )}
                   >
                     <img
-                      src={char.coverUrl}
+                      src={toPrivateThumbUrl(char.coverUrl)}
                       alt={char.name}
                       loading="lazy"
                       decoding="async"
@@ -875,7 +876,7 @@ function CastDeckPage() {
                         </span>
                         <div className="pointer-events-none absolute top-full left-0 mt-1.5 hidden w-48 overflow-hidden rounded-xl border border-white/20 bg-black/85 p-1 shadow-xl backdrop-blur-md [@media(hover:hover)]:group-hover/anchor:block">
                           <img
-                            src={char.anchorUrl}
+                            src={toPrivateThumbUrl(char.anchorUrl)}
                             alt={`${char.name} 设定图`}
                             loading="lazy"
                             decoding="async"
@@ -898,7 +899,7 @@ function CastDeckPage() {
                             className="size-10 shrink-0 overflow-hidden rounded-lg border border-white/25 bg-black/40"
                           >
                             <img
-                              src={thumb.imageUrl}
+                              src={toPrivateThumbUrl(thumb.imageUrl)}
                               alt={thumb.title || char.name}
                               loading="lazy"
                               decoding="async"
@@ -1307,9 +1308,10 @@ function CastDeckPage() {
                               )}
                             >
                               <img
-                                src={item.imageUrl}
+                                src={toPrivateThumbUrl(item.imageUrl)}
                                 alt={item.title || activeChar.name}
                                 loading="lazy"
+                                decoding="async"
                                 className={cn(
                                   'size-full',
                                   isSheet ? 'object-contain' : 'object-cover object-top'

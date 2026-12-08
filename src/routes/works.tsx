@@ -36,7 +36,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { toast } from '@/lib/notifications'
-import { downloadFileName } from '@/lib/recipeImages'
+import { downloadFileName, toPrivateThumbUrl } from '@/lib/recipeImages'
 import { formatShortTime } from '@/lib/studioPromptChips'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -685,7 +685,7 @@ function MyWorksPage() {
             >
               {distributedCols.map((col, colIdx) => (
                 <div key={colIdx} className="flex min-w-0 flex-col gap-4">
-                  {col.map(({ item }) => {
+                  {col.map(({ item, idx }) => {
                     const selected = effectiveSelectedIds.has(item.id)
                     const isBusy = item.status === 'processing' || item.status === 'queued'
                     const isFailed = item.status === 'failed' || item.status === 'cancelled'
@@ -718,9 +718,10 @@ function MyWorksPage() {
                         >
                           {item.imageUrl ? (
                             <img
-                              src={item.imageUrl}
+                              src={toPrivateThumbUrl(item.imageUrl)}
                               alt={title}
-                              loading="lazy"
+                              loading={idx < masonryColCount * 2 ? 'eager' : 'lazy'}
+                              fetchPriority={idx < 4 ? 'high' : undefined}
                               decoding="async"
                               className={cn(
                                 'block w-full transition-transform duration-200 group-hover:scale-[1.03]',

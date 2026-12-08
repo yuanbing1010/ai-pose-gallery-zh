@@ -4,6 +4,7 @@ export interface Env {
   DB: D1Database
   BUCKET: R2Bucket
   ASSETS: Fetcher
+  IMAGES?: ImagesBinding
   US_RELAY?: DurableObjectNamespace
   GENERATION_QUEUE?: DurableObjectNamespace
   GENERATION_RUNNER?: DurableObjectNamespace

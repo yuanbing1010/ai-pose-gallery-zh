@@ -872,7 +872,11 @@ export function formatUserFacingGenerationError(
   if (/429|rate.?limit|too many|busy|排期|繁忙|overload/i.test(raw)) {
     return '当前画笔繁忙排队中，积分已全额退还，换支画笔或稍后再试'
   }
-  if (/401|403|key|unauthorized|forbidden|尚未.*配置|暂未开放/i.test(raw)) {
+  if (
+    /401|403|key|unauthorized|forbidden|country, region, or territory not supported|unsupported_country_region_territory|user location is not supported|尚未.*配置|暂未开放/i.test(
+      raw
+    )
+  ) {
     return '当前画笔暂不可用，积分已全额退还，请更换画笔或切换其他模型'
   }
   if (/safety|prohibited|content_policy|moderation|blocked|policy|nsfw|sexual/i.test(raw)) {
@@ -1418,7 +1422,7 @@ export const DEFAULT_PROMPT_CONSTRAINTS: PromptConstraintItem[] = [
   {
     id: 'c_anatomy',
     condition: 'always',
-    text: '人物有且仅有左、右两条手臂、双手与左、右两条腿（共两条腿，绝不额外生出第三条腿或多余手臂），保持正常成年人头身与上下肢长度比例、肤色均匀及自然透视（构图偏窄时允许肢体末梢自然出画而非压短双腿）。',
+    text: '保持真实自然的成年人头身比与四肢长度比例（左右各一臂一腿），肤色均匀、透视自然，构图舒展不挤压，超出画幅的部位自然裁切。',
     enabled: true,
   },
   {
@@ -1457,9 +1461,9 @@ export const DEFAULT_PROMPT_TEMPLATE: PromptTemplateConfig = {
   intro:
     '请根据提供的 {{总数}} 张参考图（{{参考图序}}），生成单幅连续场景的人物{{媒介}}：',
   poseClause:
-    '严格按照{{姿势图}}的头部朝向、身体动作、头身与四肢长度比例（尤其双腿各自的伸直或屈膝角度及前后层次）、景别构图与镜头角度摆姿势。',
+    '按{{姿势图}}的动作姿态、头部朝向与镜头景别构图，保持自然舒展的成年人头身与四肢比例。',
   costumeClause:
-    '穿上{{服装图}}中的整套服装与配饰，配色、款式与面料细节以{{服装图}}为准。',
+    '身穿{{服装图}}中的服装与配饰，配色、款式与面料细节以{{服装图}}为准，自然贴合画面中呈现的身体部位。',
   portraitClause:
     '外貌、脸型五官、神态、发型发色与肤色严格以{{人像图}}为准。',
   portraitOwnOutfitClause:
@@ -1468,7 +1472,7 @@ export const DEFAULT_PROMPT_TEMPLATE: PromptTemplateConfig = {
   defaultPersonClause: '生成五官清晰、肤色自然的单一人物。',
   extraClause: '{{附图列表}}，按标注或合理画面关系自然融入图像。',
   adaptiveCostumeClause:
-    '参考{{服装图}}的配色与主要款式，细节可随当前风格自然调整。',
+    '参考{{服装图}}的配色与主要款式，细节随当前风格自然调整，自然贴合画面中呈现的身体部位。',
   adaptivePortraitClause:
     '参考{{人像图}}的发型发色与整体神韵，五官特征与肤色随当前风格自然适配调整。',
   adaptiveStyleSuffix:
@@ -4191,16 +4195,155 @@ export function normalizeCostumeMaterialCategory(
   return '性感穿搭'
 }
 
+/**
+ * 姿势库正交体系（100% 复用 data/pose-zh.json 既有 4 大体系，不再把外部来源另建「姿势参考卡」体系）
+ */
+export const POSE_MATERIAL_SYSTEMS = [
+  '全身单人・标准系',
+  '上半身单人',
+  '全身单人・性感系',
+  '双人缠绵',
+] as const
+
+export type PoseMaterialSystem = (typeof POSE_MATERIAL_SYSTEMS)[number]
+
+/**
+ * 姿势库正交动作分类（100% 复用 data/pose-zh.json 既有分类，0 新建分类）
+ */
 export const POSE_MATERIAL_CATEGORIES = [
   '站姿',
   '坐姿',
-  '跪蹲',
-  '躺卧',
-  '动态',
-  '双人互动',
-  '半身特写',
-  '姿势参考',
+  '趴卧',
+  '跪立',
+  '跪立・四肢着地',
+  '侧坐・女孩坐',
+  '蹲姿',
+  '前倾',
+  '后仰・挺背',
+  '扭身',
+  '特殊',
+  '可爱系',
+  '性感・大胆系',
+  '挤胸・强调事业线系',
+  '立位',
+  '坐位',
+  '面对面坐位',
+  '背向坐位',
+  '侧卧位',
+  '贴脸系',
+  '贴身',
+  '立位贴身',
+  '坐位贴身',
+  '正常位（传教士）',
+  '后入位',
+  '骑乘位',
 ] as const
+
+export type PoseMaterialCategory = (typeof POSE_MATERIAL_CATEGORIES)[number]
+
+const VALID_POSE_SYSTEM_SET = new Set<string>(POSE_MATERIAL_SYSTEMS)
+const VALID_POSE_CATEGORY_SET = new Set<string>(POSE_MATERIAL_CATEGORIES)
+const UPPER_BODY_POSE_CATEGORIES = new Set<string>(['可爱系', '性感・大胆系', '挤胸・强调事业线系'])
+const COUPLE_POSE_CATEGORIES = new Set<string>([
+  '立位',
+  '坐位',
+  '面对面坐位',
+  '背向坐位',
+  '侧卧位',
+  '贴脸系',
+  '贴身',
+  '立位贴身',
+  '坐位贴身',
+  '正常位（传教士）',
+  '后入位',
+  '骑乘位',
+])
+
+const DIRECT_POSE_CATEGORY_ALIASES: Record<string, PoseMaterialCategory> = {
+  跪姿: '跪立',
+  躺卧: '趴卧',
+  仰卧: '趴卧',
+  俯卧: '趴卧',
+  侧卧: '趴卧',
+  半身特写: '可爱系',
+  双人互动: '贴身',
+}
+
+/**
+ * 将任意姿势分类（含旧同步分类「跪蹲/躺卧/动态/半身特写/双人互动」或 AI 拼接词）严格收敛至 pose-zh.json 既有正交分类。
+ */
+export function normalizePoseMaterialCategory(
+  rawCategory?: string | null,
+  contextText?: string | null
+): PoseMaterialCategory {
+  const clean = (rawCategory || '').trim()
+  const ctx = `${clean} ${contextText || ''}`.trim()
+
+  if (clean && VALID_POSE_CATEGORY_SET.has(clean)) {
+    return clean as PoseMaterialCategory
+  }
+  if (clean && DIRECT_POSE_CATEGORY_ALIASES[clean]) {
+    if (clean === '半身特写' && /性感|挤胸|诱惑|大胆|事业线/i.test(ctx)) {
+      return '性感・大胆系'
+    }
+    if (clean === '双人互动' && /面对面/i.test(ctx)) return '面对面坐位'
+    if (clean === '双人互动' && /贴脸|亲吻|额头/i.test(ctx)) return '贴脸系'
+    return DIRECT_POSE_CATEGORY_ALIASES[clean]
+  }
+
+  if (ctx) {
+    if (/双手指脸|指脸|托腮|比心.*脸|捧脸|可爱|眨眼|比V|兔耳/i.test(ctx)) return '可爱系'
+    if (/挤胸|事业线/i.test(ctx)) return '挤胸・强调事业线系'
+    if (/四肢着地|趴跪|猫式|床边深度伸展|跪爬/i.test(ctx)) return '跪立・四肢着地'
+    if (/侧坐|女孩坐|鸭子坐/i.test(ctx)) return '侧坐・女孩坐'
+    if (/骑乘/i.test(ctx)) return '骑乘位'
+    if (/后入/i.test(ctx)) return '后入位'
+    if (/传教士|正常位/i.test(ctx)) return '正常位（传教士）'
+    if (/面对面坐/i.test(ctx)) return '面对面坐位'
+    if (/背向坐/i.test(ctx)) return '背向坐位'
+    if (/双人|两人|情侣|牵手|拥抱/i.test(ctx)) {
+      if (/站|立/i.test(ctx)) return '立位贴身'
+      if (/坐/i.test(ctx)) return '坐位贴身'
+      return '贴身'
+    }
+    if (/蹲/i.test(ctx)) return '蹲姿'
+    if (/跪/i.test(ctx)) return '跪立'
+    if (/仰卧|俯卧|趴卧|躺卧|卧姿|侧卧|床.*躺|仰躺/i.test(ctx)) return '趴卧'
+    if (/前倾|弯腰|俯身|拾取/i.test(ctx)) return '前倾'
+    if (/后仰|挺背/i.test(ctx)) return '后仰・挺背'
+    if (/扭身|回眸|扭腰/i.test(ctx)) return '扭身'
+    if (/劈叉|桥式|倒立|一字马|瑜伽倒立/i.test(ctx)) return '特殊'
+    if (/坐|足底|开腿坐/i.test(ctx)) return '坐姿'
+    if (/站|立|高踢|举臂|抬腿|步行|奔跑/i.test(ctx)) return '站姿'
+  }
+
+  if (clean === '跪蹲') return '跪立'
+  return '站姿'
+}
+
+/**
+ * 将同步姿势卡正交归入既有 4 大体系之一（绝不另造「姿势参考卡」体系）。
+ */
+export function resolvePoseMaterialSystem(
+  category: PoseMaterialCategory,
+  explicitSystem?: string | null,
+  contextText?: string | null
+): PoseMaterialSystem {
+  const cleanSys = (explicitSystem || '').trim()
+  if (cleanSys && VALID_POSE_SYSTEM_SET.has(cleanSys)) {
+    return cleanSys as PoseMaterialSystem
+  }
+  if (UPPER_BODY_POSE_CATEGORIES.has(category)) return '上半身单人'
+  if (COUPLE_POSE_CATEGORIES.has(category)) return '双人缠绵'
+  if (category === '跪立・四肢着地' || category === '特殊') return '全身单人・性感系'
+  if (
+    contextText &&
+    /性感|诱惑|足底|开腿|马桶|接水|白模|情趣|挑逗|M字|裸|黑丝/i.test(contextText)
+  ) {
+    return '全身单人・性感系'
+  }
+  return '全身单人・标准系'
+}
 
 export type GalleryCategory = (typeof GALLERY_CATEGORIES)[number]
 export type GalleryItemSourceType = 'user_t2i' | 'user_recipe' | 'x_sync' | 'linux_do'
@@ -4400,7 +4543,8 @@ export interface AiParsedGalleryWork {
   assetTarget?: GalleryAssetTarget
   materialCategory?: string
   materialStyle?: 'realistic' | 'anime'
-  gridLayout?: '3x3' | '2x2' | '2x3' | '3x2'
+  poseSystem?: PoseMaterialSystem
+  gridLayout?: '3x3' | '4x4' | '2x2' | '2x3' | '3x2'
   resultImageIndex: number | null
   referenceImageIndices: number[]
   title: string

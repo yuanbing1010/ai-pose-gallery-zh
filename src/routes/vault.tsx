@@ -48,7 +48,7 @@ import {
   uploadReferenceFileApi,
 } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
-import { downloadFileName, uploadedReferences } from '@/lib/recipeImages'
+import { downloadFileName, toPrivateThumbUrl, uploadedReferences } from '@/lib/recipeImages'
 import { playInkStamp } from '@/lib/tactileFoley'
 import { compressReferenceBlob } from '@/services/aiGenerator'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
@@ -522,7 +522,7 @@ function MyVaultPage() {
             >
               {distributedAssetCols.map((col, colIdx) => (
                 <div key={colIdx} className="flex min-w-0 flex-col gap-4">
-                  {col.map(({ item: asset }) => {
+                  {col.map(({ item: asset, idx }) => {
                     if (!isActiveVaultDim(asset.dimension) || !asset.imageUrl) return null
                     const isRenaming = renamingId === asset.id
                     const dimLabel = VAULT_DIM_LABEL[asset.dimension]
@@ -541,9 +541,10 @@ function MyVaultPage() {
                           className="relative w-full cursor-zoom-in overflow-hidden bg-secondary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                         >
                           <img
-                            src={asset.imageUrl}
+                            src={toPrivateThumbUrl(asset.imageUrl)}
                             alt={asset.title}
-                            loading="lazy"
+                            loading={idx < masonryColCount * 2 ? 'eager' : 'lazy'}
+                            fetchPriority={idx < 4 ? 'high' : undefined}
                             decoding="async"
                             className="block h-auto w-full transition-transform duration-300 group-hover:scale-[1.03]"
                           />

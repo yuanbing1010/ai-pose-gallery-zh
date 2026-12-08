@@ -5,8 +5,10 @@ import {
 } from '../communityRewards'
 import {
   normalizeCostumeMaterialCategory,
+  normalizePoseMaterialCategory,
   prepareCastWorkForGallery,
   resolveGalleryModelBadge,
+  resolvePoseMaterialSystem,
   type CostumeItem,
   type GalleryAssetTarget,
   type GalleryCommentDTO,
@@ -39,6 +41,7 @@ import {
   resolveAndCacheAuthorAvatar,
   storeGalleryImageToR2,
   toGalleryMediaUrl,
+  toGalleryThumbUrl,
   verifyGalleryIngestKey,
   type GalleryItemRow,
   type StoredGalleryReferenceImage,
@@ -46,6 +49,7 @@ import {
 } from '../galleryService'
 import { requireAuth } from '../middleware'
 import { formatRetryWait, inspectRateLimits, recordRateLimitHit } from '../rateLimit'
+import { deleteThumbIfExists, serveThumbnailFromR2 } from '../thumbnail'
 import type { AppEnv } from '../types'
 
 /**
@@ -69,6 +73,7 @@ galleryRoutes.get('/material-cards', async (c) => {
 
   for (const row of res.results || []) {
     const mediaUrl = toGalleryMediaUrl(row.image_r2_key)
+    const thumbUrl = toGalleryThumbUrl(row.image_r2_key)
     if (!mediaUrl) continue
     const handle = (row.x_author_handle || '').replace(/^@+/, '').trim()
     const displayName = (row.x_author_name || row.author_name || '').trim()
@@ -86,9 +91,25 @@ galleryRoutes.get('/material-cards', async (c) => {
     const title = (row.title || '').trim()
 
     if (row.asset_target === 'pose') {
-      const cat = (row.category || '').trim() || '姿势参考'
       const poseName = title || '姿势参考卡'
-      const system = '姿势参考卡'
+      let rawTags: string[] = []
+      try {
+        const parsedTags = JSON.parse(row.tags_json || '[]')
+        if (Array.isArray(parsedTags)) {
+          rawTags = parsedTags.filter((t): t is string => typeof t === 'string')
+        }
+      } catch {
+        rawTags = []
+      }
+      const cat = normalizePoseMaterialCategory(row.category, `${poseName} ${row.prompt_text || ''}`)
+      const explicitSystem = rawTags
+        .find((t) => t.startsWith('system:'))
+        ?.slice('system:'.length)
+      const system = resolvePoseMaterialSystem(
+        cat,
+        explicitSystem,
+        `${poseName} ${row.prompt_text || ''}`
+      )
       poses.push({
         id: `xpose_${row.id}`,
         source: 'x-community',
@@ -97,7 +118,7 @@ galleryRoutes.get('/material-cards', async (c) => {
         分类: cat,
         姿势名称: poseName,
         角度: '正面',
-        缩略图: mediaUrl,
+        缩略图: thumbUrl,
         原图: mediaUrl,
         来源: authorLabel,
         来源地址: sourceHomeUrl,
@@ -138,8 +159,8 @@ galleryRoutes.get('/material-cards', async (c) => {
         服装名称: costumeName,
         标签: [...new Set(publicTags)],
         关键词: `${costumeName} ${cat} ${authorLabel}`,
-        缩略图: mediaUrl,
-        预览图: mediaUrl,
+        缩略图: thumbUrl,
+        预览图: thumbUrl,
         原图: mediaUrl,
         来源: authorLabel,
         来源地址: sourceHomeUrl,
@@ -196,6 +217,29 @@ galleryRoutes.get('/media/:filename', async (c) => {
     } catch {
       // 忽略无 executionCtx 或缓存写入异常
     }
+  }
+  return response
+})
+
+galleryRoutes.get('/thumb/:filename', async (c) => {
+  const filename = c.req.param('filename') || ''
+  if (!/^[a-zA-Z0-9._-]+\.(png|jpe?g|webp|gif)$/i.test(filename) || filename.includes('..')) {
+    return c.json({ error: { message: '非法的画廊图片路径' } }, 400)
+  }
+
+  const edgeCache =
+    typeof caches !== 'undefined' ? ((caches as unknown as { default?: Cache }).default ?? null) : null
+  const reqUrl = new URL(c.req.url)
+  const cacheKey = edgeCache ? new Request(`${reqUrl.origin}${reqUrl.pathname}`, { method: 'GET' }) : null
+  const response = await serveThumbnailFromR2(c.env, `gallery/public/${filename}`, {
+    cacheControl: 'public, max-age=31536000, immutable',
+    fallbackCacheControl: 'public, max-age=300',
+    edgeCache,
+    edgeCacheKey: cacheKey,
+    waitUntil: (p) => c.executionCtx.waitUntil(p),
+  })
+  if (!response) {
+    return c.json({ error: { message: '画廊图片不存在' } }, 404)
   }
   return response
 })
@@ -1124,6 +1168,7 @@ promptGalleryRoutes.post('/publish', requireAuth, async (c) => {
 
   if (existing && existing.image_r2_key && existing.image_r2_key !== publicR2Key) {
     await c.env.BUCKET.delete(existing.image_r2_key).catch(() => {})
+    await deleteThumbIfExists(c.env.BUCKET, existing.image_r2_key)
   }
 
   const authorName = (user.displayName || user.username || '站内创作者').trim().slice(0, 40)
@@ -1281,6 +1326,7 @@ promptGalleryRoutes.delete('/mine/:id', requireAuth, async (c) => {
 
   if (row.image_r2_key) {
     await c.env.BUCKET.delete(row.image_r2_key).catch(() => {})
+    await deleteThumbIfExists(c.env.BUCKET, row.image_r2_key)
   }
   if (row.thumb_r2_key && row.thumb_r2_key !== row.image_r2_key) {
     await c.env.BUCKET.delete(row.thumb_r2_key).catch(() => {})
@@ -2138,7 +2184,10 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
         if (assetTarget === 'costume' && work.materialStyle) {
           internalTags.push(`style:${work.materialStyle}`)
         }
-        if (assetTarget === 'costume' && work.gridLayout) {
+        if (assetTarget === 'pose' && work.poseSystem) {
+          internalTags.push(`system:${work.poseSystem}`)
+        }
+        if ((assetTarget === 'costume' || assetTarget === 'pose') && work.gridLayout) {
           internalTags.push(`grid:${work.gridLayout}`)
         }
         const aspectRatio =

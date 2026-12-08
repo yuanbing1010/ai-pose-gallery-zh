@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { detectImageFormat } from '../crypto'
 import { requireAuth } from '../middleware'
+import { serveThumbnailFromR2 } from '../thumbnail'
 import type { AppEnv } from '../types'
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -94,6 +95,18 @@ uploadRoutes.get('/files/*', async (c) => {
   )
   if (!isOwner && !isAdminSession) {
     return c.json({ error: { message: '无权访问该图片' } }, 403)
+  }
+
+  if (c.req.query('thumb') === '1') {
+    const thumbRes = await serveThumbnailFromR2(c.env, key, {
+      cacheControl: 'private, max-age=31536000, immutable',
+      fallbackCacheControl: 'private, max-age=300',
+      waitUntil: (p) => c.executionCtx.waitUntil(p),
+    })
+    if (!thumbRes) {
+      return c.json({ error: { message: '图片不存在' } }, 404)
+    }
+    return thumbRes
   }
 
   const obj = await c.env.BUCKET.get(key)

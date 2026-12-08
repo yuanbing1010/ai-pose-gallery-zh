@@ -69,6 +69,7 @@ import {
 } from '../generationQueue'
 import { logError } from '../logger'
 import { requireAuth } from '../middleware'
+import { deleteThumbIfExists } from '../thumbnail'
 import type { AppEnv } from '../types'
 
 const VALID_RATIOS = new Set<GenerationAspectRatio>(['3:4', '1:1', '4:3', '9:16', '16:9', 'auto'])
@@ -398,6 +399,7 @@ generationRoutes.delete('/:id', async (c) => {
     } catch {
       // ignore R2 cleanup error
     }
+    await deleteThumbIfExists(c.env.BUCKET, row.result_r2_key)
   }
   await c.env.DB.prepare(`DELETE FROM generation_jobs WHERE id = ?`).bind(id).run()
   return c.json({ ok: true })

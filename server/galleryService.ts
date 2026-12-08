@@ -1,6 +1,7 @@
 import {
   GALLERY_CATEGORIES,
   normalizeCostumeMaterialCategory,
+  normalizePoseMaterialCategory,
   type GalleryAssetTarget,
   type GalleryCreationKind,
   type GalleryItemDTO,
@@ -17,6 +18,7 @@ import {
   type XSyncSourceDTO,
 } from '../shared/studio'
 import { base64ToBytes, decryptSecret, detectImageFormat, encryptSecret, timingSafeEqualText } from './crypto'
+import { deleteThumbIfExists } from './thumbnail'
 import type { Env } from './types'
 import { devProxyAwareFetch, safeExternalFetch } from './upstreamFetch'
 import { readResponseBodyWithLimit, readResponseTextWithLimit, validateExternalImageUrl } from './validation'
@@ -217,7 +219,7 @@ export function normalizeGalleryCategory(raw?: string | null): string {
   return '时尚写真'
 }
 
-/** 按入库去向规范化分类：画廊收敛至 6 大类，服装库收敛至既有正交分类表，姿势库保留精炼动作分类 */
+/** 按入库去向规范化分类：画廊收敛至 6 大类，服装库/姿势库均严格收敛至既有正交分类表 */
 export function normalizeCategoryForAssetTarget(
   assetTarget: GalleryAssetTarget,
   raw?: string | null,
@@ -225,9 +227,7 @@ export function normalizeCategoryForAssetTarget(
 ): string {
   if (assetTarget === 'gallery') return normalizeGalleryCategory(raw)
   if (assetTarget === 'costume') return normalizeCostumeMaterialCategory(raw, contextText)
-  const clean = (raw || '').trim().slice(0, 24)
-  if (clean) return clean
-  return '姿势参考'
+  return normalizePoseMaterialCategory(raw, contextText)
 }
 
 /** 构造与 mapGalleryItemRow 一致的 SQL 作品类型条件（零迁移按原词存在性区分文生图与纯图参考） */
@@ -292,6 +292,15 @@ export function toGalleryMediaUrl(r2Key: string | null | undefined): string {
   return `/api/gallery/media/${encodeURIComponent(filename)}`
 }
 
+export function toGalleryThumbUrl(r2Key: string | null | undefined): string {
+  if (!r2Key) return ''
+  const filename = r2Key.replace(/^gallery\/public\//, '')
+  if (!filename || filename.includes('/')) {
+    return toGalleryMediaUrl(r2Key)
+  }
+  return `/api/gallery/thumb/${encodeURIComponent(filename)}`
+}
+
 export function parseStoredReferenceImages(rawJson: string | null | undefined): StoredGalleryReferenceImage[] {
   if (!rawJson) return []
   try {
@@ -325,6 +334,7 @@ export async function deleteGalleryReferenceImagesFromR2(
   for (const ref of refs) {
     if (ref.r2Key) {
       await bucket.delete(ref.r2Key).catch(() => {})
+      await deleteThumbIfExists(bucket, ref.r2Key)
     }
   }
 }
@@ -354,7 +364,7 @@ export function mapGalleryItemRow(
   const referenceImages: GalleryReferenceImageDTO[] = storedRefs.map((ref) => ({
     r2Key: ref.r2Key,
     url: toGalleryMediaUrl(ref.r2Key),
-    thumbUrl: toGalleryMediaUrl(ref.r2Key),
+    thumbUrl: toGalleryThumbUrl(ref.r2Key),
     width: ref.width ?? null,
     height: ref.height ?? null,
     label: ref.label,
@@ -451,7 +461,10 @@ export function mapGalleryItemRow(
     profileName: row.profile_name || null,
     stylePreset: row.style_preset || 'none',
     imageUrl: toGalleryMediaUrl(row.image_r2_key),
-    thumbUrl: toGalleryMediaUrl(row.thumb_r2_key || row.image_r2_key),
+    thumbUrl:
+      row.thumb_r2_key && row.thumb_r2_key !== row.image_r2_key
+        ? toGalleryMediaUrl(row.thumb_r2_key)
+        : toGalleryThumbUrl(row.image_r2_key),
     imageMime: row.image_mime || 'image/webp',
     imageBytes: Number(row.image_bytes || 0),
     tags,

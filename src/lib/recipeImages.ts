@@ -1,6 +1,13 @@
 import type { CostumeItem, PortraitItem, PoseItem, RecipeState } from '@/types/gallery'
 export { hasPoseDepthMap, poseImagePath, poseThumbPath, referenceImageUrl } from '../../shared/studio'
 
+/** 为私有 /api/files/* 图片附加缩略图查询参数，原图下载与大图查看仍用原 URL */
+export function toPrivateThumbUrl(url?: string | null): string {
+  if (!url) return ''
+  if (!url.startsWith('/api/files/') || url.includes('thumb=1')) return url
+  return url.includes('?') ? `${url}&thumb=1` : `${url}?thumb=1`
+}
+
 export function uploadedReferences(
   name: string,
   url: string,

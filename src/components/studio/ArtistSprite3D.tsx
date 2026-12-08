@@ -1191,9 +1191,9 @@ export const ArtistSprite3D = memo(function ArtistSprite3D({
     }
   }, [isPeerWatching, watchTargetSelector])
 
-  // 自主 3D 动作编排器：左顾右盼、好奇歪头、轻跳点头（后台页签自动休眠）
+  // 自主 3D 动作编排器：左顾右盼、好奇歪头、轻跳点头（后台页签与穿梭中自动休眠）
   useEffect(() => {
-    if (disabled || generating || cheering || frustrated || hovered || isPeerWatching || prefersReducedMotion) return
+    if (disabled || generating || cheering || frustrated || traveling || hovered || isPeerWatching || prefersReducedMotion) return
     const script = IDLE_CHOREO_SCRIPTS[providerId]
     const initialOffset =
       providerId === 'gpt'
@@ -1241,7 +1241,7 @@ export const ArtistSprite3D = memo(function ArtistSprite3D({
       if (stepTimer) window.clearTimeout(stepTimer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [providerId, disabled, generating, cheering, frustrated, hovered, isPeerWatching, prefersReducedMotion])
+  }, [providerId, disabled, generating, cheering, frustrated, traveling, hovered, isPeerWatching, prefersReducedMotion])
 
   // 触发点击/换笔开心反应态
   useEffect(() => {
@@ -1287,6 +1287,9 @@ export const ArtistSprite3D = memo(function ArtistSprite3D({
     if (frustrated) {
       return { yawDeg: -8, pitchDeg: -14, rollDeg: -6, lookX: -0.18, lookY: 0.42, liftY: 4 }
     }
+    if (traveling) {
+      return { yawDeg: 0, pitchDeg: -4, rollDeg: 0, lookX: 0, lookY: 0.1, liftY: 0 }
+    }
     if (generating) {
       if (isWiping) {
         return { yawDeg: 0, pitchDeg: -8, rollDeg: 0, lookX: 0, lookY: 0.25, liftY: 0 }
@@ -1326,6 +1329,7 @@ export const ArtistSprite3D = memo(function ArtistSprite3D({
     disabled,
     cheering,
     frustrated,
+    traveling,
     generating,
     isWiping,
     isPeerWatching,
@@ -1383,19 +1387,21 @@ export const ArtistSprite3D = memo(function ArtistSprite3D({
         className
       )}
     >
-      {/* 悬浮底座物理接触投影（用径向渐变替代 filter: blur(4px)，视觉柔和且零 GPU 模糊滤镜开销） */}
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute -bottom-1.5 left-1/2 rounded-full transition-[transform,opacity] duration-240 ease-[var(--ease-out)]"
-        style={{
-          width: isLg ? '84%' : '88%',
-          height: isLg ? 18 : 14,
-          transform: `translateX(-50%) scaleX(${isLg || selected || hovered ? 1 : 0.79})`,
-          background:
-            'radial-gradient(ellipse at center, rgba(20, 18, 14, 0.34) 0%, rgba(20, 18, 14, 0.14) 52%, transparent 78%)',
-          opacity: disabled ? 0.14 : frustrated ? 0.18 : generating ? 0.45 : selected ? 0.38 : hovered ? 0.3 : 0.18,
-        }}
-      />
+      {/* 悬浮底座物理接触投影（飞行穿梭时隐藏，避免投影悬空倒转） */}
+      {!traveling && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-1.5 left-1/2 rounded-full transition-[transform,opacity] duration-240 ease-[var(--ease-out)]"
+          style={{
+            width: isLg ? '84%' : '88%',
+            height: isLg ? 18 : 14,
+            transform: `translateX(-50%) scaleX(${isLg || selected || hovered ? 1 : 0.79})`,
+            background:
+              'radial-gradient(ellipse at center, rgba(20, 18, 14, 0.34) 0%, rgba(20, 18, 14, 0.14) 52%, transparent 78%)',
+            opacity: disabled ? 0.14 : frustrated ? 0.18 : generating ? 0.45 : selected ? 0.38 : hovered ? 0.3 : 0.18,
+          }}
+        />
+      )}
 
       {/* 点击/落笔星尘爆裂粒子 */}
       {reactionTick > 0 && (
@@ -1445,6 +1451,7 @@ export const ArtistSprite3D = memo(function ArtistSprite3D({
           isWiping={isWiping}
           cheering={cheering}
           frustrated={frustrated}
+          traveling={traveling}
           reactionTick={reactionTick}
           prefersReducedMotion={Boolean(prefersReducedMotion)}
           sizePx={sizePx}
@@ -1461,7 +1468,10 @@ export const ArtistSprite3D = memo(function ArtistSprite3D({
         <div
           ref={brushWrapperRef}
           aria-hidden="true"
-          className="st-preserve-3d pointer-events-none absolute inset-0 z-20"
+          className={cn(
+            'st-preserve-3d pointer-events-none absolute inset-0 z-20',
+            (generating || cheering || traveling) && 'will-change-transform'
+          )}
           style={{ transform: `translateZ(${isLg ? 20 : 15}px)` }}
         >
           <div

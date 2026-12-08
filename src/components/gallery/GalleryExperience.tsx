@@ -93,6 +93,13 @@ const SKELETON_RATIOS = [
   '4 / 3',
 ] as const
 
+const SHUFFLE_BUCKET_MS = 2 * 60 * 60 * 1000
+
+/** 按 2 小时分桶生成初始种子，避免每次进页随机击穿浏览器与 CDN 边缘缓存；点「换一批」仍真随机 */
+function getInitialShuffleSeed(): number {
+  return (Math.floor(Date.now() / SHUFFLE_BUCKET_MS) % 2_000_000_000) + 1
+}
+
 export function GalleryExperience() {
   const navigate = useNavigate({ from: '/gallery' })
   const search = useSearch({ from: '/gallery' })
@@ -215,7 +222,7 @@ export function GalleryExperience() {
   }, [searchQuery])
 
   const [density, setDensity] = useGalleryDesktopCols()
-  const [shuffleSeed, setShuffleSeed] = useState(() => Math.floor(Math.random() * 2_000_000_000) + 1)
+  const [shuffleSeed, setShuffleSeed] = useState(getInitialShuffleSeed)
   const [publicMasonryColCount, setPublicMasonryColCount] = useState(() =>
     computeGalleryCols(typeof window === 'undefined' ? 1280 : window.innerWidth, density)
   )
@@ -1103,6 +1110,7 @@ export function GalleryExperience() {
                         key={item.id}
                         item={item}
                         index={idx}
+                        eager={idx < publicMasonryColCount * 2}
                         onOpenDetail={stableOpenDetail}
                         onToggleLike={stableToggleLike}
                         onToggleBookmark={stableToggleBookmark}

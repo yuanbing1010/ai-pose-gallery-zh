@@ -57,6 +57,7 @@ import {
   type RunnableChannel,
 } from './db'
 import type { Env } from './types'
+import { isGeoBlockedMessage } from './upstreamFetch'
 
 const DEFAULT_RETRY_COUNT = 1
 
@@ -167,6 +168,11 @@ export function isChannelConfigError(err: unknown): boolean {
 }
 
 export function classifyKeyLevelError(err: unknown): { isKeyError: boolean; cooldownMs: number } {
+  const msg = err instanceof Error ? err.message : ''
+  // 地区/出口封锁属于供应商线路问题，不应误判为单把 Key 故障而触发冷却
+  if (isGeoBlockedMessage(msg)) {
+    return { isKeyError: false, cooldownMs: 0 }
+  }
   if (err instanceof UpstreamError) {
     if (err.status === 429) {
       return { isKeyError: true, cooldownMs: 60_000 }
@@ -175,7 +181,6 @@ export function classifyKeyLevelError(err: unknown): { isKeyError: boolean; cool
       return { isKeyError: true, cooldownMs: 10 * 60_000 }
     }
   }
-  const msg = err instanceof Error ? err.message : ''
   if (/quota|insufficient|rate.?limit|invalid.?api.?key|exceeded/i.test(msg)) {
     return { isKeyError: true, cooldownMs: 120_000 }
   }
@@ -399,6 +404,7 @@ export async function executeGenerationJob(
     const attemptLogs: string[] = []
     const channelConfigFailed = new Set<string>()
     const siteFailedChannels = new Set<string>()
+    const geoBlockedSuppliers = new Set<string>()
     const failedKeyTokens = new Set<string>()
     const distinctChannelCount = new Set(channels.map((c) => c.channelId)).size
     let lastErr: unknown = null
@@ -438,6 +444,12 @@ export async function executeGenerationJob(
 
     const recordStepFailure = async (err: unknown, targetChannel: RunnableChannel) => {
       const msg = err instanceof Error ? err.message : '未知错误'
+      if (isGeoBlockedMessage(msg)) {
+        // 地区封锁直接跳过该供应商下的全部渠道与密钥，不冷却 Key；若有其他供应商则继续故障转移
+        geoBlockedSuppliers.add(targetChannel.supplierId)
+        channelConfigFailed.add(targetChannel.channelId)
+        return { shouldBreak: !channels.some((ch) => !geoBlockedSuppliers.has(ch.supplierId)) }
+      }
       const { isKeyError, cooldownMs } = classifyKeyLevelError(err)
       if (isKeyError && targetChannel.supplierKeyId) {
         failedKeyTokens.add(getChannelKeyToken(targetChannel))
@@ -645,6 +657,7 @@ export async function executeGenerationJob(
               ? channels.find(
                   (ch) =>
                     !channelConfigFailed.has(ch.channelId) &&
+                    !geoBlockedSuppliers.has(ch.supplierId) &&
                     !failedKeyTokens.has(getChannelKeyToken(ch))
                 ) ?? null
               : step.channel
@@ -653,6 +666,7 @@ export async function executeGenerationJob(
             step.triggerType !== 'fallback_retry' &&
             (channelConfigFailed.has(targetChannel.channelId) ||
               siteFailedChannels.has(targetChannel.channelId) ||
+              geoBlockedSuppliers.has(targetChannel.supplierId) ||
               failedKeyTokens.has(getChannelKeyToken(targetChannel)))
           ) {
             continue
@@ -761,6 +775,7 @@ export async function executeGenerationJob(
             ? channels.find(
                 (ch) =>
                   !channelConfigFailed.has(ch.channelId) &&
+                  !geoBlockedSuppliers.has(ch.supplierId) &&
                   !failedKeyTokens.has(getChannelKeyToken(ch))
               ) ?? null
             : step.channel
@@ -769,6 +784,7 @@ export async function executeGenerationJob(
           step.triggerType !== 'fallback_retry' &&
           (channelConfigFailed.has(targetChannel.channelId) ||
             siteFailedChannels.has(targetChannel.channelId) ||
+            geoBlockedSuppliers.has(targetChannel.supplierId) ||
             failedKeyTokens.has(getChannelKeyToken(targetChannel)))
         ) {
           continue

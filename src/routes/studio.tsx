@@ -446,6 +446,14 @@ function StudioPage() {
   const [skipResultIntro, setSkipResultIntro] = useState(false)
   const travelSeqRef = useRef(0)
   const entranceStartedRef = useRef(false)
+  const pendingTakeoffRectRef = useRef<{
+    providerId: ImageProviderId
+    rect: { left: number; top: number; width: number; height: number }
+  } | null>(null)
+  const spriteTravelTasksRef = useRef<SpriteTravelTask[]>(spriteTravelTasks)
+  useEffect(() => {
+    spriteTravelTasksRef.current = spriteTravelTasks
+  }, [spriteTravelTasks])
   const runningJobSnapshotRef = useRef<{
     providerId: ImageProviderId
     brushHex: string
@@ -669,6 +677,15 @@ function StudioPage() {
   const runningProviderInfo = providers.find((p) => p.providerId === runningArtist.id)
   const runningEnabledModels = (runningProviderInfo?.models || []).filter((m) => m.enabled)
   const runningProfileId = foregroundJob?.profileId ?? submittingProfileId
+  const runningProfile = runningProfileId
+    ? (runningProviderInfo?.models || []).find((m) => m.profileId === runningProfileId) ?? null
+    : !foregroundJob && runningArtist.id === selectedProvider
+      ? activeProfile
+      : null
+  const runningBrushName =
+    foregroundJob?.profileName?.trim() ||
+    runningProfile?.displayName?.trim() ||
+    getProviderModelFamilyName(runningArtist.id)
   const runningBrushIdx = runningProfileId
     ? Math.max(
         0,
@@ -731,17 +748,25 @@ function StudioPage() {
         return
       }
 
-      const fromEl = document.querySelector<HTMLElement>(
-        `[data-artist-sprite-target="${runningArtist.id}"]`
-      )
+      const savedTakeoff =
+        pendingTakeoffRectRef.current &&
+        pendingTakeoffRectRef.current.providerId === runningArtist.id
+          ? pendingTakeoffRectRef.current.rect
+          : null
+      pendingTakeoffRectRef.current = null
+      const fromEl = savedTakeoff
+        ? null
+        : document.querySelector<HTMLElement>(
+            `[data-artist-sprite-target="${runningArtist.id}"]`
+          )
       const toEl = document.querySelector<HTMLElement>('[data-monitor-sprite-slot]')
-      if (fromEl && toEl) {
-        const fromRect = fromEl.getBoundingClientRect()
+      const fromRect = savedTakeoff ?? fromEl?.getBoundingClientRect() ?? null
+      if (fromRect && toEl) {
         const toRect = toEl.getBoundingClientRect()
         const inView =
           fromRect.width > 0 &&
           toRect.width > 0 &&
-          fromRect.bottom > 0 &&
+          fromRect.top + fromRect.height > 0 &&
           fromRect.top < window.innerHeight &&
           toRect.bottom > 0 &&
           toRect.top < window.innerHeight
@@ -1111,7 +1136,12 @@ function StudioPage() {
 
   const awayProviderIds = useMemo<ImageProviderId[]>(() => {
     const ids = new Set<ImageProviderId>()
-    if (showGeneratingState) ids.add(runningArtist.id)
+    if (
+      showGeneratingState &&
+      (entranceDone || spriteTravelTasks.some((t) => t.providerId === runningArtist.id))
+    ) {
+      ids.add(runningArtist.id)
+    }
     if (deliveryState) ids.add(deliveryState.providerId)
     if (frustratedAwayProviderId) ids.add(frustratedAwayProviderId)
     for (const task of spriteTravelTasks) {
@@ -1120,6 +1150,7 @@ function StudioPage() {
     return Array.from(ids)
   }, [
     showGeneratingState,
+    entranceDone,
     runningArtist.id,
     deliveryState,
     frustratedAwayProviderId,
@@ -1792,6 +1823,24 @@ function StudioPage() {
       setEntranceDone(false)
       entranceStartedRef.current = false
     }
+    // 在生图触发抽屉关闭前同步锁定精灵当前起飞坐标（若画笔抽屉正开着，直接从所选精灵卡片原地起飞）
+    const takeoffEl = document.querySelector<HTMLElement>(
+      `[data-artist-sprite-target="${selectedProvider}"]`
+    )
+    const takeoffRect = takeoffEl?.getBoundingClientRect()
+    pendingTakeoffRectRef.current =
+      takeoffRect && takeoffRect.width > 0 && takeoffRect.height > 0
+        ? {
+            providerId: selectedProvider,
+            rect: {
+              left: takeoffRect.left,
+              top: takeoffRect.top,
+              width: takeoffRect.width,
+              height: takeoffRect.height,
+            },
+          }
+        : null
+    unlockStudioAudio()
     setShutterTick((n) => n + 1)
     void startGeneration(cleanPrompt, genOpts)
   }
@@ -1909,6 +1958,23 @@ function StudioPage() {
     ],
     [recipe.pose, recipe.costume, recipe.portrait]
   )
+
+  const handleSpriteArrive = useCallback((taskId: number) => {
+    const arrived = spriteTravelTasksRef.current.find((t) => t.id === taskId)
+    if (!arrived) return
+    if (arrived.direction === 'to_canvas') {
+      setEntranceDone(true)
+    } else {
+      setArtistReturnTick((n) => n + 1)
+    }
+    setSpriteTravelTasks((prev) => prev.filter((t) => t.id !== taskId))
+  }, [])
+
+  const handleHomeworkLand = useCallback((taskId: number) => {
+    setHomeworkThrowTask((prev) => (prev && prev.id === taskId ? null : prev))
+    setDeliveryState(null)
+    playMonitorReveal()
+  }, [])
 
   const layoutProps: StudioLayoutProps = {
     user,
@@ -2038,6 +2104,7 @@ function StudioPage() {
     deliveryState,
     failedStageArtist,
     runningArtistId: runningArtist.id,
+    runningBrushName,
     runningBrushColorHex,
     runningBrushGlowHex,
     stageResumeTick,
@@ -2356,21 +2423,8 @@ function StudioPage() {
       <SpriteTravelPortal
         spriteTasks={spriteTravelTasks}
         homeworkTask={homeworkThrowTask}
-        onSpriteArrive={(taskId) => {
-          const arrived = spriteTravelTasks.find((t) => t.id === taskId)
-          if (!arrived) return
-          if (arrived.direction === 'to_canvas') {
-            setEntranceDone(true)
-          } else {
-            setArtistReturnTick((n) => n + 1)
-          }
-          setSpriteTravelTasks((prev) => prev.filter((t) => t.id !== taskId))
-        }}
-        onHomeworkLand={(taskId) => {
-          setHomeworkThrowTask((prev) => (prev && prev.id === taskId ? null : prev))
-          setDeliveryState(null)
-          playMonitorReveal()
-        }}
+        onSpriteArrive={handleSpriteArrive}
+        onHomeworkLand={handleHomeworkLand}
       />
     </div>
   )

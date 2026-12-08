@@ -168,6 +168,7 @@ export interface StudioLayoutProps {
   deliveryState: StudioDeliveryState | null
   failedStageArtist: { providerId: ImageProviderId; brushHex: string; brushGlow: string } | null
   runningArtistId: ImageProviderId
+  runningBrushName: string
   runningBrushColorHex: string
   runningBrushGlowHex: string
   stageResumeTick: number

@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowUpRightIcon,
   BookmarkIcon,
@@ -19,6 +19,7 @@ import {
 export interface GalleryMasonryCardProps {
   item: GalleryItemDTO
   index?: number
+  eager?: boolean
   onOpenDetail: (item: GalleryItemDTO) => void
   onToggleLike: (item: GalleryItemDTO) => void
   onToggleBookmark: (item: GalleryItemDTO) => void
@@ -28,6 +29,7 @@ export interface GalleryMasonryCardProps {
 export const GalleryMasonryCard = memo(function GalleryMasonryCard({
   item,
   index = 0,
+  eager: eagerProp,
   onOpenDetail,
   onToggleLike,
   onToggleBookmark,
@@ -35,14 +37,16 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
 }: GalleryMasonryCardProps) {
   const rimRef = useRef<HTMLSpanElement>(null)
   const rectRef = useRef<DOMRect | null>(null)
+  const imgRef = useRef<HTMLImageElement>(null)
   const [pinnedRefOnCard, setPinnedRefOnCard] = useState(false)
   const [hoveringPip, setHoveringPip] = useState(false)
   const [brokenUrls, setBrokenUrls] = useState<Record<string, boolean>>({})
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null)
   const showingRefOnCard = pinnedRefOnCard ? !hoveringPip : hoveringPip
 
   const liked = Boolean(item.likedByMe)
   const bookmarked = Boolean(item.bookmarkedByMe)
-  const eager = index < 6
+  const eager = eagerProp ?? index < 10
   const aspectRatioValue =
     item.width && item.height
       ? `${item.width} / ${item.height}`
@@ -57,7 +61,15 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
       ? primaryRef.thumbUrl || primaryRef.url
       : item.thumbUrl || item.imageUrl
   const isBroken = Boolean(displaySrc && brokenUrls[displaySrc])
+  const isLoaded = Boolean(displaySrc && loadedSrc === displaySrc)
   const cardTitle = cleanGalleryTitle(item.title || item.promptText || item.promptZh)
+
+  useLayoutEffect(() => {
+    const img = imgRef.current
+    if (displaySrc && img && img.complete && img.naturalWidth > 0) {
+      setLoadedSrc(displaySrc)
+    }
+  }, [displaySrc])
 
   return (
     <article className="cv-card md-tile-enter @container/card group/card mb-5 break-inside-avoid">
@@ -141,19 +153,32 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
                 <span>图片加载失败</span>
               </div>
             ) : (
-              <img
-                src={displaySrc}
-                alt={cardTitle}
-                loading={eager ? 'eager' : 'lazy'}
-                fetchPriority={index < 4 ? 'high' : undefined}
-                decoding="async"
-                onError={() =>
-                  setBrokenUrls((prev) =>
-                    prev[displaySrc] ? prev : { ...prev, [displaySrc]: true }
-                  )
-                }
-                className="block size-full object-cover transition-transform duration-200 ease-[var(--ease-out)] group-hover/card:scale-[1.028] motion-reduce:transform-none"
-              />
+              <>
+                {!isLoaded && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 animate-pulse bg-muted/70 motion-reduce:animate-none"
+                  />
+                )}
+                <img
+                  ref={imgRef}
+                  src={displaySrc}
+                  alt={cardTitle}
+                  loading={eager ? 'eager' : 'lazy'}
+                  fetchPriority={index < 4 ? 'high' : undefined}
+                  decoding="async"
+                  onLoad={() => setLoadedSrc(displaySrc)}
+                  onError={() =>
+                    setBrokenUrls((prev) =>
+                      prev[displaySrc] ? prev : { ...prev, [displaySrc]: true }
+                    )
+                  }
+                  className={cn(
+                    'block size-full object-cover transition-[transform,opacity] duration-200 ease-[var(--ease-out)] group-hover/card:scale-[1.028] motion-reduce:transform-none motion-reduce:transition-none',
+                    isLoaded ? 'opacity-100' : 'opacity-0'
+                  )}
+                />
+              </>
             )}
           </button>
 

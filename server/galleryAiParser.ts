@@ -2,15 +2,19 @@ import {
   COSTUME_MATERIAL_CATEGORIES,
   GALLERY_CATEGORIES,
   POSE_MATERIAL_CATEGORIES,
+  POSE_MATERIAL_SYSTEMS,
   mergeVisionFallbackConfig,
   normalizeCostumeMaterialCategory,
+  normalizePoseMaterialCategory,
   resolveGalleryModelBadge,
+  resolvePoseMaterialSystem,
   type AiParsePostResult,
   type AiParsedGalleryWork,
   type GalleryAssetTarget,
   type GalleryCategory,
   type GalleryItemStatus,
   type GallerySourcePlatform,
+  type PoseMaterialSystem,
   type RawPostBundle,
   type RawPostImageInput,
   type StaticSiteSyncResult,
@@ -74,7 +78,8 @@ Your task is to analyze BOTH the text AND the actual visual content of every ima
       "assetTarget": "gallery" | "pose" | "costume",
       "materialCategory": "仅当 assetTarget 为 pose 或 costume 时填写，必须严格从允许列表中选一个，严禁自造分类（姿势：${POSE_MATERIAL_CATEGORIES.join('/')}；服装：${COSTUME_MATERIAL_CATEGORIES.join('/')}）；gallery 时留空",
       "materialStyle": "仅当 assetTarget 为 costume 时填写画面媒介风格：'realistic'（实拍/摄影/平铺/3D写实假人台，即使服装是cosplay/女仆/洛丽塔也属于 realistic）或 'anime'（纯2D动漫插画/立绘/漫画/赛璐璐）；其他留空",
-      "gridLayout": "仅当该图是无单品独立图可替代的多套服装拼接宫格图时填写 '3x3' | '2x2' | '2x3' | '3x2'；单件服装图留空",
+      "poseSystem": "仅当 assetTarget 为 pose 时填写既有姿势体系（四选一：${POSE_MATERIAL_SYSTEMS.join('/')}）；其他留空",
+      "gridLayout": "仅当该图是无单图可替代的多套服装/多动作拼接宫格图时填写 '3x3' | '4x4' | '2x2' | '2x3' | '3x2'；单件服装/单动作图留空",
       "resultImageIndex": 0,
       "referenceImageIndices": [],
       "title": "简短有质感的中文作品标题（6~24字）",
@@ -109,6 +114,10 @@ General classification rules (apply automatically to any creator or source):
      * Set "assetTarget": "pose" whenever the image or post is primarily a reusable BODY POSE / ACTION REFERENCE (both single-pose and multi-pose sheets!):
        1) Visual signals: plain white/grey/monochrome/wooden 3D faceless mannequins, artist dolls, stick-figures, skeletons, depth/normal maps, or lineart/sketch pose figures demonstrating a body pose (白色人体模特 / 白色人偶 / 木偶 / 线稿姿势 / 3D人偶), OR multi-pose numbered compilation grids (16宫格姿势图 / 九宫格动作参考 / 动作姿势参考线稿 / 多角度动作模板).
        2) Post-theme / intent signals: posts explicitly sharing reusable body poses/angles for AI generation (e.g. 姿势参考 / 姿势卡 / 姿势合集 / 不会摆姿势 / 动作模板 / ポーズ集 / ポーズ参考 / Pose Ref / Pose Sheet).
+       3) ORTHOGONAL POSE TAXONOMY & MULTI-POSE GRID DEDUP RULE (CRITICAL):
+          - Strictly pick "poseSystem" from the 4 existing systems (${POSE_MATERIAL_SYSTEMS.join('/')}) and "materialCategory" from the existing orthogonal list (${POSE_MATERIAL_CATEGORIES.join('/')}) — NEVER invent names like "跪蹲", "躺卧", "动态", "半身特写", "双人互动", "姿势参考", and NEVER append extra action words (e.g. "站姿 双手指脸") to "materialCategory"! (Note: supine/lying poses go into "趴卧"; upper-body/finger-cheek poses go into poseSystem="上半身单人" + materialCategory="可爱系" or "性感・大胆系".)
+          - If a post contains BOTH a multi-pose summary collage/grid (e.g. 9-grid / 16-grid pose sheet) AND individual single-pose images of those poses, SKIP the summary collage completely and ONLY output the individual single-pose images!
+          - Only when a post has ONLY a multi-pose grid (with NO individual single-pose images), keep it and set "gridLayout": "3x3" | "4x4" | "2x2" | "2x3" | "3x2".
      * Keep "assetTarget": "gallery" for normal finished portraits, selfies, cosplay photos, illustrations, or story scenes with a real/anime human face (even if the person wears stylish clothes, strikes a nice pose, or takes a selfie/story shot inside a fitting room such as "试衣间对镜自拍" or "试衣间剧情抓拍").
 2. AUTO-DETECT multi-model comparison posts (e.g. text lists "Image 1: Model A / Image 2: Model B ..."):
    - These are ALWAYS "t2i" with "referenceImageIndices": [] — NEVER treat other model outputs as reference images!
@@ -685,15 +694,26 @@ export async function parseRawPostWithVisionAi(
     const materialCategory =
       assetTarget === 'costume'
         ? normalizeCostumeMaterialCategory(rawMaterialCategory, `${title} ${finalPrompt}`)
-        : rawMaterialCategory
+        : assetTarget === 'pose'
+          ? normalizePoseMaterialCategory(rawMaterialCategory, `${title} ${finalPrompt}`)
+          : ''
     const materialStyle: 'realistic' | 'anime' | undefined =
       assetTarget === 'costume' &&
       (rec.materialStyle === 'realistic' || rec.materialStyle === 'anime')
         ? rec.materialStyle
         : undefined
-    const gridLayout: '3x3' | '2x2' | '2x3' | '3x2' | undefined =
-      assetTarget === 'costume' &&
+    const poseSystem: PoseMaterialSystem | undefined =
+      assetTarget === 'pose'
+        ? resolvePoseMaterialSystem(
+            normalizePoseMaterialCategory(materialCategory, `${title} ${finalPrompt}`),
+            typeof rec.poseSystem === 'string' ? rec.poseSystem : undefined,
+            `${title} ${finalPrompt}`
+          )
+        : undefined
+    const gridLayout: '3x3' | '4x4' | '2x2' | '2x3' | '3x2' | undefined =
+      (assetTarget === 'costume' || assetTarget === 'pose') &&
       (rec.gridLayout === '3x3' ||
+        rec.gridLayout === '4x4' ||
         rec.gridLayout === '2x2' ||
         rec.gridLayout === '2x3' ||
         rec.gridLayout === '3x2')
@@ -707,6 +727,7 @@ export async function parseRawPostWithVisionAi(
       assetTarget,
       materialCategory: materialCategory || undefined,
       materialStyle,
+      poseSystem,
       gridLayout,
       resultImageIndex,
       referenceImageIndices,

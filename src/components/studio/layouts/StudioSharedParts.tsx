@@ -15,7 +15,6 @@ import { GeneratingSpriteStage } from '@/components/studio/ArtistSprite3D'
 import { AspectRatioLogo } from '@/components/studio/StudioEmblems'
 import { Button } from '@/components/ui/button'
 import {
-  getProviderModelFamilyName,
   getProviderModelShortName,
   STUDIO_ASPECT_RATIOS,
   type StudioAspectRatio,
@@ -99,9 +98,7 @@ export function StudioGeneratePrimaryButton({
             <>
               <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
               <span className="truncate">
-                {compact
-                  ? '生成中…'
-                  : `${s.foregroundJob?.profileName || getProviderModelFamilyName(s.runningArtistId)} 生成中…`}
+                {compact ? '生成中…' : `${s.runningBrushName} 生成中…`}
               </span>
             </>
           ) : s.userQueueFull ? (
@@ -128,7 +125,7 @@ export function StudioGeneratePrimaryButton({
               <span className="truncate">
                 {compact
                   ? '画笔暂休'
-                  : `${getProviderModelShortName(s.selectedProvider)} 暂不可用，请更换画笔`}
+                  : `${s.activeProfile?.displayName?.trim() || getProviderModelShortName(s.selectedProvider)} 暂不可用，请更换画笔`}
               </span>
             </>
           ) : !s.activeProfileModeCompatible ? (
@@ -421,12 +418,12 @@ export function StudioGeneratingAndFailedOverlay({
           className={cn(
             'w-full space-y-2 rounded-2xl p-2.5 sm:space-y-2.5 sm:p-3',
             surface === 'darkroom'
-              ? 'border border-white/10 bg-[#161513]/82 backdrop-blur-xl'
-              : 'border border-border/80 bg-card/90 shadow-sm backdrop-blur-md'
+              ? 'border border-white/10 bg-[#161513]/94 shadow-md'
+              : 'border border-border/80 bg-card/96 shadow-sm'
           )}
         >
           <div className="text-sm font-bold text-foreground">
-            {s.foregroundJob?.profileName || getProviderModelFamilyName(s.runningArtistId)} 正在生成
+            {s.runningBrushName} 正在生成
           </div>
           <div className="space-y-1.5">
             <LiveGeneratingProgressBar

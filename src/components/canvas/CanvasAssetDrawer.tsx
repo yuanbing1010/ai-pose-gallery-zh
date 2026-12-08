@@ -1211,7 +1211,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
               !user ? (
                 <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-xs text-muted-foreground">
                   <BookmarkIcon className="size-6 opacity-60" />
-                  <span>登录后可复用拆图素材、画风卡与画布收藏内容</span>
+                  <span>登录后可复用拆图素材与画布收藏内容</span>
                   <button
                     type="button"
                     onClick={() => openAuthModal('login')}

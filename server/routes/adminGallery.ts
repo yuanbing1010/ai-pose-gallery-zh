@@ -35,6 +35,7 @@ import {
   type StoredGalleryReferenceImage,
   type XSyncSourceRow,
 } from '../galleryService'
+import { deleteThumbIfExists } from '../thumbnail'
 import type { AppEnv } from '../types'
 
 export const adminGalleryRoutes = new Hono<AppEnv>()
@@ -443,6 +444,7 @@ adminGalleryRoutes.delete('/:id', async (c) => {
 
   if (existing.image_r2_key) {
     await c.env.BUCKET.delete(existing.image_r2_key).catch(() => {})
+    await deleteThumbIfExists(c.env.BUCKET, existing.image_r2_key)
   }
   if (existing.thumb_r2_key && existing.thumb_r2_key !== existing.image_r2_key) {
     await c.env.BUCKET.delete(existing.thumb_r2_key).catch(() => {})
@@ -656,7 +658,10 @@ adminGalleryRoutes.post('/batch', async (c) => {
         .all<Pick<GalleryItemRow, 'id' | 'image_r2_key' | 'thumb_r2_key' | 'reference_images_json'>>()
 
       for (const row of rowsRes.results || []) {
-        if (row.image_r2_key) await c.env.BUCKET.delete(row.image_r2_key).catch(() => {})
+        if (row.image_r2_key) {
+          await c.env.BUCKET.delete(row.image_r2_key).catch(() => {})
+          await deleteThumbIfExists(c.env.BUCKET, row.image_r2_key)
+        }
         if (row.thumb_r2_key && row.thumb_r2_key !== row.image_r2_key) {
           await c.env.BUCKET.delete(row.thumb_r2_key).catch(() => {})
         }

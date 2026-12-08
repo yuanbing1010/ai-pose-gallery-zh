@@ -2504,6 +2504,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
               .join(' + ') || '自定义合成'
 
       try {
+        // 先让出 1 帧给浏览器完成点击反馈与精灵起飞首帧绘制，避免同步画布拼图/编码卡住点击瞬间
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
+        }
         uploadedRecipe = isLocalEdit
           ? params.recipe
           : isPromptMode

@@ -51,7 +51,7 @@ import {
 import { formatAspectRatioLabel, getEstimatedOutputDimensions } from '@/lib/artists'
 import { comparisonReferences } from '@/lib/comparisonReferences'
 import { toast } from '@/lib/notifications'
-import { downloadFileName } from '@/lib/recipeImages'
+import { downloadFileName, toPrivateThumbUrl } from '@/lib/recipeImages'
 import { formatFullDateTime, formatJobDuration } from '@/lib/studioPromptChips'
 import { cn } from '@/lib/utils'
 import {
@@ -139,6 +139,7 @@ function WorkDetailDialogInner({
   const [confirmRegenOpen, setConfirmRegenOpen] = useState(false)
   const [saveCharOpen, setSaveCharOpen] = useState(false)
   const [saveCharMounted, setSaveCharMounted] = useState(false)
+  const [loadedFullUrls, setLoadedFullUrls] = useState<Record<string, boolean>>({})
   if (saveCharOpen && !saveCharMounted) setSaveCharMounted(true)
 
   const triggerPrev = useEffectEvent(() => onPrev?.())
@@ -336,21 +337,45 @@ function WorkDetailDialogInner({
 
             {/* 主视觉内容 */}
             {item.status === 'succeeded' && item.imageUrl ? (
-              <button
-                type="button"
-                onClick={() => onZoom(item.imageUrl)}
-                className="group relative flex max-h-full max-w-full cursor-zoom-in items-center justify-center"
-              >
-                <motion.img
-                  key={item.id}
-                  initial={prefersReduced ? false : { opacity: 0, scale: 0.985 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={prefersReduced ? { duration: 0 } : { duration: 0.16, ease: MOTION_EASE_OUT }}
-                  src={item.imageUrl}
-                  alt={item.recipeSummary}
-                  className="max-h-[54dvh] max-w-full rounded-xl border border-border/70 object-contain shadow-lg transition-[filter] duration-150 group-hover:brightness-[1.02] md:max-h-[72dvh]"
-                />
-              </button>
+              (() => {
+                const thumbSrc = toPrivateThumbUrl(item.imageUrl)
+                const showThumbUnderlay =
+                  Boolean(thumbSrc && thumbSrc !== item.imageUrl) && !loadedFullUrls[item.imageUrl]
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onZoom(item.imageUrl)}
+                    className="group relative flex max-h-full max-w-full cursor-zoom-in items-center justify-center"
+                  >
+                    {showThumbUnderlay && (
+                      <img
+                        src={thumbSrc}
+                        alt=""
+                        aria-hidden="true"
+                        className="max-h-[54dvh] max-w-full rounded-xl border border-border/70 object-contain shadow-lg md:max-h-[72dvh]"
+                      />
+                    )}
+                    <motion.img
+                      key={item.id}
+                      initial={prefersReduced || showThumbUnderlay ? false : { opacity: 0, scale: 0.985 }}
+                      animate={{ opacity: showThumbUnderlay ? 0 : 1, scale: 1 }}
+                      transition={prefersReduced ? { duration: 0 } : { duration: 0.16, ease: MOTION_EASE_OUT }}
+                      src={item.imageUrl}
+                      alt={item.recipeSummary}
+                      decoding="async"
+                      onLoad={() =>
+                        setLoadedFullUrls((prev) =>
+                          prev[item.imageUrl] ? prev : { ...prev, [item.imageUrl]: true }
+                        )
+                      }
+                      className={cn(
+                        'max-h-[54dvh] max-w-full rounded-xl border border-border/70 object-contain shadow-lg transition-[filter] duration-150 group-hover:brightness-[1.02] md:max-h-[72dvh]',
+                        showThumbUnderlay && 'absolute inset-0 size-full'
+                      )}
+                    />
+                  </button>
+                )
+              })()
             ) : item.status === 'processing' ? (
               <div className="flex max-w-xs flex-col items-center gap-3 text-center">
                 <LoaderCircleIcon className="size-8 animate-spin text-[#E5A918]" />

@@ -113,6 +113,7 @@ export function GalleryDetailDialog({
   const [brokenAvatarUrls, setBrokenAvatarUrls] = useState<Record<string, boolean>>({})
   const [brokenImageUrls, setBrokenImageUrls] = useState<Record<string, boolean>>({})
   const [retryImageTicks, setRetryImageTicks] = useState<Record<string, number>>({})
+  const [loadedFullUrls, setLoadedFullUrls] = useState<Record<string, boolean>>({})
 
   // 评论区状态
   const [commentInput, setCommentInput] = useState('')
@@ -491,19 +492,47 @@ export function GalleryDetailDialog({
                       </button>
                     </div>
                   ) : (
-                    <img
-                      key={`${item.imageUrl}-${retryImageTicks[item.imageUrl] || 0}`}
-                      src={item.imageUrl}
-                      alt={cleanGalleryTitle(item.title)}
-                      decoding="async"
-                      onClick={() => onZoom(item.imageUrl)}
-                      onError={() =>
-                        setBrokenImageUrls((prev) =>
-                          prev[item.imageUrl] ? prev : { ...prev, [item.imageUrl]: true }
-                        )
-                      }
-                      className="relative z-10 max-h-[42dvh] w-auto max-w-full cursor-zoom-in rounded-xl border border-border/80 object-contain shadow-[0_18px_46px_-18px_rgba(18,16,12,0.22)] md:max-h-[72dvh] dark:border-white/10 dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)]"
-                    />
+                    (() => {
+                      const hasThumbUpgrade = Boolean(
+                        item.thumbUrl && item.thumbUrl !== item.imageUrl
+                      )
+                      const fullLoaded = Boolean(loadedFullUrls[item.imageUrl])
+                      const showThumbUnderlay = hasThumbUpgrade && !fullLoaded
+                      return (
+                        <div className="relative z-10 inline-flex items-center justify-center">
+                          {showThumbUnderlay && (
+                            <img
+                              src={item.thumbUrl}
+                              alt=""
+                              aria-hidden="true"
+                              className="max-h-[42dvh] w-auto max-w-full rounded-xl border border-border/80 object-contain shadow-[0_18px_46px_-18px_rgba(18,16,12,0.22)] md:max-h-[72dvh] dark:border-white/10 dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)]"
+                            />
+                          )}
+                          <img
+                            key={`${item.imageUrl}-${retryImageTicks[item.imageUrl] || 0}`}
+                            src={item.imageUrl}
+                            alt={cleanGalleryTitle(item.title)}
+                            decoding="async"
+                            onClick={() => onZoom(item.imageUrl)}
+                            onLoad={() =>
+                              setLoadedFullUrls((prev) =>
+                                prev[item.imageUrl] ? prev : { ...prev, [item.imageUrl]: true }
+                              )
+                            }
+                            onError={() =>
+                              setBrokenImageUrls((prev) =>
+                                prev[item.imageUrl] ? prev : { ...prev, [item.imageUrl]: true }
+                              )
+                            }
+                            className={cn(
+                              'max-h-[42dvh] w-auto max-w-full cursor-zoom-in rounded-xl border border-border/80 object-contain shadow-[0_18px_46px_-18px_rgba(18,16,12,0.22)] transition-opacity duration-200 md:max-h-[72dvh] dark:border-white/10 dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)]',
+                              showThumbUnderlay ? 'absolute inset-0 size-full' : 'relative',
+                              showThumbUnderlay ? 'opacity-0' : 'opacity-100'
+                            )}
+                          />
+                        </div>
+                      )
+                    })()
                   )}
 
                   {item.imageUrl && !brokenImageUrls[item.imageUrl] && (

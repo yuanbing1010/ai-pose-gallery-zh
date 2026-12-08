@@ -22,6 +22,8 @@ export interface SpritePoseTarget {
   liftY: number
   /** 可选直接旋转矩阵（用于 Muse 沿 3D 平坦路面的无万向锁贴地滚转） */
   matrix?: Mat3
+  /** 可选六瓣花结独立自转弧度（用于 GPT 直升机螺旋桨旋转，保持中心瓷球脸端正不翻面） */
+  spinRad?: number
 }
 
 export interface ArtistMesh3DProps {
@@ -36,6 +38,7 @@ export interface ArtistMesh3DProps {
   isWiping: boolean
   cheering: boolean
   frustrated?: boolean
+  traveling?: boolean
   reactionTick: number
   prefersReducedMotion: boolean
   sizePx: number
@@ -2768,6 +2771,7 @@ export const ArtistMesh3D = memo(function ArtistMesh3D({
   isWiping,
   cheering,
   frustrated = false,
+  traveling = false,
   reactionTick,
   prefersReducedMotion,
   sizePx,
@@ -2796,6 +2800,7 @@ export const ArtistMesh3D = memo(function ArtistMesh3D({
     isWiping,
     cheering,
     frustrated,
+    traveling,
     prefersReducedMotion,
     sizePx,
     canvasCssSize,
@@ -2817,6 +2822,7 @@ export const ArtistMesh3D = memo(function ArtistMesh3D({
       isWiping,
       cheering,
       frustrated,
+      traveling,
       prefersReducedMotion,
       sizePx,
       canvasCssSize,
@@ -2880,16 +2886,12 @@ export const ArtistMesh3D = memo(function ArtistMesh3D({
     const overridePose = p.overridePoseRef?.current ?? null
     const target = overridePose ?? p.getTargetPose()
 
-    // 平静待机呼吸保持 24fps 节流（Seedream 波浪窗 30fps），悬停/跟随/生图/受击/穿梭翻滚保持 60fps 满帧渲染
+    // 活跃/选中/悬停/穿梭/作画/受击状态以屏幕原生满帧渲染（60/120fps）；平静待机配角稳定 60fps（避免旧 41ms 节流在 60Hz 下跌到 20fps）
     if (explicitDtSec === undefined) {
-      const seedreamWaveBurst =
-        p.providerId === 'seedream' &&
-        !p.disabled &&
-        !p.prefersReducedMotion &&
-        !p.frustrated &&
-        (st.waveClockSec >= 1.94 || st.waveClockSec <= 0.72)
       const isHighPriorityMotion =
         Boolean(overridePose) ||
+        p.traveling ||
+        p.selected ||
         p.hovered ||
         p.generating ||
         p.cheering ||
@@ -2900,7 +2902,7 @@ export const ArtistMesh3D = memo(function ArtistMesh3D({
         Math.abs(target.pitchDeg - st.pitch) > 0.45 ||
         Math.abs(target.lookX - st.lookX) > 0.02 ||
         Math.abs(target.lookY - st.lookY) > 0.02
-      const minIntervalMs = isHighPriorityMotion ? 0 : seedreamWaveBurst ? 33 : 41
+      const minIntervalMs = isHighPriorityMotion ? 0 : 14.5
       if (minIntervalMs > 0 && nowMs - lastUiDrawMsRef.current < minIntervalMs) {
         return
       }
@@ -2961,13 +2963,14 @@ export const ArtistMesh3D = memo(function ArtistMesh3D({
 
     if (!p.prefersReducedMotion && !p.disabled && !overridePose) {
       if (p.cheering) {
-        const u = ((nowMs % 650) / 650) * Math.PI * 2
-        bobY += -Math.abs(Math.sin(u)) * 12
-        const stretch = Math.sin(u) * 0.08
-        scaleX = 1 - stretch * 0.7
+        const u = ((nowMs % 760) / 760) * Math.PI * 2
+        const hop = Math.pow(Math.abs(Math.sin(u)), 1.25)
+        bobY += -hop * 11.5
+        const stretch = (hop - 0.42) * 0.12
+        scaleX = 1 - stretch * 0.65
         scaleY = 1 + stretch
       } else if (p.generating && !p.isWiping) {
-        const u = ((nowMs % 1250) / 1250) * Math.PI * 2
+        const u = ((nowMs % 1350) / 1350) * Math.PI * 2
         if (p.providerId === 'muse') {
           // Muse 工位作画专属：稳稳站在桌面上踩着双拍左右轻摇起舞
           renderRoll += Math.sin(u) * 7.5
@@ -2976,8 +2979,10 @@ export const ArtistMesh3D = memo(function ArtistMesh3D({
           scaleX = 1 + squash
           scaleY = 1 - squash * 0.85
         } else {
-          bobY += -Math.abs(Math.sin(u)) * 4.5
-          const squash = Math.sin(u * 2) * 0.035
+          // 平滑余弦起落，消除 abs(sin) 触底折角抖动
+          const lift = 0.5 - 0.5 * Math.cos(u * 2)
+          bobY += -lift * 4.5
+          const squash = (0.5 - lift) * 0.06
           scaleX = 1 + squash
           scaleY = 1 - squash
         }
@@ -3083,7 +3088,7 @@ export const ArtistMesh3D = memo(function ArtistMesh3D({
         cy,
         modelScale,
         rot,
-        st.spinRad,
+        overridePose?.spinRad ?? st.spinRad,
         p.mood,
         blinkingNow,
         p.selected,

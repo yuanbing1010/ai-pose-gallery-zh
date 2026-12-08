@@ -41,6 +41,9 @@
       "bucket_name": "ai-pose-gallery-bucket"
     }
   ],
+  "images": {
+    "binding": "IMAGES"
+  },
   "durable_objects": {
     "bindings": [
       {
