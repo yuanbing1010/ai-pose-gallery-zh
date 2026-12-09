@@ -65,6 +65,7 @@ export interface QueuedJobPayload {
   requestOrigin: string
   stitchedR2Key?: string
   textFallbackOnly?: boolean
+  transparentBackground?: boolean
   generationMode?: StudioGenerationMode
   userPrompt?: string
   remixGalleryItemId?: string
@@ -257,8 +258,11 @@ export interface ExecuteGenerationJobParams {
   generationMode?: StudioGenerationMode
   remixGalleryItemId?: string
   recipe: RecipeState
-  extractedSources: { refs: ResolvedSource[]; stitched?: ResolvedSource }
+  extractedSources: { refs: ResolvedSource[]; stitched?: ResolvedSource; castImageIndices?: number[] }
   nativeInpaint?: { mask: ResolvedSource; prompt: string }
+  transparentBackground?: boolean
+  isUpscale?: boolean
+  highThinking?: boolean
   stylePreset: string
   aspectRatio: GenerationAspectRatio
   stitchedR2Key?: string
@@ -296,6 +300,9 @@ export async function executeGenerationJob(
     recipe,
     extractedSources,
     nativeInpaint,
+    transparentBackground = false,
+    isUpscale = false,
+    highThinking = false,
     stylePreset,
     aspectRatio,
     stitchedR2Key,
@@ -739,6 +746,25 @@ export async function executeGenerationJob(
                     })
                   }
                 },
+                onPartialImage: (partialImageUrl) => {
+                  if (!onEvent) return
+                  const current = auditTrace.liveState
+                  onEvent('progress', {
+                    ...(current ?? {
+                      stage: 'text_generating' as const,
+                      message: '正在根据文字描述绘制中…',
+                      attempt: idx + 1,
+                      totalAttempts: totalPlanned,
+                      startedAt,
+                      stageStartedAt: Date.now(),
+                      heartbeatAt: Date.now(),
+                      percent: 62,
+                    }),
+                    percent: Math.max(current?.percent ?? 58, 66),
+                    jobId,
+                    partialImageUrl,
+                  })
+                },
                 onAttempt: (attempt) => {
                   upsertAttemptTrace(attempt)
                 },
@@ -820,8 +846,13 @@ export async function executeGenerationJob(
             )
           }
 
-          const targetUsesStitchedSingle =
+          // @演员 锚点图未拼入 stitched，且局部改图/旧页签可能不带拼图，此时退回独立多图与 multiPrompt
+          const allowStitchedSheet =
             !allowZeroImages &&
+            (extractedSources.castImageIndices?.length ?? 0) === 0 &&
+            Boolean(extractedSources.stitched)
+          const targetUsesStitchedSingle =
+            allowStitchedSheet &&
             isChannelStitchedSingleMode(targetChannel, extractedSources.refs.length)
           const attemptPrompt = targetUsesStitchedSingle ? stitchedSinglePrompt : multiPrompt
 
@@ -840,13 +871,16 @@ export async function executeGenerationJob(
             imagePassMode: platform.imagePassMode,
             requestOrigin,
             stitchedR2Key:
-              !allowZeroImages && (platform.sendStitchedSheet || targetUsesStitchedSingle)
+              allowStitchedSheet && (platform.sendStitchedSheet || targetUsesStitchedSingle)
                 ? stitchedR2Key
                 : undefined,
             preResolvedRefs: extractedSources.refs,
-            includeStitchedWithMulti: !allowZeroImages && platform.sendStitchedSheet,
+            includeStitchedWithMulti: allowStitchedSheet && platform.sendStitchedSheet,
             allowZeroImages,
             nativeInpaint,
+            transparentBackground,
+            isUpscale,
+            highThinking,
             getVisionTargets: () =>
               resolveVisionFallbackTargets(env, mergeVisionFallbackConfig(platform.visionFallback)),
             traceContext: {
@@ -876,6 +910,25 @@ export async function executeGenerationJob(
                     persist: true,
                   })
                 }
+              },
+              onPartialImage: (partialImageUrl) => {
+                if (!onEvent) return
+                const current = auditTrace.liveState
+                onEvent('progress', {
+                  ...(current ?? {
+                    stage: 'generating' as const,
+                    message: '正在绘制中…',
+                    attempt: idx + 1,
+                    totalAttempts: totalPlanned,
+                    startedAt,
+                    stageStartedAt: Date.now(),
+                    heartbeatAt: Date.now(),
+                    percent: 58,
+                  }),
+                  percent: Math.max(current?.percent ?? 48, 62),
+                  jobId,
+                  partialImageUrl,
+                })
               },
               onAttempt: (attempt) => {
                 upsertAttemptTrace(attempt)
@@ -1177,7 +1230,9 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
   const executionPlan = buildExecutionPlan(effectiveChannels)
   const primaryChannel = effectiveChannels[0]
   const primaryUsesStitchedSingle =
+    generationMode === 'recipe' &&
     !textFallbackOnly &&
+    extractedSources.castImageIndices.length === 0 &&
     Boolean(extractedSources.stitched) &&
     isChannelStitchedSingleMode(primaryChannel, extractedSources.refs.length)
   const resolvedStyleInfo = resolveStyleInfo(job.style_preset, platform)
@@ -1357,6 +1412,12 @@ export async function executeQueuedJobById(env: Env, jobId: string): Promise<voi
     recipe: snapshot.recipe,
     extractedSources,
     nativeInpaint,
+    transparentBackground: Boolean(queuePayload.transparentBackground ?? snapshot.transparentBackground),
+    isUpscale: snapshot.sourceKind === 'upscale',
+    highThinking:
+      snapshot.sourceKind === 'translate' ||
+      snapshot.sourceKind === 'panorama' ||
+      Boolean(nativeInpaint),
     stylePreset: job.style_preset,
     aspectRatio: (job.aspect_ratio as GenerationAspectRatio) || (generationMode === 'prompt' ? 'auto' : '3:4'),
     stitchedR2Key: queuePayload.stitchedR2Key,

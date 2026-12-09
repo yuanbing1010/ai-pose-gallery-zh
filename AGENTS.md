@@ -6,7 +6,7 @@
 
 `ai-pose-gallery-zh`（品牌名 **CASTDECK**）是一个**平等、多入口的 AI 视觉创作平台**（详见 `docs/PRODUCT-VISION-AND-ROADMAP.md`）：
 
-- **产品定位铁律（去三轨化、去配方中心化）**：底层收敛为 `Generate(prompt)`（纯文生图）与 `Edit(images[1..N], prompt)`（参考图转绘与编辑）；上层按创作意图平等承载 **画廊（`/gallery`）**、**创作台（`/studio`：自由文生图 / 参考图转绘编辑 / 角色配方平权）**、**工坊（`/extract` 逆向拆图、`/inpaint` 局部改图、`/character-sheet` 角色设定、`/stickers` 表情包、`/group-shot` 多人合影、`/canvas` 无限画布）**、**素材库（`/poses`、`/costumes`、`/portraits`、`/blindbox`）** 与 **我的（`/works` 我的作品、`/cast` 我的演员卡、`/vault` 我的素材）**。**严禁在首页、导航或新增交互设计中继续把「三轨角色配方」当作全站重心或必经流程**（`RecipeDock` 仅作为素材库与盲盒的按需工具）。
+- **产品定位铁律（去三轨化、去配方中心化）**：底层收敛为 `Generate(prompt)`（纯文生图）与 `Edit(images[1..N], prompt)`（参考图转绘与编辑）；上层按创作意图平等承载 **画廊（`/gallery`）**、**创作台（`/studio`：自由文生图 / 参考图转绘编辑 / 角色配方平权）**、**工坊（`/extract` 逆向拆图、`/inpaint` 图片精修、`/character-sheet` 角色设定、`/stickers` 表情包、`/group-shot` 多人合影、`/panorama` 全景片场、`/canvas` 无限画布）**、**素材库（`/poses`、`/costumes`、`/portraits`、`/blindbox`）** 与 **我的（`/works` 我的作品、`/cast` 我的演员卡、`/vault` 我的素材）**。**严禁在首页、导航或新增交互设计中继续把「三轨角色配方」当作全站重心或必经流程**（`RecipeDock` 仅作为素材库与盲盒的按需工具）。
 - **跨会话共识与防漂移铁律（SSOT，强制）**：
   - 全站页面规范名称、路径与图标以 `src/components/layout/nav.ts` 为唯一真相源，顶栏 5 项分组（`画廊` / `创作台` / `工坊 ▾` / `素材库 ▾` / `我的 ▾`）以 `src/components/layout/ShowcaseNavbar.tsx` 为准。
   - **禁止以旧文档反杀新代码**：当 `AGENTS.md`、`DESIGN.md`、`.agents/skills/*/SKILL.md` 或 `docs/` 中的名称/交互描述与现行代码（尤其是 `nav.ts`）冲突时，严禁直接按旧文档把代码改回去；必须先核对 `nav.ts` 与 `git log`，有疑问先向用户确认。
@@ -57,7 +57,7 @@ python scripts/import_shisei_costumes.py      # 更新 Shisei 中国历代服装
 | `server/` | Cloudflare Workers 后端（Hono 路由、PBKDF2/AES-GCM 加密、D1 原子积分账本、R2 文件读写、4 家 AI 模型代调） |
 | `migrations/` | Cloudflare D1 SQL 迁移脚本（`0001_init.sql`） |
 | `worker.ts` / `wrangler.jsonc` | Cloudflare Worker 入口与 D1 (`DB`) / R2 (`BUCKET`) / 静态资源 (`ASSETS`) 绑定配置 |
-| `src/routes/` | 页面路由：`index` 首页、`gallery` 画廊、`studio` 创作台、`extract` 逆向拆图、`inpaint` 局部改图、`character-sheet` 角色设定、`stickers` 表情包、`group-shot` 多人合影、`canvas` 无限画布、`poses` / `costumes` / `portraits` / `blindbox` 素材库、`works` 我的作品、`cast` 我的演员卡、`vault` 我的素材、`status`、`admin.*`；`__root.tsx` 是整体布局 |
+| `src/routes/` | 页面路由：`index` 首页、`gallery` 画廊、`studio` 创作台、`extract` 逆向拆图、`inpaint` 图片精修、`character-sheet` 角色设定、`stickers` 表情包、`group-shot` 多人合影、`panorama` 全景片场、`canvas` 无限画布、`poses` / `costumes` / `portraits` / `blindbox` 素材库、`works` 我的作品、`cast` 我的演员卡、`vault` 我的素材、`status`、`admin.*`；`__root.tsx` 是整体布局 |
 | `src/api/gallery.ts` | React Query 查询、姿势分组与图库筛选辅助 |
 | `src/lib/apiClient.ts` | 前端 `/api/*` 请求与 SSE 生成流解析客户端 |
 | `src/store/studioStore.tsx` | 登录态、积分余额、平台配置、云端作品历史、草稿配方（IndexedDB 草稿 + localStorage 偏好） |
@@ -127,7 +127,7 @@ python scripts/import_shisei_costumes.py      # 更新 Shisei 中国历代服装
       7. **跨页 URL 参数与会话交接闭环**：通过 `?source=` / `?cast=` / `?characterId=` / `?forge=` 接力状态时，未登录须先拦截认证；手动换图或切换主体 ID 时必须重置关联旧成图/旧版本防止串卡；站内含 `?query` 的动态跳转路径（如通知 `linkPath`）一律使用 `navigate({ href })` 而非 `navigate({ to })`。
       8. **单一业务口径下沉与语义色校验**：画笔模式兼容、参考图上限（含 `@演员`）、排队 `aheadCount`（`0` 时不显示「前方 0 项」）与轮询容错（401/403/404 立刻中止 + 连续网络错误熔断）必须保持前后端及抽屉/主流程口径一致；禁止使用未在 `src/index.css` 声明的语义色类，暗色 `.dark` 全局底色与组件硬编码色温须严格对齐 `DESIGN.md` 暖黑曜石体系（禁止冷蓝灰 `#16161a` / `#212128` / `#232328`），浅色金字须用 `#855B00` 保障 AA 对比度。
       9. **账号切换与缓存隔离铁律**：所有用户态 React Query 键必须包含 `user?.id`（禁止仅用布尔 `Boolean(user)`）；登出、切号、401 失效或过期会话重载时必须同步清空用户态 Query 缓存、IndexedDB/sessionStorage 草稿与弹窗流水/通知状态，防止跨号串图或卡死在「生成中…」。
-      10. **React 19 严格模式与弹窗状态防坑**：禁止在 `setState` 更新器内执行 `ref.push` / 触发其他 `setState` 副作用；禁止用 `useState(open)` 做 `open !== prevOpen` 同步（首屏 `open=true` 时永不触发，应从初始 props 初始化或按参数签名同步）；`snapshot.localEdit`（局部改图）作品未保存蒙版与图钉坐标，禁止开放整图「套用 / 重新生成」以免误扣积分。
+      10. **React 19 严格模式与弹窗状态防坑**：禁止在 `setState` 更新器内执行 `ref.push` / 触发其他 `setState` 副作用；禁止用 `useState(open)` 做 `open !== prevOpen` 同步（首屏 `open=true` 时永不触发，应从初始 props 初始化或按参数签名同步）；`snapshot.localEdit`（局部重绘）作品未保存蒙版与图钉坐标，禁止开放整图「套用 / 重新生成」以免误扣积分。
   - **工坊页边界与生图参数设计约定**：
     - **独立工具各自成页**：创作意图独立的工具（如 `角色设定` `/character-sheet` 与 `表情包` `/stickers`）应拆分为独立路由与导航项，通过 `?source=` 等 URL 参数跨页流转，不要用 Tab 硬拼在同一页。
     - **参数正交、原子且忠实原图**：生图选项必须完全正交、不可跨组重叠，子选项保持单一原子且男女通用（**禁止 `A与B` 捆绑**，如「手部与美甲」导致给无美甲或男性角色凭空加戏）；当某维度对当前模式不适用时（如半身视图的全身站姿）应明确置灰并在 Prompt 中剔除。

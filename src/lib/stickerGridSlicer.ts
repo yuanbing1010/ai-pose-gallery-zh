@@ -129,6 +129,35 @@ export interface SlicedGridTile {
 }
 
 /**
+ * 检测图块边缘是否已具备原生透明通道（如 Nano Banana 3 直接返回的 RGBA PNG）；
+ * 若已有原生透明底，跳过边缘泛洪去白底，防止误啃贴纸白色描边或浅色衣物。
+ */
+export function hasNativeTransparentBorder(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number
+): boolean {
+  if (width <= 0 || height <= 0) return false
+  const stepX = Math.max(1, Math.floor(width / 24))
+  const stepY = Math.max(1, Math.floor(height / 24))
+  let total = 0
+  let transparent = 0
+  const check = (x: number, y: number) => {
+    total += 1
+    if (data[(y * width + x) * 4 + 3]! < 16) transparent += 1
+  }
+  for (let x = 0; x < width; x += stepX) {
+    check(x, 0)
+    check(x, height - 1)
+  }
+  for (let y = 1; y < height - 1; y += stepY) {
+    check(0, y)
+    check(width - 1, y)
+  }
+  return total > 0 && transparent / total >= 0.4
+}
+
+/**
  * 边缘泛洪去白/浅灰底（保护角色内部的白色眼睛、牙齿与浅色衣领/白衬衫），带局部梯度刹车与轻柔抗锯齿。
  * 直接原地修改 RGBA 像素数组，纯数组队列实现零 GC 压力。
  */
@@ -140,6 +169,7 @@ export function floodFillRemoveBackgroundRgba(
 ): void {
   const total = width * height
   if (total === 0) return
+  if (hasNativeTransparentBorder(data, width, height)) return
 
   // 采样顶边与左右上缘的亮中性像素（避开半身像底部紧贴边缘的衣领/躯干拉偏底色）
   const candR: number[] = []

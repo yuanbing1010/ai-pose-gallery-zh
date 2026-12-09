@@ -42,6 +42,8 @@ export interface BrushPickerDockProps {
   refCount?: number
   /** 工作流支持多图自动拼合时放行单图/双图上限校验 */
   autoStitchSupported?: boolean
+  /** 为 true 时直接隐藏当前功能不支持的模型与旧版画笔，而非置灰显示不可用 */
+  hideUnsupported?: boolean
   disabled?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -83,6 +85,7 @@ export function BrushPickerDock({
   studioMode = 'recipe',
   refCount,
   autoStitchSupported = false,
+  hideUnsupported = false,
   disabled = false,
   open: controlledOpen,
   onOpenChange,
@@ -108,13 +111,53 @@ export function BrushPickerDock({
 
   const effectiveOpen = disabled ? false : rawOpen
 
+  const visibleArtists = hideUnsupported
+    ? STUDIO_ARTISTS.filter((artist) =>
+        providers.some(
+          (p) =>
+            p.providerId === artist.id &&
+            p.enabled &&
+            p.configured &&
+            p.models.some((m) => m.enabled && m.configured)
+        )
+      )
+    : STUDIO_ARTISTS
+  const effectiveArtists = visibleArtists.length > 0 ? visibleArtists : STUDIO_ARTISTS
+
+  // 按「模型精灵排布宽度」与「画笔最多那个模型的整排画笔展开宽度」取较大值，
+  // 尽量打开即见全部画笔、不出现左右切换箭头，同时以 BRUSH_PANEL_IDEAL_WIDTH (740px) 封顶
+  const estimateBrushRackWidth = (models: readonly { displayName?: string }[]) => {
+    if (models.length === 0) return 0
+    let total = 56 + Math.max(0, models.length - 1) * 4
+    for (const m of models) {
+      const label = m.displayName?.trim() || '默认画笔'
+      let textPx = 0
+      for (const ch of label) {
+        textPx += ch.charCodeAt(0) > 0x7f ? 12.5 : 7.4
+      }
+      total += Math.ceil(textPx) + 44
+    }
+    return total
+  }
+  const maxBrushRackWidth = effectiveArtists.reduce((best, artist) => {
+    const prov = providers.find((p) => p.providerId === artist.id)
+    const enabledModels = (prov?.models ?? []).filter((m) => m.enabled && m.configured)
+    return Math.max(best, estimateBrushRackWidth(enabledModels))
+  }, 0)
+  const artistCardsWidth =
+    effectiveArtists.length * 124 + Math.max(0, effectiveArtists.length - 1) * 6 + 44
+  const panelIdealWidth =
+    hideUnsupported && effectiveArtists.length < 6
+      ? Math.min(BRUSH_PANEL_IDEAL_WIDTH, Math.max(260, artistCardsWidth, maxBrushRackWidth))
+      : BRUSH_PANEL_IDEAL_WIDTH
+
   const updatePanelGeometry = useCallback(() => {
     const anchor = triggerRef.current ?? dockRef.current
     if (!anchor) return
     const rect = anchor.getBoundingClientRect()
     const vw = window.innerWidth
     const vh = window.innerHeight
-    const width = Math.min(BRUSH_PANEL_IDEAL_WIDTH, Math.max(280, vw - VIEWPORT_MARGIN * 2))
+    const width = Math.min(panelIdealWidth, Math.max(248, vw - VIEWPORT_MARGIN * 2))
     const left = Math.max(
       VIEWPORT_MARGIN,
       Math.min(rect.left, vw - width - VIEWPORT_MARGIN)
@@ -141,7 +184,7 @@ export function BrushPickerDock({
         maxHeight: Math.min(480, Math.max(240, spaceAboveFull)),
       })
     }
-  }, [])
+  }, [panelIdealWidth])
 
   useLayoutEffect(() => {
     if (!effectiveOpen) return
@@ -335,7 +378,7 @@ export function BrushPickerDock({
                 </div>
 
                 <ArtistStageSelector
-                  artists={STUDIO_ARTISTS}
+                  artists={effectiveArtists}
                   providers={providers}
                   providersLoaded={providersLoaded}
                   selectedProvider={activeProviderId}

@@ -63,6 +63,10 @@ export function StudioGeneratePrimaryButton({
             ? '立即生成'
             : '文生图'
 
+  const effectiveBatch = s.inpaintMode ? 1 : s.batchCount
+  const totalCost = s.activeCost * effectiveBatch
+  const batchTag = effectiveBatch > 1 ? `（${effectiveBatch} 张）` : ''
+
   const glintPauseRef = useOffscreenPauseRef<HTMLDivElement>()
 
   return (
@@ -90,17 +94,11 @@ export function StudioGeneratePrimaryButton({
         )}
         <span className="relative z-10 flex min-w-0 items-center gap-2">
           {s.showForegroundQueued ? (
-            <>
-              <ClockIcon className="size-4 shrink-0" />
-              <span className="truncate">排队中（第 {s.foregroundJob?.queueInfo?.position ?? 1} 位）…</span>
-            </>
+            <span className="truncate">排队中（第 {s.foregroundJob?.queueInfo?.position ?? 1} 位）…</span>
           ) : s.showGeneratingState ? (
-            <>
-              <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
-              <span className="truncate">
-                {compact ? '生成中…' : `${s.runningBrushName} 生成中…`}
-              </span>
-            </>
+            <span className="truncate">
+              {compact ? '绘制中…' : `${s.runningBrushName} 绘制中…`}
+            </span>
           ) : s.userQueueFull ? (
             <>
               <ClockIcon className="size-4 shrink-0" />
@@ -115,8 +113,8 @@ export function StudioGeneratePrimaryButton({
               <LogInIcon className="size-4 shrink-0" />
               <span className="truncate">
                 {s.providersLoaded && s.activeProviderReady
-                  ? `登录后${actionVerb} · ${s.activeCost} 积分`
-                  : `登录后${actionVerb}`}
+                  ? `登录后${actionVerb}${batchTag} · ${totalCost} 积分`
+                  : `登录后${actionVerb}${batchTag}`}
               </span>
             </>
           ) : !s.activeProviderReady ? (
@@ -142,19 +140,19 @@ export function StudioGeneratePrimaryButton({
               <CoinsIcon className="size-4 shrink-0" />
               <span className="truncate">
                 {compact
-                  ? `积分不足（需 ${s.activeCost}）`
-                  : `积分不足（需 ${s.activeCost} / 剩 ${s.user.creditBalance}）· 兑换积分`}
+                  ? `积分不足（需 ${totalCost}）`
+                  : `积分不足（需 ${totalCost} / 剩 ${s.user.creditBalance}）· 兑换积分`}
               </span>
             </>
           ) : s.studioMode === 'recipe' && s.effectiveTextToImageMode ? (
             <>
               <FileTextIcon className="size-4 shrink-0" />
-              <span className="truncate">{`文字描述还原 · ${s.activeCost} 积分`}</span>
+              <span className="truncate">{`文字描述还原${batchTag} · ${totalCost} 积分`}</span>
             </>
           ) : (
             <>
               <SparklesIcon className="size-4 shrink-0" />
-              <span className="truncate">{`${actionVerb} · ${s.activeCost} 积分`}</span>
+              <span className="truncate">{`${actionVerb}${batchTag} · ${totalCost} 积分`}</span>
             </>
           )}
         </span>
@@ -164,7 +162,9 @@ export function StudioGeneratePrimaryButton({
           aria-hidden="true"
           className="ml-2 flex size-8 shrink-0 items-center justify-center rounded-full bg-white/20 text-white transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
         >
-          {s.showGeneratingState ? (
+          {s.showForegroundQueued ? (
+            <ClockIcon className="size-4" />
+          ) : s.showGeneratingState ? (
             <LoaderCircleIcon className="size-4 animate-spin" />
           ) : (
             <ArrowUpRightIcon className="size-4" />
@@ -286,6 +286,10 @@ export function StudioGeneratingAndFailedOverlay({
     return null
   }
 
+  const showLivePartialPreview = Boolean(
+    s.showGeneratingState && !s.showForegroundQueued && !s.showDeliveryScene && !s.showFailedStage && s.partialPreviewUrl
+  )
+
   return (
     <div
       className={cn(
@@ -293,47 +297,74 @@ export function StudioGeneratingAndFailedOverlay({
         surface === 'darkroom' && 'dark text-[#F5F1E8]',
         s.showFailedStage
           ? 'max-h-full max-w-md gap-2 overflow-y-auto px-2 py-1'
-          : 'max-w-sm gap-1.5 sm:gap-3'
+          : showLivePartialPreview
+            ? 'max-w-md gap-2.5'
+            : 'max-w-sm gap-1.5 sm:gap-3'
       )}
     >
-      <GeneratingSpriteStage
-        providerId={
-          s.deliveryState
-            ? s.deliveryState.providerId
-            : s.showFailedStage && s.failedStageArtist
-              ? s.failedStageArtist.providerId
-              : s.runningArtistId
-        }
-        brushColorHex={
-          s.deliveryState
-            ? s.deliveryState.brushHex
-            : s.showFailedStage && s.failedStageArtist
-              ? s.failedStageArtist.brushHex
-              : s.runningBrushColorHex
-        }
-        brushGlowHex={
-          s.deliveryState
-            ? s.deliveryState.brushGlow
-            : s.showFailedStage && s.failedStageArtist
-              ? s.failedStageArtist.brushGlow
-              : s.runningBrushGlowHex
-        }
-        stagePhase={
-          s.deliveryState?.phase === 'cheering'
-            ? 'cheering'
-            : s.deliveryState?.phase === 'throwing'
-              ? 'returning'
-              : s.showFailedStage
-                ? 'frustrated'
-                : s.isEnteringMonitor
-                  ? 'entering'
-                  : s.showForegroundQueued
-                    ? 'queued'
-                    : 'working'
-        }
-        previewImageUrl={s.deliveryState?.imageUrl}
-        reactionTick={s.stageResumeTick}
-      />
+      {showLivePartialPreview && s.partialPreviewUrl ? (
+        <motion.div
+          key="live-partial-preview"
+          initial={prefersReduced ? { opacity: 0.9 } : { opacity: 0.4, scale: 0.97 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={MOTION_SPRING_CRISP}
+          className={cn(
+            'relative overflow-hidden rounded-2xl border p-1.5 shadow-lg',
+            surface === 'darkroom'
+              ? 'border-white/15 bg-[#161513]/92'
+              : 'border-[#E5A918]/40 bg-card/95'
+          )}
+        >
+          <img
+            src={s.partialPreviewUrl}
+            alt="实时绘制预览"
+            className="max-h-[260px] w-auto rounded-xl object-contain sm:max-h-[320px]"
+          />
+          <span className="pointer-events-none absolute top-3 left-3 inline-flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-0.5 text-xs font-medium text-white backdrop-blur-md">
+            <span className="size-1.5 animate-pulse rounded-full bg-[#E5A918]" />
+            实时预览
+          </span>
+        </motion.div>
+      ) : (
+        <GeneratingSpriteStage
+          providerId={
+            s.deliveryState
+              ? s.deliveryState.providerId
+              : s.showFailedStage && s.failedStageArtist
+                ? s.failedStageArtist.providerId
+                : s.runningArtistId
+          }
+          brushColorHex={
+            s.deliveryState
+              ? s.deliveryState.brushHex
+              : s.showFailedStage && s.failedStageArtist
+                ? s.failedStageArtist.brushHex
+                : s.runningBrushColorHex
+          }
+          brushGlowHex={
+            s.deliveryState
+              ? s.deliveryState.brushGlow
+              : s.showFailedStage && s.failedStageArtist
+                ? s.failedStageArtist.brushGlow
+                : s.runningBrushGlowHex
+          }
+          stagePhase={
+            s.deliveryState?.phase === 'cheering'
+              ? 'cheering'
+              : s.deliveryState?.phase === 'throwing'
+                ? 'returning'
+                : s.showFailedStage
+                  ? 'frustrated'
+                  : s.isEnteringMonitor
+                    ? 'entering'
+                    : s.showForegroundQueued
+                      ? 'queued'
+                      : 'working'
+          }
+          previewImageUrl={s.deliveryState?.imageUrl}
+          reactionTick={s.stageResumeTick}
+        />
+      )}
 
       {s.showForegroundQueued && s.foregroundJob ? (
         <div
@@ -423,7 +454,7 @@ export function StudioGeneratingAndFailedOverlay({
           )}
         >
           <div className="text-sm font-bold text-foreground">
-            {s.runningBrushName} 正在生成
+            {s.runningBrushName} 绘制中
           </div>
           <div className="space-y-1.5">
             <LiveGeneratingProgressBar
@@ -439,13 +470,13 @@ export function StudioGeneratingAndFailedOverlay({
                 {s.liveStage === 'transcribing_refs'
                   ? '正在理解参考图…'
                   : s.liveStage === 'text_generating'
-                    ? '正在生成画面…'
+                    ? '正在绘制画面…'
                     : s.liveStage === 'downloading_output'
                       ? '获取原图中…'
                       : s.liveStageOrder === 0
                         ? '准备素材中…'
                         : s.liveStageOrder === 1
-                          ? '生成中…'
+                          ? '正在绘制画面…'
                           : '保存成图中…'}
               </span>
               <div className="flex items-center gap-2">

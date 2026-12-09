@@ -156,7 +156,7 @@ export interface GptParams extends WaveSpeedChannelOptions, DreaminaChannelOptio
   complexity?: 'auto' | 'low' | 'medium' | 'high'
   inputFidelity: 'high' | 'low'
   background: 'auto' | 'opaque' | 'transparent'
-  outputFormat: 'png' | 'jpeg' | 'webp'
+  outputFormat: 'png' | 'jpeg' | 'webp' | 'gif'
   moderation: 'auto' | 'low'
 }
 
@@ -164,7 +164,7 @@ export interface GeminiParams extends WaveSpeedChannelOptions, DreaminaChannelOp
   endpointMode: 'native' | 'openai_chat' | 'openai_edits_json' | 'openai_edits' | 'wavespeed' | 'dreamina' | 'moark'
   authMode?: 'auto' | 'bearer' | 'goog_key' | 'both'
   aspectRatio: '3:4' | '1:1' | '4:3' | '9:16' | '16:9' | 'auto'
-  imageSize: '1K' | '2K'
+  imageSize: '1K' | '2K' | '4K' | '8K'
 }
 
 export interface GrokParams extends WaveSpeedChannelOptions, DreaminaChannelOptions, MoarkChannelOptions {
@@ -461,6 +461,60 @@ export function doesChannelSupportImageToImage(channel: {
   return getChannelGenerationCapability(channel) !== 't2i'
 }
 
+/** 判断渠道是否支持活字排版（分层可编辑 SVG）：仅 Nano Banana 3 与 GPT Image 2.6 */
+export function doesChannelSupportLayeredSvg(
+  channel: { model: string; paramsJson?: string; params?: Record<string, unknown> },
+  providerId: ImageProviderId
+): boolean {
+  const params = parseChannelParamsObject(channel)
+  if (providerId === 'gemini') {
+    const isNative = !params.endpointMode || params.endpointMode === 'native'
+    return isNative && /nano-banana-3/i.test(channel.model)
+  }
+  if (providerId === 'gpt') {
+    const isDirectOpenAi =
+      params.endpointMode !== 'wavespeed' &&
+      params.endpointMode !== 'dreamina' &&
+      params.endpointMode !== 'moark'
+    return isDirectOpenAi && /gpt-image-2\.6/i.test(channel.model)
+  }
+  return false
+}
+
+/** 判断渠道是否支持真透明背景 / 透明抠图：Nano Banana 3、GPT Image 系列、Seedream 5.x */
+export function doesChannelSupportTransparentBackground(
+  channel: { model: string; paramsJson?: string; params?: Record<string, unknown> },
+  providerId: ImageProviderId
+): boolean {
+  const params = parseChannelParamsObject(channel)
+  if (providerId === 'gemini') {
+    const isNative = !params.endpointMode || params.endpointMode === 'native'
+    return isNative && /nano-banana-3/i.test(channel.model)
+  }
+  if (providerId === 'gpt') {
+    return (
+      params.endpointMode !== 'wavespeed' &&
+      params.endpointMode !== 'dreamina' &&
+      params.endpointMode !== 'moark'
+    )
+  }
+  if (providerId === 'seedream') {
+    return /seedream[-_.\s]*5/i.test(channel.model)
+  }
+  return false
+}
+
+/** 判断渠道是否支持原生多图层拆分（拆分图层）：仅 Nano Banana 3 */
+export function doesChannelSupportLayerDecompose(
+  channel: { model: string; paramsJson?: string; params?: Record<string, unknown> },
+  providerId: ImageProviderId
+): boolean {
+  if (providerId !== 'gemini') return false
+  const params = parseChannelParamsObject(channel)
+  const isNative = !params.endpointMode || params.endpointMode === 'native'
+  return isNative && /nano-banana-3/i.test(channel.model)
+}
+
 /** 判断 WaveSpeed 模型是否仅接受单张输入图（需在多参考图时强制使用拼合图） */
 export function isWaveSpeedSingleImageModel(modelId: string): boolean {
   const lower = modelId.trim().toLowerCase()
@@ -489,6 +543,27 @@ export function isChannelStitchedSingleMode(
   if (params.endpointMode !== 'wavespeed') return false
   if (isWaveSpeedSingleImageModel(channel.model)) return true
   return (params.wavespeedRefMode as string | undefined) !== 'multi'
+}
+
+/**
+ * 判断指定渠道在当前参考图数量下是否硬性必须使用单张拼合图（即上游模型本身无法直接接收这么多张独立参考图）。
+ * 与 isChannelStitchedSingleMode 不同：多图模型（如 Seedream 5.5 / Dreamina / MoArk 多图）即使配置了
+ * stitched_single 偏好，在局部改图、@演员 引用或未提供拼合图时仍可直接发送独立多图。
+ */
+export function isChannelStitchedSingleRequired(
+  channel: { model: string; paramsJson?: string; params?: Record<string, unknown> },
+  refCount = 2
+): boolean {
+  if (refCount < 2) return false
+  const params = parseChannelParamsObject(channel)
+  if (params.endpointMode === 'wavespeed') {
+    return isWaveSpeedSingleImageModel(channel.model)
+  }
+  if (params.endpointMode === 'moark') {
+    if (getMoarkModelCapability(channel.model) === 't2i') return false
+    return isMoarkStitchedSingleModel(channel.model, refCount)
+  }
+  return false
 }
 
 /** 获取渠道触发自动单张拼图的参考图数量阈值（参考图张数大于该值时自动拼合为 1 张；null 表示无需拼图） */
@@ -622,7 +697,8 @@ export const PROVIDER_META: Record<
     defaultBaseUrl: 'https://generativelanguage.googleapis.com',
     docUrl: 'https://ai.google.dev/gemini-api/docs/image-generation',
     models: [
-      { value: 'gemini-nano-banana-2.1', label: 'gemini-nano-banana-2.1（最新主力 · 理解准）' },
+      { value: 'gemini-nano-banana-3', label: 'gemini-nano-banana-3（最新旗舰 · 精控与分层）' },
+      { value: 'gemini-nano-banana-2.1', label: 'gemini-nano-banana-2.1（主力均衡 · 理解准）' },
       { value: 'gemini-3.1-flash-image', label: 'gemini-3.1-flash-image（画得快 · 均衡版）' },
       { value: 'gemini-3.1-flash-image-preview', label: 'gemini-3.1-flash-image-preview（预览版）' },
       { value: 'gemini-3.1-flash-lite-image', label: 'gemini-3.1-flash-lite-image（超快轻量版）' },
@@ -895,14 +971,14 @@ export function getStudioArtist(id: ImageProviderId): StudioArtistPersona {
   return STUDIO_ARTISTS.find((a) => a.id === id) ?? STUDIO_ARTISTS[0]
 }
 
-export type StudioResolution = '1K' | '1.5K' | '2K'
+export type StudioResolution = '1K' | '1.5K' | '2K' | '4K' | '8K'
 
-export const STUDIO_RESOLUTION_ORDER: StudioResolution[] = ['1K', '1.5K', '2K']
+export const STUDIO_RESOLUTION_ORDER: StudioResolution[] = ['1K', '1.5K', '2K', '4K', '8K']
 
 export const PROVIDER_SUPPORTED_RESOLUTIONS: Record<ImageProviderId, StudioResolution[]> = {
   gpt: [],
   grok: ['1K', '2K'],
-  gemini: ['1K', '2K'],
+  gemini: ['1K', '2K', '4K', '8K'],
   muse: [],
   seedream: ['1K', '1.5K', '2K'],
   open: ['1K', '1.5K', '2K'],
@@ -915,16 +991,15 @@ export const STUDIO_RESOLUTION_META: Record<
   '1K': { label: '1K', hint: '标准', description: '快速响应 · 构图试错与高性价比出图' },
   '1.5K': { label: '1.5K', hint: '清晰', description: '性价比优选 · 细节更清晰且成本接近 1K' },
   '2K': { label: '2K', hint: '高清', description: '均衡推荐 · 细节锐度与速度的最佳平衡' },
+  '4K': { label: '4K', hint: '超清', description: '壁纸与印刷级超清细节（支持 4K 的旗舰模型）' },
+  '8K': { label: '8K', hint: '极清', description: '8K 巨幅超分放大（仅支持 8K 的旗舰模型，建议先升至 2K/4K 底图）' },
 }
 
 export function normalizeStudioResolution(raw: unknown): StudioResolution | null {
   if (typeof raw !== 'string') return null
   const upper = raw.trim().toUpperCase()
-  if (upper === '1K' || upper === '1.5K' || upper === '2K') {
+  if (upper === '1K' || upper === '1.5K' || upper === '2K' || upper === '4K' || upper === '8K') {
     return upper
-  }
-  if (upper === '4K') {
-    return '2K'
   }
   return null
 }
@@ -965,6 +1040,16 @@ export function normalizeProfileResolutions(
   const normalized = supported.map((res) => {
     const found = byRes.get(res)
     if (found) return found
+    // 4K / 8K 成本较高且仅部分旗舰模型支持，未显式配置时默认关闭，避免旧档位误开
+    if (res === '4K' || res === '8K') {
+      const base2k = byRes.get('2K')?.creditCost ?? safeFallback
+      const base4k = byRes.get('4K')?.creditCost ?? Math.max(base2k, safeFallback)
+      return {
+        resolution: res,
+        enabled: false,
+        creditCost: res === '8K' ? Math.max(base4k * 2, safeFallback) : Math.max(base2k, safeFallback),
+      }
+    }
     const fallback =
       res === '1.5K' ? (byRes.get('1K')?.creditCost ?? safeFallback) : safeFallback
     return { resolution: res, enabled: true, creditCost: fallback }
@@ -1132,6 +1217,14 @@ const ESTIMATED_PIXELS_2K: Record<StudioAspectRatio, [number, number]> = {
   '16:9': [2048, 1152],
 }
 
+const ESTIMATED_PIXELS_4K: Record<StudioAspectRatio, [number, number]> = {
+  '1:1': [4096, 4096],
+  '3:4': [3072, 4096],
+  '4:3': [4096, 3072],
+  '9:16': [2304, 4096],
+  '16:9': [4096, 2304],
+}
+
 /** 估算当前画师、画幅比例与分辨率档位对应的输出像素尺寸 */
 export function getEstimatedOutputDimensions(
   providerId: ImageProviderId,
@@ -1160,7 +1253,9 @@ export function getEstimatedOutputDimensions(
       ? ESTIMATED_PIXELS_1K
       : tier === '1.5K'
         ? ESTIMATED_PIXELS_1536
-        : ESTIMATED_PIXELS_2K
+        : tier === '4K'
+          ? ESTIMATED_PIXELS_4K
+          : ESTIMATED_PIXELS_2K
   const [width, height] = table[ratio] ?? table['3:4']
   return { width, height, label: `${width}×${height}` }
 }
@@ -2941,7 +3036,7 @@ export function resolveProfileConcurrencyLimit(
 
 /** 活跃执行器心跳间隔与失联回收阈值（毫秒） */
 export const JOB_HEARTBEAT_INTERVAL_MS = 12_000
-export const JOB_HEARTBEAT_STALE_MS = 90_000
+export const JOB_HEARTBEAT_STALE_MS = 48_000
 
 /**
  * 按画师/协议分层计算单任务有效执行超时上限（秒）：
@@ -3418,7 +3513,28 @@ export interface ProviderModelPublicInfo {
   supportsTextToImage?: boolean
   /** 该画笔是否支持图生图 / 配方参考图直传（默认 true） */
   supportsImageToImage?: boolean
+  /** 该画笔是否支持活字排版（分层可编辑 SVG） */
+  supportsLayeredSvg?: boolean
+  /** 该画笔是否支持真透明背景 / 透明抠图 */
+  supportsTransparentBackground?: boolean
+  /** 该画笔是否支持原生多图层拆分 */
+  supportsLayerDecompose?: boolean
   sortOrder: number
+}
+
+/** 按能力位筛选可用模型与画笔：自动剔除不支持的旧版本画笔，并隐藏无可用画笔的模型分组 */
+export function filterProvidersByCapability(
+  providers: readonly ProviderPublicInfo[],
+  predicate: (model: ProviderModelPublicInfo, provider: ProviderPublicInfo) => boolean
+): ProviderPublicInfo[] {
+  const out: ProviderPublicInfo[] = []
+  for (const prov of providers) {
+    if (!prov.enabled || !prov.configured) continue
+    const models = prov.models.filter((m) => m.enabled && m.configured && predicate(m, prov))
+    if (models.length === 0) continue
+    out.push({ ...prov, models })
+  }
+  return out
 }
 
 /** 判断画笔档位与目标创作模式的兼容性及展示标签 */
@@ -3749,6 +3865,16 @@ export interface LocalEditPinPayload {
   note: string
 }
 
+export interface LocalEditArrowPayload {
+  index: number
+  /** 起点归一化坐标 (0..1) */
+  fromNx: number
+  fromNy: number
+  /** 终点归一化坐标 (0..1) */
+  toNx: number
+  toNy: number
+}
+
 export interface LocalEditPayload {
   sourceUrl: string
   sourceR2Key?: string
@@ -3757,18 +3883,43 @@ export interface LocalEditPayload {
   alphaMaskR2Key?: string
   instruction: string
   pins?: LocalEditPinPayload[]
+  arrows?: LocalEditArrowPayload[]
   hasMaskStrokes?: boolean
 }
 
 export interface LocalEditSnapshotMeta {
   summary: string
   pinCount?: number
+  arrowCount?: number
   hasMaskStrokes?: boolean
 }
 
+export type ImageTranslateTargetLang = 'en' | 'ja' | 'fr' | 'ko' | 'zh'
+
+export const IMAGE_TRANSLATE_LANGUAGES: ReadonlyArray<{
+  id: ImageTranslateTargetLang
+  label: string
+  englishName: string
+}> = [
+  { id: 'en', label: '英文', englishName: 'English' },
+  { id: 'ja', label: '日文', englishName: 'Japanese' },
+  { id: 'fr', label: '法文', englishName: 'French' },
+  { id: 'ko', label: '韩文', englishName: 'Korean' },
+  { id: 'zh', label: '简体中文', englishName: 'Simplified Chinese' },
+]
+
 export interface GenerationSnapshot {
   generationMode?: StudioGenerationMode
-  sourceKind?: 'studio' | 'canvas' | 'extract' | 'kit'
+  sourceKind?: 'studio' | 'canvas' | 'extract' | 'kit' | 'upscale' | 'cutout' | 'translate' | 'expand' | 'panorama'
+  transparentBackground?: boolean
+  translateLang?: ImageTranslateTargetLang
+  svgUrl?: string
+  decomposedLayers?: Array<{
+    index: number
+    label: string
+    imageUrl: string
+    r2Key: string
+  }>
   userPrompt?: string
   localEdit?: LocalEditSnapshotMeta
   remixGalleryItemId?: string
@@ -3874,6 +4025,8 @@ export interface GenerationLiveState {
   stageStartedAt?: number
   heartbeatAt?: number
   percent?: number
+  /** 仅通过实时 SSE 下发的渐进预览图（不落库 D1） */
+  partialImageUrl?: string
 }
 
 export interface GenerationTextFallbackInfo {
@@ -5068,15 +5221,17 @@ export function formatLocalEditSummary(localEdit: LocalEditPayload): string {
     })
     .filter(Boolean)
   const cleanInstr = localEdit.instruction.trim()
+  const arrowCount = (localEdit.arrows || []).length
   const parts: string[] = []
   if (pinParts.length > 0) parts.push(pinParts.join('；'))
+  if (arrowCount > 0) parts.push(`移位 ${arrowCount} 处物体`)
   if (cleanInstr) parts.push(cleanInstr)
   return parts.join('；') || '局部修改'
 }
 
 /**
  * 服务端专用局部精修 Prompt 编译器：
- * - visualGuidePrompt：供多模态双图通道使用（图 1 干净原图 + 图 2 纯位置引导图），强约束以图 1 为唯一画面基底、严禁残留任何红印/图钉/数字/标记。
+ * - visualGuidePrompt：供多模态双图通道使用（图 1 干净原图 + 图 2 纯位置引导图），强约束以图 1 为唯一画面基底、严禁残留任何红印/图钉/蓝色箭头/数字/标记。
  * - nativeMaskPrompt：供 OpenAI `/v1/images/edits` 原生透明通道 PNG Mask 使用，简洁精准描述透明区域修改与边缘无痕融合。
  */
 export function compileLocalEditPrompts(localEdit: LocalEditPayload): {
@@ -5086,6 +5241,7 @@ export function compileLocalEditPrompts(localEdit: LocalEditPayload): {
 } {
   const summary = formatLocalEditSummary(localEdit)
   const validPins = (localEdit.pins || []).filter((p) => p.note.trim().length > 0)
+  const validArrows = localEdit.arrows || []
   const cleanInstr = localEdit.instruction.trim()
   const hasStrokes = Boolean(localEdit.hasMaskStrokes)
   const hasGuide = Boolean(localEdit.guideUrl || localEdit.guideR2Key)
@@ -5095,6 +5251,15 @@ export function compileLocalEditPrompts(localEdit: LocalEditPayload): {
     for (const pin of validPins) {
       const posDesc = describeNormalizedPosition(pin.nx, pin.ny)
       editLines.push(`- Pin #${pin.index} at ${posDesc}: ${pin.note.trim()}`)
+    }
+  }
+  if (validArrows.length > 0) {
+    for (const arrow of validArrows) {
+      const fromDesc = describeNormalizedPosition(arrow.fromNx, arrow.fromNy)
+      const toDesc = describeNormalizedPosition(arrow.toNx, arrow.toNy)
+      editLines.push(
+        `- Blue dashed arrow #${arrow.index}: Reposition the intact object located at ${fromDesc} smoothly to ${toDesc}; naturally inpaint the vacated original background and synchronously update contact shadows, lighting, perspective scale, and reflections (including mirror/surface reflections).`
+      )
     }
   }
   if (cleanInstr) {
@@ -5111,14 +5276,14 @@ export function compileLocalEditPrompts(localEdit: LocalEditPayload): {
     ? [
         'PRECISION LOCAL INPAINTING — STRICT IMAGE ROLE SEPARATION:',
         '• Reference Image 1 is the CLEAN ORIGINAL BASE IMAGE. Generate the final output strictly on top of Reference Image 1, preserving its exact composition, camera angle, subject identity, pose, lighting, color grading, film grain, texture, and EVERY pixel outside the marked edit zone unchanged.',
-        '• Reference Image 2 is ONLY a temporary spatial mask / coordinate guide showing where to edit (semi-transparent red highlight and/or numbered red circles).',
-        '• STRICTLY FORBIDDEN: NEVER use Reference Image 2 as the visual base. NEVER copy, keep, or bleed any red mask overlay, pink/red tint, numbered circles, pin dots, labels, or annotation marks into the final image.',
+        '• Reference Image 2 is ONLY a temporary spatial mask / coordinate guide showing where to edit (semi-transparent red highlight, numbered red circles, and/or blue dashed repositioning arrows).',
+        '• STRICTLY FORBIDDEN: NEVER use Reference Image 2 as the visual base. NEVER copy, keep, or bleed any red mask overlay, pink/red tint, numbered circles, pin dots, blue dashed lines, arrowheads, labels, or annotation marks into the final image.',
         '',
         'REQUESTED LOCAL EDITS:',
         editBlock,
         '',
         'SEAMLESS BLENDING:',
-        '• Match Reference Image 1’s exact lighting direction, shadows, depth of field, perspective, art style, and surface detail so the edited area blends invisibly with zero visible seam.',
+        '• Match Reference Image 1’s exact lighting direction, shadows, reflections, depth of field, perspective, art style, and surface detail so the edited area blends invisibly with zero visible seam.',
       ].join('\n')
     : [
         'PRECISION LOCAL IMAGE EDIT:',

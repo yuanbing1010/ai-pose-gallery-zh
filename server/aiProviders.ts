@@ -4,6 +4,7 @@ import {
   buildAspectRatioPatches,
   getMoarkModelCapability,
   isChannelStitchedSingleMode,
+  isChannelStitchedSingleRequired,
   normalizeMoarkModelKey,
   poseImagePath,
   type DreaminaChannelOptions,
@@ -32,6 +33,7 @@ import {
   type VisionFallbackConfig,
   type WaveSpeedChannelOptions,
 } from '../shared/studio'
+import { extractOpenAiSvgCandidate, sanitizeLayeredSvg } from '../shared/svgSanitizer'
 import { base64ToBytes, bytesToBase64, detectImageFormat } from './crypto'
 import {
   findReferenceDescriptionByKey,
@@ -89,6 +91,8 @@ export interface GenerationTraceContext {
     stage: Extract<GenerationLiveStage, 'resolving_refs' | 'generating' | 'downloading_output'>,
     message: string
   ) => void | Promise<void>
+  /** 上游流式渐进预览帧（data:image/...;base64,...），仅实时透传 SSE 不落库 */
+  onPartialImage?: (dataUrl: string) => void
 }
 
 interface LoadedImage {
@@ -124,7 +128,7 @@ function toPublicGalleryCdnUrl(cleanPath: string): string {
   return `https://ai-pose-gallery.pages.dev/${cleanPath}`
 }
 
-function classifySource(
+export function classifySource(
   rawPath: string | undefined,
   r2Key: string | undefined,
   userId: string,
@@ -458,6 +462,30 @@ export function buildGeminiNativeEndpoint(baseUrl: string, model: string): {
   }
 }
 
+/**
+ * 将官方 Gemini / Vertex AI 的 /v1/ 端点自动切换为 beta 版本（Vertex -> /v1beta1/，AI Studio -> /v1beta/），
+ * 以解锁 Nano Banana 3 的原生透明底、图层分解与分层 SVG 参数；非 /v1/ 或第三方路径保持原样。
+ */
+export function toGeminiBetaEndpoint(endpointUrl: string): string {
+  try {
+    const parsed = new URL(endpointUrl)
+    const host = parsed.hostname.toLowerCase()
+    const isVertexHost =
+      host === 'aiplatform.googleapis.com' || host.endsWith('-aiplatform.googleapis.com')
+    if (isVertexHost && /^\/v1\//i.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.replace(/^\/v1\//i, '/v1beta1/')
+      return parsed.toString()
+    }
+    if (host === 'generativelanguage.googleapis.com' && /^\/v1\//i.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.replace(/^\/v1\//i, '/v1beta/')
+      return parsed.toString()
+    }
+    return endpointUrl
+  } catch {
+    return endpointUrl
+  }
+}
+
 function buildGeminiNativeAuthRequest(
   baseUrl: string,
   model: string,
@@ -606,13 +634,69 @@ function buildCodexResponsesUrl(baseUrl: string): string {
   return `${clean}/responses`
 }
 
-async function readUpstreamResponsesSse(res: Response): Promise<any> {
+function sniffPartialImageMime(b64: string, outputFormat?: unknown): string {
+  const fmt = typeof outputFormat === 'string' ? outputFormat.trim().toLowerCase() : ''
+  if (fmt === 'jpeg' || fmt === 'jpg') return 'image/jpeg'
+  if (fmt === 'webp') return 'image/webp'
+  if (fmt === 'png') return 'image/png'
+  if (b64.startsWith('/9j/')) return 'image/jpeg'
+  if (b64.startsWith('UklGR')) return 'image/webp'
+  return 'image/png'
+}
+
+export function extractOpenAiImageSseFrame(
+  evt: Record<string, unknown>,
+  eventName = ''
+): { kind: 'partial' | 'completed'; b64: string; mime: string; itemId?: string } | null {
+  const evtType = (typeof evt.type === 'string' && evt.type) || eventName || ''
+  if (
+    evtType === 'response.image_generation_call.partial_image' &&
+    typeof evt.partial_image_b64 === 'string' &&
+    evt.partial_image_b64.length > 0
+  ) {
+    return {
+      kind: 'partial',
+      b64: evt.partial_image_b64,
+      mime: sniffPartialImageMime(evt.partial_image_b64, evt.output_format),
+      itemId: typeof evt.item_id === 'string' ? evt.item_id : 'img_0',
+    }
+  }
+  if (
+    (evtType === 'image_generation.partial_image' || evtType === 'image_edit.partial_image') &&
+    typeof evt.b64_json === 'string' &&
+    evt.b64_json.length > 0
+  ) {
+    return {
+      kind: 'partial',
+      b64: evt.b64_json,
+      mime: sniffPartialImageMime(evt.b64_json, evt.output_format),
+    }
+  }
+  if (
+    (evtType === 'image_generation.completed' || evtType === 'image_edit.completed') &&
+    typeof evt.b64_json === 'string' &&
+    evt.b64_json.length > 0
+  ) {
+    return {
+      kind: 'completed',
+      b64: evt.b64_json,
+      mime: sniffPartialImageMime(evt.b64_json, evt.output_format),
+    }
+  }
+  return null
+}
+
+async function readUpstreamResponsesSse(
+  res: Response,
+  onPartialImage?: (dataUrl: string) => void
+): Promise<any> {
   const contentType = (res.headers.get('content-type') || '').toLowerCase()
   if (!contentType.includes('text/event-stream')) {
     return readUpstreamJson(res)
   }
 
   let completedResponse: Record<string, unknown> | null = null
+  let imagesApiCompletedB64: string | null = null
   let streamError: unknown = null
   const outputItemsById = new Map<string, Record<string, unknown>>()
   const orderedItemIds: string[] = []
@@ -636,6 +720,19 @@ async function readUpstreamResponsesSse(res: Response): Promise<any> {
       const evtType =
         (typeof evt.type === 'string' && evt.type) || currentEvent || ''
 
+      const imgFrame = extractOpenAiImageSseFrame(evt, currentEvent)
+      if (imgFrame) {
+        if (imgFrame.kind === 'partial') {
+          if (imgFrame.itemId) {
+            imagePartialById.set(imgFrame.itemId, imgFrame.b64)
+          }
+          onPartialImage?.(`data:${imgFrame.mime};base64,${imgFrame.b64}`)
+        } else {
+          imagesApiCompletedB64 = imgFrame.b64
+        }
+        return
+      }
+
       if (evtType === 'response.completed' || evtType === 'response.done') {
         if (evt.response && typeof evt.response === 'object') {
           completedResponse = evt.response as Record<string, unknown>
@@ -657,12 +754,6 @@ async function readUpstreamResponsesSse(res: Response): Promise<any> {
           orderedItemIds.push(itemId)
         }
         outputItemsById.set(itemId, item)
-      } else if (
-        evtType === 'response.image_generation_call.partial_image' &&
-        typeof evt.partial_image_b64 === 'string'
-      ) {
-        const itemId = typeof evt.item_id === 'string' ? evt.item_id : 'img_0'
-        imagePartialById.set(itemId, evt.partial_image_b64)
       } else if (
         evtType === 'response.image_generation_call.completed' &&
         typeof evt.result === 'string'
@@ -742,8 +833,11 @@ async function readUpstreamResponsesSse(res: Response): Promise<any> {
   flushEvent()
 
   const finalCompleted: Record<string, unknown> | null = completedResponse
-  if (streamError && !finalCompleted) {
+  if (streamError && !finalCompleted && !imagesApiCompletedB64) {
     return { error: streamError }
+  }
+  if (imagesApiCompletedB64 && !finalCompleted) {
+    return { data: [{ b64_json: imagesApiCompletedB64 }] }
   }
 
   const baseObj: Record<string, unknown> = finalCompleted ? Object.assign({}, finalCompleted) : {}
@@ -809,7 +903,7 @@ async function fetchUpstream(
   init: RequestInit,
   env: Env,
   timeoutMs = 60_000,
-  options?: { parseSse?: boolean }
+  options?: { parseSse?: boolean; onPartialImage?: (dataUrl: string) => void }
 ): Promise<{ res: Response; json: any }> {
   const controller = new AbortController()
   const timeoutErr = new Error(`请求超过 ${Math.round(timeoutMs / 1000)} 秒未返回完整响应`)
@@ -834,7 +928,7 @@ async function fetchUpstream(
           timeoutMs
         )
         const json = options?.parseSse
-          ? await readUpstreamResponsesSse(res)
+          ? await readUpstreamResponsesSse(res, options.onPartialImage)
           : await readUpstreamJson(res)
         return { res, json }
       })(),
@@ -1704,6 +1798,7 @@ interface TrackedFetchSpec {
   modelOverride?: string
   timeoutMs?: number
   parseSse?: boolean
+  onPartialImage?: (dataUrl: string) => void
   triggerOverride?: {
     triggerType: GenerationAttemptTriggerType
     triggerReason: string
@@ -3434,6 +3529,9 @@ export async function runServerGeneration(params: {
     mask: ResolvedSource
     prompt: string
   }
+  transparentBackground?: boolean
+  isUpscale?: boolean
+  highThinking?: boolean
   traceContext?: GenerationTraceContext
   getVisionTargets?: () => Promise<VisionFallbackTarget[]>
 }): Promise<{ bytes: Uint8Array; mime: string; ext: string }> {
@@ -3452,6 +3550,9 @@ export async function runServerGeneration(params: {
     includeStitchedWithMulti = true,
     allowZeroImages = false,
     nativeInpaint,
+    transparentBackground = false,
+    isUpscale = false,
+    highThinking = false,
     traceContext,
     getVisionTargets,
   } = params
@@ -3476,14 +3577,19 @@ export async function runServerGeneration(params: {
     throw new UpstreamError('请至少选择或上传 1 张参考图', false)
   }
 
-  const useStitchedSingle = isChannelStitchedSingleMode(
+  const wantStitchedSingle = isChannelStitchedSingleMode(
     { model, params: rawParams },
     refs.length
   )
-  if (useStitchedSingle && refs.length >= 2 && !stitched) {
+  const mustUseStitchedSingle = isChannelStitchedSingleRequired(
+    { model, params: rawParams },
+    refs.length
+  )
+  if (mustUseStitchedSingle && refs.length >= 2 && !stitched) {
     throw new UpstreamError('当前渠道需发送左中右拼合参考图，请刷新生图工作台后重试', false)
   }
 
+  const useStitchedSingle = wantStitchedSingle && Boolean(stitched)
   const allSources =
     useStitchedSingle && stitched
       ? [stitched]
@@ -3504,9 +3610,16 @@ export async function runServerGeneration(params: {
     grokCfg.resolution = resolution.toLowerCase() as '1k' | '2k'
     seedreamCfg.resolution = resolution.toLowerCase() as '1k' | '1.5k' | '2k'
     openCfg.resolution = resolution.toLowerCase() as '1k' | '1.5k' | '2k'
+  } else if (resolution === '4K' || resolution === '8K') {
+    geminiCfg.imageSize = resolution
   } else if (resolution === '1.5K') {
     seedreamCfg.resolution = '1.5k'
     openCfg.resolution = '1.5k'
+  }
+
+  if (transparentBackground) {
+    gptCfg.background = 'transparent'
+    gptCfg.outputFormat = 'png'
   }
 
   const endpointMode =
@@ -3688,7 +3801,7 @@ export async function runServerGeneration(params: {
         },
         env,
         spec.timeoutMs ?? 60_000,
-        spec.parseSse ? { parseSse: true } : undefined
+        spec.parseSse ? { parseSse: true, onPartialImage: spec.onPartialImage } : undefined
       )
       if (attempt) {
         const requestId =
@@ -3714,6 +3827,17 @@ export async function runServerGeneration(params: {
     }
   }
 
+  // Seedream 透明底指令（覆写纯白底约束并要求真 RGBA 透明背景，适配 WaveSpeed / Dreamina / MoArk / 兼容中转）
+  const seedreamTransparentPrompt =
+    transparentBackground && provider === 'seedream'
+      ? /Pure solid flat white background/i.test(prompt)
+        ? prompt.replace(
+            /Pure solid flat white background[^.]*\./gi,
+            'True transparent RGBA PNG background (alpha = 0, no solid white backdrop or box) with generous transparent margin around each subject.'
+          )
+        : `${prompt}\nOutput on a true transparent RGBA PNG background (alpha = 0, no solid white backdrop).`
+      : prompt
+
   let res: Response
   let json: any
   let waveSpeedOutputRef: string | null = null
@@ -3722,20 +3846,25 @@ export async function runServerGeneration(params: {
   // 0. WaveSpeed API v3 统一异步 / 同步通道（适配 GPT / Grok / Gemini 任一槽位）
   // ===========================================================================
   if (endpointMode === 'wavespeed') {
+    const wsOptsRaw = rawParams as WaveSpeedChannelOptions
+    const wsOpts: WaveSpeedChannelOptions =
+      transparentBackground && provider === 'seedream'
+        ? { ...wsOptsRaw, wavespeedOutputFormat: 'png' }
+        : wsOptsRaw
     const wsResult = await runWaveSpeedGeneration({
       env,
       provider,
       baseUrl,
       apiKey,
       rawModel: model,
-      prompt,
+      prompt: seedreamTransparentPrompt,
       aspectRatio,
       resolution,
       resolvedAll,
       geminiCfg,
       grokCfg,
       seedreamCfg,
-      wsOpts: rawParams as WaveSpeedChannelOptions,
+      wsOpts,
       trackedFetch,
       attemptState,
       emitPendingFailure,
@@ -3764,7 +3893,7 @@ export async function runServerGeneration(params: {
       baseUrl,
       apiKey,
       rawModel: model,
-      prompt,
+      prompt: seedreamTransparentPrompt,
       aspectRatio: dreaminaRatio,
       resolution: dreaminaResolution,
       resolvedAll,
@@ -3789,7 +3918,7 @@ export async function runServerGeneration(params: {
       baseUrl,
       apiKey,
       rawModel: model,
-      prompt,
+      prompt: seedreamTransparentPrompt,
       aspectRatio,
       resolution,
       resolvedAll,
@@ -3818,6 +3947,8 @@ export async function runServerGeneration(params: {
     // OpenAI GPT-Image-2 / 2.5 / 2.6 / chatgpt-image-latest 默认高保真，禁止传 input_fidelity
     const supportsInputFidelity = /^gpt-image-1(?:\.5|-mini)?(?:$|[-_])/i.test(model)
     const supportsComplexity = /^gpt-image-2\.6/i.test(model)
+    const onPartialImage = traceContext?.onPartialImage
+    const canStreamPartial = Boolean(onPartialImage) && gptCfg.outputFormat !== 'gif'
 
     if (isCodexOAuth) {
       const codexUrl = buildCodexResponsesUrl(baseUrl)
@@ -3836,6 +3967,7 @@ export async function runServerGeneration(params: {
         toolCfg.input_fidelity = gptCfg.inputFidelity
       }
       if (gptCfg.outputFormat) toolCfg.output_format = gptCfg.outputFormat
+      if (canStreamPartial) toolCfg.partial_images = 2
 
       const buildCodexPayload = (minimalTool = false) => ({
         model,
@@ -3855,6 +3987,7 @@ export async function runServerGeneration(params: {
         auditParams: firstPayload,
         timeoutMs: gptTimeoutMs,
         parseSse: true,
+        onPartialImage,
       }))
 
       if (res.status === 400 && Object.keys(toolCfg).length > 1) {
@@ -3869,6 +4002,7 @@ export async function runServerGeneration(params: {
             auditParams: fallbackPayload,
             timeoutMs: gptTimeoutMs,
             parseSse: true,
+            onPartialImage,
             triggerOverride: {
               triggerType: 'compat_downgrade',
               triggerReason: 'Codex Responses 返回 HTTP 400，精简 image_generation 工具参数后降级重试',
@@ -3887,6 +4021,10 @@ export async function runServerGeneration(params: {
       if (gptCfg.background !== 'auto') payload.background = gptCfg.background
       if (gptCfg.outputFormat) payload.output_format = gptCfg.outputFormat
       if (gptCfg.moderation !== 'auto') payload.moderation = gptCfg.moderation
+      if (canStreamPartial) {
+        payload.stream = true
+        payload.partial_images = 2
+      }
       const genHeaders = {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
@@ -3897,6 +4035,8 @@ export async function runServerGeneration(params: {
         body: JSON.stringify(payload),
         auditParams: { ...payload },
         timeoutMs: gptTimeoutMs,
+        parseSse: canStreamPartial,
+        onPartialImage: canStreamPartial ? onPartialImage : undefined,
       }))
       if (res.status === 400) {
         const firstErr = summarizeUpstreamError(json, res.status)
@@ -3915,6 +4055,18 @@ export async function runServerGeneration(params: {
             delete payload.output_format
             removed.push('output_format')
           }
+          if (payload.output_format !== undefined && /output_format/i.test(rawJsonStr)) {
+            delete payload.output_format
+            removed.push('output_format')
+          }
+          if (
+            payload.stream !== undefined &&
+            (/stream|partial_images/i.test(rawJsonStr) || removed.length === 0)
+          ) {
+            delete payload.stream
+            delete payload.partial_images
+            removed.push('stream')
+          }
           if (removed.length > 0) {
             emitPendingFailure(`[HTTP 400 参数兼容] ${firstErr}`, true, false)
             ;({ res, json } = await trackedFetch({
@@ -3923,6 +4075,8 @@ export async function runServerGeneration(params: {
               body: JSON.stringify(payload),
               auditParams: { ...payload },
               timeoutMs: gptTimeoutMs,
+              parseSse: Boolean(payload.stream),
+              onPartialImage: payload.stream ? onPartialImage : undefined,
               triggerOverride: {
                 triggerType: 'compat_downgrade',
                 triggerReason: `文生图上游返回 HTTP 400 参数不兼容，自动剔除 [${removed.join(', ')}] 后同渠道降级重试`,
@@ -3947,6 +4101,10 @@ export async function runServerGeneration(params: {
       if (gptCfg.background !== 'auto') payload.background = gptCfg.background
       if (gptCfg.outputFormat) payload.output_format = gptCfg.outputFormat
       if (gptCfg.moderation !== 'auto') payload.moderation = gptCfg.moderation
+      if (canStreamPartial) {
+        payload.stream = true
+        payload.partial_images = 2
+      }
 
       const headers = {
         'Content-Type': 'application/json',
@@ -3958,6 +4116,8 @@ export async function runServerGeneration(params: {
         body: JSON.stringify(payload),
         auditParams: { ...payload },
         timeoutMs: gptTimeoutMs,
+        parseSse: canStreamPartial,
+        onPartialImage: canStreamPartial ? onPartialImage : undefined,
       }))
       if (res.status === 400) {
         const firstErr = summarizeUpstreamError(json, res.status)
@@ -3976,6 +4136,18 @@ export async function runServerGeneration(params: {
             delete payload.moderation
             removed.push('moderation')
           }
+          if (payload.output_format !== undefined && /output_format/i.test(rawJsonStr)) {
+            delete payload.output_format
+            removed.push('output_format')
+          }
+          if (
+            payload.stream !== undefined &&
+            (/stream|partial_images/i.test(rawJsonStr) || removed.length === 0)
+          ) {
+            delete payload.stream
+            delete payload.partial_images
+            removed.push('stream')
+          }
           if (removed.length > 0) {
             emitPendingFailure(`[HTTP 400 参数兼容] ${firstErr}`, true, false)
             ;({ res, json } = await trackedFetch({
@@ -3984,6 +4156,8 @@ export async function runServerGeneration(params: {
               body: JSON.stringify(payload),
               auditParams: { ...payload },
               timeoutMs: gptTimeoutMs,
+              parseSse: Boolean(payload.stream),
+              onPartialImage: payload.stream ? onPartialImage : undefined,
               triggerOverride: {
                 triggerType: 'compat_downgrade',
                 triggerReason: `上游返回 HTTP 400 参数不兼容，自动剔除 [${removed.join(', ')}] 后同渠道降级重试`,
@@ -4003,7 +4177,7 @@ export async function runServerGeneration(params: {
         }
       }
 
-      const buildFd = (skipInputFidelity = false, useNativeMask = false) => {
+      const buildFd = (skipInputFidelity = false, useNativeMask = false, withStream = false) => {
         const fd = new FormData()
         fd.append('model', model)
         const effectivePrompt = useNativeMask && nativeInpaint ? nativeInpaint.prompt : gptPrompt
@@ -4051,19 +4225,57 @@ export async function runServerGeneration(params: {
           fd.append('moderation', gptCfg.moderation)
           summary.moderation = gptCfg.moderation
         }
+        if (withStream) {
+          fd.append('stream', 'true')
+          fd.append('partial_images', '2')
+          summary.stream = true
+          summary.partial_images = 2
+        }
         return { fd, summary }
       }
 
       let useNativeMaskNow = Boolean(nativeMaskLoaded && nativeInpaint)
       let skipInputFidelityNow = false
-      const first = buildFd(skipInputFidelityNow, useNativeMaskNow)
+      let useStreamNow = canStreamPartial && !useNativeMaskNow
+      const first = buildFd(skipInputFidelityNow, useNativeMaskNow, useStreamNow)
       ;({ res, json } = await trackedFetch({
         url: `${v1}/images/edits`,
         headers: { Authorization: `Bearer ${apiKey}` },
         body: first.fd,
         auditParams: first.summary,
         timeoutMs: gptTimeoutMs,
+        parseSse: useStreamNow,
+        onPartialImage: useStreamNow ? onPartialImage : undefined,
       }))
+
+      if (
+        res.status === 400 &&
+        useStreamNow &&
+        !isSafetyOrPolicyError(summarizeUpstreamError(json, res.status))
+      ) {
+        const firstErr = summarizeUpstreamError(json, res.status)
+        const rawJsonStr = JSON.stringify(json)
+        if (/stream|partial_images/i.test(rawJsonStr) || !/input_fidelity/i.test(rawJsonStr)) {
+          useStreamNow = false
+          if (supportsInputFidelity && gptCfg.inputFidelity && /input_fidelity/i.test(rawJsonStr)) {
+            skipInputFidelityNow = true
+          }
+          emitPendingFailure(`[HTTP 400 参数兼容] ${firstErr}`, true, false)
+          const fallback = buildFd(skipInputFidelityNow, useNativeMaskNow, false)
+          ;({ res, json } = await trackedFetch({
+            url: `${v1}/images/edits`,
+            headers: { Authorization: `Bearer ${apiKey}` },
+            body: fallback.fd,
+            auditParams: fallback.summary,
+            timeoutMs: gptTimeoutMs,
+            triggerOverride: {
+              triggerType: 'compat_downgrade',
+              triggerReason: '上游图生图不支持流式预览参数，自动回退非流式重试',
+              previousError: firstErr,
+            },
+          }))
+        }
+      }
 
       // 若中转站不支持原生 mask 参数或蒙版维度校验失败，自动同渠道无感降级为视觉引导双图
       if (
@@ -4079,7 +4291,7 @@ export async function runServerGeneration(params: {
             skipInputFidelityNow = true
           }
           emitPendingFailure(`[HTTP 400 原生蒙版降级] ${firstErr}`, true, false)
-          const fallback = buildFd(skipInputFidelityNow, false)
+          const fallback = buildFd(skipInputFidelityNow, false, false)
           ;({ res, json } = await trackedFetch({
             url: `${v1}/images/edits`,
             headers: { Authorization: `Bearer ${apiKey}` },
@@ -4105,7 +4317,7 @@ export async function runServerGeneration(params: {
       ) {
         const firstErr = summarizeUpstreamError(json, res.status)
         emitPendingFailure(`[HTTP 400 参数兼容] ${firstErr}`, true, false)
-        const second = buildFd(true, useNativeMaskNow)
+        const second = buildFd(true, useNativeMaskNow, false)
         ;({ res, json } = await trackedFetch({
           url: `${v1}/images/edits`,
           headers: { Authorization: `Bearer ${apiKey}` },
@@ -4132,22 +4344,49 @@ export async function runServerGeneration(params: {
         toolCfg.input_fidelity = gptCfg.inputFidelity
       }
       if (gptCfg.outputFormat) toolCfg.output_format = gptCfg.outputFormat
+      if (canStreamPartial) toolCfg.partial_images = 2
 
-      const payload = {
+      const payload: Record<string, unknown> = {
         model,
         input: [{ role: 'user', content: inputContent }],
         tools: [toolCfg],
+        ...(canStreamPartial ? { stream: true } : {}),
+      }
+      const respHeaders = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
       }
       ;({ res, json } = await trackedFetch({
         url: `${v1}/responses`,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
+        headers: respHeaders,
         body: JSON.stringify(payload),
         auditParams: payload,
         timeoutMs: gptTimeoutMs,
+        parseSse: canStreamPartial,
+        onPartialImage: canStreamPartial ? onPartialImage : undefined,
       }))
+      if (
+        res.status === 400 &&
+        canStreamPartial &&
+        !isSafetyOrPolicyError(summarizeUpstreamError(json, res.status))
+      ) {
+        const firstErr = summarizeUpstreamError(json, res.status)
+        delete toolCfg.partial_images
+        delete payload.stream
+        emitPendingFailure(`[HTTP 400 参数兼容] ${firstErr}`, true, false)
+        ;({ res, json } = await trackedFetch({
+          url: `${v1}/responses`,
+          headers: respHeaders,
+          body: JSON.stringify(payload),
+          auditParams: payload,
+          timeoutMs: gptTimeoutMs,
+          triggerOverride: {
+            triggerType: 'compat_downgrade',
+            triggerReason: 'Responses 上游不支持流式预览参数，自动回退非流式重试',
+            previousError: firstErr,
+          },
+        }))
+      }
     } else {
       const content = [
         { type: 'text', text: gptPrompt },
@@ -4196,52 +4435,209 @@ export async function runServerGeneration(params: {
   // 2. Google Gemini（原生协议 + 中转站全协议兼容）
   // ===========================================================================
   else if (provider === 'gemini') {
-    const geminiTimeoutMs = 110_000
+    const geminiTimeoutMs =
+      geminiCfg.imageSize === '8K'
+        ? 240_000
+        : geminiCfg.imageSize === '4K'
+          ? 170_000
+          : 120_000
     const geminiPrompt = prepareGeminiInputs(prompt)
     if (geminiCfg.endpointMode === 'native') {
       const authMode = geminiCfg.authMode || 'auto'
       const { url, headers } = buildGeminiNativeAuthRequest(baseUrl, model, apiKey, authMode)
 
-      const parts = [
-        ...resolvedAll.flatMap((item, idx) => [
-          { text: buildGeminiRefPartLabel(item.source, idx + 1) },
-          {
-            inlineData: {
-              mimeType: item.loaded?.mime || 'image/png',
-              data: item.loaded?.base64 || item.ref.split(',')[1],
+      const isNanoBanana3 = /nano-banana-3/i.test(model)
+      const useNativeTransparent = transparentBackground && isNanoBanana3
+      const useNativeUpscale = Boolean(isUpscale && isNanoBanana3)
+      let geminiNativeMaskLoaded: LoadedImage | null = null
+      if (isNanoBanana3 && nativeInpaint && resolvedAll[0]?.loaded) {
+        try {
+          geminiNativeMaskLoaded = await loadImageAsset(nativeInpaint.mask, env)
+        } catch {
+          geminiNativeMaskLoaded = null
+        }
+      }
+      const useNativeMask = Boolean(geminiNativeMaskLoaded && nativeInpaint && resolvedAll[0]?.loaded)
+      const transparentPrompt = useNativeTransparent
+        ? /Pure solid flat white background/i.test(geminiPrompt)
+          ? geminiPrompt.replace(
+              /Pure solid flat white background[^.]*\./gi,
+              'True transparent RGBA PNG background (alpha = 0, no solid white backdrop or box) with generous transparent margin around each character.'
+            )
+          : `${geminiPrompt}\nOutput on a true transparent RGBA PNG background (alpha = 0, no solid white backdrop).`
+        : geminiPrompt
+
+      const buildNativeParts = (promptText: string, withMask = false) => {
+        if (withMask && geminiNativeMaskLoaded && nativeInpaint && resolvedAll[0]?.loaded) {
+          return [
+            { text: 'Reference Image 1 (Original clean image to edit in-place):' },
+            {
+              inlineData: {
+                mimeType: resolvedAll[0].loaded.mime || 'image/png',
+                data: resolvedAll[0].loaded.base64,
+              },
             },
-          },
-        ]),
-        { text: geminiPrompt },
-      ]
+            {
+              text: 'Reference Image 2 (Exact pixel mask — transparent pixels mark the ONLY editable region; all opaque pixels MUST remain 100% locked and untouched):',
+            },
+            {
+              inlineData: {
+                mimeType: geminiNativeMaskLoaded.mime || 'image/png',
+                data: geminiNativeMaskLoaded.base64,
+              },
+            },
+            {
+              text: `${nativeInpaint.prompt}\nSTRICT PIXEL-LOCK RULE: Edit ONLY inside the transparent region defined by Reference Image 2. Keep lighting, perspective, colors, face identity, and all unmarked pixels outside the mask 100% identical to Reference Image 1. Change nothing else.`,
+            },
+          ]
+        }
+        return [
+          ...resolvedAll.flatMap((item, idx) => [
+            { text: buildGeminiRefPartLabel(item.source, idx + 1) },
+            {
+              inlineData: {
+                mimeType: item.loaded?.mime || 'image/png',
+                data: item.loaded?.base64 || item.ref.split(',')[1],
+              },
+            },
+          ]),
+          { text: promptText },
+        ]
+      }
       const supportsImageSize = /gemini-3|nano-banana|banana/i.test(model) && !/^gemini-2\./i.test(model)
-      const imageConfig: Record<string, string> = {}
+      const baseImageConfig: Record<string, string> = {}
       if (geminiCfg.aspectRatio && geminiCfg.aspectRatio !== 'auto') {
-        imageConfig.aspectRatio = geminiCfg.aspectRatio
+        baseImageConfig.aspectRatio = geminiCfg.aspectRatio
       }
       if (supportsImageSize && geminiCfg.imageSize) {
-        imageConfig.imageSize = geminiCfg.imageSize
+        baseImageConfig.imageSize = geminiCfg.imageSize
       }
+      const imageConfig: Record<string, string> = {
+        ...baseImageConfig,
+        ...(useNativeTransparent ? { background: 'TRANSPARENT' } : {}),
+        ...(useNativeUpscale ? { task: 'UPSCALE' } : {}),
+      }
+      const useHighThinking = Boolean((highThinking || useNativeMask) && isNanoBanana3)
+      const useBetaEndpoint =
+        useNativeTransparent || useNativeUpscale || useHighThinking || geminiCfg.imageSize === '8K'
+      const requestUrl = useBetaEndpoint ? toGeminiBetaEndpoint(url) : url
 
       const payload = {
-        contents: [{ role: 'user', parts }],
+        contents: [{ role: 'user', parts: buildNativeParts(transparentPrompt, useNativeMask) }],
         generationConfig: {
           responseModalities: ['TEXT', 'IMAGE'],
+          ...(useHighThinking ? { thinkingConfig: { thinkingLevel: 'HIGH' } } : {}),
           ...(Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
         },
       }
 
       ;({ res, json } = await trackedFetch({
-        url,
+        url: requestUrl,
         headers,
         body: JSON.stringify(payload),
         auditParams: {
           model,
           authMode,
+          ...(useNativeMask ? { nativeMask: true } : {}),
           ...payload,
         },
         timeoutMs: geminiTimeoutMs,
       }))
+
+      // 若上游端点不支持 thinkingConfig 字段，自动剔除后重试一次
+      if (
+        useHighThinking &&
+        (res.status === 400 || res.status === 404) &&
+        /thinkingConfig|thinkingLevel|unknown name/i.test(JSON.stringify(json))
+      ) {
+        const firstErr = summarizeUpstreamError(json, res.status)
+        emitPendingFailure(`[HTTP ${res.status} 思考等级参数兼容] ${firstErr}`, true, false)
+        const fallbackPayload = {
+          contents: [{ role: 'user', parts: buildNativeParts(transparentPrompt, useNativeMask) }],
+          generationConfig: {
+            responseModalities: ['TEXT', 'IMAGE'],
+            ...(Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
+          },
+        }
+        ;({ res, json } = await trackedFetch({
+          url: requestUrl,
+          headers,
+          body: JSON.stringify(fallbackPayload),
+          auditParams: { model, authMode, ...fallbackPayload },
+          timeoutMs: geminiTimeoutMs,
+          triggerOverride: {
+            triggerType: 'compat_downgrade',
+            triggerReason: '上游端点暂不支持 thinkingConfig，已剔除后重试',
+            previousError: firstErr,
+          },
+        }))
+      }
+
+      // 若上游端点不支持 task=UPSCALE 字段，自动去除 task 保留 imageSize 重试一次
+      if (
+        useNativeUpscale &&
+        (res.status === 400 || res.status === 404) &&
+        /task|upscale|unknown name|not found/i.test(JSON.stringify(json))
+      ) {
+        const firstErr = summarizeUpstreamError(json, res.status)
+        emitPendingFailure(`[HTTP ${res.status} 超分参数兼容] ${firstErr}`, true, false)
+        const fallbackPayload = {
+          contents: [{ role: 'user', parts: buildNativeParts(transparentPrompt, false) }],
+          generationConfig: {
+            responseModalities: ['TEXT', 'IMAGE'],
+            ...(Object.keys(baseImageConfig).length > 0 ? { imageConfig: baseImageConfig } : {}),
+          },
+        }
+        ;({ res, json } = await trackedFetch({
+          url: geminiCfg.imageSize === '8K' ? toGeminiBetaEndpoint(url) : url,
+          headers,
+          body: JSON.stringify(fallbackPayload),
+          auditParams: {
+            model,
+            authMode,
+            ...fallbackPayload,
+          },
+          timeoutMs: geminiTimeoutMs,
+          triggerOverride: {
+            triggerType: 'compat_downgrade',
+            triggerReason: '上游端点暂不支持 imageConfig.task=UPSCALE，已剔除 task 字段保留目标分辨率重试',
+            previousError: firstErr,
+          },
+        }))
+      }
+
+      // shortcut: 若上游端点拒绝 beta 路径或 imageConfig.background，自动回退原始端点与白底重绘
+      if (
+        useNativeTransparent &&
+        (res.status === 400 || res.status === 404) &&
+        /background|unknown name|invalid_argument|not found/i.test(JSON.stringify(json))
+      ) {
+        const firstErr = summarizeUpstreamError(json, res.status)
+        emitPendingFailure(`[HTTP ${res.status} 透明底参数兼容] ${firstErr}`, true, false)
+        const fallbackPayload = {
+          contents: [{ role: 'user', parts: buildNativeParts(geminiPrompt, false) }],
+          generationConfig: {
+            responseModalities: ['TEXT', 'IMAGE'],
+            ...(Object.keys(baseImageConfig).length > 0 ? { imageConfig: baseImageConfig } : {}),
+          },
+        }
+        ;({ res, json } = await trackedFetch({
+          url,
+          headers,
+          body: JSON.stringify(fallbackPayload),
+          auditParams: {
+            model,
+            authMode,
+            ...fallbackPayload,
+          },
+          timeoutMs: geminiTimeoutMs,
+          triggerOverride: {
+            triggerType: 'compat_downgrade',
+            triggerReason: '上游端点暂不支持 beta 透明底字段，自动降级为原始端点与白底重绘',
+            previousError: firstErr,
+          },
+        }))
+      }
     } else if (geminiCfg.endpointMode === 'openai_chat') {
       const v1 = normalizeV1Base(baseUrl)
       const outputHints = [
@@ -4581,7 +4977,8 @@ export async function runServerGeneration(params: {
   else {
     const v1 = normalizeV1Base(baseUrl)
     const fallbackCfg = provider === 'open' ? openCfg : seedreamCfg
-    const seedreamPrompt = replaceImageTagsWithOneBased(prompt)
+    const seedreamPrompt = replaceImageTagsWithOneBased(seedreamTransparentPrompt)
+    const wantTransparentSeedream = transparentBackground && provider === 'seedream'
     const ratio =
       aspectRatio === 'auto'
         ? null
@@ -4591,32 +4988,61 @@ export async function runServerGeneration(params: {
     const responseFormat = fallbackCfg.responseFormat || 'b64_json'
 
     if (fallbackCfg.endpointMode === 'openai_edits' && resolvedAll.length > 0) {
-      const fd = new FormData()
-      fd.append('model', model)
-      fd.append('prompt', seedreamPrompt)
-      if (ratio) fd.append('aspect_ratio', ratio)
-      fd.append('response_format', responseFormat)
-      const imgSummaries = appendMultipartImages(fd, resolvedAll, 'image[]')
-      const summary: Record<string, unknown> = {
-        model,
-        prompt: seedreamPrompt,
-        ...(ratio ? { aspect_ratio: ratio } : {}),
-        response_format: responseFormat,
-        'image[]': imgSummaries,
+      const buildFd = (withTransparentFields: boolean) => {
+        const fd = new FormData()
+        fd.append('model', model)
+        fd.append('prompt', seedreamPrompt)
+        if (ratio) fd.append('aspect_ratio', ratio)
+        fd.append('response_format', responseFormat)
+        if (withTransparentFields) {
+          fd.append('background', 'transparent')
+          fd.append('output_format', 'png')
+        }
+        const imgSummaries = appendMultipartImages(fd, resolvedAll, 'image[]')
+        const summary: Record<string, unknown> = {
+          model,
+          prompt: seedreamPrompt,
+          ...(ratio ? { aspect_ratio: ratio } : {}),
+          response_format: responseFormat,
+          ...(withTransparentFields ? { background: 'transparent', output_format: 'png' } : {}),
+          'image[]': imgSummaries,
+        }
+        return { fd, summary }
       }
+      const firstReq = buildFd(wantTransparentSeedream)
       ;({ res, json } = await trackedFetch({
         url: `${v1}/images/edits`,
         headers: { Authorization: `Bearer ${apiKey}` },
-        body: fd,
-        auditParams: summary,
+        body: firstReq.fd,
+        auditParams: firstReq.summary,
         timeoutMs: 90_000,
       }))
+      if (wantTransparentSeedream && res.status === 400) {
+        const firstErr = summarizeUpstreamError(json, res.status)
+        if (!isSafetyOrPolicyError(firstErr) && /background|output_format|unknown|invalid/i.test(JSON.stringify(json))) {
+          emitPendingFailure(`[HTTP 400 参数兼容] ${firstErr}`, true, false)
+          const retryReq = buildFd(false)
+          ;({ res, json } = await trackedFetch({
+            url: `${v1}/images/edits`,
+            headers: { Authorization: `Bearer ${apiKey}` },
+            body: retryReq.fd,
+            auditParams: retryReq.summary,
+            timeoutMs: 90_000,
+            triggerOverride: {
+              triggerType: 'compat_downgrade',
+              triggerReason: 'Seedream 中转不兼容 background/output_format 字段，剔除后依赖透明底指令重试',
+              previousError: firstErr,
+            },
+          }))
+        }
+      }
     } else {
       const payload: Record<string, unknown> = {
         model,
         prompt: seedreamPrompt,
         ...(ratio ? { aspect_ratio: ratio } : {}),
         response_format: responseFormat,
+        ...(wantTransparentSeedream ? { background: 'transparent', output_format: 'png' } : {}),
       }
       if (resolvedAll.length > 0) {
         payload.images = resolvedAll.map((item) => item.ref)
@@ -4625,16 +5051,37 @@ export async function runServerGeneration(params: {
         fallbackCfg.endpointMode === 'openai_edits_json' && resolvedAll.length > 0
           ? `${v1}/images/edits`
           : `${v1}/images/generations`
+      const headers = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      }
       ;({ res, json } = await trackedFetch({
         url: targetUrl,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
+        headers,
         body: JSON.stringify(payload),
-        auditParams: payload,
+        auditParams: { ...payload },
         timeoutMs: 90_000,
       }))
+      if (wantTransparentSeedream && res.status === 400) {
+        const firstErr = summarizeUpstreamError(json, res.status)
+        if (!isSafetyOrPolicyError(firstErr) && /background|output_format|unknown|invalid/i.test(JSON.stringify(json))) {
+          emitPendingFailure(`[HTTP 400 参数兼容] ${firstErr}`, true, false)
+          delete payload.background
+          delete payload.output_format
+          ;({ res, json } = await trackedFetch({
+            url: targetUrl,
+            headers,
+            body: JSON.stringify(payload),
+            auditParams: { ...payload },
+            timeoutMs: 90_000,
+            triggerOverride: {
+              triggerType: 'compat_downgrade',
+              triggerReason: 'Seedream 中转不兼容 background/output_format 字段，剔除后依赖透明底指令重试',
+              previousError: firstErr,
+            },
+          }))
+        }
+      }
     }
   }
 
@@ -5520,4 +5967,457 @@ export async function regenerateReferenceDescriptionFromPreview(args: {
     visionModel: result.visionModel,
     visionSupplierId: result.visionSupplierId,
   }
+}
+
+export interface DecomposedLayerOutput {
+  index: number
+  label: string
+  bytes: Uint8Array
+  mime: string
+  ext: string
+}
+
+/**
+ * 调用 Nano Banana 3 原生图层分解：把单张平图拆分为 2～6 层像素对齐的独立 PNG
+ * （Layer 0 为自动补全遮挡的纯净背景层，Layer 1..N 为透明前景主体与元素层）。
+ */
+export async function runGeminiLayerDecomposition(args: {
+  env: Env
+  channel: RunnableChannel
+  source: ResolvedSource
+  imageSize?: '1K' | '2K'
+  layerSpec?: string
+}): Promise<{ layers: DecomposedLayerOutput[] }> {
+  const { env, channel, source, imageSize = '2K', layerSpec } = args
+  const baseUrl = (channel.baseUrl.trim() || PROVIDER_META.gemini.defaultBaseUrl).replace(/\/+$/, '')
+  let rawParams: Record<string, unknown> = {}
+  try {
+    rawParams = JSON.parse(channel.paramsJson || '{}') as Record<string, unknown>
+  } catch {
+    rawParams = {}
+  }
+  const authMode = (rawParams.authMode as 'auto' | 'bearer' | 'goog_key' | 'both' | undefined) || 'auto'
+  const loaded = await loadImageAsset(source, env)
+  const { url, headers } = buildGeminiNativeAuthRequest(baseUrl, channel.model, channel.apiKey, authMode)
+  const betaUrl = toGeminiBetaEndpoint(url)
+
+  const cleanLayerSpec = typeof layerSpec === 'string' ? layerSpec.trim().slice(0, 300) : ''
+  const decomposePrompt = cleanLayerSpec
+    ? `Decompose Reference Image 1 into separate, full-canvas pixel-aligned reusable PNG layers following this exact requested breakdown: "${cleanLayerSpec}". ` +
+      'Output Layer 0 first as the clean background layer with separated foreground objects removed and occluded areas naturally reconstructed. ' +
+      'Then output each requested foreground subject (keep any person fully clothed as in the original photo), furniture, bag, footwear, prop, light fixture, or text/overlay element on its own separate RGBA transparent PNG layer (alpha = 0 background). ' +
+      'STRICT ALIGNMENT: Keep exact original position, scale, and perspective for every layer (never recenter or rescale any object), and reconstruct any occluded parts cleanly. Keep colors, lighting, and framing unchanged.'
+    : 'Decompose Reference Image 1 into separate, full-canvas pixel-aligned reusable PNG layers (3 to 9 layers depending on scene complexity). ' +
+      'Output Layer 0 first as the clean background layer with foreground subjects removed and occluded areas naturally reconstructed. ' +
+      'Then output each main foreground subject (keep any person fully clothed as in the original photo), furniture, prop, light fixture, or overlay element on its own separate RGBA transparent PNG layer (alpha = 0 background). ' +
+      'STRICT ALIGNMENT: Keep exact original position, scale, and perspective for every layer (never recenter or rescale any object), and reconstruct any occluded parts cleanly. Keep colors, lighting, and framing unchanged.'
+
+  const buildDecomposeBody = (withHighThinking: boolean) =>
+    JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'Reference Image 1 (Source image to decompose into layers):' },
+            {
+              inlineData: {
+                mimeType: loaded.mime || 'image/png',
+                data: loaded.base64,
+              },
+            },
+            { text: decomposePrompt },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['TEXT', 'IMAGE'],
+        ...(withHighThinking ? { thinkingConfig: { thinkingLevel: 'HIGH' } } : {}),
+        imageConfig: { imageSize },
+      },
+    })
+
+  const doCall = async (targetUrl: string, withHighThinking: boolean) => {
+    const decomposeTimeoutMs = 150_000
+    const res = await devProxyAwareFetch(
+      targetUrl,
+      {
+        method: 'POST',
+        headers,
+        body: buildDecomposeBody(withHighThinking),
+        signal: AbortSignal.timeout(decomposeTimeoutMs),
+      },
+      env,
+      decomposeTimeoutMs
+    )
+    const text = await res.text()
+    let json: any = {}
+    try {
+      json = text ? JSON.parse(text) : {}
+    } catch {
+      json = { raw: text }
+    }
+    return { res, json }
+  }
+
+  let { res, json } = await doCall(betaUrl, true)
+  if (res.status === 400 || res.status === 404) {
+    ;({ res, json } = await doCall(url, false))
+  }
+  if (!res.ok) {
+    throw new UpstreamError(summarizeUpstreamError(json, res.status), res.status >= 500 || res.status === 429, res.status)
+  }
+
+  const parts = Array.isArray(json?.candidates?.[0]?.content?.parts)
+    ? json.candidates[0].content.parts
+    : []
+  const layers: DecomposedLayerOutput[] = []
+  for (const part of parts) {
+    if (!part || part.thought === true) continue
+    const b64: string | undefined = part?.inlineData?.data || part?.inline_data?.data
+    const mimeRaw: string = part?.inlineData?.mimeType || part?.inline_data?.mime_type || 'image/png'
+    if (!b64 || /^image\/svg\+xml/i.test(mimeRaw)) continue
+    const bytes = base64ToBytes(b64)
+    const fmt = detectImageFormat(bytes)
+    const idx = layers.length
+    const label = idx === 0 ? '背景层（空镜补全）' : idx === 1 ? '主体层' : `元素层 ${idx}`
+    layers.push({
+      index: idx,
+      label,
+      bytes,
+      mime: fmt?.mime || mimeRaw || 'image/png',
+      ext: fmt?.ext || 'png',
+    })
+    if (layers.length >= 9) break
+  }
+
+  if (layers.length === 0) {
+    const blockReason = String(json?.promptFeedback?.blockReason || '').trim()
+    const finishReason = String(json?.candidates?.[0]?.finishReason || '').trim()
+    const replyText =
+      parts.find((p: any) => !p?.thought && typeof p?.text === 'string' && p.text.trim())?.text?.trim() ||
+      ''
+    const isSafetyBlocked =
+      /SAFETY|PROHIBITED|SEXUAL|BLOCK/i.test(blockReason) ||
+      /SAFETY|PROHIBITED|SEXUAL|RECITATION/i.test(finishReason) ||
+      (replyText ? isSafetyOrPolicyError(replyText) : false)
+    if (isSafetyBlocked) {
+      throw new UpstreamError(
+        '拆分请求触发模型安全限制（如将人物与身上衣物分别拆离易被拦截）；建议调整拆分清单（拆服装请改用「四维拆图 → 服装」）',
+        false,
+        undefined,
+        true
+      )
+    }
+    if (replyText) {
+      throw new UpstreamError(`模型未返回图层：${replyText.slice(0, 140)}`, false)
+    }
+    if (finishReason && finishReason !== 'STOP') {
+      throw new UpstreamError(`模型未返回图层（${finishReason}），请精简拆分清单或留空自动识别后重试`, false)
+    }
+    throw new UpstreamError('模型未返回可用图层，请减少拆分项或留空自动识别后重试', false)
+  }
+  return { layers }
+}
+
+function buildLayeredSvgDirective(
+  prompt: string,
+  effectiveRatio: GenerationAspectRatio,
+  hasSource: boolean
+): string {
+  const cleanBrief = prompt.trim()
+  const ratioSentence =
+    effectiveRatio === 'auto'
+      ? hasSource
+        ? 'Preserve the exact original aspect ratio and framing of Reference Image 1.'
+        : ''
+      : `Target aspect ratio: ${effectiveRatio}.`
+  if (hasSource && !cleanBrief) {
+    return (
+      'Analyze Reference Image 1 and convert it into a clean, self-contained layered SVG graphic (image/svg+xml). ' +
+      'Extract and separate ALL visible text, headlines, subtitles, numbers, dates, badges, and captions from Reference Image 1 into genuine live editable SVG <text> nodes (preserving exact original wording, positions, visual hierarchy, sizes, and colors so users can edit any text directly in a browser). ' +
+      'Keep the underlying artwork/photography in a completely clean, text-free background <image>/graphic layer with all original text seamlessly inpainted out. ' +
+      ratioSentence
+    )
+  }
+  return (
+    'Generate a clean, self-contained layered SVG graphic (image/svg+xml) with live editable <text> elements for all headlines, subtitles, tags, and labels so users can edit copy, color, and font directly in a browser without regenerating. ' +
+    'Keep artwork/illustrations in clean background/graphic layers and keep every text element as genuine SVG <text> nodes (never bake text into paths or raster pixels). ' +
+    'If you output a raster background image alongside text, keep the raster background completely free of baked-in text so the SVG <text> overlay remains clean and editable. ' +
+    `${ratioSentence ? `${ratioSentence} ` : ''}User brief: ${cleanBrief}`
+  )
+}
+
+/**
+ * 调用 Nano Banana 3 生成分层 SVG（含活体可编辑 <text> 与内嵌光栅底图），并在服务端边界强制消毒。
+ */
+export async function runGeminiLayeredSvg(args: {
+  env: Env
+  channel: RunnableChannel
+  prompt: string
+  aspectRatio?: GenerationAspectRatio
+  source?: ResolvedSource | null
+}): Promise<{
+  svgText: string
+  preview?: { bytes: Uint8Array; mime: string; ext: string }
+}> {
+  const { env, channel, prompt, source } = args
+  const effectiveRatio: GenerationAspectRatio =
+    args.aspectRatio ?? (source ? 'auto' : '3:4')
+  const baseUrl = (channel.baseUrl.trim() || PROVIDER_META.gemini.defaultBaseUrl).replace(/\/+$/, '')
+  let rawParams: Record<string, unknown> = {}
+  try {
+    rawParams = JSON.parse(channel.paramsJson || '{}') as Record<string, unknown>
+  } catch {
+    rawParams = {}
+  }
+  const authMode = (rawParams.authMode as 'auto' | 'bearer' | 'goog_key' | 'both' | undefined) || 'auto'
+  const { url, headers } = buildGeminiNativeAuthRequest(baseUrl, channel.model, channel.apiKey, authMode)
+  const betaUrl = toGeminiBetaEndpoint(url)
+
+  const parts: Array<Record<string, unknown>> = []
+  if (source) {
+    const loaded = await loadImageAsset(source, env)
+    parts.push({ text: 'Reference Image 1 (Visual subject / style reference):' })
+    parts.push({
+      inlineData: {
+        mimeType: loaded.mime || 'image/png',
+        data: loaded.base64,
+      },
+    })
+  }
+  parts.push({ text: buildLayeredSvgDirective(prompt, effectiveRatio, Boolean(source)) })
+
+  const svgTimeoutMs = 150_000
+  const callWithConfig = async (targetUrl: string, includeSvgTask: boolean) => {
+    const imageConfig: Record<string, string> = {
+      ...(effectiveRatio !== 'auto' ? { aspectRatio: effectiveRatio } : {}),
+      imageSize: '1K',
+      ...(includeSvgTask ? { task: 'svg_layering' } : {}),
+    }
+    const body = JSON.stringify({
+      contents: [{ role: 'user', parts }],
+      generationConfig: {
+        responseModalities: ['TEXT', 'IMAGE'],
+        ...(includeSvgTask ? { thinkingConfig: { thinkingLevel: 'HIGH' } } : {}),
+        imageConfig,
+      },
+    })
+    const res = await devProxyAwareFetch(
+      targetUrl,
+      {
+        method: 'POST',
+        headers,
+        body,
+        signal: AbortSignal.timeout(svgTimeoutMs),
+      },
+      env,
+      svgTimeoutMs
+    )
+    const text = await res.text()
+    let json: any = {}
+    try {
+      json = text ? JSON.parse(text) : {}
+    } catch {
+      json = { raw: text }
+    }
+    return { res, json }
+  }
+
+  let { res, json } = await callWithConfig(betaUrl, true)
+  if ((res.status === 400 || res.status === 404) && /task|svg_layering|thinkingConfig|thinkingLevel|unknown name|invalid_argument|not found/i.test(JSON.stringify(json))) {
+    ;({ res, json } = await callWithConfig(url, false))
+  }
+  if (!res.ok) {
+    throw new UpstreamError(summarizeUpstreamError(json, res.status), res.status >= 500 || res.status === 429, res.status)
+  }
+
+  const outParts = Array.isArray(json?.candidates?.[0]?.content?.parts)
+    ? json.candidates[0].content.parts
+    : []
+
+  let rawSvg = ''
+  let preview: { bytes: Uint8Array; mime: string; ext: string } | undefined
+
+  for (const part of outParts) {
+    if (!part || part.thought === true) continue
+    const b64: string | undefined = part?.inlineData?.data || part?.inline_data?.data
+    const mimeRaw: string = part?.inlineData?.mimeType || part?.inline_data?.mime_type || ''
+    if (b64 && /svg/i.test(mimeRaw)) {
+      const svgBytes = base64ToBytes(b64)
+      rawSvg = new TextDecoder('utf-8').decode(svgBytes)
+      continue
+    }
+    if (b64 && !preview) {
+      const bytes = base64ToBytes(b64)
+      const fmt = detectImageFormat(bytes)
+      preview = {
+        bytes,
+        mime: fmt?.mime || mimeRaw || 'image/png',
+        ext: fmt?.ext || 'png',
+      }
+      continue
+    }
+    if (!rawSvg && typeof part.text === 'string' && /<svg\b/i.test(part.text)) {
+      const m = part.text.match(/<svg\b[\s\S]*?<\/svg>/i)
+      rawSvg = m ? m[0] : part.text
+    }
+  }
+
+  const sanitized = sanitizeLayeredSvg(rawSvg)
+  if (!sanitized) {
+    throw new UpstreamError('模型本次未输出可编辑活字图层，积分已自动退还，请重试或补充文字描述', false)
+  }
+
+  return { svgText: sanitized, preview }
+}
+
+/**
+ * 调用 OpenAI GPT Image 2.6 原生 output_format="svg" 生成分层可编辑 SVG（官方文档限定仅支持
+ * POST /v1/images/generations 纯文生图 + n=1，不支持 /v1/images/edits 带参考图）。
+ * 严禁在失败时静默降级为 PNG 或伪造占位文字，无真 SVG 输出直接报错并退还积分。
+ */
+export async function runOpenAiLayeredSvg(args: {
+  env: Env
+  channel: RunnableChannel
+  prompt: string
+  aspectRatio?: GenerationAspectRatio
+  source?: ResolvedSource | null
+}): Promise<{
+  svgText: string
+  preview?: { bytes: Uint8Array; mime: string; ext: string }
+}> {
+  const { env, channel, prompt, source } = args
+  if (source) {
+    throw new UpstreamError('该画笔仅支持纯文字直出活字海报，带参考图提取活字请切换支持图生图的活字画笔', false)
+  }
+  const effectiveRatio: GenerationAspectRatio = args.aspectRatio ?? '3:4'
+  const baseUrl = (channel.baseUrl.trim() || PROVIDER_META.gpt.defaultBaseUrl).replace(/\/+$/, '')
+  let rawParams: Record<string, unknown> = {}
+  try {
+    rawParams = JSON.parse(channel.paramsJson || '{}') as Record<string, unknown>
+  } catch {
+    rawParams = {}
+  }
+  const ratioPatches = buildAspectRatioPatches(effectiveRatio)
+  const gptCfg: GptParams = { ...DEFAULT_PROVIDER_PARAMS.gpt, ...rawParams, ...ratioPatches.gpt }
+  const isCodexOAuth =
+    channel.supplierAuthMode === 'oauth_openai_codex' ||
+    /chatgpt\.com\/backend-api\/codex/i.test(baseUrl)
+  const v1 = normalizeV1Base(baseUrl)
+  const svgDirective = buildLayeredSvgDirective(prompt, effectiveRatio, false)
+  const svgTimeoutMs = 150_000
+
+  let res: Response
+  let json: any
+
+  if (isCodexOAuth) {
+    const codexUrl = buildCodexResponsesUrl(baseUrl)
+    const codexHeaders = buildCodexRequestHeaders(channel.apiKey, channel.oauthAccountId, {
+      contentType: 'application/json',
+    })
+    const toolCfg: Record<string, unknown> = {
+      type: 'image_generation',
+      output_format: 'svg',
+    }
+    if (gptCfg.size !== 'auto') toolCfg.size = gptCfg.size
+    if (gptCfg.quality !== 'auto') toolCfg.quality = gptCfg.quality
+    ;({ res, json } = await fetchUpstream(
+      codexUrl,
+      {
+        method: 'POST',
+        headers: codexHeaders,
+        body: JSON.stringify({
+          model: channel.model,
+          instructions:
+            'You are an expert graphic designer and SVG engineer. Produce a clean self-contained layered SVG with live editable <text> nodes.',
+          input: [{ role: 'user', content: [{ type: 'input_text', text: svgDirective }] }],
+          tools: [toolCfg],
+          store: false,
+          stream: true,
+        }),
+      },
+      env,
+      svgTimeoutMs,
+      { parseSse: true }
+    ))
+  } else if (gptCfg.endpointMode === 'responses') {
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${channel.apiKey}`,
+    }
+    const toolCfg: Record<string, unknown> = {
+      type: 'image_generation',
+      output_format: 'svg',
+    }
+    if (gptCfg.size !== 'auto') toolCfg.size = gptCfg.size
+    if (gptCfg.quality !== 'auto') toolCfg.quality = gptCfg.quality
+    ;({ res, json } = await fetchUpstream(
+      `${v1}/responses`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: channel.model,
+          input: [{ role: 'user', content: [{ type: 'input_text', text: svgDirective }] }],
+          tools: [toolCfg],
+        }),
+      },
+      env,
+      svgTimeoutMs
+    ))
+  } else {
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${channel.apiKey}`,
+    }
+    const payload: Record<string, unknown> = {
+      model: channel.model,
+      prompt: svgDirective,
+      output_format: 'svg',
+      n: 1,
+    }
+    if (gptCfg.size !== 'auto') payload.size = gptCfg.size
+    if (gptCfg.quality !== 'auto') payload.quality = gptCfg.quality
+    ;({ res, json } = await fetchUpstream(
+      `${v1}/images/generations`,
+      { method: 'POST', headers, body: JSON.stringify(payload) },
+      env,
+      svgTimeoutMs
+    ))
+  }
+
+  if (!res.ok) {
+    const errMsg = summarizeUpstreamError(json, res.status)
+    const safety = isSafetyOrPolicyError(errMsg)
+    throw new UpstreamError(errMsg, isRetryableStatus(res.status) && !safety, res.status, safety)
+  }
+
+  const candidate = extractOpenAiSvgCandidate(json)
+  let rawSvg = candidate.rawSvg || ''
+
+  if (!rawSvg && candidate.externalUrl) {
+    const validated = validateExternalImageUrl(candidate.externalUrl)
+    if (validated) {
+      const dlRes = await safeExternalFetch(
+        validated.toString(),
+        { method: 'GET', signal: AbortSignal.timeout(45_000) },
+        env,
+        45_000
+      )
+      if (dlRes.ok) {
+        const buf = new Uint8Array(await dlRes.arrayBuffer())
+        const maybeText = new TextDecoder('utf-8').decode(buf)
+        if (/<svg\b/i.test(maybeText) && /<\/svg>/i.test(maybeText)) {
+          rawSvg = maybeText
+        }
+      }
+    }
+  }
+
+  const sanitized = sanitizeLayeredSvg(rawSvg)
+  if (!sanitized) {
+    throw new UpstreamError('模型本次未返回原生可编辑活字内容，积分已自动退还，请重试或切换其他活字画笔', false)
+  }
+
+  return { svgText: sanitized }
 }

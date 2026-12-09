@@ -62,7 +62,7 @@ const WorkDetailDialog = lazy(() =>
 )
 
 type StatusFilter = 'all' | 'succeeded' | 'active' | 'failed'
-type SourceFilter = 'all' | 'studio' | 'kit' | 'canvas'
+type SourceFilter = 'all' | 'studio' | 'extract' | 'kit' | 'canvas'
 
 const STATUS_TABS: ReadonlyArray<{ id: StatusFilter; label: string }> = [
   { id: 'all', label: '全部' },
@@ -74,6 +74,7 @@ const STATUS_TABS: ReadonlyArray<{ id: StatusFilter; label: string }> = [
 const SOURCE_TABS: ReadonlyArray<{ id: SourceFilter; label: string }> = [
   { id: 'all', label: '全部来源' },
   { id: 'studio', label: '创作台' },
+  { id: 'extract', label: '逆向拆图' },
   { id: 'kit', label: '工坊' },
   { id: 'canvas', label: '无限画布' },
 ]
@@ -194,7 +195,27 @@ function MyWorksPage() {
       }
       if (sourceFilter !== 'all') {
         const src = item.snapshot?.sourceKind ?? 'studio'
-        if (src !== sourceFilter) return false
+        const isExtractLike =
+          src === 'extract' ||
+          src === 'cutout' ||
+          Boolean(item.snapshot?.decomposedLayers?.length)
+        if (sourceFilter === 'extract') {
+          if (!isExtractLike) return false
+        } else if (sourceFilter === 'kit') {
+          if (
+            src !== 'kit' &&
+            src !== 'upscale' &&
+            src !== 'translate' &&
+            src !== 'expand' &&
+            src !== 'panorama'
+          ) {
+            return false
+          }
+        } else if (sourceFilter === 'canvas') {
+          if (src !== 'canvas' || Boolean(item.snapshot?.decomposedLayers?.length)) return false
+        } else if (src !== sourceFilter) {
+          return false
+        }
       }
       if (!q) return true
       const styleLabel = item.stylePreset ? styleLabelMap.get(item.stylePreset) : undefined
@@ -288,12 +309,12 @@ function MyWorksPage() {
   }, [])
 
   const handleApplyRecipeToStudio = (item: GenerationHistoryItem) => {
-    if (item.snapshot?.sourceKind === 'kit') {
+    if (item.snapshot?.sourceKind === 'kit' || item.snapshot?.sourceKind === 'panorama') {
       toast.info('该工坊作品暂不支持套用配置，可设为参考图带入创作台')
       return
     }
     if (item.snapshot?.localEdit) {
-      toast.info('局部改图作品未保存涂抹蒙版与图钉坐标，可设为参考图带入创作台')
+      toast.info('局部重绘作品未保存涂抹蒙版与图钉坐标，可设为参考图带入创作台')
       return
     }
     const snap = item.snapshot

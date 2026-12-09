@@ -35,6 +35,7 @@ import {
   HelpCircleIcon,
   ImagePlusIcon,
   ImagesIcon,
+  LayersIcon,
   LayoutGridIcon,
   LayoutTemplateIcon,
   Link2Icon,
@@ -50,6 +51,7 @@ import {
   SparklesIcon,
   SunIcon,
   Trash2Icon,
+  TypeIcon,
   Undo2Icon,
   UngroupIcon,
   UploadIcon,
@@ -72,6 +74,9 @@ const CanvasAssetDrawer = lazy(() =>
 )
 const CanvasInpaintDialog = lazy(() =>
   import('./CanvasInpaintDialog').then((m) => ({ default: m.CanvasInpaintDialog }))
+)
+const LayeredSvgEditorDialog = lazy(() =>
+  import('./LayeredSvgEditorDialog').then((m) => ({ default: m.LayeredSvgEditorDialog }))
 )
 const CANVAS_ASSET_DRAG_MIME = 'application/x-castdeck-canvas-asset'
 import {
@@ -104,6 +109,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import {
   cancelQueuedGenerationApi,
   createUserAssetApi,
+  decomposeCanvasLayersApi,
   deleteCloudCanvasProjectApi,
   fetchCloudCanvasProjectsApi,
   fetchCharactersApi,
@@ -140,6 +146,7 @@ import type {
   CanvasGalleryWorkflowPayload,
 } from './CanvasAssetDrawer'
 import type { InpaintSubmission } from './CanvasInpaintDialog'
+import type { LayeredSvgSourceRef } from './LayeredSvgEditorDialog'
 import { CanvasMiniMap } from './CanvasMiniMap'
 import {
   CanvasNodeCard,
@@ -492,6 +499,17 @@ export function InfiniteCanvasWorkbench({
   const [zoomUrl, setZoomUrl] = useState<{ url: string; title: string } | null>(null)
   const [publishJob, setPublishJob] = useState<GenerationHistoryItem | null>(null)
   const [inpaintNode, setInpaintNode] = useState<CanvasImageNode | null>(null)
+  const [pendingDecompose, setPendingDecompose] = useState<{
+    node: CanvasImageNode | CanvasAssetNode
+    imageUrl: string
+    r2Key?: string
+  } | null>(null)
+  const [decomposingLayers, setDecomposingLayers] = useState(false)
+  const [svgDialog, setSvgDialog] = useState<{
+    open: boolean
+    sourceRef: LayeredSvgSourceRef | null
+    fromNodeId?: string
+  }>({ open: false, sourceRef: null })
   const reopenInpaintNodeIdRef = useRef<string | null>(null)
   const [cancellingNodeIds, setCancellingNodeIds] = useState<Set<string>>(() => new Set())
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
@@ -806,6 +824,8 @@ export function InfiniteCanvasWorkbench({
       setActiveProjectId(fresh.id)
       setSelectedIds(new Set())
       setInpaintNode(null)
+      setPendingDecompose(null)
+      setSvgDialog({ open: false, sourceRef: null })
       void idbSet(CANVAS_PROJECTS_IDB_KEY, {
         version: 2,
         ownerUserId: nextUid,
@@ -2944,6 +2964,151 @@ export function InfiniteCanvasWorkbench({
     toast.success('已展开 3 路待运行衍生分支，点任意分支即可按需生成')
   }
 
+  const decomposeLayerTarget = (() => {
+    const prov = providers.find((p) => p.providerId === 'gemini' && p.enabled && p.configured)
+    if (!prov) return null
+    const chosen =
+      prov.models.find((m) => m.enabled && m.isDefault) ??
+      prov.models.find((m) => m.enabled) ??
+      null
+    if (!chosen) return null
+    const cost = user?.role === 'admin' ? 0 : Math.max(1, chosen.creditCost * 2)
+    return {
+      profileId: chosen.profileId,
+      profileName: chosen.displayName,
+      creditCost: cost,
+    }
+  })()
+
+  const handleDecomposeLayersFromNode = (sourceNode: CanvasImageNode | CanvasAssetNode) => {
+    const imageUrl =
+      sourceNode.kind === 'image'
+        ? sourceNode.resultUrl || ''
+        : sourceNode.fullUrl || sourceNode.thumbUrl || ''
+    if (!imageUrl) {
+      toast.info('当前节点尚未生成图片，无法拆分图层')
+      return
+    }
+    if (!user) {
+      openAuthModal('login')
+      toast.info('请先登录后使用画布拆分图层')
+      return
+    }
+    if (!decomposeLayerTarget) {
+      toast.error('当前未配置可用的 Nano Banana 画笔')
+      return
+    }
+    const r2Key =
+      sourceNode.kind === 'image' ? sourceNode.resultR2Key : sourceNode.r2Key
+    setPendingDecompose({ node: sourceNode, imageUrl, r2Key })
+  }
+
+  const handleConfirmDecomposeLayers = async () => {
+    if (!pendingDecompose || !decomposeLayerTarget || decomposingLayers) return
+    if (user && user.role !== 'admin' && user.creditBalance < decomposeLayerTarget.creditCost) {
+      toast.error(`积分不足：拆分图层需 ${decomposeLayerTarget.creditCost} 积分`)
+      openAccountModal('redeem')
+      return
+    }
+    const targetProjectId = activeProject.id
+    const { node: sourceNode, imageUrl, r2Key } = pendingDecompose
+    const dims = getNodeDimensions(sourceNode, measuredHeights)
+    setPendingDecompose(null)
+    setDecomposingLayers(true)
+    const toastId = toast.loading('正在拆解背景与前景透明图层…')
+    try {
+      const res = await decomposeCanvasLayersApi({
+        idempotencyKey: crypto.randomUUID(),
+        imageUrl,
+        ...(r2Key ? { r2Key } : {}),
+        profileId: decomposeLayerTarget.profileId,
+      })
+      void refreshBootstrap()
+      void refreshHistory()
+
+      const targetProj = projectsRef.current.find((p) => p.id === targetProjectId)
+      let occupied = targetProj ? targetProj.nodes.slice() : []
+      const createdNodes: CanvasAssetNode[] = []
+      const createdEdges: CanvasEdge[] = []
+      const total = res.layers.length
+
+      res.layers.forEach((layer, idx) => {
+        const dy = (idx - (total - 1) / 2) * 320
+        const pos = findNonOverlappingPosition(
+          sourceNode.x + dims.width + 136,
+          sourceNode.y + dy,
+          248,
+          292,
+          occupied,
+          28,
+          measuredHeights
+        )
+        const child = createAssetNodeFromExternal({
+          x: pos.x,
+          y: pos.y,
+          title: layer.label,
+          sourceKind: 'history',
+          thumbUrl: layer.imageUrl,
+          fullUrl: layer.imageUrl,
+          r2Key: layer.r2Key,
+          contain: true,
+          caption: `${sourceNode.title} · ${layer.label}`,
+        })
+        createdNodes.push(child)
+        createdEdges.push({
+          id: makeId('edge'),
+          fromId: sourceNode.id,
+          toId: child.id,
+        })
+        occupied = [...occupied, child]
+      })
+
+      dirtyProjectIdsRef.current.add(targetProjectId)
+      setContentVersion((v) => v + 1)
+      setProjects((list) =>
+        list.map((proj) =>
+          proj.id === targetProjectId
+            ? {
+                ...proj,
+                nodes: [...proj.nodes, ...createdNodes],
+                edges: [...proj.edges, ...createdEdges],
+                updatedAt: Date.now(),
+              }
+            : proj
+        )
+      )
+      if (activeProject.id === targetProjectId) {
+        setSelectedIds(new Set(createdNodes.map((n) => n.id)))
+      }
+      playInkStamp()
+      toast.success(`已拆出 ${createdNodes.length} 个独立图层并连线至画布`, { id: toastId })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '拆分图层失败，积分已退还', { id: toastId })
+    } finally {
+      setDecomposingLayers(false)
+    }
+  }
+
+  const handleOpenLayeredSvgFromNode = (sourceNode: CanvasImageNode | CanvasAssetNode) => {
+    const imageUrl =
+      sourceNode.kind === 'image'
+        ? sourceNode.resultUrl || ''
+        : sourceNode.fullUrl || sourceNode.thumbUrl || ''
+    const r2Key = sourceNode.kind === 'image' ? sourceNode.resultR2Key : sourceNode.r2Key
+    setSvgDialog({
+      open: true,
+      fromNodeId: sourceNode.id,
+      sourceRef: imageUrl
+        ? {
+            title: sourceNode.title,
+            imageUrl,
+            r2Key,
+            aspectRatio: sourceNode.kind === 'image' ? sourceNode.aspectRatio : '3:4',
+          }
+        : null,
+    })
+  }
+
   const selectedVisualNodes = useMemo(
     () =>
       activeProject.nodes.filter(
@@ -3425,6 +3590,7 @@ export function InfiniteCanvasWorkbench({
     const canvasStitchedThreshold = brush.profile.stitchedAboveRefCount
     const canvasNeedsStitched = Boolean(
       !activeLocalEdit &&
+        castRefsPayload.length === 0 &&
         refCount >= 2 &&
         (platform.sendStitchedSheet ||
           brush.profile.needsStitchedSheet ||
@@ -3650,7 +3816,7 @@ export function InfiniteCanvasWorkbench({
       availableBrushes.find(isBrushInpaintCompat) ??
       defaultBrush
     const inpaintRenderNode = createImageNode(renderPos.x, renderPos.y, {
-      title: `${sourceNode.title.slice(0, 14)} · 局部改图`,
+      title: `${sourceNode.title.slice(0, 14)} · 局部重绘`,
       localPrompt: instruction,
       providerId: inpaintBrush?.providerId ?? sourceNode.providerId,
       profileId: inpaintBrush?.profile.profileId ?? sourceNode.profileId,
@@ -3690,7 +3856,7 @@ export function InfiniteCanvasWorkbench({
       true
     )
     setSelectedIds(new Set([inpaintRenderNode.id]))
-    toast.success(autoRun ? '已发起局部改图' : '已创建局部改图分支')
+    toast.success(autoRun ? '已发起局部重绘' : '已创建局部重绘分支')
 
     if (autoRun) {
       void handleRunImageNode(inpaintRenderNode, {
@@ -3924,7 +4090,15 @@ export function InfiniteCanvasWorkbench({
 
   // ==================== 全局快捷键 & 剪贴板复制粘贴（模态安全 + 零闭包陈旧） ====================
   const isCanvasShortcutBlocked = (target: HTMLElement | null) => {
-    if (zoomUrl || publishJob || inpaintNode || renameDialogOpen || deleteConfirmOpen) {
+    if (
+      zoomUrl ||
+      publishJob ||
+      inpaintNode ||
+      pendingDecompose ||
+      svgDialog.open ||
+      renameDialogOpen ||
+      deleteConfirmOpen
+    ) {
       return true
     }
     if (
@@ -4247,6 +4421,8 @@ export function InfiniteCanvasWorkbench({
     onCycleTextPreset: handleCycleTextPreset,
     onSpawnImageFromNode: handleSpawnImageFromNode,
     onSpawnBranchesFromNode: handleSpawnBranchesFromNode,
+    onDecomposeLayersFromNode: handleDecomposeLayersFromNode,
+    onOpenLayeredSvgFromNode: handleOpenLayeredSvgFromNode,
     onRunImageNode: handleRunImageNode,
     onCancelImageNode: handleCancelImageNode,
     onUngroupNode: handleUngroupNode,
@@ -4267,6 +4443,8 @@ export function InfiniteCanvasWorkbench({
       onCycleTextPreset: handleCycleTextPreset,
       onSpawnImageFromNode: handleSpawnImageFromNode,
       onSpawnBranchesFromNode: handleSpawnBranchesFromNode,
+      onDecomposeLayersFromNode: handleDecomposeLayersFromNode,
+      onOpenLayeredSvgFromNode: handleOpenLayeredSvgFromNode,
       onRunImageNode: handleRunImageNode,
       onCancelImageNode: handleCancelImageNode,
       onUngroupNode: handleUngroupNode,
@@ -4336,6 +4514,16 @@ export function InfiniteCanvasWorkbench({
   )
   const stableSpawnBranchesFromNode = useCallback(
     (node: CanvasImageNode) => nodeCardHandlersRef.current.onSpawnBranchesFromNode(node),
+    []
+  )
+  const stableDecomposeLayersFromNode = useCallback(
+    (node: CanvasImageNode | CanvasAssetNode) =>
+      nodeCardHandlersRef.current.onDecomposeLayersFromNode(node),
+    []
+  )
+  const stableOpenLayeredSvgFromNode = useCallback(
+    (node: CanvasImageNode | CanvasAssetNode) =>
+      nodeCardHandlersRef.current.onOpenLayeredSvgFromNode(node),
     []
   )
   const stableRunImageNode = useCallback((node: CanvasImageNode) => {
@@ -4894,6 +5082,22 @@ export function InfiniteCanvasWorkbench({
 
                   <button
                     type="button"
+                    onClick={() => setSvgDialog({ open: true, sourceRef: null })}
+                    className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#E5A918]/60 hover:bg-secondary/80 sm:col-span-2"
+                  >
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-[#D9381E]/12 text-[#D9381E] dark:text-[#FF7A63]">
+                      <TypeIcon className="size-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold text-foreground">活字 SVG 海报 / 角色卡</span>
+                      <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                        生成带可编辑文字层的海报或档案卡，点击文字即可免费改字、换色并导出 PNG / SVG
+                      </span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => openDrawerOnTab('gallery')}
                     className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-border/85 bg-secondary/45 p-3 text-left transition-[border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#19857B]/55 hover:bg-secondary/80"
                   >
@@ -5038,6 +5242,8 @@ export function InfiniteCanvasWorkbench({
                 onCycleTextPreset={stableCycleTextPreset}
                 onSpawnImageFromNode={stableSpawnImageFromNode}
                 onSpawnBranchesFromNode={stableSpawnBranchesFromNode}
+                onDecomposeLayersFromNode={stableDecomposeLayersFromNode}
+                onOpenLayeredSvgFromNode={stableOpenLayeredSvgFromNode}
                 onRunImageNode={stableRunImageNode}
                 onCancelImageNode={stableCancelImageNode}
                 onUngroupNode={stableUngroupNode}
@@ -5101,6 +5307,33 @@ export function InfiniteCanvasWorkbench({
                       <span>衍生 3 路分支</span>
                       <GitBranchIcon className="size-3.5 text-[#E5A918]" />
                     </button>
+                  )}
+                  {((contextTargetNode.kind === 'image' && contextTargetNode.resultUrl) ||
+                    contextTargetNode.kind === 'asset') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleDecomposeLayersFromNode(contextTargetNode)
+                          setContextMenu(null)
+                        }}
+                        className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                      >
+                        <span>拆分图层</span>
+                        <LayersIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleOpenLayeredSvgFromNode(contextTargetNode)
+                          setContextMenu(null)
+                        }}
+                        className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                      >
+                        <span>活字 SVG</span>
+                        <TypeIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
+                      </button>
+                    </>
                   )}
                   {contextTargetNode.kind === 'text' && (
                     <button
@@ -5199,6 +5432,10 @@ export function InfiniteCanvasWorkbench({
                       label: '编组',
                       action: () =>
                         spawnNodeAt(createGroupNode(contextMenu.worldX, contextMenu.worldY)),
+                    },
+                    {
+                      label: '活字 SVG',
+                      action: () => setSvgDialog({ open: true, sourceRef: null }),
                     },
                   ].map((item) => (
                     <button
@@ -5529,6 +5766,16 @@ export function InfiniteCanvasWorkbench({
               <span>编组</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setSvgDialog({ open: true, sourceRef: null })}
+              title="打开活字 SVG 排版台：生成可编辑文字层的海报或角色卡"
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <TypeIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
+              <span className="hidden sm:inline">活字 SVG</span>
+            </button>
+
             {/* 选中节点时上下文删除按钮 */}
             {selectedIds.size > 0 && (
               <>
@@ -5642,7 +5889,7 @@ export function InfiniteCanvasWorkbench({
                 availableBrushes.find(isBrushCompat) ??
                 null
               if (!b) {
-                toast.error('当前暂无支持局部改图的画笔，请联系管理员配置多图编辑画笔')
+                toast.error('当前暂无支持局部重绘的画笔，请联系管理员配置多图编辑画笔')
                 return false
               }
               if (autoRun && user) {
@@ -5673,6 +5920,75 @@ export function InfiniteCanvasWorkbench({
           />
         </Suspense>
       )}
+
+      {svgDialog.open && (
+        <Suspense fallback={null}>
+          <LayeredSvgEditorDialog
+            open={svgDialog.open}
+            onOpenChange={(open) => {
+              if (!open) setSvgDialog((prev) => ({ ...prev, open: false }))
+            }}
+            sourceRef={svgDialog.sourceRef}
+            onInsertPngToCanvas={(asset) => {
+              const center = getViewportWorldCenter()
+              const pos = findNonOverlappingPosition(
+                center.x - 124,
+                center.y - 146,
+                248,
+                292,
+                activeProject.nodes,
+                28,
+                measuredHeights
+              )
+              const nextNode = createAssetNodeFromExternal({
+                x: pos.x,
+                y: pos.y,
+                title: asset.title,
+                sourceKind: 'upload',
+                thumbUrl: asset.imageUrl,
+                fullUrl: asset.imageUrl,
+                r2Key: asset.r2Key,
+                contain: true,
+                caption: asset.title,
+              })
+              spawnNodeAt(nextNode, svgDialog.fromNodeId)
+            }}
+          />
+        </Suspense>
+      )}
+
+      <AlertDialog
+        open={Boolean(pendingDecompose)}
+        onOpenChange={(open) => {
+          if (!open) setPendingDecompose(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认拆解为独立图层？</AlertDialogTitle>
+            <AlertDialogDescription className="text-xs leading-relaxed">
+              将自动分离出补全后的纯净背景层与透明前景主体/元素层，并作为独立节点连线至当前画布右侧
+              {decomposeLayerTarget && decomposeLayerTarget.creditCost > 0
+                ? `；本次预计消耗 ${decomposeLayerTarget.creditCost} 积分`
+                : ''}
+              （失败自动全额退还积分）。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={decomposingLayers}
+              onClick={() => void handleConfirmDecomposeLayers()}
+              className="skin-accent-btn border-0"
+            >
+              确认拆分图层
+              {decomposeLayerTarget && decomposeLayerTarget.creditCost > 0
+                ? ` · ${decomposeLayerTarget.creditCost} 积分`
+                : ''}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
         <AlertDialogContent>

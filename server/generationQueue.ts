@@ -36,6 +36,7 @@ import { refreshSupplierOAuthKeyDirect } from './supplierOAuth'
 import type { Env } from './types'
 
 const RUNNER_POOL_SIZE = 16
+const RUNNER_KEEPALIVE_ALARM_MS = 25_000
 const SWEEP_MIN_INTERVAL_MS = 5_000
 const ALARM_INTERVAL_MS = 15_000
 
@@ -749,6 +750,29 @@ export class GenerationQueueCoordinator extends DurableObject<Env> {
 export class GenerationJobRunner extends DurableObject<Env> {
   private activeJobs = new Set<string>()
 
+  private async syncKeepaliveAlarm(): Promise<void> {
+    try {
+      if (this.activeJobs.size > 0) {
+        const nextAlarm = Date.now() + RUNNER_KEEPALIVE_ALARM_MS
+        const existing = await this.ctx.storage.getAlarm()
+        if (!existing || existing > nextAlarm + 5_000) {
+          await this.ctx.storage.setAlarm(nextAlarm)
+        }
+      } else {
+        await this.ctx.storage.deleteAlarm()
+      }
+    } catch (err) {
+      logError('do.runner.keepalive_alarm_failed', { activeCount: this.activeJobs.size }, err)
+    }
+  }
+
+  async alarm(): Promise<void> {
+    // 活跃长任务运行期间定期续命，兜底防止旧运行时按空闲时长提前回收 DO
+    if (this.activeJobs.size > 0) {
+      await this.ctx.storage.setAlarm(Date.now() + RUNNER_KEEPALIVE_ALARM_MS).catch(() => {})
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url)
     try {
@@ -761,9 +785,11 @@ export class GenerationJobRunner extends DurableObject<Env> {
           return Response.json({ accepted: true, duplicate: true, jobId }, { status: 202 })
         }
         this.activeJobs.add(jobId)
+        await this.syncKeepaliveAlarm()
         this.ctx.waitUntil(
-          this.runJob(jobId).finally(() => {
+          this.runJob(jobId).finally(async () => {
             this.activeJobs.delete(jobId)
+            await this.syncKeepaliveAlarm()
           })
         )
         return Response.json({ accepted: true, jobId }, { status: 202 })

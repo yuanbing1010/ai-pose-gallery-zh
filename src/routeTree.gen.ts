@@ -19,6 +19,7 @@ import { Route as ExtractRouteImport } from './routes/extract'
 import { Route as GalleryRouteImport } from './routes/gallery'
 import { Route as GroupShotRouteImport } from './routes/group-shot'
 import { Route as InpaintRouteImport } from './routes/inpaint'
+import { Route as PanoramaRouteImport } from './routes/panorama'
 import { Route as PortraitsRouteImport } from './routes/portraits'
 import { Route as PosesRouteImport } from './routes/poses'
 import { Route as StatusRouteImport } from './routes/status'
@@ -79,6 +80,11 @@ const GroupShotRoute = GroupShotRouteImport.update({
 const InpaintRoute = InpaintRouteImport.update({
   id: '/inpaint',
   path: '/inpaint',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PanoramaRoute = PanoramaRouteImport.update({
+  id: '/panorama',
+  path: '/panorama',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PortraitsRoute = PortraitsRouteImport.update({
@@ -148,6 +154,7 @@ export interface FileRoutesByFullPath {
   '/gallery': typeof GalleryRoute
   '/group-shot': typeof GroupShotRoute
   '/inpaint': typeof InpaintRoute
+  '/panorama': typeof PanoramaRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
   '/status': typeof StatusRoute
@@ -171,6 +178,7 @@ export interface FileRoutesByTo {
   '/gallery': typeof GalleryRoute
   '/group-shot': typeof GroupShotRoute
   '/inpaint': typeof InpaintRoute
+  '/panorama': typeof PanoramaRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
   '/status': typeof StatusRoute
@@ -195,6 +203,7 @@ export interface FileRoutesById {
   '/gallery': typeof GalleryRoute
   '/group-shot': typeof GroupShotRoute
   '/inpaint': typeof InpaintRoute
+  '/panorama': typeof PanoramaRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
   '/status': typeof StatusRoute
@@ -220,6 +229,7 @@ export interface FileRouteTypes {
     | '/gallery'
     | '/group-shot'
     | '/inpaint'
+    | '/panorama'
     | '/portraits'
     | '/poses'
     | '/status'
@@ -243,6 +253,7 @@ export interface FileRouteTypes {
     | '/gallery'
     | '/group-shot'
     | '/inpaint'
+    | '/panorama'
     | '/portraits'
     | '/poses'
     | '/status'
@@ -266,6 +277,7 @@ export interface FileRouteTypes {
     | '/gallery'
     | '/group-shot'
     | '/inpaint'
+    | '/panorama'
     | '/portraits'
     | '/poses'
     | '/status'
@@ -290,6 +302,7 @@ export interface RootRouteChildren {
   GalleryRoute: typeof GalleryRoute
   GroupShotRoute: typeof GroupShotRoute
   InpaintRoute: typeof InpaintRoute
+  PanoramaRoute: typeof PanoramaRoute
   PortraitsRoute: typeof PortraitsRoute
   PosesRoute: typeof PosesRoute
   StatusRoute: typeof StatusRoute
@@ -373,6 +386,13 @@ declare module '@tanstack/react-router' {
       path: '/inpaint'
       fullPath: '/inpaint'
       preLoaderRoute: typeof InpaintRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/panorama': {
+      id: '/panorama'
+      path: '/panorama'
+      fullPath: '/panorama'
+      preLoaderRoute: typeof PanoramaRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/portraits': {
@@ -466,6 +486,7 @@ const rootRouteChildren: RootRouteChildren = {
   GalleryRoute: GalleryRoute,
   GroupShotRoute: GroupShotRoute,
   InpaintRoute: InpaintRoute,
+  PanoramaRoute: PanoramaRoute,
   PortraitsRoute: PortraitsRoute,
   PosesRoute: PosesRoute,
   StatusRoute: StatusRoute,

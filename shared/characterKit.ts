@@ -975,7 +975,14 @@ export function buildCharacterSheetPrompt(params: {
 
 export type StickerGridId = '2x2' | '3x3' | '4x3'
 export type StickerStyleId = 'chibi' | 'original' | 'clay3d' | 'doodle' | 'retro-manga'
-export type StickerThemeId = 'daily' | 'work' | 'couple' | 'meme' | 'festival'
+export type StickerThemeId =
+  | 'daily'
+  | 'work'
+  | 'couple'
+  | 'meme'
+  | 'festival'
+  | 'gif-wave'
+  | 'gif-heart'
 
 export interface StickerGridSpec {
   id: StickerGridId
@@ -1166,6 +1173,36 @@ export const STICKER_THEMES: readonly StickerThemeSpec[] = [
       { action: '放烟花仰望夜空许愿', caption: '心想事成' },
     ],
   },
+  {
+    id: 'gif-wave',
+    label: '动图·挥手连拍',
+    cells: [
+      { action: 'animation frame 1 of 9 seamless loop: standing centered, gentle smile, right hand starting to lift up', caption: '' },
+      { action: 'animation frame 2 of 9 seamless loop: same centered scale and camera, right hand raised near cheek waving left', caption: '' },
+      { action: 'animation frame 3 of 9 seamless loop: same centered scale and camera, right hand waving further right, eyes brightening', caption: '' },
+      { action: 'animation frame 4 of 9 seamless loop: same centered scale and camera, cheerful open smile, hand swinging left with hair swaying slightly', caption: '' },
+      { action: 'animation frame 5 of 9 seamless loop: same centered scale and camera, peak joyful smile waving right, slight playful head tilt', caption: '' },
+      { action: 'animation frame 6 of 9 seamless loop: same centered scale and camera, winking playfully while hand swings left', caption: '' },
+      { action: 'animation frame 7 of 9 seamless loop: same centered scale and camera, eyes reopening warmly, hand waving right', caption: '' },
+      { action: 'animation frame 8 of 9 seamless loop: same centered scale and camera, soft smile, hand gently lowering halfway', caption: '' },
+      { action: 'animation frame 9 of 9 seamless loop: same centered scale and camera, returning smoothly toward frame 1 calm smile', caption: '' },
+    ],
+  },
+  {
+    id: 'gif-heart',
+    label: '动图·眨眼比心',
+    cells: [
+      { action: 'animation frame 1 of 9 seamless loop: centered upper body, warm calm smile, hands near chest', caption: '' },
+      { action: 'animation frame 2 of 9 seamless loop: same centered scale and camera, both hands rising to form a heart gesture', caption: '' },
+      { action: 'animation frame 3 of 9 seamless loop: same centered scale and camera, hands forming heart in front, cheeks slightly blushing', caption: '' },
+      { action: 'animation frame 4 of 9 seamless loop: same centered scale and camera, one eye half-closing into a cute wink, heart held steady', caption: '' },
+      { action: 'animation frame 5 of 9 seamless loop: same centered scale and camera, full playful wink and bright sweet smile, tiny pink heart sparkle', caption: '' },
+      { action: 'animation frame 6 of 9 seamless loop: same centered scale and camera, holding wink and slight head bounce with heart gesture', caption: '' },
+      { action: 'animation frame 7 of 9 seamless loop: same centered scale and camera, eye reopening softly, happy sweet smile', caption: '' },
+      { action: 'animation frame 8 of 9 seamless loop: same centered scale and camera, hands relaxing gently downward, warm smile', caption: '' },
+      { action: 'animation frame 9 of 9 seamless loop: same centered scale and camera, returning smoothly toward frame 1 relaxed pose', caption: '' },
+    ],
+  },
 ]
 
 export function getInitialStickerCells(
@@ -1261,11 +1298,14 @@ export const EXTRACT_PRESET_META: ReadonlyArray<{
   { id: 'pose-sketch', channelLabel: '姿势', label: '动作线稿' },
   { id: 'costume-mannequin', channelLabel: '服装', label: '人台立裁' },
   { id: 'costume-flatlay', channelLabel: '服装', label: '平铺拆件' },
-  { id: 'portrait-clean', channelLabel: '人像', label: '纯净定妆' },
+  { id: 'portrait-clean', channelLabel: '人像', label: '标准正脸' },
   { id: 'portrait-mood', channelLabel: '人像', label: '原光特写' },
   { id: 'scene-clean', channelLabel: '场景', label: '纯净空景' },
   { id: 'scene-wide', channelLabel: '场景', label: '广角扩景' },
 ]
+
+const LEGACY_EXTRACT_PORTRAIT_CLEAN_PROMPT =
+  'Extract the subject portrait identity from the reference image: faithfully preserve the exact facial features, eye expression, hairstyle, hair color, full hair length, and head proportions, strictly matching the original visual medium and rendering style of the reference image (photorealistic studio portrait for photos, or matching anime/illustration/3D art style for illustrated or 3D references). Render a crisp clean bust/chest-up portrait reference (with enough framing to preserve long hair and collar cleanly) against a plain solid neutral warm-gray backdrop (#E8E5DE) with balanced soft neutral lighting, completely removing busy background distractions.'
 
 export const DEFAULT_EXTRACT_PROMPTS: Record<ExtractPresetId, string> = {
   'pose-mannequin':
@@ -1277,7 +1317,7 @@ export const DEFAULT_EXTRACT_PROMPTS: Record<ExtractPresetId, string> = {
   'costume-flatlay':
     'Extract ONLY the complete outfit, garments, footwear, and wearable accessories from the reference image and arrange every piece neatly separated in a clean overhead flat-lay (knolling) layout on a plain solid warm-white surface (#F7F6F2), strictly preserving the original visual medium and rendering style of the reference image (photorealistic overhead lookbook photography for photographic references, or matching 2D anime/illustration/3D art style for illustrated or 3D references). Lay garments flat, neatly smoothed and symmetrically aligned with footwear placed neatly upright side-by-side and accessories arranged cleanly beside them. Completely remove the person and original background. Crisp soft even overhead lighting, zero clutter.',
   'portrait-clean':
-    'Extract the subject portrait identity from the reference image: faithfully preserve the exact facial features, eye expression, hairstyle, hair color, full hair length, and head proportions, strictly matching the original visual medium and rendering style of the reference image (photorealistic studio portrait for photos, or matching anime/illustration/3D art style for illustrated or 3D references). Render a crisp clean bust/chest-up portrait reference (with enough framing to preserve long hair and collar cleanly) against a plain solid neutral warm-gray backdrop (#E8E5DE) with balanced soft neutral lighting, completely removing busy background distractions.',
+    'Create a standard vertical head-and-shoulders facial identity reference card of the subject from Reference Image 1 against a pure solid seamless white studio background (#FFFFFF). Strictly preserve 1:1 facial identity, bone structure, eye shape and color, natural facial appearance (keeping only subtle natural makeup if present), and baseline hairstyle, hair color, and bangs. Reset pose and expression completely: position the subject strictly front-facing, centered, looking straight into the camera at eye level with shoulders squared forward and a calm, relaxed, natural neutral expression (do NOT keep any original head tilt, turned angle, hand gestures, or dramatic expression). Frame tightly above the chest at the collarbone and upper-shoulder line like a clean beauty-and-hairstyle catalog headshot so no original outfit, collar, outerwear, or wardrobe details appear in the frame. Completely strip away the original environment background, colored or dramatic lighting, hats, headwear, sunglasses, masks, scarves, and oversized earrings. Use even, soft, neutral frontal studio lighting, strictly preserving the original visual medium and rendering style of Reference Image 1 (natural authentic skin texture for real-life photos, or matching anime/illustration/3D rendering fidelity for illustrated or 3D references). Pure solid white background (#FFFFFF), sharp crisp details, no text, no labels, no borders, no watermarks.',
   'portrait-mood':
     'Extract a clean close-up portrait mood and lighting reference of the subject from the reference image: faithfully preserve the facial charm, hairstyle, expression, key-light direction, rim light, color temperature, and original visual medium/rendering style, while simplifying distracting background clutter into a smooth matching atmospheric backdrop gradient.',
   'scene-clean':
@@ -1637,6 +1677,12 @@ export function mergeToolPromptTemplates(
     }
   }
 
+  const mergedExtract = pickRecord(src.extract, defaults.extract, 2500)
+  // 旧版未改动的默认文案随配置保存入库时自动升级到新版标准正脸卡提示词
+  if (!keepWs && mergedExtract['portrait-clean'] === LEGACY_EXTRACT_PORTRAIT_CLEAN_PROMPT) {
+    mergedExtract['portrait-clean'] = defaults.extract['portrait-clean']
+  }
+
   return {
     characterSheet: {
       headerPrompt: pickStr(rawSheet.headerPrompt, defaults.characterSheet.headerPrompt),
@@ -1679,7 +1725,7 @@ export function mergeToolPromptTemplates(
       styleMeta,
       themes,
     },
-    extract: pickRecord(src.extract, defaults.extract, 2500),
+    extract: mergedExtract,
   }
 }
 

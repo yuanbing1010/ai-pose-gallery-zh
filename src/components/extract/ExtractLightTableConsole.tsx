@@ -2,25 +2,26 @@ import { useState, type DragEvent } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   CircleAlertIcon,
+  LayersIcon,
   LoaderCircleIcon,
   LogInIcon,
   MountainIcon,
   PersonStandingIcon,
+  ScissorsIcon,
   ShirtIcon,
   SparklesIcon,
   UploadIcon,
   UserRoundIcon,
 } from 'lucide-react'
+import { OpticalScanOverlay } from '@/components/common/OpticalScanOverlay'
 import {
   ReferenceEmptyDropzone,
   ReferenceSourceBar,
 } from '@/components/common/ReferenceSourceBar'
 import { KineticRollText, ViewfinderButton } from '@/components/motion/SignatureBlocks'
 import { BrushPickerDock } from '@/components/studio/BrushPickerDock'
-import {
-  MOTION_EASE_IN_OUT,
-  MOTION_SPRING_TACTILE,
-} from '@/lib/motionTokens'
+import { Input } from '@/components/ui/input'
+import { MOTION_SPRING_TACTILE } from '@/lib/motionTokens'
 import {
   playBrassDialTick,
   playMechanicalSwitch,
@@ -34,6 +35,7 @@ import type {
 } from '../../../shared/studio'
 
 export type ExtractKind = 'pose' | 'costume' | 'portrait' | 'scene'
+export type ExtractWorkshopMode = 'dimensions' | 'layers' | 'cutout'
 
 export interface ExtractPresetOption {
   id: ExtractPresetId
@@ -85,11 +87,11 @@ export const EXTRACT_CHANNEL_SPECS: readonly ExtractChannelSpec[] = [
     code: '03',
     label: '人像',
     en: 'PORTRAIT',
-    hint: '保留五官、发型与神态',
+    hint: '去衣物与杂光，保留长相与发型',
     ledHex: '#E5A918',
     icon: UserRoundIcon,
     presets: [
-      { id: 'portrait-clean', label: '纯净定妆', hint: '影棚中性底，保留长相与完整发型' },
+      { id: 'portrait-clean', label: '标准正脸', hint: '纯白底正视锁骨以上，去衣物杂光' },
       { id: 'portrait-mood', label: '原光特写', hint: '保留原图打光与氛围神态' },
     ],
   },
@@ -109,6 +111,20 @@ export const EXTRACT_CHANNEL_SPECS: readonly ExtractChannelSpec[] = [
 ]
 
 interface ExtractLightTableConsoleProps {
+  extractMode: ExtractWorkshopMode
+  onExtractModeChange: (mode: ExtractWorkshopMode) => void
+  layerCreditCost?: number
+  hasLayerBrush?: boolean
+  decomposingLayers?: boolean
+  layerSpec?: string
+  onLayerSpecChange?: (val: string) => void
+  onStartLayerDecompose?: () => void
+  cutoutCreditCost?: number
+  hasCutoutBrush?: boolean
+  cuttingOut?: boolean
+  cutoutTarget?: string
+  onCutoutTargetChange?: (val: string) => void
+  onStartCutout?: () => void
   sourcePreviewUrl: string | null
   sourceBadge?: string | null
   dragOver: boolean
@@ -191,6 +207,20 @@ function ChannelBlueprintGlyph({ kind }: { kind: ExtractKind }) {
 }
 
 export function ExtractLightTableConsole({
+  extractMode,
+  onExtractModeChange,
+  layerCreditCost = 0,
+  hasLayerBrush = false,
+  decomposingLayers = false,
+  layerSpec = '',
+  onLayerSpecChange,
+  onStartLayerDecompose,
+  cutoutCreditCost = 0,
+  hasCutoutBrush = false,
+  cuttingOut = false,
+  cutoutTarget = '',
+  onCutoutTargetChange,
+  onStartCutout,
   sourcePreviewUrl,
   sourceBadge,
   dragOver,
@@ -230,9 +260,18 @@ export function ExtractLightTableConsole({
   const sourceLoadFailed = Boolean(sourcePreviewUrl && brokenPreviewUrl === sourcePreviewUrl)
   const showBeam = isAnyRunning && Boolean(sourcePreviewUrl) && !sourceLoadFailed
 
+  const isLayerMode = extractMode === 'layers'
+  const isCutoutMode = extractMode === 'cutout'
   const ctaDisabled =
     isAnyRunning ||
-    (isLoggedIn && (!sourcePreviewUrl || sourceLoadFailed || selectedCount === 0 || !hasAvailableBrush))
+    (isLoggedIn &&
+      (!sourcePreviewUrl ||
+        sourceLoadFailed ||
+        (isLayerMode
+          ? !hasLayerBrush
+          : isCutoutMode
+            ? !hasCutoutBrush
+            : selectedCount === 0 || !hasAvailableBrush)))
 
   const ctaLabel = !isLoggedIn
     ? '登录后生成'
@@ -240,19 +279,35 @@ export function ExtractLightTableConsole({
       ? '请先放入参考图'
       : sourceLoadFailed
         ? '请重新选择参考图'
-        : selectedCount === 0
-          ? '请先选择拆解维度'
-          : !hasAvailableBrush
+        : isLayerMode
+          ? !hasLayerBrush
             ? providersLoaded
               ? '暂无可用画笔'
               : '加载画笔中…'
-            : selectedCount > 1
-              ? totalCost > 0
-                ? `开始拆图（${selectedCount} 项）· ${totalCost} 积分`
-                : `开始拆图（${selectedCount} 项）`
-              : totalCost > 0
-                ? `开始拆图 · ${totalCost} 积分`
-                : '开始拆图'
+            : layerCreditCost > 0
+              ? `开始拆分图层 · ${layerCreditCost} 积分`
+              : '开始拆分图层'
+          : isCutoutMode
+            ? !hasCutoutBrush
+              ? providersLoaded
+                ? '暂无可用抠图画笔'
+                : '加载画笔中…'
+              : cutoutCreditCost > 0
+                ? `一键透明抠图 · ${cutoutCreditCost} 积分`
+                : '一键透明抠图'
+            : selectedCount === 0
+              ? '请先选择拆解维度'
+              : !hasAvailableBrush
+                ? providersLoaded
+                  ? '暂无可用画笔'
+                  : '加载画笔中…'
+                : selectedCount > 1
+                  ? totalCost > 0
+                    ? `开始拆图（${selectedCount} 项）· ${totalCost} 积分`
+                    : `开始拆图（${selectedCount} 项）`
+                  : totalCost > 0
+                    ? `开始拆图 · ${totalCost} 积分`
+                    : '开始拆图'
 
   return (
     <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12 lg:gap-6">
@@ -357,28 +412,7 @@ export function ExtractLightTableConsole({
                   />
                 </button>
 
-                {showBeam && (
-                  <div className="pointer-events-none absolute inset-0 overflow-hidden">
-                    {prefersReduced ? (
-                      <div className="absolute inset-0 rounded-2xl ring-2 ring-inset ring-[#E5A918]/75" />
-                    ) : (
-                      <motion.div
-                        initial={{ y: '-100%' }}
-                        animate={{ y: '0%' }}
-                        transition={{
-                          duration: 2.1,
-                          repeat: Infinity,
-                          repeatType: 'reverse',
-                          ease: MOTION_EASE_IN_OUT,
-                        }}
-                        className="absolute inset-0 flex flex-col justify-end"
-                      >
-                        <div className="h-20 w-full bg-gradient-to-b from-transparent via-[#E5A918]/28 to-[#E5A918]/12" />
-                        <div className="h-[2.5px] w-full bg-gradient-to-r from-[#E5A918] via-[#FFF4D2] to-[#D9381E] shadow-[0_0_16px_rgba(229,169,24,0.9)]" />
-                      </motion.div>
-                    )}
-                  </div>
-                )}
+                <OpticalScanOverlay active={showBeam} className="rounded-2xl" />
               </motion.div>
             )
           ) : (
@@ -401,29 +435,160 @@ export function ExtractLightTableConsole({
           className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1.5px]"
         />
         <div className="space-y-4">
-          {/* 左操右态头 */}
+          {/* 左操右态头：四维拆图 / 拆分图层 / 透明抠图 切换 */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 pb-3">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-semibold text-foreground">选择拆解维度</h2>
-              <button
-                type="button"
-                disabled={isAnyRunning}
-                onClick={() => {
-                  const allSelected = selectedCount === EXTRACT_CHANNEL_SPECS.length
-                  playMechanicalSwitch(allSelected ? 0.94 : 1.06)
-                  onSetAllChannels(!allSelected)
-                }}
-                className="inline-flex h-7 cursor-pointer items-center rounded-full border border-border/80 bg-secondary/45 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+              <div
+                role="tablist"
+                aria-label="拆图方式"
+                className="inline-flex items-center rounded-full border border-border/80 bg-secondary/50 p-0.5"
               >
-                {selectedCount === EXTRACT_CHANNEL_SPECS.length ? '清空维度' : '全选'}
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={extractMode === 'dimensions'}
+                  disabled={isAnyRunning}
+                  onClick={() => {
+                    playMechanicalSwitch(0.98)
+                    onExtractModeChange('dimensions')
+                  }}
+                  className={cn(
+                    'h-7 cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors disabled:opacity-50',
+                    extractMode === 'dimensions'
+                      ? 'bg-foreground text-background dark:bg-[#2A2722] dark:text-[#F5C443]'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  四维拆图
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isLayerMode}
+                  disabled={isAnyRunning}
+                  onClick={() => {
+                    playMechanicalSwitch(1.04)
+                    onExtractModeChange('layers')
+                  }}
+                  className={cn(
+                    'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-3 text-xs font-semibold transition-colors disabled:opacity-50',
+                    isLayerMode
+                      ? 'bg-foreground text-background dark:bg-[#2A2722] dark:text-[#F5C443]'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  <LayersIcon className="size-3.5" />
+                  <span>拆分图层</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isCutoutMode}
+                  disabled={isAnyRunning}
+                  onClick={() => {
+                    playMechanicalSwitch(1.08)
+                    onExtractModeChange('cutout')
+                  }}
+                  className={cn(
+                    'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-3 text-xs font-semibold transition-colors disabled:opacity-50',
+                    isCutoutMode
+                      ? 'bg-foreground text-background dark:bg-[#2A2722] dark:text-[#F5C443]'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  <ScissorsIcon className="size-3.5" />
+                  <span>透明抠图</span>
+                </button>
+              </div>
+              {extractMode === 'dimensions' && (
+                <button
+                  type="button"
+                  disabled={isAnyRunning}
+                  onClick={() => {
+                    const allSelected = selectedCount === EXTRACT_CHANNEL_SPECS.length
+                    playMechanicalSwitch(allSelected ? 0.94 : 1.06)
+                    onSetAllChannels(!allSelected)
+                  }}
+                  className="inline-flex h-7 cursor-pointer items-center rounded-full border border-border/80 bg-secondary/45 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {selectedCount === EXTRACT_CHANNEL_SPECS.length ? '清空维度' : '全选'}
+                </button>
+              )}
             </div>
             <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-              已选 {selectedCount} / {EXTRACT_CHANNEL_SPECS.length}
+              {isLayerMode
+                ? '最多 9 层 PNG'
+                : isCutoutMode
+                  ? '透明底 PNG'
+                  : `已选 ${selectedCount} / ${EXTRACT_CHANNEL_SPECS.length}`}
             </span>
           </div>
 
-          {/* 2×2 维度仓：每张卡片内置输出形态拨片 */}
+          {isLayerMode ? (
+            <div className="space-y-3">
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                将画面拆分为空镜背景与独立透明前景图层，可一键打包下载 ZIP 导入 PS / Figma / 剪映，或把单层发往创作台换背景、二次组合。
+              </p>
+              {onLayerSpecChange && (
+                <div className="space-y-2.5 rounded-[18px] border border-border/85 bg-card/75 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">指定拆分清单（选填）</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        '背景、人物、前景道具',
+                        '背景、人物、帽子与配饰',
+                        '背景、主体、灯具、文字标牌',
+                      ].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={isAnyRunning}
+                          onClick={() => {
+                            playBrassDialTick()
+                            onLayerSpecChange(preset)
+                          }}
+                          className="cursor-pointer rounded-full border border-border/80 bg-secondary/50 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:opacity-45"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <Input
+                    value={layerSpec}
+                    onChange={(e) => onLayerSpecChange(e.target.value)}
+                    disabled={isAnyRunning}
+                    maxLength={240}
+                    placeholder="留空自动识别拆分；也可指定要拆出的层（例如：背景、沙发、橘色台灯、桌上的杯子）…"
+                    className="h-9 rounded-xl border-border/85 bg-background/80 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+          ) : isCutoutMode ? (
+            <div className="space-y-3">
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                精准保留发丝、衣物纹理与半透明边缘，去除杂乱背景，直接输出透明底 PNG。
+              </p>
+              {onCutoutTargetChange && (
+                <div className="space-y-2 rounded-[18px] border border-border/85 bg-card/75 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">指定抠取对象或区域（选填）</span>
+                    <span className="text-xs text-muted-foreground">留空默认抠取前景主体</span>
+                  </div>
+                  <Input
+                    value={cutoutTarget}
+                    onChange={(e) => onCutoutTargetChange(e.target.value)}
+                    disabled={isAnyRunning}
+                    maxLength={200}
+                    placeholder="例如：只抠左边的女生、只抠手里的黑色手提包、只抠桌上的咖啡杯…"
+                    className="h-9 rounded-xl border-border/85 bg-background/80 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+          /* 2×2 维度仓：每张卡片内置输出形态拨片 */
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {EXTRACT_CHANNEL_SPECS.map((ch) => {
               const active = selectedChannels[ch.id]
@@ -535,12 +700,14 @@ export function ExtractLightTableConsole({
               )
             })}
           </div>
+          )}
         </div>
 
         {/* 底部整合发令条：共享画笔抽屉 + 朱砂红主按钮 */}
         <div className="-mx-4 -mb-4 mt-5 rounded-b-[22px] border-t border-border/80 bg-card/94 px-4 py-3 backdrop-blur-xl sm:-mx-5 sm:-mb-5 sm:px-5 dark:bg-[#181715]/94">
           <BrushPickerDock
             providers={providers}
+            hideUnsupported={isLayerMode || isCutoutMode}
             providersLoaded={providersLoaded}
             activeProviderId={activeProviderId}
             activeProfileId={activeProfileId}
@@ -559,24 +726,48 @@ export function ExtractLightTableConsole({
                 size="lg"
                 foley="none"
                 disabled={ctaDisabled}
-                onClick={onStartExtract}
+                onClick={
+                  isLayerMode
+                    ? onStartLayerDecompose
+                    : isCutoutMode
+                      ? onStartCutout
+                      : onStartExtract
+                }
                 className="h-11 w-full px-6 @[500px]/dock:w-auto @[500px]/dock:shrink-0"
               >
-                {isAnyRunning ? (
+                {decomposingLayers || cuttingOut || isAnyRunning ? (
                   <>
                     <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
-                    <span>生成中…</span>
+                    <span>
+                      {isLayerMode
+                        ? '分层拆解中…'
+                        : isCutoutMode
+                          ? '正在透明抠图…'
+                          : '生成中…'}
+                    </span>
                   </>
                 ) : !isLoggedIn ? (
                   <>
                     <LogInIcon className="size-4 shrink-0" />
                     <span>{ctaLabel}</span>
                   </>
-                ) : !hasAvailableBrush ? (
+                ) : (
+                    isLayerMode
+                      ? !hasLayerBrush
+                      : isCutoutMode
+                        ? !hasCutoutBrush
+                        : !hasAvailableBrush
+                  ) ? (
                   <span>{ctaLabel}</span>
                 ) : (
                   <>
-                    <SparklesIcon className="size-4 shrink-0" />
+                    {isLayerMode ? (
+                      <LayersIcon className="size-4 shrink-0" />
+                    ) : isCutoutMode ? (
+                      <ScissorsIcon className="size-4 shrink-0" />
+                    ) : (
+                      <SparklesIcon className="size-4 shrink-0" />
+                    )}
                     <KineticRollText text={ctaLabel} />
                   </>
                 )}

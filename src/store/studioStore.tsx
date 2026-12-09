@@ -920,6 +920,8 @@ interface StudioContextValue {
     sceneNote?: string,
     options?: {
       textToImage?: boolean
+      transparentBackground?: boolean
+      batchCount?: 1 | 2 | 4
       castRefs?: Array<{ characterId: string; itemId?: string | null }>
       localEdit?: LocalEditPayload
     }
@@ -1207,7 +1209,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         if (!localProg) return item
         const localPct = localProg.percent ?? 0
         const serverPct = item.liveProgress?.percent ?? 0
-        return localPct >= serverPct ? { ...item, liveProgress: localProg } : item
+        if (localPct >= serverPct) {
+          return { ...item, liveProgress: localProg }
+        }
+        return localProg.partialImageUrl && item.liveProgress
+          ? { ...item, liveProgress: { ...item.liveProgress, partialImageUrl: localProg.partialImageUrl } }
+          : item
       })
 
       // 保留正在建连中的本地占位任务（避免与并发 in-flight refreshHistory 竞态丢失）
@@ -2434,14 +2441,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       userPrompt?: string
       remixGalleryItemId?: string
       localEdit?: LocalEditPayload
+      transparentBackground?: boolean
+      batchCount?: 1 | 2 | 4
     }) => {
       const isTextFallback = params.mode === 'text_fallback'
       const isPromptMode = params.mode === 'prompt'
       const isLocalEdit = Boolean(params.localEdit)
+      const batchCount: 1 | 2 | 4 =
+        isLocalEdit || !params.batchCount ? 1 : params.batchCount === 4 ? 4 : params.batchCount === 2 ? 2 : 1
       const clientStartedAt = Date.now()
       const localToken = crypto.randomUUID()
       let maxPercent = isTextFallback ? 8 : 5
       let activeJobId: string | null = null
+      let latestPartialImageUrl: string | undefined
       let uploadedRecipe = params.recipe
 
       const controller = new AbortController()
@@ -2492,7 +2504,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       }
 
       const summaryFallback = isLocalEdit
-        ? `局部改图 · ${(params.userPrompt || '').replace(/\s+/g, ' ').slice(0, 40)}`
+        ? `局部重绘 · ${(params.userPrompt || '').replace(/\s+/g, ' ').slice(0, 40)}`
         : isPromptMode
           ? `文生图 · ${(params.userPrompt || '').replace(/\s+/g, ' ').slice(0, 40)}`
           : [
@@ -2502,6 +2514,24 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             ]
               .filter(Boolean)
               .join(' + ') || '自定义合成'
+
+      const batchTracker =
+        batchCount > 1
+          ? { total: batchCount, succeeded: 0, failed: 0, settledToastShown: false }
+          : null
+
+      const notifyBatchSettledIfDone = () => {
+        if (!batchTracker || batchTracker.settledToastShown) return
+        if (batchTracker.succeeded + batchTracker.failed < batchTracker.total) return
+        batchTracker.settledToastShown = true
+        if (batchTracker.failed === 0) {
+          toast.success(`连抽完成：共生成 ${batchTracker.succeeded} 张，可在底部胶片条切换选优`)
+        } else if (batchTracker.succeeded > 0) {
+          toast.info(
+            `连抽完成：成功 ${batchTracker.succeeded} 张，失败 ${batchTracker.failed} 张（失败部分已自动退还积分）`
+          )
+        }
+      }
 
       try {
         // 先让出 1 帧给浏览器完成点击反馈与精灵起飞首帧绘制，避免同步画布拼图/编码卡住点击瞬间
@@ -2526,6 +2556,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           (uploadedRecipe.extraImages?.length || 0)
 
         let stitchedR2Key: string | undefined
+        const hasCastRefs = Boolean(params.castRefs && params.castRefs.length > 0)
         const livePlatform = useStudioStore.getState().platform
         const stitchedThreshold = params.activeProfile?.stitchedAboveRefCount
         const needsStitchedForCount = Boolean(
@@ -2536,6 +2567,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         if (
           !isLocalEdit &&
           !isTextFallback &&
+          !hasCastRefs &&
           refImageCount >= 2 &&
           (livePlatform.sendStitchedSheet || needsStitchedForCount)
         ) {
@@ -2572,34 +2604,161 @@ export function StudioProvider({ children }: { children: ReactNode }) {
               .filter(Boolean)
               .join(' + ') || summaryFallback
 
+        const basePayload = {
+          generationMode: (isPromptMode ? 'prompt' : 'recipe') as StudioGenerationMode,
+          ...(params.localEdit ? { localEdit: params.localEdit } : {}),
+          ...(isPromptMode && params.userPrompt ? { userPrompt: params.userPrompt } : {}),
+          ...(params.remixGalleryItemId ? { remixGalleryItemId: params.remixGalleryItemId } : {}),
+          provider: params.providerId,
+          modelProfileId: params.activeProfile?.profileId,
+          resolution: params.activeResolution ?? undefined,
+          stylePreset: params.stylePreset,
+          allowFaceStyleShift: params.allowFaceStyleShift,
+          allowPoseStyleShift: params.allowPoseStyleShift,
+          aspectRatio: params.aspectRatio,
+          sceneNote: params.sceneNote,
+          ...(params.cameraDirective ? { cameraDirective: params.cameraDirective } : {}),
+          ...(params.customStyleDirective ? { customStyleDirective: params.customStyleDirective } : {}),
+          recipe: uploadedRecipe,
+          ...(params.castRefs && params.castRefs.length > 0 ? { castRefs: params.castRefs } : {}),
+          ...(stitchedR2Key ? { stitchedR2Key } : {}),
+          ...(isTextFallback ? { textFallbackOnly: true } : {}),
+          ...(params.transparentBackground ? { transparentBackground: true } : {}),
+        }
+
+        const launchBatchSibling = (siblingIdx: number) => {
+          const siblingStartedAt = Date.now()
+          let siblingJobId: string | null = null
+          let siblingMaxPercent = 10
+          void (async () => {
+            if (siblingIdx > 0) {
+              await new Promise<void>((resolve) => setTimeout(resolve, siblingIdx * 140))
+            }
+            try {
+              const sibResult = await startGenerationStreamApi(
+                {
+                  ...basePayload,
+                  idempotencyKey: crypto.randomUUID(),
+                },
+                {
+                  onProgress: (p) => {
+                    siblingMaxPercent = Math.max(
+                      siblingMaxPercent,
+                      typeof p.percent === 'number' ? p.percent : siblingMaxPercent
+                    )
+                    const normalized: StreamGenerationProgress = {
+                      ...p,
+                      startedAt: siblingStartedAt,
+                      stageStartedAt: p.stageStartedAt ?? Date.now(),
+                      percent: siblingMaxPercent,
+                    }
+                    if (typeof normalized.creditBalance === 'number') {
+                      const nextBal = normalized.creditBalance
+                      setUser((prev) => (prev ? { ...prev, creditBalance: nextBal } : prev))
+                    }
+                    if (!normalized.jobId) return
+                    siblingJobId = normalized.jobId
+                    sseActiveJobIdsRef.current.add(normalized.jobId)
+                    sseLiveProgressRef.current.set(normalized.jobId, normalized)
+                    prevActiveStatusRef.current.set(normalized.jobId, 'processing')
+                    setHistory((prev) => {
+                      const idx = prev.findIndex((item) => item.id === normalized.jobId)
+                      if (idx >= 0) {
+                        const next = [...prev]
+                        next[idx] = { ...next[idx], liveProgress: normalized }
+                        return next
+                      }
+                      const placeholder: GenerationHistoryItem = {
+                        id: normalized.jobId!,
+                        createdAt: siblingStartedAt,
+                        startedAt: siblingStartedAt,
+                        status: 'processing',
+                        creditsCost: params.activeCost,
+                        creditsRefunded: 0,
+                        provider: params.providerId,
+                        profileId: params.activeProfile?.profileId ?? null,
+                        profileName: params.activeProfile?.displayName ?? null,
+                        resolution: params.activeResolution,
+                        model: params.activeProfile?.displayName || '默认画笔',
+                        prompt: '',
+                        aspectRatio: params.aspectRatio,
+                        stylePreset: params.stylePreset,
+                        imageUrl: '',
+                        recipeSummary: pendingSummary,
+                        liveProgress: normalized,
+                      }
+                      return [placeholder, ...prev]
+                    })
+                  },
+                }
+              )
+
+              if (sibResult.kind === 'queued') {
+                siblingJobId = sibResult.job.id
+                prevActiveStatusRef.current.set(sibResult.job.id, 'queued')
+                setUser((prev) => (prev ? { ...prev, creditBalance: sibResult.creditBalance } : prev))
+                setHistory((prev) => [sibResult.job, ...prev.filter((x) => x.id !== sibResult.job.id)])
+                return
+              }
+
+              siblingJobId = sibResult.job.id
+              sseActiveJobIdsRef.current.delete(sibResult.job.id)
+              sseLiveProgressRef.current.delete(sibResult.job.id)
+              prevActiveStatusRef.current.delete(sibResult.job.id)
+              setUser((prev) => (prev ? { ...prev, creditBalance: sibResult.creditBalance } : prev))
+              setHistory((prev) => [sibResult.job, ...prev.filter((x) => x.id !== sibResult.job.id)])
+              autoSaveJobImageLazy(sibResult.job)
+
+              if (batchTracker) {
+                batchTracker.succeeded += 1
+                const live = useStudioStore.getState()
+                if (!live.isSubmitting && !live.foregroundJobId && !live.previewUrl) {
+                  setGenerationError('')
+                  setPreviewUrl(sibResult.job.imageUrl)
+                }
+                notifyBatchSettledIfDone()
+              }
+            } catch (sibErr) {
+              const errJobId = sibErr instanceof ApiError ? sibErr.jobId || siblingJobId : siblingJobId
+              if (errJobId) {
+                sseActiveJobIdsRef.current.delete(errJobId)
+                sseLiveProgressRef.current.delete(errJobId)
+                prevActiveStatusRef.current.delete(errJobId)
+              }
+              if (batchTracker) {
+                batchTracker.failed += 1
+                notifyBatchSettledIfDone()
+              }
+              void refreshHistory()
+            } finally {
+              if (siblingJobId) {
+                sseActiveJobIdsRef.current.delete(siblingJobId)
+              }
+            }
+          })()
+        }
+
+        if (batchCount > 1) {
+          for (let i = 1; i < batchCount; i++) {
+            launchBatchSibling(i)
+          }
+        }
+
         const result = await startGenerationStreamApi(
           {
+            ...basePayload,
             idempotencyKey: crypto.randomUUID(),
-            generationMode: isPromptMode ? 'prompt' : 'recipe',
-            ...(params.localEdit ? { localEdit: params.localEdit } : {}),
-            ...(isPromptMode && params.userPrompt ? { userPrompt: params.userPrompt } : {}),
-            ...(params.remixGalleryItemId ? { remixGalleryItemId: params.remixGalleryItemId } : {}),
-            provider: params.providerId,
-            modelProfileId: params.activeProfile?.profileId,
-            resolution: params.activeResolution ?? undefined,
-            stylePreset: params.stylePreset,
-            allowFaceStyleShift: params.allowFaceStyleShift,
-            allowPoseStyleShift: params.allowPoseStyleShift,
-            aspectRatio: params.aspectRatio,
-            sceneNote: params.sceneNote,
-            ...(params.cameraDirective ? { cameraDirective: params.cameraDirective } : {}),
-            ...(params.customStyleDirective ? { customStyleDirective: params.customStyleDirective } : {}),
-            recipe: uploadedRecipe,
-            ...(params.castRefs && params.castRefs.length > 0 ? { castRefs: params.castRefs } : {}),
-            ...(stitchedR2Key ? { stitchedR2Key } : {}),
-            ...(isTextFallback ? { textFallbackOnly: true } : {}),
           },
           {
             signal: controller.signal,
             onProgress: (p) => {
               maxPercent = Math.max(maxPercent, typeof p.percent === 'number' ? p.percent : maxPercent)
+              if (p.partialImageUrl) {
+                latestPartialImageUrl = p.partialImageUrl
+              }
               const normalized: StreamGenerationProgress = {
                 ...p,
+                ...(latestPartialImageUrl ? { partialImageUrl: latestPartialImageUrl } : {}),
                 startedAt: clientStartedAt,
                 stageStartedAt: p.stageStartedAt ?? Date.now(),
                 percent: maxPercent,
@@ -2692,13 +2851,32 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           setForegroundJobId(null)
           setGenerationError('')
           setPreviewUrl(result.job.imageUrl)
-          toast.success('作品已生成并保存到我的作品')
+          if (batchTracker) {
+            batchTracker.succeeded += 1
+            if (batchTracker.succeeded + batchTracker.failed < batchTracker.total) {
+              toast.success(`第 1 张已出图，其余 ${batchTracker.total - batchTracker.succeeded - batchTracker.failed} 张仍在并行绘制中`)
+            } else {
+              notifyBatchSettledIfDone()
+            }
+          } else {
+            toast.success('作品已生成并保存到我的作品')
+          }
         } else if (!isForegroundBusy) {
           setGenerationError('')
           setPreviewUrl(result.job.imageUrl)
-          toast.success('后台生成完成，已自动展示并保存到我的作品')
+          if (batchTracker) {
+            batchTracker.succeeded += 1
+            notifyBatchSettledIfDone()
+          } else {
+            toast.success('后台生成完成，已自动展示并保存到我的作品')
+          }
         } else {
-          toast.success(`后台作品「${result.job.recipeSummary}」已生成完成，可在我的作品查看`)
+          if (batchTracker) {
+            batchTracker.succeeded += 1
+            notifyBatchSettledIfDone()
+          } else {
+            toast.success(`后台作品「${result.job.recipeSummary}」已生成完成，可在我的作品查看`)
+          }
         }
       } catch (e) {
         releaseSubmitSlotIfOwner()
@@ -2815,7 +2993,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           setForegroundJobId(null)
         }
 
-        if (isMyForeground || !isForegroundBusy) {
+        if (batchTracker) {
+          batchTracker.failed += 1
+          if (batchTracker.succeeded + batchTracker.failed >= batchTracker.total && batchTracker.succeeded > 0) {
+            notifyBatchSettledIfDone()
+          } else if (batchTracker.failed < batchTracker.total) {
+            toast.error(`连抽中有 1 张失败（已退积分），其余仍在绘制中`)
+          } else if (isMyForeground || !isForegroundBusy) {
+            setGenerationError(msg, {
+              providerId: params.providerId,
+              profileId: params.activeProfile?.profileId ?? null,
+            })
+            toast.error(msg.split('\n')[0])
+          }
+        } else if (isMyForeground || !isForegroundBusy) {
           setGenerationError(msg, {
             providerId: params.providerId,
             profileId: params.activeProfile?.profileId ?? null,
@@ -2854,6 +3045,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       sceneNoteArg = '',
       options?: {
         textToImage?: boolean
+        transparentBackground?: boolean
+        batchCount?: 1 | 2 | 4
         castRefs?: Array<{ characterId: string; itemId?: string | null }>
         localEdit?: LocalEditPayload
       }
@@ -2917,7 +3110,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         })
         if (!editCompat.compatible) {
           toast.error(
-            editCompat.incompatibleReason || '当前画笔不支持局部改图，请切换支持 2 张及以上参考图的画笔'
+            editCompat.incompatibleReason || '当前画笔不支持局部重绘，请切换支持 2 张及以上参考图的画笔'
           )
           return
         }
@@ -2978,9 +3171,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const activeCost = activeProfile
         ? getEffectiveProfileCreditCost(activeProfile, activeResolution)
         : providerMeta.creditCost
+      const batchCount: 1 | 2 | 4 =
+        options?.batchCount === 4 ? 4 : options?.batchCount === 2 ? 2 : 1
+      const totalBatchCost = activeCost * batchCount
 
-      if (live.user.creditBalance < activeCost) {
-        toast.error(`积分不足：本次需要 ${activeCost} 积分，当前剩余 ${live.user.creditBalance} 积分`)
+      if (live.user.creditBalance < totalBatchCost) {
+        toast.error(`积分不足：本次需要 ${totalBatchCost} 积分，当前剩余 ${live.user.creditBalance} 积分`)
         openAccountModal('redeem')
         return
       }
@@ -3031,6 +3227,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           mode: 'prompt',
           userPrompt: cleanPrompt,
           remixGalleryItemId: live.remixGallerySource?.itemId,
+          transparentBackground: Boolean(options?.transparentBackground),
+          batchCount,
         })
         return
       }
@@ -3068,6 +3266,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         providerMeta,
         mode: effectiveTextMode ? 'text_fallback' : 'regular',
         remixGalleryItemId: live.remixGallerySource?.itemId,
+        transparentBackground: Boolean(options?.transparentBackground),
+        batchCount,
       })
     },
     [openAccountModal, openAuthModal, runGenerationTask]

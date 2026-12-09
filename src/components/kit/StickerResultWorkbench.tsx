@@ -15,15 +15,21 @@ import {
   CopyIcon,
   DownloadIcon,
   EraserIcon,
+  FilmIcon,
   Grid3x3Icon,
   LoaderCircleIcon,
   PaletteIcon,
+  PauseIcon,
+  PlayIcon,
   RotateCcwIcon,
   TypeIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { encodeCanvasesToGifBlob } from '@/lib/gifEncoder'
+import { toast } from '@/lib/notifications'
+import { downloadFileName } from '@/lib/recipeImages'
 import {
   clampStickerCaptionCoord,
   DEFAULT_CAPTION_COORD,
@@ -148,6 +154,12 @@ export function StickerResultWorkbench({
   const [snappedCenterIdx, setSnappedCenterIdx] = useState<number | null>(null)
   const [brokenGridUrl, setBrokenGridUrl] = useState<string | null>(null)
   const [gridRetrySeq, setGridRetrySeq] = useState(0)
+  const [gifPanelOpen, setGifPanelOpen] = useState(false)
+  const [gifFps, setGifFps] = useState(6)
+  const [gifPlaying, setGifPlaying] = useState(true)
+  const [gifFrameTick, setGifFrameTick] = useState(0)
+  const [gifExcludedIndices, setGifExcludedIndices] = useState<number[]>([])
+  const [exportingGif, setExportingGif] = useState(false)
   const dragRef = useRef<DragState | null>(null)
 
   const scopeSig = `${imageUrl}|${activeResultGrid.count}`
@@ -157,10 +169,67 @@ export function StickerResultWorkbench({
     setDraggingIdx(null)
     setLastDraggedIdx(null)
     setSnappedCenterIdx(null)
+    setGifExcludedIndices([])
+    setGifFrameTick(0)
   }
   useEffect(() => {
     dragRef.current = null
   }, [scopeSig])
+
+  const activeGifTiles = useMemo(
+    () => tiles.filter((_, idx) => !gifExcludedIndices.includes(idx)),
+    [tiles, gifExcludedIndices]
+  )
+
+  useEffect(() => {
+    if (!gifPanelOpen || !gifPlaying || activeGifTiles.length <= 1) return
+    const intervalMs = Math.max(60, Math.round(1000 / Math.max(1, Math.min(20, gifFps))))
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      setGifFrameTick((n) => n + 1)
+    }, intervalMs)
+    return () => window.clearInterval(timer)
+  }, [activeGifTiles.length, gifFps, gifPanelOpen, gifPlaying])
+
+  const currentGifPreviewTile =
+    activeGifTiles.length > 0 ? activeGifTiles[gifFrameTick % activeGifTiles.length] ?? null : null
+
+  const toggleGifFrame = (idx: number) => {
+    setGifExcludedIndices((prev) => {
+      if (prev.includes(idx)) return prev.filter((x) => x !== idx)
+      if (tiles.length - prev.length <= 1) {
+        toast.info('至少保留 1 帧画面')
+        return prev
+      }
+      return [...prev, idx]
+    })
+  }
+
+  const handleExportAnimatedGif = () => {
+    if (exportingGif || activeGifTiles.length === 0) return
+    setExportingGif(true)
+    try {
+      const blob = encodeCanvasesToGifBlob(
+        activeGifTiles.map((t) => t.baseCanvas),
+        { fps: gifFps, transparent: removeBg, maxSide: 420 }
+      )
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = downloadFileName(title || 'sticker-loop', '', 'gif')
+      a.rel = 'noopener'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+      playInkStamp()
+      toast.success(`已导出循环动图 GIF（${activeGifTiles.length} 帧 · ${gifFps} FPS）`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'GIF 编码失败')
+    } finally {
+      setExportingGif(false)
+    }
+  }
 
   const normalizedColor = normalizeCaptionHex(captionColor)
   const isCustomColor = !PRESET_CAPTION_COLORS.some((c) => c.hex === normalizedColor)
@@ -338,6 +407,26 @@ export function StickerResultWorkbench({
                 {slicing ? '正在切图…' : `打包下载 ${tiles.length} 张`}
               </span>
             </Button>
+
+            {tiles.length >= 2 && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={slicing}
+                onClick={() => {
+                  playMechanicalSwitch(gifPanelOpen ? 0.94 : 1.06)
+                  setGifPanelOpen((v) => !v)
+                }}
+                className={cn(
+                  'h-9 rounded-full px-3.5 text-xs font-semibold',
+                  gifPanelOpen &&
+                    'border-[#E5A918]/75 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
+                )}
+              >
+                <FilmIcon className="size-3.5" />
+                <span>{gifPanelOpen ? '收起动图合成' : '合成动图 GIF'}</span>
+              </Button>
+            )}
 
             {!isGeneratedJob && (
               <div
@@ -529,6 +618,109 @@ export function StickerResultWorkbench({
           </div>
         )}
       </div>
+
+      {/* 本地循环动图 GIF 实时预览与帧率/删帧导出面板 */}
+      {gifPanelOpen && tiles.length >= 2 && (
+        <div className="grid grid-cols-1 gap-4 rounded-2xl border border-[#E5A918]/45 bg-card/90 p-4 shadow-xs sm:grid-cols-12">
+          <div className="flex flex-col items-center justify-center gap-2.5 sm:col-span-5">
+            <div
+              className="relative flex aspect-square w-full max-w-[220px] items-center justify-center overflow-hidden rounded-2xl border border-border/80 p-3"
+              style={removeBg ? CHECKERBOARD_STYLE : undefined}
+            >
+              {currentGifPreviewTile ? (
+                <img
+                  src={currentGifPreviewTile.dataUrl}
+                  alt="GIF 动图预览"
+                  className="max-h-full max-w-full object-contain"
+                />
+              ) : null}
+              <span className="pointer-events-none absolute top-2 left-2 rounded-full bg-background/88 px-2 py-0.5 font-mono text-xs font-semibold text-foreground backdrop-blur-xs">
+                {(gifFrameTick % Math.max(1, activeGifTiles.length)) + 1}/{activeGifTiles.length}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setGifPlaying((v) => !v)}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/50 px-3 text-xs font-medium text-foreground hover:bg-secondary"
+              >
+                {gifPlaying ? <PauseIcon className="size-3" /> : <PlayIcon className="size-3" />}
+                <span>{gifPlaying ? '暂停' : '播放'}</span>
+              </button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={exportingGif || activeGifTiles.length === 0}
+                onClick={handleExportAnimatedGif}
+                className="h-7 rounded-full border-0 skin-accent-btn px-3.5 text-xs font-bold"
+              >
+                <DownloadIcon className="size-3.5" />
+                <span>{exportingGif ? '编码中…' : '导出 GIF 动图'}</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between gap-3 sm:col-span-7">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-foreground">动图帧率与选帧</span>
+                <span className="font-mono text-muted-foreground tabular-nums">
+                  已选 {activeGifTiles.length}/{tiles.length} 帧 · {gifFps} FPS
+                </span>
+              </div>
+
+              <label className="flex items-center gap-3 text-xs text-muted-foreground">
+                <span className="shrink-0">播放速度</span>
+                <input
+                  type="range"
+                  min={2}
+                  max={14}
+                  step={1}
+                  value={gifFps}
+                  onChange={(e) => setGifFps(Number(e.target.value))}
+                  className="flex-1 accent-[#E5A918]"
+                />
+                <span className="w-12 text-right font-mono tabular-nums">{gifFps} FPS</span>
+              </label>
+
+              <div className="space-y-1.5">
+                <div className="text-xs text-muted-foreground">点击帧可剔除不满意的画面：</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {tiles.map((tile, idx) => {
+                    const included = !gifExcludedIndices.includes(idx)
+                    return (
+                      <button
+                        key={tile.index}
+                        type="button"
+                        onClick={() => {
+                          playBrassDialTick()
+                          toggleGifFrame(idx)
+                        }}
+                        className={cn(
+                          'relative size-12 cursor-pointer overflow-hidden rounded-xl border p-1 transition-all',
+                          included
+                            ? 'border-[#E5A918]/75 bg-card opacity-100'
+                            : 'border-border/70 bg-secondary/40 opacity-35 grayscale'
+                        )}
+                        title={included ? `点击排除第 ${idx + 1} 帧` : `点击恢复第 ${idx + 1} 帧`}
+                      >
+                        <img
+                          src={tile.dataUrl}
+                          alt={`第 ${idx + 1} 帧`}
+                          className="size-full object-contain"
+                        />
+                        <span className="absolute right-0.5 bottom-0.5 rounded bg-background/85 px-1 font-mono text-xs leading-none text-foreground">
+                          {idx + 1}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-5 lg:grid-cols-[240px_1fr]">
         {/* 左图：整张原网格 */}

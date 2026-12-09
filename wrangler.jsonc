@@ -3,6 +3,8 @@
   "name": "ai-pose-gallery-zh",
   "main": "worker.ts",
   "compatibility_date": "2026-03-01",
+  // 允许 Durable Object 内未完成的 waitUntil / 出站 fetch 阻止 70s 空闲驱逐，避免长耗时生图任务被中途回收
+  "compatibility_flags": ["durable_object_io_tasks_prevent_eviction"],
   "observability": {
     "enabled": true,
     "redact_query_string": true,

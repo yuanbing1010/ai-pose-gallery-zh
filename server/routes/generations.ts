@@ -17,9 +17,11 @@ import {
   getEffectiveStyleCatalog,
   isChannelStitchedSingleMode,
   isChannelTextFallbackCapable,
+  IMAGE_TRANSLATE_LANGUAGES,
   mergeGenerationQueueConfig,
   mergeNegativePrompts,
   mergeVisionFallbackConfig,
+  normalizeStudioResolution,
   resolveStyleInfo,
   type CastReferenceInput,
   type CharacterItemKind,
@@ -27,6 +29,8 @@ import {
   type GenerationAspectRatio,
   type GenerationSnapshot,
   type ImageProviderId,
+  type ImageTranslateTargetLang,
+  type LocalEditArrowPayload,
   type LocalEditPayload,
   type LocalEditPinPayload,
   type RecipeState,
@@ -239,10 +243,8 @@ generationRoutes.get('/', async (c) => {
   const sourceKindFilter = c.req.query('sourceKind') || ''
   const sourceWhereClause =
     sourceKindFilter === 'extract'
-      ? `AND COALESCE(json_extract(snapshot_json, '$.sourceKind'), '') = 'extract'`
-      : sourceKindFilter === 'all'
-        ? ''
-        : `AND COALESCE(json_extract(snapshot_json, '$.sourceKind'), '') != 'extract'`
+      ? `AND COALESCE(json_extract(snapshot_json, '$.sourceKind'), '') IN ('extract', 'cutout')`
+      : ''
 
   const nowMs = Date.now()
   const todayStartMs = getBeijingDayStartMs(nowMs)
@@ -437,16 +439,22 @@ generationRoutes.post('/', async (c) => {
 
   const platform = await getPlatformConfig(c.env.DB)
 
-  // 服务端实时编译角色设定 / 表情包 / 灵感拆图模板，支持后台热调且前端不暴露内部提示词
+  // 服务端实时编译角色设定 / 表情包 / 灵感拆图 / 4K 超分 / 透明抠图 / 图内翻译模板，前端不暴露内部提示词
   const rawKitPayload = body.kitPayload
+  let transparentBackground = body.transparentBackground === true
+  let translateLang: ImageTranslateTargetLang | undefined
   if (
     body.sourceKind === 'kit' &&
     rawKitPayload &&
     typeof rawKitPayload === 'object' &&
     typeof (rawKitPayload as { kind?: unknown }).kind === 'string'
   ) {
+    const typedKit = rawKitPayload as KitGenerationPayload
+    if (typedKit.kind === 'sticker-grid') {
+      transparentBackground = true
+    }
     userPrompt = compileKitGenerationPayload(
-      rawKitPayload as KitGenerationPayload,
+      typedKit,
       platform.toolPrompts
     ).slice(0, 8000)
   } else if (body.sourceKind === 'extract' && isExtractPresetId(body.extractPresetId)) {
@@ -454,6 +462,77 @@ generationRoutes.post('/', async (c) => {
       0,
       8000
     )
+  } else if (body.sourceKind === 'upscale') {
+    const targetTier = normalizeStudioResolution(body.resolution) === '8K' ? '8K' : '4K'
+    userPrompt =
+      `Upscale Reference Image 1 to crisp ${targetTier} resolution. Strictly preserve 100% of original composition, subject identity, facial features, fine textures, typography, colors, and lighting with zero generative alterations. Change nothing else.`
+  } else if (body.sourceKind === 'cutout') {
+    transparentBackground = true
+    const cutoutTarget =
+      typeof body.sceneNote === 'string' ? body.sceneNote.trim().slice(0, 240) : ''
+    userPrompt = cutoutTarget
+      ? `Cleanly isolate and extract ONLY the requested target object/subject from Reference Image 1 ("${cutoutTarget}") onto a true transparent RGBA PNG background (alpha = 0, completely removing all other people, objects, and background scenery). Strictly preserve 100% of the target's exact identity, pose, textures, details, lighting, and crisp anti-aliased edges without cropping or altering it.`
+      : 'Cleanly isolate and extract ONLY the main foreground subject(s) from Reference Image 1 onto a true transparent RGBA PNG background (alpha = 0, completely removing all original background scenery, floor, and backdrop). Strictly preserve 100% of the subject identity, pose, outfit, hair strands, lighting, and crisp anti-aliased edges without cropping or altering the subject.'
+  } else if (body.sourceKind === 'translate') {
+    const rawLang = typeof body.targetLanguage === 'string' ? body.targetLanguage.trim().toLowerCase() : ''
+    const langMeta =
+      IMAGE_TRANSLATE_LANGUAGES.find((item) => item.id === rawLang) ?? IMAGE_TRANSLATE_LANGUAGES[0]!
+    translateLang = langMeta.id
+    userPrompt = `Translate ALL visible text, titles, subtitles, labels, signage, and captions in Reference Image 1 naturally into ${langMeta.englishName}. STRICTLY preserve 100% of the original composition, subject identity, facial expressions, lighting, reflections, surface textures, color grading, typography hierarchy, perspective curvature, and artistic style — replace ONLY the text copy with idiomatic ${langMeta.englishName} typography matching the original aesthetic.`
+  } else if (body.sourceKind === 'expand') {
+    const targetRatioLabel =
+      typeof body.aspectRatio === 'string' && body.aspectRatio !== 'auto'
+        ? body.aspectRatio.trim()
+        : '16:9'
+    const extraExpandNote =
+      typeof body.sceneNote === 'string' ? body.sceneNote.trim().slice(0, 400) : ''
+    userPrompt = [
+      `Outpaint and seamlessly expand Reference Image 1 to fill a ${targetRatioLabel} canvas without cropping, squashing, or altering the original subject(s).`,
+      'Preserve 100% of the original subject identity, pose, outfit, facial features, lighting, color grading, and existing central content intact while naturally extending the surrounding environment, background architecture/scenery, depth of field, and atmosphere beyond the original edges with zero visible border seams.',
+      ...(extraExpandNote ? [`Additional expansion guidance: ${extraExpandNote}`] : []),
+    ].join('\n')
+  } else if (body.sourceKind === 'panorama') {
+    const rawPanoramaNote =
+      typeof body.sceneNote === 'string' ? body.sceneNote.replace(/\r\n?/g, '\n').trim().slice(0, 600) : ''
+    const extraList = Array.isArray((body.recipe as RecipeState | undefined)?.extraImages)
+      ? ((body.recipe as RecipeState).extraImages ?? [])
+      : []
+    const hasTemplate = extraList.some((img) => img?.id === 'panorama_2x1_template')
+    const hasSceneRef = extraList.some((img) => img?.id && img.id !== 'panorama_2x1_template')
+    if (!rawPanoramaNote && !hasSceneRef) {
+      return c.json({ error: { message: '请输入 360° 场景描述或上传 1 张参考场景图' } }, 400)
+    }
+    const panoRules = [
+      'Requirements: true 360-degree horizontal by 180-degree vertical equirectangular spherical panorama projection,',
+      'perfectly level straight horizon centered vertically at 50% height,',
+      'seamless 360-degree left-to-right horizontal wrap with matching lighting, architecture, and sky continuity across the left and right borders,',
+      'rich spatial depth in all directions (front, left, right, behind camera, ceiling/sky, and floor/ground),',
+      'consistent natural lighting and photographic realism, empty usable film set with no people unless explicitly requested,',
+      'no text, no watermarks, no borders, no visible camera tripod or black polar caps.',
+    ].join(' ')
+    if (hasTemplate && hasSceneRef) {
+      userPrompt = [
+        'Using the exact 2:1 aspect ratio of Reference Image 1 (treat Reference Image 1 strictly as a blank 2:1 aspect-ratio template and ignore its neutral gray pixels), expand and reimagine the exact space, architecture, materials, color palette, and lighting shown in Reference Image 2 into an ultra-crisp 360-degree equirectangular panorama.',
+        ...(rawPanoramaNote ? [`Scene direction & atmosphere: ${rawPanoramaNote}.`] : []),
+        panoRules,
+      ].join('\n')
+    } else if (hasTemplate) {
+      userPrompt = [
+        `Using the exact 2:1 aspect ratio of Reference Image 1 (treat Reference Image 1 strictly as a blank 2:1 aspect-ratio template and ignore its neutral gray pixels), generate an ultra-crisp 360-degree equirectangular panorama of: ${rawPanoramaNote}.`,
+        panoRules,
+      ].join('\n')
+    } else if (hasSceneRef) {
+      userPrompt = [
+        'Expand and reimagine the exact space, architecture, materials, color palette, and lighting shown in Reference Image 1 into an ultra-crisp 2:1 360-degree equirectangular panorama.',
+        ...(rawPanoramaNote ? [`Scene direction & atmosphere: ${rawPanoramaNote}.`] : []),
+        panoRules,
+      ].join('\n')
+    } else {
+      userPrompt = [
+        `Generate an ultra-crisp 2:1 360-degree equirectangular panorama of: ${rawPanoramaNote}.`,
+        panoRules,
+      ].join('\n')
+    }
   }
 
   // 局部精修专用通道：前端提交干净原图 + 位置引导图/原生透明蒙版 + 自然语言修改说明，
@@ -495,11 +574,30 @@ generationRoutes.post('/', async (c) => {
           .filter((x): x is LocalEditPinPayload => x !== null)
       : []
 
+    const arrows: LocalEditArrowPayload[] = Array.isArray(raw.arrows)
+      ? raw.arrows
+          .slice(0, 4)
+          .map((item, idx) => {
+            if (!item || typeof item !== 'object') return null
+            const a = item as Record<string, unknown>
+            const clamp = (v: unknown) =>
+              typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null
+            const fromNx = clamp(a.fromNx)
+            const fromNy = clamp(a.fromNy)
+            const toNx = clamp(a.toNx)
+            const toNy = clamp(a.toNy)
+            if (fromNx === null || fromNy === null || toNx === null || toNy === null) return null
+            if (Math.hypot(toNx - fromNx, toNy - fromNy) < 0.02) return null
+            return { index: idx + 1, fromNx, fromNy, toNx, toNy }
+          })
+          .filter((x): x is LocalEditArrowPayload => x !== null)
+      : []
+
     if (!sourceUrl && !sourceR2Key) {
       return c.json({ error: { message: '缺少待修改原图' } }, 400)
     }
-    if (!instruction && pins.length === 0) {
-      return c.json({ error: { message: '请输入局部修改说明或填写图钉内容' } }, 400)
+    if (!instruction && pins.length === 0 && arrows.length === 0) {
+      return c.json({ error: { message: '请输入局部修改说明、填写图钉内容或绘制移位箭头' } }, 400)
     }
     localEditPayload = {
       sourceUrl,
@@ -509,6 +607,7 @@ generationRoutes.post('/', async (c) => {
       ...(alphaMaskR2Key ? { alphaMaskR2Key } : {}),
       instruction,
       ...(pins.length > 0 ? { pins } : {}),
+      ...(arrows.length > 0 ? { arrows } : {}),
       hasMaskStrokes: raw.hasMaskStrokes === true,
     }
   }
@@ -534,7 +633,14 @@ generationRoutes.post('/', async (c) => {
 
   const defaultRatio: GenerationAspectRatio = generationMode === 'prompt' ? 'auto' : '3:4'
   const rawRatio = typeof body.aspectRatio === 'string' ? (body.aspectRatio as GenerationAspectRatio) : defaultRatio
-  const aspectRatio: GenerationAspectRatio = VALID_RATIOS.has(rawRatio) ? rawRatio : defaultRatio
+  const aspectRatio: GenerationAspectRatio =
+    body.sourceKind === 'panorama'
+      ? provider === 'gemini'
+        ? 'auto'
+        : '16:9'
+      : VALID_RATIOS.has(rawRatio)
+        ? rawRatio
+        : defaultRatio
   const sceneNote =
     typeof body.sceneNote === 'string'
       ? body.sceneNote.replace(/\r\n?/g, '\n').trim().slice(0, 500)
@@ -614,7 +720,8 @@ generationRoutes.post('/', async (c) => {
         castImageIndices: [],
       }
       const hasPins = Boolean(localEditPayload.pins && localEditPayload.pins.length > 0)
-      if (resolvedLocal.alphaMask && !hasPins) {
+      const hasArrows = Boolean(localEditPayload.arrows && localEditPayload.arrows.length > 0)
+      if (resolvedLocal.alphaMask && !hasPins && !hasArrows) {
         nativeInpaint = {
           mask: resolvedLocal.alphaMask,
           prompt: localEditCompiled.nativeMaskPrompt,
@@ -622,8 +729,30 @@ generationRoutes.post('/', async (c) => {
       }
     } else {
       extractedSources = extractRecipeSources(recipe, user.id, stitchedR2Key, resolvedCastRefs)
-      if (generationMode === 'recipe' && extractedSources.refs.length === 0) {
-        return c.json({ error: { message: '请至少选择或上传 1 张参考图' } }, 400)
+      const needsSourceRef =
+        generationMode === 'recipe' ||
+        body.sourceKind === 'upscale' ||
+        body.sourceKind === 'cutout' ||
+        body.sourceKind === 'translate' ||
+        body.sourceKind === 'expand'
+      if (needsSourceRef && extractedSources.refs.length === 0) {
+        return c.json(
+          {
+            error: {
+              message:
+                body.sourceKind === 'upscale'
+                  ? '超分放大需要提供 1 张源图'
+                  : body.sourceKind === 'cutout'
+                    ? '透明抠图需要提供 1 张源图'
+                    : body.sourceKind === 'translate'
+                      ? '图内翻译需要提供 1 张源图'
+                      : body.sourceKind === 'expand'
+                        ? '智能扩图需要提供 1 张源图'
+                        : '请至少选择或上传 1 张参考图',
+            },
+          },
+          400
+        )
       }
     }
   } catch (err) {
@@ -749,6 +878,7 @@ generationRoutes.post('/', async (c) => {
   const primaryUsesStitchedSingle =
     generationMode === 'recipe' &&
     !textFallbackOnly &&
+    extractedSources.castImageIndices.length === 0 &&
     Boolean(extractedSources.stitched) &&
     isChannelStitchedSingleMode(primaryChannel, extractedSources.refs.length)
 
@@ -836,16 +966,36 @@ generationRoutes.post('/', async (c) => {
           }
         })()
 
-  const sourceKind: 'studio' | 'canvas' | 'extract' | 'kit' | undefined =
+  const sourceKind:
+    | 'studio'
+    | 'canvas'
+    | 'extract'
+    | 'kit'
+    | 'upscale'
+    | 'cutout'
+    | 'translate'
+    | 'expand'
+    | 'panorama'
+    | undefined =
     body.sourceKind === 'extract'
       ? 'extract'
       : body.sourceKind === 'kit'
         ? 'kit'
-        : body.sourceKind === 'canvas'
-          ? 'canvas'
-          : body.sourceKind === 'studio'
-            ? 'studio'
-            : undefined
+        : body.sourceKind === 'upscale'
+          ? 'upscale'
+          : body.sourceKind === 'cutout'
+            ? 'cutout'
+            : body.sourceKind === 'translate'
+              ? 'translate'
+              : body.sourceKind === 'expand'
+                ? 'expand'
+                : body.sourceKind === 'panorama'
+                  ? 'panorama'
+                  : body.sourceKind === 'canvas'
+                    ? 'canvas'
+                    : body.sourceKind === 'studio'
+                      ? 'studio'
+                      : undefined
   const extractLabel =
     typeof body.extractLabel === 'string' ? body.extractLabel.trim().slice(0, 48) : ''
   const kitLabel =
@@ -856,9 +1006,31 @@ generationRoutes.post('/', async (c) => {
       ? resolvedCastRefs.map((c) => `@${c.name}`).join(' ')
       : ''
 
+  const translateLangLabel = translateLang
+    ? IMAGE_TRANSLATE_LANGUAGES.find((l) => l.id === translateLang)?.label || translateLang
+    : ''
+
   const recipeSummary = localEditCompiled
-    ? `局部改图 · ${localEditCompiled.summary.replace(/\s+/g, ' ').slice(0, 48)}${localEditCompiled.summary.length > 48 ? '…' : ''}`
-    : sourceKind === 'extract'
+    ? `局部重绘 · ${localEditCompiled.summary.replace(/\s+/g, ' ').slice(0, 48)}${localEditCompiled.summary.length > 48 ? '…' : ''}`
+    : sourceKind === 'upscale'
+      ? kitLabel
+        ? `4K 超分 · ${kitLabel}`
+        : '4K 高清超分'
+      : sourceKind === 'cutout'
+        ? sceneNote
+          ? `透明抠图 · ${sceneNote.replace(/\s+/g, ' ').slice(0, 32)}`
+          : kitLabel
+            ? `透明抠图 · ${kitLabel}`
+            : '透明底抠图'
+        : sourceKind === 'translate'
+          ? `图内翻译（${translateLangLabel}）${kitLabel ? ` · ${kitLabel}` : ''}`
+          : sourceKind === 'expand'
+            ? `智能扩图（${aspectRatio === 'auto' ? '16:9' : aspectRatio}）${kitLabel ? ` · ${kitLabel}` : ''}`
+            : sourceKind === 'panorama'
+              ? sceneNote
+                ? `全景片场 · ${sceneNote.replace(/\s+/g, ' ').slice(0, 38)}${sceneNote.length > 38 ? '…' : ''}`
+                : '360° 全景片场'
+              : sourceKind === 'extract'
       ? extractLabel
         ? `拆图 · ${extractLabel}`
         : '拆图资产'
@@ -882,20 +1054,36 @@ generationRoutes.post('/', async (c) => {
   const snapshot: GenerationSnapshot = {
     generationMode: localEditPayload ? 'prompt' : generationMode,
     ...(sourceKind ? { sourceKind } : {}),
+    ...(transparentBackground ? { transparentBackground: true } : {}),
+    ...(translateLang ? { translateLang } : {}),
     ...(localEditCompiled
       ? {
           userPrompt: localEditCompiled.summary,
           localEdit: {
             summary: localEditCompiled.summary,
             ...(localEditPayload?.pins?.length ? { pinCount: localEditPayload.pins.length } : {}),
+            ...(localEditPayload?.arrows?.length ? { arrowCount: localEditPayload.arrows.length } : {}),
             ...(localEditPayload?.hasMaskStrokes ? { hasMaskStrokes: true } : {}),
           },
         }
-      : generationMode === 'prompt' && sourceKind !== 'extract' && sourceKind !== 'kit'
+      : generationMode === 'prompt' &&
+          sourceKind !== 'extract' &&
+          sourceKind !== 'kit' &&
+          sourceKind !== 'upscale' &&
+          sourceKind !== 'cutout' &&
+          sourceKind !== 'translate' &&
+          sourceKind !== 'expand' &&
+          sourceKind !== 'panorama'
         ? { userPrompt }
         : {}),
     ...(remixGalleryItemId ? { remixGalleryItemId } : {}),
-    recipe,
+    recipe:
+      sourceKind === 'panorama' && Array.isArray(recipe.extraImages)
+        ? {
+            ...recipe,
+            extraImages: recipe.extraImages.filter((img) => img.id !== 'panorama_2x1_template'),
+          }
+        : recipe,
     ...(resolvedCastRefs.length > 0 ? { castRefs: resolvedCastRefs } : {}),
     prompt: finalPrompt,
     stylePreset,
@@ -918,7 +1106,9 @@ generationRoutes.post('/', async (c) => {
     ? extractedSources.refs
     : primaryUsesStitchedSingle && extractedSources.stitched
       ? [extractedSources.stitched]
-      : platform.sendStitchedSheet && extractedSources.stitched
+      : platform.sendStitchedSheet &&
+          extractedSources.castImageIndices.length === 0 &&
+          extractedSources.stitched
         ? [...extractedSources.refs, extractedSources.stitched]
         : extractedSources.refs
 
@@ -994,6 +1184,7 @@ generationRoutes.post('/', async (c) => {
     requestOrigin,
     ...(stitchedR2Key ? { stitchedR2Key } : {}),
     ...(textFallbackOnly ? { textFallbackOnly: true } : {}),
+    ...(transparentBackground ? { transparentBackground: true } : {}),
     ...(localEditPayload
       ? { generationMode: 'prompt' as const, userPrompt: localEditCompiled?.summary || userPrompt, localEdit: localEditPayload }
       : generationMode === 'prompt'
@@ -1353,6 +1544,9 @@ generationRoutes.post('/', async (c) => {
             recipe,
             extractedSources,
             nativeInpaint,
+            transparentBackground,
+            isUpscale: sourceKind === 'upscale',
+            highThinking: sourceKind === 'translate' || Boolean(nativeInpaint),
             stylePreset,
             aspectRatio,
             stitchedR2Key,

@@ -1,8 +1,13 @@
 import { uploadReferenceFileApi } from '@/lib/apiClient'
-import type { LocalEditPayload, LocalEditPinPayload } from '../../shared/studio'
+import type {
+  LocalEditArrowPayload,
+  LocalEditPayload,
+  LocalEditPinPayload,
+} from '../../shared/studio'
 
 export const INPAINT_CIRCLED_NUMS = ['①', '②', '③', '④', '⑤', '⑥'] as const
 export const INPAINT_MAX_PINS = 6
+export const INPAINT_MAX_ARROWS = 4
 
 export interface InpaintStrokePath {
   mode: 'brush' | 'erase'
@@ -18,9 +23,18 @@ export interface InpaintEditPin {
   note: string
 }
 
+export interface InpaintMoveArrow {
+  id: string
+  fromNx: number
+  fromNy: number
+  toNx: number
+  toNy: number
+}
+
 export interface InpaintUndoSnapshot {
   strokes: InpaintStrokePath[]
   pins: InpaintEditPin[]
+  arrows?: InpaintMoveArrow[]
 }
 
 /** 面向用户的干净自然语言局部修改摘要（不含“涂抹区域修改：…，其余区域保持一致”等机器前缀） */
@@ -143,17 +157,18 @@ export function redrawInpaintMaskFromSnapshot(
 /**
  * 合成干净的视觉位置引导图（供多模态模型精准定位；严禁添加左上角文字水印，杜绝模型将提示条抄进成图）。
  */
-export async function renderAnnotatedGuideBlob(params: {
+export function renderAnnotatedGuideBlob(params: {
   imgEl: HTMLImageElement
   maskCanvas: HTMLCanvasElement | null
   hasVisibleMask: boolean
   pins: ReadonlyArray<InpaintEditPin>
+  arrows?: ReadonlyArray<InpaintMoveArrow>
 }): Promise<Blob | null> {
-  const { imgEl, maskCanvas, hasVisibleMask, pins } = params
+  const { imgEl, maskCanvas, hasVisibleMask, pins, arrows = [] } = params
   if (!imgEl.complete || imgEl.naturalWidth === 0) {
     throw new Error('原图尚未加载完成，请稍后重试')
   }
-  if (!hasVisibleMask && pins.length === 0) return null
+  if (!hasVisibleMask && pins.length === 0 && arrows.length === 0) return Promise.resolve(null)
 
   const natW = imgEl.naturalWidth
   const natH = imgEl.naturalHeight
@@ -166,7 +181,7 @@ export async function renderAnnotatedGuideBlob(params: {
   offscreen.width = outW
   offscreen.height = outH
   const ctx = offscreen.getContext('2d')
-  if (!ctx) return null
+  if (!ctx) return Promise.resolve(null)
 
   ctx.drawImage(imgEl, 0, 0, outW, outH)
 
@@ -207,8 +222,68 @@ export async function renderAnnotatedGuideBlob(params: {
     })
   }
 
+  // 绘制高对比度蓝色虚线移位箭头（起点圆圈 + 虚线连杆 + 实心箭头，供模型精准识别搬移起点与落点）
+  if (arrows.length > 0) {
+    const unit = Math.max(4, Math.round(Math.min(outW, outH) * 0.007))
+    arrows.forEach((arrow) => {
+      const x1 = arrow.fromNx * outW
+      const y1 = arrow.fromNy * outH
+      const x2 = arrow.toNx * outW
+      const y2 = arrow.toNy * outH
+      const angle = Math.atan2(y2 - y1, x2 - x1)
+      const headLen = Math.max(18, unit * 3.8)
+
+      ctx.save()
+      // 白色外描边增强深/浅底对比
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
+      ctx.lineWidth = unit + 5
+      ctx.setLineDash([unit * 2.6, unit * 1.8])
+      ctx.beginPath()
+      ctx.moveTo(x1, y1)
+      ctx.lineTo(x2, y2)
+      ctx.stroke()
+
+      ctx.strokeStyle = '#2563EB'
+      ctx.lineWidth = unit
+      ctx.beginPath()
+      ctx.moveTo(x1, y1)
+      ctx.lineTo(x2, y2)
+      ctx.stroke()
+
+      ctx.setLineDash([])
+      // 起点定位圈
+      ctx.beginPath()
+      ctx.arc(x1, y1, unit * 1.6 + 2.5, 0, Math.PI * 2)
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.95)'
+      ctx.fill()
+      ctx.beginPath()
+      ctx.arc(x1, y1, unit * 1.6, 0, Math.PI * 2)
+      ctx.fillStyle = '#2563EB'
+      ctx.fill()
+
+      // 终点实心箭头
+      const ax1 = x2 - headLen * Math.cos(angle - Math.PI / 6)
+      const ay1 = y2 - headLen * Math.sin(angle - Math.PI / 6)
+      const ax2 = x2 - headLen * Math.cos(angle + Math.PI / 6)
+      const ay2 = y2 - headLen * Math.sin(angle + Math.PI / 6)
+      ctx.beginPath()
+      ctx.moveTo(x2, y2)
+      ctx.lineTo(ax1, ay1)
+      ctx.lineTo(ax2, ay2)
+      ctx.closePath()
+      ctx.lineWidth = 4
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'
+      ctx.stroke()
+      ctx.fillStyle = '#2563EB'
+      ctx.fill()
+      ctx.restore()
+    })
+  }
+
   return new Promise((resolve) => {
-    offscreen.toBlob((blob) => resolve(blob), 'image/png')
+    offscreen.toBlob((blob) => resolve(blob), 'image/jpeg', 0.88)
   })
 }
 
@@ -242,7 +317,7 @@ export async function renderNativeAlphaMaskBlob(params: {
   offscreen.width = outW
   offscreen.height = outH
   const ctx = offscreen.getContext('2d')
-  if (!ctx) return null
+  if (!ctx) return Promise.resolve(null)
 
   // 全不透明底色，再用 destination-out 抠出全透明编辑洞
   ctx.fillStyle = '#000000'
@@ -289,19 +364,20 @@ export async function prepareLocalEditPayload(params: {
   maskCanvas: HTMLCanvasElement | null
   hasVisibleMask: boolean
   pins: ReadonlyArray<InpaintEditPin>
+  arrows?: ReadonlyArray<InpaintMoveArrow>
   instruction: string
 }): Promise<LocalEditPayload> {
-  const { sourceUrl, imgEl, maskCanvas, hasVisibleMask, pins, instruction } = params
+  const { sourceUrl, imgEl, maskCanvas, hasVisibleMask, pins, arrows = [], instruction } = params
   const natW = imgEl.naturalWidth || 1024
   const natH = imgEl.naturalHeight || 1024
   const sourceR2Key = sourceUrl.startsWith('/api/files/')
     ? sourceUrl.slice('/api/files/'.length)
     : undefined
 
-  // 纯涂抹且无图钉时同时生成原生透明通道 Mask，支持 OpenAI /images/edits 像素级锁定
-  const shouldExportAlphaMask = hasVisibleMask && pins.length === 0
+  // 纯涂抹且无图钉/移位箭头时同时生成原生透明通道 Mask，支持像素级锁定
+  const shouldExportAlphaMask = hasVisibleMask && pins.length === 0 && arrows.length === 0
   const [guideBlob, alphaMaskBlob] = await Promise.all([
-    renderAnnotatedGuideBlob({ imgEl, maskCanvas, hasVisibleMask, pins }),
+    renderAnnotatedGuideBlob({ imgEl, maskCanvas, hasVisibleMask, pins, arrows }),
     shouldExportAlphaMask
       ? renderNativeAlphaMaskBlob({ imgEl, maskCanvas, hasVisibleMask })
       : Promise.resolve(null),
@@ -312,7 +388,7 @@ export async function prepareLocalEditPayload(params: {
     guideBlob
       ? uploadReferenceFileApi({
           file: guideBlob,
-          filename: `inpaint-guide-${stamp}.png`,
+          filename: `inpaint-guide-${stamp}.jpg`,
           purpose: 'extra',
           width: natW,
           height: natH,
@@ -338,6 +414,14 @@ export async function prepareLocalEditPayload(params: {
     }))
     .filter((p) => p.note.length > 0)
 
+  const normalizedArrows: LocalEditArrowPayload[] = arrows.slice(0, INPAINT_MAX_ARROWS).map((a, idx) => ({
+    index: idx + 1,
+    fromNx: Number(a.fromNx.toFixed(4)),
+    fromNy: Number(a.fromNy.toFixed(4)),
+    toNx: Number(a.toNx.toFixed(4)),
+    toNy: Number(a.toNy.toFixed(4)),
+  }))
+
   return {
     sourceUrl,
     ...(sourceR2Key ? { sourceR2Key } : {}),
@@ -345,6 +429,7 @@ export async function prepareLocalEditPayload(params: {
     ...(uploadedAlphaMask ? { alphaMaskR2Key: uploadedAlphaMask.r2Key } : {}),
     instruction: instruction.trim(),
     ...(normalizedPins.length > 0 ? { pins: normalizedPins } : {}),
+    ...(normalizedArrows.length > 0 ? { arrows: normalizedArrows } : {}),
     hasMaskStrokes: hasVisibleMask,
   }
 }

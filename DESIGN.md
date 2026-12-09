@@ -144,7 +144,7 @@ Full: .impeccable/design-full.md (read a section when you need its detail)
 
 ## Cross-Page Consistency Rules
 
-- **单一命名与图标源**：所有页面名称与入口图标以 `src/components/layout/nav.ts` 为唯一真相源（首页 `HomeIcon`、画廊 `ImagesIcon`、创作台 `SparklesIcon`、工坊：逆向拆图 / 局部改图 / 角色设定 / 表情包 / 多人合影 / 无限画布、素材库：姿势库 / 服装库 / 人像库 / 盲盒抽卡、我的：我的作品 / 我的演员卡 / 我的素材），导航栏、移动端抽屉、命令面板、页签 `staticData.title` 与站内跳转按钮必须保持一致。
+- **单一命名与图标源**：所有页面名称与入口图标以 `src/components/layout/nav.ts` 为唯一真相源（首页 `HomeIcon`、画廊 `ImagesIcon`、创作台 `SparklesIcon`、工坊：逆向拆图 / 图片精修 / 角色设定 / 表情包 / 多人合影 / 全景片场 / 无限画布、素材库：姿势库 / 服装库 / 人像库 / 盲盒抽卡、我的：我的作品 / 我的演员卡 / 我的素材），导航栏、移动端抽屉、命令面板、页签 `staticData.title` 与站内跳转按钮必须保持一致。
 - **精灵模型名称公开规范**：所有用户端精灵与模型选择器以 `shared/studio.ts` 的 `PROVIDER_MODEL_LABELS` 为唯一真相源（脚下单行短名 `GPT` / `Grok` / `Banana` / `Muse` / `Seedream`；系列全称 `GPT Image` / `Grok Imagine` / `Nano Banana` / `Muse` / `Seedream`，与画廊徽章保持 1:1 统一）；继续隐藏旧画师花名与底层上游技术模型 ID。
 - **工作台与工具页 `<h1>` 标尺**：统一使用 `.ed-display-serif text-3xl text-foreground sm:text-[38px]`（图库页 `sm:text-[40px]`），不额外叠加 `font-bold` 或伪斜体。
 - **生图主按钮积分格式**：统一写成「动作 · X 积分」（有数量时为「动作（N 项）· X 积分」），且仅在主生成按钮展示单次积分。

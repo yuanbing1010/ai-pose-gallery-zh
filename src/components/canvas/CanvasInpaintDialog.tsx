@@ -3,6 +3,7 @@ import {
   EraserIcon,
   LoaderCircleIcon,
   MapPinIcon,
+  MoveUpRightIcon,
   Paintbrush2Icon,
   RotateCcwIcon,
   SparklesIcon,
@@ -18,9 +19,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { HexColorInsertChip } from '@/components/common/HexColorInsertChip'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import {
+  INPAINT_MAX_ARROWS,
   INPAINT_MAX_PINS,
   buildCleanLocalEditSummary,
   checkMaskCanvasHasAlpha,
@@ -29,6 +32,7 @@ import {
   redrawInpaintMaskFromSnapshot,
   snapshotInpaintMaskCanvas,
   type InpaintEditPin,
+  type InpaintMoveArrow,
   type InpaintStrokePath,
   type InpaintUndoSnapshot,
 } from '@/lib/inpaintCanvas'
@@ -85,12 +89,12 @@ export interface LocalInpaintDialogProps {
 
 export function LocalInpaintDialog({
   imageUrl,
-  title = '局部改图',
+  title = '局部重绘',
   open,
   isAuthenticated,
   creditCost,
   secondaryLabel = '带入创作台微调',
-  primaryLabel = '立即局部改图',
+  primaryLabel = '立即局部重绘',
   onBeforeUpload,
   onRequireAuth,
   onOpenChange,
@@ -104,11 +108,14 @@ export function LocalInpaintDialog({
   const activeStrokeRef = useRef<StrokePath | null>(null)
   const draggingPinIdRef = useRef<string | null>(null)
   const pinDragSnapshotRef = useRef<{ pinId: string; nx: number; ny: number; snapshot: InpaintUndoSnapshot } | null>(null)
+  const arrowStartRef = useRef<{ nx: number; ny: number } | null>(null)
 
-  const [tool, setTool] = useState<'pin' | 'brush' | 'erase'>('brush')
+  const [tool, setTool] = useState<'pin' | 'brush' | 'erase' | 'arrow'>('brush')
   const [brushSize, setBrushSize] = useState(38)
   const [strokes, setStrokes] = useState<StrokePath[]>([])
   const [pins, setPins] = useState<EditPin[]>([])
+  const [arrows, setArrows] = useState<InpaintMoveArrow[]>([])
+  const [draftArrow, setDraftArrow] = useState<Omit<InpaintMoveArrow, 'id'> | null>(null)
   const [undoStack, setUndoStack] = useState<InpaintUndoSnapshot[]>([])
   const [hasVisibleMask, setHasVisibleMask] = useState(false)
   const [activePinId, setActivePinId] = useState<string | null>(null)
@@ -136,6 +143,9 @@ export function LocalInpaintDialog({
   const resetAllAnnotations = () => {
     setStrokes([])
     setPins([])
+    setArrows([])
+    setDraftArrow(null)
+    arrowStartRef.current = null
     setUndoStack([])
     setHasVisibleMask(false)
     setActivePinId(null)
@@ -151,6 +161,8 @@ export function LocalInpaintDialog({
     setPrevNonNullUrl(imageUrl)
     setStrokes([])
     setPins([])
+    setArrows([])
+    setDraftArrow(null)
     setUndoStack([])
     setHasVisibleMask(false)
     setActivePinId(null)
@@ -220,13 +232,20 @@ export function LocalInpaintDialog({
     }
   }
 
-  const pushUndoSnapshot = (currStrokes: StrokePath[], currPins: EditPin[]) => {
-    setUndoStack((prev) => [...prev.slice(-39), { strokes: currStrokes, pins: currPins }])
+  const pushUndoSnapshot = (
+    currStrokes: StrokePath[],
+    currPins: EditPin[],
+    currArrows: InpaintMoveArrow[] = arrows
+  ) => {
+    setUndoStack((prev) => [
+      ...prev.slice(-39),
+      { strokes: currStrokes, pins: currPins, arrows: currArrows },
+    ])
   }
 
   const updateBrushRingDom = (xPx: number, yPx: number, rectW: number) => {
     const ring = brushRingRef.current
-    if (!ring || tool === 'pin') return
+    if (!ring || tool === 'pin' || tool === 'arrow') return
     const scaleFactor = Math.max(0.6, imgSize.w / 640)
     const strokeDia = Math.round(brushSize * scaleFactor)
     const displayDia = Math.max(8, Math.round((strokeDia / Math.max(1, imgSize.w)) * rectW))
@@ -252,9 +271,22 @@ export function LocalInpaintDialog({
       }
       playBrassDialTick()
       const nextId = `pin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-      pushUndoSnapshot(strokes, pins)
+      pushUndoSnapshot(strokes, pins, arrows)
       setPins((prev) => [...prev, { id: nextId, nx: pt.nx, ny: pt.ny, note: '' }])
       setActivePinId(nextId)
+      return
+    }
+
+    if (tool === 'arrow') {
+      if (arrows.length >= INPAINT_MAX_ARROWS) {
+        toast.info(`单次最多绘制 ${INPAINT_MAX_ARROWS} 条移位箭头`)
+        return
+      }
+      if (activePointerIdRef.current !== null) return
+      activePointerIdRef.current = e.pointerId
+      e.currentTarget.setPointerCapture(e.pointerId)
+      arrowStartRef.current = { nx: pt.nx, ny: pt.ny }
+      setDraftArrow({ fromNx: pt.nx, fromNy: pt.ny, toNx: pt.nx, toNy: pt.ny })
       return
     }
 
@@ -278,11 +310,20 @@ export function LocalInpaintDialog({
 
   const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const pt = getNormalizedPoint(e.clientX, e.clientY)
-    if (tool !== 'pin') {
+    if (tool !== 'pin' && tool !== 'arrow') {
       updateBrushRingDom(pt.xPx, pt.yPx, pt.rectW)
     }
 
     if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return
+    if (arrowStartRef.current) {
+      setDraftArrow({
+        fromNx: arrowStartRef.current.nx,
+        fromNy: arrowStartRef.current.ny,
+        toNx: pt.nx,
+        toNy: pt.ny,
+      })
+      return
+    }
     const current = activeStrokeRef.current
     if (!current) return
     const lastPt = current.points[current.points.length - 1]
@@ -304,6 +345,22 @@ export function LocalInpaintDialog({
       return
     }
     activePointerIdRef.current = null
+    if (arrowStartRef.current) {
+      const start = arrowStartRef.current
+      arrowStartRef.current = null
+      const endPt = e ? getNormalizedPoint(e.clientX, e.clientY) : null
+      setDraftArrow(null)
+      if (endPt && Math.hypot(endPt.nx - start.nx, endPt.ny - start.ny) >= 0.03) {
+        playBrassDialTick()
+        const nextId = `arrow_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+        pushUndoSnapshot(strokes, pins, arrows)
+        setArrows((prev) => [
+          ...prev,
+          { id: nextId, fromNx: start.nx, fromNy: start.ny, toNx: endPt.nx, toNy: endPt.ny },
+        ])
+      }
+      return
+    }
     const finished = activeStrokeRef.current
     if (!finished) return
     activeStrokeRef.current = null
@@ -327,7 +384,7 @@ export function LocalInpaintDialog({
         pinId,
         nx: targetPin.nx,
         ny: targetPin.ny,
-        snapshot: { strokes, pins },
+        snapshot: { strokes, pins, arrows },
       }
     }
     setActivePinId(pinId)
@@ -379,7 +436,11 @@ export function LocalInpaintDialog({
         finalNy !== undefined &&
         (Math.abs(finalNx - dragSnap.nx) > 0.002 || Math.abs(finalNy - dragSnap.ny) > 0.002)
       ) {
-        pushUndoSnapshot(dragSnap.snapshot.strokes, dragSnap.snapshot.pins)
+        pushUndoSnapshot(
+          dragSnap.snapshot.strokes,
+          dragSnap.snapshot.pins,
+          dragSnap.snapshot.arrows ?? arrows
+        )
       }
     }
   }
@@ -388,9 +449,10 @@ export function LocalInpaintDialog({
     if (!imageUrl || imgLoadError) return
     const hasStrokes = hasVisibleMask
     const hasPins = pins.length > 0
+    const hasArrows = arrows.length > 0
 
-    if (!hasStrokes && !hasPins) {
-      toast.error('请先在图上点击打图钉，或涂抹要修改的局部区域')
+    if (!hasStrokes && !hasPins && !hasArrows) {
+      toast.error('请先在图上涂抹区域、打图钉，或拖拽绘制移位箭头')
       return
     }
     const emptyPinIndices = pins
@@ -402,15 +464,16 @@ export function LocalInpaintDialog({
       toast.error(`请为图钉 ${emptyPinIndices.join('、')} 填写修改内容，或移除多余图钉`)
       return
     }
-    if (hasStrokes && !hasPins && !instruction.trim()) {
+    if (hasStrokes && !hasPins && !hasArrows && !instruction.trim()) {
       toast.error('请输入涂抹区域的局部修改要求')
       return
     }
 
-    const cleanSummary = buildCleanLocalEditSummary({
-      pins,
-      brushInstruction: instruction,
-    })
+    const cleanSummary =
+      buildCleanLocalEditSummary({
+        pins,
+        brushInstruction: instruction,
+      }) || (hasArrows ? `物体移位（${arrows.length} 处）` : '')
     if (!cleanSummary) {
       toast.error('请输入局部修改内容')
       return
@@ -437,6 +500,7 @@ export function LocalInpaintDialog({
         maskCanvas: overlayCanvasRef.current,
         hasVisibleMask: hasStrokes,
         pins,
+        arrows,
         instruction,
       })
 
@@ -460,7 +524,7 @@ export function LocalInpaintDialog({
   }
 
   const canUndo = undoStack.length > 0
-  const hasAnyMark = hasVisibleMask || strokes.length > 0 || pins.length > 0
+  const hasAnyMark = hasVisibleMask || strokes.length > 0 || pins.length > 0 || arrows.length > 0
 
   const handleShortcutKeyDown = useEffectEvent((e: KeyboardEvent) => {
     if (!open || submitting) return
@@ -478,6 +542,7 @@ export function LocalInpaintDialog({
       setUndoStack((prev) => prev.slice(0, -1))
       setStrokes(prevSnap.strokes)
       setPins(prevSnap.pins)
+      setArrows(prevSnap.arrows ?? [])
       setActivePinId((curr) =>
         curr && prevSnap.pins.some((p) => p.id === curr) ? curr : null
       )
@@ -502,7 +567,7 @@ export function LocalInpaintDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
             <Paintbrush2Icon className="size-4 text-[#D9381E]" />
-            <span>{title.includes('局部改图') ? title : `${title} · 局部改图`}</span>
+            <span>{title.includes('局部重绘') ? title : `${title} · 局部重绘`}</span>
           </DialogTitle>
           <DialogDescription className="text-xs">
             点击画面添加编号图钉并拖动定位，或使用涂抹画笔圈出需要调整的局部区域。
@@ -517,6 +582,7 @@ export function LocalInpaintDialog({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
+                    title="涂抹选区：自由圈选任意区域，纯涂抹可严格锁定周边像素"
                     onClick={() => {
                       playMechanicalSwitch(1.02)
                       setTool('brush')
@@ -533,6 +599,7 @@ export function LocalInpaintDialog({
                   </button>
                   <button
                     type="button"
+                    title="打图钉：点选完整物体自动识别轮廓，支持一次改多处"
                     onClick={() => {
                       playMechanicalSwitch(1.06)
                       setTool('pin')
@@ -547,6 +614,24 @@ export function LocalInpaintDialog({
                   >
                     <MapPinIcon className="size-3.5" />
                     <span>图钉 ({pins.length}/{MAX_PINS})</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="移位箭头：按住物体拖拽到目标位置，自动移动并补全原位背景"
+                    onClick={() => {
+                      playMechanicalSwitch(1.08)
+                      setTool('arrow')
+                      hideBrushRing()
+                    }}
+                    className={cn(
+                      'inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors',
+                      tool === 'arrow'
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                    )}
+                  >
+                    <MoveUpRightIcon className="size-3.5" />
+                    <span>{arrows.length > 0 ? `移位 (${arrows.length})` : '移位'}</span>
                   </button>
                   <button
                     type="button"
@@ -566,7 +651,7 @@ export function LocalInpaintDialog({
                   </button>
                 </div>
 
-                {tool !== 'pin' && (
+                {tool !== 'pin' && tool !== 'arrow' && (
                   <label className="flex items-center gap-2 text-xs text-muted-foreground">
                     <span className="font-mono">{brushSize}px</span>
                     <input
@@ -592,6 +677,7 @@ export function LocalInpaintDialog({
                       setUndoStack((prev) => prev.slice(0, -1))
                       setStrokes(prevSnap.strokes)
                       setPins(prevSnap.pins)
+                      setArrows(prevSnap.arrows ?? [])
                       setActivePinId((curr) =>
                         curr && prevSnap.pins.some((p) => p.id === curr) ? curr : null
                       )
@@ -608,6 +694,8 @@ export function LocalInpaintDialog({
                     onClick={() => {
                       setStrokes([])
                       setPins([])
+                      setArrows([])
+                      setDraftArrow(null)
                       setUndoStack([])
                       setHasVisibleMask(false)
                       setActivePinId(null)
@@ -694,6 +782,88 @@ export function LocalInpaintDialog({
                           : 'border-dashed border-foreground bg-background/20 shadow-[0_0_0_1px_rgba(255,255,255,0.65)]'
                       )}
                     />
+
+                    {/* 蓝色虚线移位箭头浮层 */}
+                    {(arrows.length > 0 || draftArrow) && (
+                      <svg
+                        viewBox="0 0 1000 1000"
+                        preserveAspectRatio="none"
+                        className="pointer-events-none absolute inset-0 z-15 size-full"
+                      >
+                        <defs>
+                          <marker
+                            id="canvas-inpaint-move-arrowhead"
+                            markerWidth="10"
+                            markerHeight="10"
+                            refX="7"
+                            refY="5"
+                            orient="auto"
+                          >
+                            <path d="M0,1 L9,5 L0,9 Z" fill="#2563EB" stroke="#FFFFFF" strokeWidth="1" />
+                          </marker>
+                        </defs>
+                        {[
+                          ...arrows.map((a) => ({ ...a, draft: false })),
+                          ...(draftArrow ? [{ id: 'draft', ...draftArrow, draft: true }] : []),
+                        ].map((arrow) => (
+                          <g key={arrow.id} opacity={arrow.draft ? 0.85 : 1}>
+                            <line
+                              x1={arrow.fromNx * 1000}
+                              y1={arrow.fromNy * 1000}
+                              x2={arrow.toNx * 1000}
+                              y2={arrow.toNy * 1000}
+                              stroke="#FFFFFF"
+                              strokeWidth="9"
+                              strokeDasharray="16 10"
+                              strokeLinecap="round"
+                            />
+                            <line
+                              x1={arrow.fromNx * 1000}
+                              y1={arrow.fromNy * 1000}
+                              x2={arrow.toNx * 1000}
+                              y2={arrow.toNy * 1000}
+                              stroke="#2563EB"
+                              strokeWidth="5"
+                              strokeDasharray="16 10"
+                              strokeLinecap="round"
+                              markerEnd="url(#canvas-inpaint-move-arrowhead)"
+                            />
+                            <circle
+                              cx={arrow.fromNx * 1000}
+                              cy={arrow.fromNy * 1000}
+                              r="11"
+                              fill="#2563EB"
+                              stroke="#FFFFFF"
+                              strokeWidth="3"
+                            />
+                          </g>
+                        ))}
+                      </svg>
+                    )}
+                    {arrows.map((arrow, idx) => (
+                      <button
+                        key={`del-${arrow.id}`}
+                        type="button"
+                        aria-label={`移除移位箭头 ${idx + 1}`}
+                        title="点击移除该移位箭头"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          playMechanicalSwitch(0.84)
+                          pushUndoSnapshot(strokes, pins, arrows)
+                          setArrows((prev) => prev.filter((a) => a.id !== arrow.id))
+                        }}
+                        style={{
+                          left: `${((arrow.fromNx + arrow.toNx) / 2) * 100}%`,
+                          top: `${((arrow.fromNy + arrow.toNy) / 2) * 100}%`,
+                        }}
+                        className={cn(
+                          'absolute z-25 flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white bg-[#2563EB] text-white shadow-sm transition-transform hover:scale-115 hover:bg-destructive',
+                          tool !== 'arrow' && 'pointer-events-none opacity-75'
+                        )}
+                      >
+                        <XIcon className="size-3" />
+                      </button>
+                    ))}
 
                     {/* 可拖动编号图钉浮标 */}
                     {pins.map((pin, idx) => {
@@ -792,9 +962,36 @@ export function LocalInpaintDialog({
 
                 {/* 涂抹区域或整体补充说明 */}
                 <div className="space-y-1.5">
-                  <label htmlFor="inpaint-instruction" className="text-xs font-bold text-foreground">
-                    {pins.length > 0 ? '补充修改说明' : '局部修改说明'}
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="inpaint-instruction" className="text-xs font-bold text-foreground">
+                      {pins.length > 0 ? '补充修改说明' : '局部修改说明'}
+                    </label>
+                    <HexColorInsertChip
+                      disabled={submitting || imgLoadError}
+                      onInsertHex={(hex) => {
+                        if (pins.length > 0 && !hasVisibleMask) {
+                          const targetPin =
+                            pins.find((p) => p.id === activePinId) ?? pins[pins.length - 1]
+                          if (targetPin) {
+                            setPins((prev) =>
+                              prev.map((p) =>
+                                p.id === targetPin.id
+                                  ? {
+                                      ...p,
+                                      note: p.note.trim() ? `${p.note.trim()}（${hex}）` : `${hex} 色`,
+                                    }
+                                  : p
+                              )
+                            )
+                            return
+                          }
+                        }
+                        setInstruction((prev) =>
+                          prev.trim() ? `${prev.trim()}（${hex}）` : `改为 ${hex} 色`
+                        )
+                      }}
+                    />
+                  </div>
                   <Textarea
                     id="inpaint-instruction"
                     value={instruction}
@@ -874,7 +1071,7 @@ export function CanvasInpaintDialog({
   return (
     <LocalInpaintDialog
       imageUrl={node?.resultUrl ?? null}
-      title={node?.title || '局部改图'}
+      title={node?.title || '局部重绘'}
       open={open}
       isAuthenticated={isAuthenticated}
       creditCost={creditCost}

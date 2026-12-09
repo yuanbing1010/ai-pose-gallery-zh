@@ -25,6 +25,7 @@ import {
   ImageIcon,
   ImageOffIcon,
   InfoIcon,
+  LayersIcon,
   Link2Icon,
   LoaderCircleIcon,
   LogInIcon,
@@ -38,6 +39,7 @@ import {
   SendIcon,
   SmileIcon,
   SparklesIcon,
+  TypeIcon,
   UngroupIcon,
   UsersIcon,
   UsersRoundIcon,
@@ -151,6 +153,8 @@ export interface CanvasNodeCardProps {
   onCycleTextPreset: (node: CanvasTextNode) => void
   onSpawnImageFromNode: (sourceNode: CanvasNode) => void
   onSpawnBranchesFromNode: (sourceNode: CanvasImageNode) => void
+  onDecomposeLayersFromNode?: (sourceNode: CanvasImageNode | CanvasAssetNode) => void
+  onOpenLayeredSvgFromNode?: (sourceNode: CanvasImageNode | CanvasAssetNode) => void
   onRunImageNode: (node: CanvasImageNode) => void
   onCancelImageNode: (nodeId: string) => void
   onUngroupNode: (groupId: string) => void
@@ -325,6 +329,8 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   onCycleTextPreset,
   onSpawnImageFromNode,
   onSpawnBranchesFromNode,
+  onDecomposeLayersFromNode,
+  onOpenLayeredSvgFromNode,
   onRunImageNode,
   onCancelImageNode,
   onUngroupNode,
@@ -1305,8 +1311,8 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                 </button>
                 <button
                   type="button"
-                  title="局部改图"
-                  aria-label="局部改图"
+                  title="局部重绘"
+                  aria-label="局部重绘"
                   onClick={() => onOpenInpaint(imgNode)}
                   className="flex size-7 cursor-pointer items-center justify-center rounded-full text-[#C42F16] hover:bg-secondary dark:text-[#FF8A75] dark:hover:bg-white/15"
                 >
@@ -1345,6 +1351,24 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                       <GitBranchIcon className="mr-2 size-3.5 text-muted-foreground" />
                       <span>衍生 3 路分支</span>
                     </DropdownMenuItem>
+                    {onDecomposeLayersFromNode && (
+                      <DropdownMenuItem
+                        onClick={() => onDecomposeLayersFromNode(imgNode)}
+                        className="cursor-pointer rounded-lg text-xs"
+                      >
+                        <LayersIcon className="mr-2 size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                        <span>拆分图层</span>
+                      </DropdownMenuItem>
+                    )}
+                    {onOpenLayeredSvgFromNode && (
+                      <DropdownMenuItem
+                        onClick={() => onOpenLayeredSvgFromNode(imgNode)}
+                        className="cursor-pointer rounded-lg text-xs"
+                      >
+                        <TypeIcon className="mr-2 size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
+                        <span>活字 SVG</span>
+                      </DropdownMenuItem>
+                    )}
                     {imgNode.resultJob && (
                       <DropdownMenuItem
                         onClick={() => onPublishJob(imgNode.resultJob!)}

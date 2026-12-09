@@ -271,6 +271,8 @@ function StudioPage() {
   const openedRouteWorksRef = useRef(false)
   const isMobile = useIsMobile()
   const [shutterTick, setShutterTick] = useState(0)
+  const [transparentBackground, setTransparentBackground] = useState(false)
+  const [batchCount, setBatchCount] = useState<1 | 2 | 4>(1)
   const [castLookOverrides, setCastLookOverrides] = useState<Record<string, string | null>>({})
 
   const charactersQuery = useQuery({
@@ -524,7 +526,10 @@ function StudioPage() {
     activeProviderInfo,
     selectedProfileByProvider[selectedProvider]
   )
-  const activeProfileResolutions = activeProfile?.resolutions || []
+  const supportsTransparentBackground = Boolean(activeProfile?.supportsTransparentBackground)
+  const activeProfileResolutions = (activeProfile?.resolutions || []).filter(
+    (r) => r.resolution !== '8K'
+  )
   const activeResolution = resolveActiveProfileResolution(
     activeProfile,
     activeProfile ? selectedResolutionByProfile[activeProfile.profileId] : undefined
@@ -715,6 +720,7 @@ function StudioPage() {
   const isDrawingStage =
     liveStage === 'generating' || liveStage === 'text_generating' || liveStage === 'retrying'
   const effectiveProgressPercent = effectiveProgress?.percent ?? null
+  const partialPreviewUrl = effectiveProgress?.partialImageUrl || null
 
   useEffect(() => {
     if (user && !isSubmitting) {
@@ -1557,7 +1563,7 @@ function StudioPage() {
       return false
     }
     if (item.snapshot?.localEdit) {
-      toast.info('局部改图作品未保存涂抹蒙版与图钉坐标，可点「局部改图」或「设为参考」继续编辑')
+      toast.info('局部重绘作品未保存涂抹蒙版与图钉坐标，可点「局部重绘」或「设为参考」继续编辑')
       return false
     }
     if (!item.snapshot?.recipe) {
@@ -1695,7 +1701,7 @@ function StudioPage() {
       return
     }
     if (item.snapshot?.localEdit) {
-      toast.info('局部改图作品不支持整图重新生成，请点「局部改图」继续微调')
+      toast.info('局部重绘作品不支持整图重新生成，请点「局部重绘」继续微调')
       return
     }
     if (!user) {
@@ -1784,8 +1790,20 @@ function StudioPage() {
       setGalleryModalOpen(true)
       return
     }
-    if (user.creditBalance < activeCost) {
-      toast.error(`积分不足（需要 ${activeCost} 积分，当前 ${user.creditBalance} 积分）`)
+    const effectiveBatch: 1 | 2 | 4 = inpaintActive ? 1 : batchCount
+    const effectiveBatchCost = activeCost * effectiveBatch
+    const remainingQueueSlots = Math.max(
+      0,
+      queueCfg.maxUserConcurrency + queueCfg.maxUserQueuedJobs - activeJobsCount
+    )
+    if (effectiveBatch > 1 && remainingQueueSlots < effectiveBatch) {
+      toast.error(
+        `当前个人剩余并发与排队槽位仅 ${remainingQueueSlots} 个，不足以一次发起 ${effectiveBatch} 张，请稍候或改选 1 张`
+      )
+      return
+    }
+    if (user.creditBalance < effectiveBatchCost) {
+      toast.error(`积分不足（需要 ${effectiveBatchCost} 积分，当前 ${user.creditBalance} 积分）`)
       openAccountModal('redeem')
       return
     }
@@ -1805,6 +1823,10 @@ function StudioPage() {
     }
     const genOpts = {
       ...opts,
+      ...(effectiveBatch > 1 ? { batchCount: effectiveBatch } : {}),
+      ...(supportsTransparentBackground && transparentBackground
+        ? { transparentBackground: true }
+        : {}),
       ...(castRefsPayload.length > 0 ? { castRefs: castRefsPayload } : {}),
     }
     setDeliveryState(null)
@@ -1863,7 +1885,10 @@ function StudioPage() {
     setStyleModalOpen(true)
   }, [])
 
-  const insufficientCredits = Boolean(user && activeProviderReady && user.creditBalance < activeCost)
+  const effectiveBatchForCost: 1 | 2 | 4 = inpaintActive ? 1 : batchCount
+  const insufficientCredits = Boolean(
+    user && activeProviderReady && user.creditBalance < activeCost * effectiveBatchForCost
+  )
 
   const handleMoveToBackground = () => {
     launchArtistReturnHome({
@@ -2060,6 +2085,12 @@ function StudioPage() {
     openStylePicker,
     aspectRatio,
     setAspectRatio,
+    batchCount,
+    setBatchCount,
+    transparentBackground: supportsTransparentBackground && transparentBackground,
+    setTransparentBackground,
+    supportsTransparentBackground,
+    partialPreviewUrl,
     promptAspectRatioEnabled,
     setPromptAspectRatioEnabled,
     promptResolutionEnabled,
@@ -2144,7 +2175,7 @@ function StudioPage() {
     ),
     openLocalInpaintModal: () => {
       if (!user) {
-        toast.info('请先登录后使用局部改图')
+        toast.info('请先登录后使用局部重绘')
         openAuthModal('login')
         return
       }
@@ -2167,7 +2198,7 @@ function StudioPage() {
       }
       if (!editCompat.compatible) {
         toast.error(
-          editCompat.incompatibleReason || '当前画笔不支持局部改图，请切换支持 2 张及以上参考图的画笔'
+          editCompat.incompatibleReason || '当前画笔不支持局部重绘，请切换支持 2 张及以上参考图的画笔'
         )
         return false
       }
@@ -2296,7 +2327,7 @@ function StudioPage() {
               onUseAsExtraRef={(item) => handleUseImageAsExtraRef(item)}
               onInpaint={(item) => {
                 if (!user) {
-                  toast.info('请先登录后使用局部改图')
+                  toast.info('请先登录后使用局部重绘')
                   openAuthModal('login')
                   return
                 }

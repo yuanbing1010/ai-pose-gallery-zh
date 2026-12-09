@@ -19,7 +19,10 @@ import {
   getStudioArtist,
   sanitizeCreditLedgerNote,
   doesChannelSupportImageToImage,
+  doesChannelSupportLayerDecompose,
+  doesChannelSupportLayeredSvg,
   doesChannelSupportTextToImage,
+  doesChannelSupportTransparentBackground,
   getChannelMaxInputImageSize,
   getChannelMaxRefImages,
   getChannelStitchedThreshold,
@@ -1551,12 +1554,13 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
     getAllProviderRows(env.DB),
     getAllModelProfiles(env.DB),
     env.DB.prepare(
-      `SELECT c.profile_id, c.supplier_id, c.key_ids_json, c.model, c.custom_model, c.params_json,
+      `SELECT c.provider_id, c.profile_id, c.supplier_id, c.key_ids_json, c.model, c.custom_model, c.params_json,
               s.api_key_encrypted AS supplier_api_key_encrypted
        FROM provider_channels c
        JOIN suppliers s ON s.id = c.supplier_id
        WHERE c.enabled = 1 AND s.enabled = 1`
     ).all<{
+      provider_id: ImageProviderId
       profile_id: string | null
       supplier_id: string
       key_ids_json: string | null
@@ -1590,6 +1594,9 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
   const textFallbackByProfile = new Map<string, boolean>()
   const t2iByProfile = new Map<string, boolean>()
   const i2iByProfile = new Map<string, boolean>()
+  const layeredSvgByProfile = new Map<string, boolean>()
+  const transparentBgByProfile = new Map<string, boolean>()
+  const layerDecomposeByProfile = new Map<string, boolean>()
   for (const ch of readyChannelsRes.results || []) {
     if (!ch.profile_id) continue
     const supKeys = keysBySupplier.get(ch.supplier_id) || []
@@ -1644,6 +1651,15 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
     if (doesChannelSupportImageToImage(chDescriptor)) {
       i2iByProfile.set(ch.profile_id, true)
     }
+    if (doesChannelSupportLayeredSvg(chDescriptor, ch.provider_id)) {
+      layeredSvgByProfile.set(ch.profile_id, true)
+    }
+    if (doesChannelSupportTransparentBackground(chDescriptor, ch.provider_id)) {
+      transparentBgByProfile.set(ch.profile_id, true)
+    }
+    if (doesChannelSupportLayerDecompose(chDescriptor, ch.provider_id)) {
+      layerDecomposeByProfile.set(ch.profile_id, true)
+    }
   }
   const totalByProvider = new Map<ImageProviderId, number>()
   for (const r of providerTotalsRes.results || []) {
@@ -1674,6 +1690,34 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
         readyCount > 0 ? t2iByProfile.get(prof.id) === true : true
       const supportsImageToImage =
         readyCount > 0 ? i2iByProfile.get(prof.id) === true : true
+      const envFallbackDesc =
+        readyCount === 0 && hasEnvFallback && prof.is_default === 1
+          ? {
+              model:
+                row.model === 'custom'
+                  ? row.custom_model.trim() || PROVIDER_META[row.provider_id].models[0].value
+                  : row.model || PROVIDER_META[row.provider_id].models[0].value,
+              paramsJson: row.params_json,
+            }
+          : null
+      const supportsLayeredSvg =
+        readyCount > 0
+          ? layeredSvgByProfile.get(prof.id) === true
+          : envFallbackDesc
+            ? doesChannelSupportLayeredSvg(envFallbackDesc, row.provider_id)
+            : false
+      const supportsTransparentBackground =
+        readyCount > 0
+          ? transparentBgByProfile.get(prof.id) === true
+          : envFallbackDesc
+            ? doesChannelSupportTransparentBackground(envFallbackDesc, row.provider_id)
+            : false
+      const supportsLayerDecompose =
+        readyCount > 0
+          ? layerDecomposeByProfile.get(prof.id) === true
+          : envFallbackDesc
+            ? doesChannelSupportLayerDecompose(envFallbackDesc, row.provider_id)
+            : false
       return {
         profileId: prof.id,
         displayName: prof.display_name,
@@ -1695,6 +1739,9 @@ export async function getPublicProviders(env: Env): Promise<ProviderPublicInfo[]
           textFallbackByProfile.get(prof.id) === true || (hasEnvFallback && prof.is_default === 1),
         supportsTextToImage,
         supportsImageToImage,
+        supportsLayeredSvg,
+        supportsTransparentBackground,
+        supportsLayerDecompose,
         sortOrder: prof.sort_order,
       }
     })

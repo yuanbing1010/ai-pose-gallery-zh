@@ -2146,7 +2146,25 @@ export const ArtistStageSelector = memo(function ArtistStageSelector({
       <div
         role="radiogroup"
         aria-label="选择生图模型"
-        className="max-@[520px]/controls:ed-fade-mask-x no-scrollbar flex snap-x gap-1.5 overflow-x-auto overscroll-x-contain pt-7 pr-6 pb-0.5 @[520px]/controls:grid @[520px]/controls:grid-cols-6 @[520px]/controls:overflow-visible @[520px]/controls:pt-7 @[520px]/controls:pr-0 @[520px]/controls:pb-0"
+        style={
+          artists.length < 6
+            ? { maxWidth: `${artists.length * 136 + Math.max(0, artists.length - 1) * 6}px` }
+            : undefined
+        }
+        className={cn(
+          'max-@[520px]/controls:ed-fade-mask-x no-scrollbar flex snap-x gap-1.5 overflow-x-auto overscroll-x-contain pt-7 pr-6 pb-0.5 @[520px]/controls:overflow-visible @[520px]/controls:pt-7 @[520px]/controls:pr-0 @[520px]/controls:pb-0',
+          artists.length === 1
+            ? 'grid grid-cols-1 overflow-visible pr-0'
+            : artists.length === 2
+              ? '@[240px]/controls:grid @[240px]/controls:grid-cols-2 @[240px]/controls:overflow-visible @[240px]/controls:pr-0'
+              : artists.length === 3
+                ? '@[340px]/controls:grid @[340px]/controls:grid-cols-3 @[340px]/controls:overflow-visible @[340px]/controls:pr-0'
+                : artists.length === 4
+                  ? '@[420px]/controls:grid @[420px]/controls:grid-cols-4 @[420px]/controls:overflow-visible @[420px]/controls:pr-0'
+                  : artists.length === 5
+                    ? '@[480px]/controls:grid @[480px]/controls:grid-cols-5 @[480px]/controls:overflow-visible @[480px]/controls:pr-0'
+                    : '@[520px]/controls:grid @[520px]/controls:grid-cols-6'
+        )}
       >
         {artists.map((artist, artistIdx) => {
           const pInfo = providers.find((p) => p.providerId === artist.id)

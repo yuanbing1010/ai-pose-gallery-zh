@@ -1,4 +1,4 @@
-import { memo, useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { Suspense, lazy, memo, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { motion, useReducedMotion } from 'motion/react'
 import {
@@ -8,15 +8,19 @@ import {
   ChevronRightIcon,
   CircleAlertIcon,
   ClockIcon,
+  CompassIcon,
   ContactRoundIcon,
   CopyIcon,
   DownloadIcon,
   EyeIcon,
+  FileCode2Icon,
   ImagePlusIcon,
+  LanguagesIcon,
   LoaderCircleIcon,
   MoreHorizontalIcon,
   Paintbrush2Icon,
   RotateCcwIcon,
+  Maximize2Icon,
   ScissorsIcon,
   Share2Icon,
   SmileIcon,
@@ -46,20 +50,34 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { formatAspectRatioLabel, getEstimatedOutputDimensions } from '@/lib/artists'
+import { startGenerationStreamApi } from '@/lib/apiClient'
 import { comparisonReferences } from '@/lib/comparisonReferences'
 import { toast } from '@/lib/notifications'
 import { downloadFileName, toPrivateThumbUrl } from '@/lib/recipeImages'
 import { formatFullDateTime, formatJobDuration } from '@/lib/studioPromptChips'
 import { cn } from '@/lib/utils'
+import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
+  IMAGE_TRANSLATE_LANGUAGES,
   NONE_STYLE_PRESET,
   PUBLIC_CAMERA_PRESETS,
+  type ImageProviderId,
+  type ImageTranslateTargetLang,
+  type StudioAspectRatio,
+  type StudioResolution,
   type StylePresetItem,
 } from '../../../shared/studio'
 import type { GenerationHistoryItem } from '@/types/gallery'
+
+const LayeredSvgEditorDialog = lazy(() =>
+  import('@/components/canvas/LayeredSvgEditorDialog').then((m) => ({
+    default: m.LayeredSvgEditorDialog,
+  }))
+)
 
 export interface WorkDetailDialogProps {
   item: GenerationHistoryItem | null
@@ -135,18 +153,97 @@ function WorkDetailDialogInner({
   onDelete,
 }: WorkDetailDialogProps) {
   const prefersReduced = useReducedMotion()
+  const { user, providers } = useStudioShallow((s) => ({
+    user: s.user,
+    providers: s.providers,
+  }))
+  const { openAuthModal, openAccountModal, refreshBootstrap, refreshHistory } = useStudioActions()
   const [copiedRecipeForId, setCopiedRecipeForId] = useState<string | null>(null)
   const [confirmRegenOpen, setConfirmRegenOpen] = useState(false)
+  const [confirmUpscaleOpen, setConfirmUpscaleOpen] = useState(false)
+  const [upscaling, setUpscaling] = useState(false)
+  const [confirmCutoutOpen, setConfirmCutoutOpen] = useState(false)
+  const [cuttingOut, setCuttingOut] = useState(false)
+  const [confirmTranslateOpen, setConfirmTranslateOpen] = useState(false)
+  const [translateLang, setTranslateLang] = useState<ImageTranslateTargetLang>('en')
+  const [translating, setTranslating] = useState(false)
+  const [svgEditorOpen, setSvgEditorOpen] = useState(false)
+  const [svgEditorMounted, setSvgEditorMounted] = useState(false)
   const [saveCharOpen, setSaveCharOpen] = useState(false)
   const [saveCharMounted, setSaveCharMounted] = useState(false)
   const [loadedFullUrls, setLoadedFullUrls] = useState<Record<string, boolean>>({})
   if (saveCharOpen && !saveCharMounted) setSaveCharMounted(true)
+  if (svgEditorOpen && !svgEditorMounted) setSvgEditorMounted(true)
+
+  const upscale4kTarget = (() => {
+    const geminiProv = providers.find((p) => p.providerId === 'gemini' && p.enabled && p.configured)
+    if (!geminiProv) return null
+    const candidates = geminiProv.models
+      .filter((m) => m.enabled && m.supportsImageToImage !== false)
+      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
+    for (const model of candidates) {
+      const r4k = model.resolutions.find((r) => r.resolution === '4K')
+      if (r4k) {
+        return {
+          profileId: model.profileId,
+          profileName: model.displayName,
+          creditCost: r4k.creditCost,
+        }
+      }
+    }
+    return null
+  })()
+
+  const pickEditTarget = (
+    preferredProviders: ReadonlyArray<ImageProviderId>
+  ): {
+    providerId: ImageProviderId
+    profileId: string
+    profileName: string
+    resolution?: StudioResolution
+    creditCost: number
+  } | null => {
+    for (const pid of preferredProviders) {
+      const prov = providers.find((p) => p.providerId === pid && p.enabled && p.configured)
+      if (!prov) continue
+      const model = prov.models
+        .filter((m) => m.enabled && m.supportsImageToImage !== false)
+        .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))[0]
+      if (!model) continue
+      const resChoice =
+        model.resolutions.find((r) => r.resolution === '2K') ??
+        model.resolutions.find((r) => r.resolution === '1K') ??
+        model.resolutions[0]
+      return {
+        providerId: pid,
+        profileId: model.profileId,
+        profileName: model.displayName,
+        resolution: resChoice?.resolution,
+        creditCost: resChoice ? resChoice.creditCost : model.creditCost,
+      }
+    }
+    return null
+  }
+
+  const cutoutTarget = pickEditTarget(['gemini', 'gpt'])
+  const translateTarget = pickEditTarget(['gemini'])
+  const svgAvailable = Boolean(translateTarget)
 
   const triggerPrev = useEffectEvent(() => onPrev?.())
   const triggerNext = useEffectEvent(() => onNext?.())
 
   useEffect(() => {
-    if (!open || saveCharOpen || confirmRegenOpen) return
+    if (
+      !open ||
+      saveCharOpen ||
+      confirmRegenOpen ||
+      confirmUpscaleOpen ||
+      confirmCutoutOpen ||
+      confirmTranslateOpen ||
+      svgEditorOpen
+    ) {
+      return
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return
       if (document.querySelectorAll('[data-slot="dialog-content"]').length > 1) return
@@ -171,7 +268,17 @@ function WorkDetailDialogInner({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, saveCharOpen, confirmRegenOpen, canPrev, canNext])
+  }, [
+    open,
+    saveCharOpen,
+    confirmRegenOpen,
+    confirmUpscaleOpen,
+    confirmCutoutOpen,
+    confirmTranslateOpen,
+    svgEditorOpen,
+    canPrev,
+    canNext,
+  ])
 
   const refs = useMemo(() => (item ? comparisonReferences(item) : []), [item])
 
@@ -197,7 +304,13 @@ function WorkDetailDialogInner({
     return preset?.title || '自定义镜头'
   })()
   const durationLabel = formatJobDuration(item.startedAt ?? item.createdAt, item.finishedAt)
-  const isKitJob = item.snapshot?.sourceKind === 'kit'
+  const isKitJob =
+    item.snapshot?.sourceKind === 'kit' ||
+    item.snapshot?.sourceKind === 'upscale' ||
+    item.snapshot?.sourceKind === 'cutout' ||
+    item.snapshot?.sourceKind === 'translate' ||
+    item.snapshot?.sourceKind === 'expand' ||
+    item.snapshot?.sourceKind === 'panorama'
   const isLocalEditJob = Boolean(item.snapshot?.localEdit)
   const isRunningJob = item.status === 'processing' || item.status === 'queued'
   const isPromptMode = item.snapshot?.generationMode === 'prompt'
@@ -218,6 +331,214 @@ function WorkDetailDialogInner({
 
   const effectiveRegenCost = regenerateCreditCost ?? item.creditsCost
   const copiedRecipe = copiedRecipeForId === item.id
+  const canUpscale4k = Boolean(
+    item.status === 'succeeded' &&
+      item.imageUrl &&
+      item.resolution !== '4K' &&
+      item.resolution !== '8K' &&
+      upscale4kTarget
+  )
+  const existingSvgUrl =
+    item.status === 'succeeded'
+      ? item.snapshot?.svgUrl ||
+        ((item.recipeSummary || '').startsWith('活字 SVG') &&
+        item.imageUrl?.startsWith('/api/files/')
+          ? item.imageUrl.replace(/\.[^.?]+(\?.*)?$/, '.svg')
+          : null)
+      : null
+
+  const handleConfirmUpscale4k = async () => {
+    if (!upscale4kTarget || !item.imageUrl || upscaling) return
+    if (!user) {
+      openAuthModal('login')
+      return
+    }
+    if (user.role !== 'admin' && user.creditBalance < upscale4kTarget.creditCost) {
+      toast.error(`积分不足：4K 超分需 ${upscale4kTarget.creditCost} 积分`)
+      openAccountModal('redeem')
+      return
+    }
+    const r2Key = item.imageUrl.startsWith('/api/files/')
+      ? item.imageUrl.slice('/api/files/'.length).split('?')[0]
+      : undefined
+    setConfirmUpscaleOpen(false)
+    setUpscaling(true)
+    const toastId = toast.loading('正在发起 4K 高清超分…')
+    try {
+      const res = await startGenerationStreamApi(
+        {
+          idempotencyKey: crypto.randomUUID(),
+          generationMode: 'prompt',
+          sourceKind: 'upscale',
+          kitLabel: (item.recipeSummary || '作品').slice(0, 36),
+          provider: 'gemini',
+          modelProfileId: upscale4kTarget.profileId,
+          resolution: '4K',
+          stylePreset: 'none',
+          aspectRatio: item.aspectRatio || 'auto',
+          recipe: {
+            portrait: null,
+            costume: null,
+            pose: null,
+            extraImages: [
+              {
+                id: `upscale_${item.id}`,
+                name: '待超分原图',
+                url: item.imageUrl,
+                ...(r2Key ? { r2Key } : {}),
+              },
+            ],
+          },
+        },
+        {
+          onProgress: (p) => {
+            if (p.jobId) void refreshHistory()
+          },
+        }
+      )
+      void refreshHistory()
+      void refreshBootstrap()
+      if (res.kind === 'done') {
+        toast.success('4K 超分完成，已保存至「我的作品」', { id: toastId })
+      } else {
+        toast.info('已进入 4K 超分队列，稍后可在「我的作品」查看', { id: toastId })
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '4K 超分失败，积分已退还', { id: toastId })
+    } finally {
+      setUpscaling(false)
+    }
+  }
+
+  const handleConfirmCutout = async () => {
+    if (!cutoutTarget || !item.imageUrl || cuttingOut) return
+    if (!user) {
+      openAuthModal('login')
+      return
+    }
+    if (user.role !== 'admin' && user.creditBalance < cutoutTarget.creditCost) {
+      toast.error(`积分不足：透明抠图需 ${cutoutTarget.creditCost} 积分`)
+      openAccountModal('redeem')
+      return
+    }
+    const r2Key = item.imageUrl.startsWith('/api/files/')
+      ? item.imageUrl.slice('/api/files/'.length).split('?')[0]
+      : undefined
+    setConfirmCutoutOpen(false)
+    setCuttingOut(true)
+    const toastId = toast.loading('正在去除背景生成透明底 PNG…')
+    try {
+      const res = await startGenerationStreamApi(
+        {
+          idempotencyKey: crypto.randomUUID(),
+          generationMode: 'prompt',
+          sourceKind: 'cutout',
+          transparentBackground: true,
+          kitLabel: (item.recipeSummary || '作品').slice(0, 36),
+          provider: cutoutTarget.providerId,
+          modelProfileId: cutoutTarget.profileId,
+          resolution: cutoutTarget.resolution,
+          stylePreset: 'none',
+          aspectRatio: item.aspectRatio || 'auto',
+          recipe: {
+            portrait: null,
+            costume: null,
+            pose: null,
+            extraImages: [
+              {
+                id: `cutout_${item.id}`,
+                name: '待抠图原图',
+                url: item.imageUrl,
+                ...(r2Key ? { r2Key } : {}),
+              },
+            ],
+          },
+        },
+        {
+          onProgress: (p) => {
+            if (p.jobId) void refreshHistory()
+          },
+        }
+      )
+      void refreshHistory()
+      void refreshBootstrap()
+      if (res.kind === 'done') {
+        toast.success('透明抠图完成，已保存至「我的作品」', { id: toastId })
+      } else {
+        toast.info('已进入透明抠图队列，稍后可在「我的作品」查看', { id: toastId })
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '透明抠图失败，积分已退还', { id: toastId })
+    } finally {
+      setCuttingOut(false)
+    }
+  }
+
+  const handleConfirmTranslate = async () => {
+    if (!translateTarget || !item.imageUrl || translating) return
+    if (!user) {
+      openAuthModal('login')
+      return
+    }
+    if (user.role !== 'admin' && user.creditBalance < translateTarget.creditCost) {
+      toast.error(`积分不足：图内翻译需 ${translateTarget.creditCost} 积分`)
+      openAccountModal('redeem')
+      return
+    }
+    const r2Key = item.imageUrl.startsWith('/api/files/')
+      ? item.imageUrl.slice('/api/files/'.length).split('?')[0]
+      : undefined
+    const langLabel =
+      IMAGE_TRANSLATE_LANGUAGES.find((l) => l.id === translateLang)?.label ?? translateLang
+    setConfirmTranslateOpen(false)
+    setTranslating(true)
+    const toastId = toast.loading(`正在将图内文字翻译为${langLabel}…`)
+    try {
+      const res = await startGenerationStreamApi(
+        {
+          idempotencyKey: crypto.randomUUID(),
+          generationMode: 'prompt',
+          sourceKind: 'translate',
+          targetLanguage: translateLang,
+          kitLabel: (item.recipeSummary || '作品').slice(0, 36),
+          provider: translateTarget.providerId,
+          modelProfileId: translateTarget.profileId,
+          resolution: translateTarget.resolution,
+          stylePreset: 'none',
+          aspectRatio: item.aspectRatio || 'auto',
+          recipe: {
+            portrait: null,
+            costume: null,
+            pose: null,
+            extraImages: [
+              {
+                id: `translate_${item.id}`,
+                name: '待翻译原图',
+                url: item.imageUrl,
+                ...(r2Key ? { r2Key } : {}),
+              },
+            ],
+          },
+        },
+        {
+          onProgress: (p) => {
+            if (p.jobId) void refreshHistory()
+          },
+        }
+      )
+      void refreshHistory()
+      void refreshBootstrap()
+      if (res.kind === 'done') {
+        toast.success(`已翻译为${langLabel}，保存至「我的作品」`, { id: toastId })
+      } else {
+        toast.info('已进入图内翻译队列，稍后可在「我的作品」查看', { id: toastId })
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '图内翻译失败，积分已退还', { id: toastId })
+    } finally {
+      setTranslating(false)
+    }
+  }
 
   const handleCopyRecipe = async () => {
     try {
@@ -635,7 +956,7 @@ function WorkDetailDialogInner({
                 )}
               </div>
 
-              {item.snapshot?.recipe && !isKitJob && !isLocalEditJob && (
+              {item.snapshot?.recipe && !isKitJob && !isLocalEditJob && !existingSvgUrl && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     type="button"
@@ -669,7 +990,36 @@ function WorkDetailDialogInner({
               )}
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {item.status === 'succeeded' && item.imageUrl && onInpaint && (
+                {existingSvgUrl && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setSvgEditorOpen(true)}
+                    className="ks-keycap h-8 flex-1 rounded-xl border-0 skin-accent-btn text-xs font-bold"
+                  >
+                    <FileCode2Icon className="size-3.5" />
+                    <span>编辑活字 SVG</span>
+                  </Button>
+                )}
+                {item.status === 'succeeded' &&
+                  item.imageUrl &&
+                  item.snapshot?.sourceKind === 'panorama' && (
+                    <Button
+                      asChild
+                      size="sm"
+                      className="ks-keycap h-8 flex-1 rounded-xl border-0 skin-accent-btn text-xs font-bold"
+                    >
+                      <Link
+                        to="/panorama"
+                        search={{ source: item.imageUrl }}
+                        onClick={() => onOpenChange(false)}
+                      >
+                        <CompassIcon className="size-3.5" />
+                        <span>进入全景片场</span>
+                      </Link>
+                    </Button>
+                  )}
+                {item.status === 'succeeded' && item.imageUrl && onInpaint && !existingSvgUrl && (
                   <Button
                     type="button"
                     variant="outline"
@@ -681,7 +1031,7 @@ function WorkDetailDialogInner({
                     className="h-8 flex-1 rounded-xl border-[#D9381E]/35 text-xs font-semibold text-[#D9381E] hover:bg-[#D9381E]/10 dark:text-[#FF7A63]"
                   >
                     <Paintbrush2Icon className="size-3.5" />
-                    <span>局部改图</span>
+                    <span>局部重绘</span>
                   </Button>
                 )}
                 {item.status === 'succeeded' && item.imageUrl && onShareToGallery && (
@@ -718,14 +1068,56 @@ function WorkDetailDialogInner({
                         type="button"
                         variant="outline"
                         size="sm"
-                        aria-label="更多衍生创作"
-                        title="衍生创作（角色设定 / 多人合影 / 表情包 / 逆向拆图）"
+                        aria-label="更多操作"
+                        title="更多操作"
                         className="h-8 cursor-pointer rounded-xl px-2.5 text-xs"
                       >
                         <MoreHorizontalIcon className="size-3.5" />
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" sideOffset={8} className="w-40 rounded-2xl p-1.5">
+                    <DropdownMenuContent align="end" sideOffset={8} className="w-44 rounded-2xl p-1.5">
+                      {canUpscale4k && (
+                        <DropdownMenuItem
+                          disabled={upscaling}
+                          onSelect={() => setConfirmUpscaleOpen(true)}
+                          className="cursor-pointer rounded-xl text-xs font-medium"
+                        >
+                          <Maximize2Icon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
+                          <span>超分到 4K</span>
+                        </DropdownMenuItem>
+                      )}
+                      {cutoutTarget && (
+                        <DropdownMenuItem
+                          disabled={cuttingOut}
+                          onSelect={() => setConfirmCutoutOpen(true)}
+                          className="cursor-pointer rounded-xl text-xs font-medium"
+                        >
+                          <ScissorsIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                          <span>透明抠图</span>
+                        </DropdownMenuItem>
+                      )}
+                      {translateTarget && (
+                        <DropdownMenuItem
+                          disabled={translating}
+                          onSelect={() => setConfirmTranslateOpen(true)}
+                          className="cursor-pointer rounded-xl text-xs font-medium"
+                        >
+                          <LanguagesIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                          <span>图内翻译</span>
+                        </DropdownMenuItem>
+                      )}
+                      {svgAvailable && !existingSvgUrl && (
+                        <DropdownMenuItem
+                          onSelect={() => setSvgEditorOpen(true)}
+                          className="cursor-pointer rounded-xl text-xs font-medium"
+                        >
+                          <FileCode2Icon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                          <span>活字 SVG</span>
+                        </DropdownMenuItem>
+                      )}
+                      {(canUpscale4k || cutoutTarget || translateTarget || (svgAvailable && !existingSvgUrl)) && (
+                        <DropdownMenuSeparator />
+                      )}
                       <DropdownMenuItem
                         onSelect={() => setSaveCharOpen(true)}
                         className="cursor-pointer rounded-xl text-xs font-medium"
@@ -830,6 +1222,127 @@ function WorkDetailDialogInner({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <AlertDialog open={confirmUpscaleOpen} onOpenChange={setConfirmUpscaleOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认超分放大到 4K？</AlertDialogTitle>
+            <AlertDialogDescription className="text-xs leading-relaxed">
+              在不改变原构图与人物特征的前提下增强细节并输出 4K 高清图
+              {upscale4kTarget && upscale4kTarget.creditCost > 0
+                ? `，本次消耗 ${upscale4kTarget.creditCost} 积分`
+                : ''}
+              （失败自动全额退还积分）。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              className="skin-accent-btn border-0"
+              onClick={() => void handleConfirmUpscale4k()}
+            >
+              确认超分到 4K
+              {upscale4kTarget && upscale4kTarget.creditCost > 0
+                ? ` · ${upscale4kTarget.creditCost} 积分`
+                : ''}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={confirmCutoutOpen} onOpenChange={setConfirmCutoutOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>一键透明抠图？</AlertDialogTitle>
+            <AlertDialogDescription className="text-xs leading-relaxed">
+              保留画面主体与清晰边缘，直接输出带透明通道的 PNG 素材
+              {cutoutTarget && cutoutTarget.creditCost > 0
+                ? `，本次消耗 ${cutoutTarget.creditCost} 积分`
+                : ''}
+              （失败自动全额退还积分）。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              className="skin-accent-btn border-0"
+              onClick={() => void handleConfirmCutout()}
+            >
+              开始透明抠图
+              {cutoutTarget && cutoutTarget.creditCost > 0 ? ` · ${cutoutTarget.creditCost} 积分` : ''}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={confirmTranslateOpen} onOpenChange={setConfirmTranslateOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>图内文字多语种翻译</AlertDialogTitle>
+            <AlertDialogDescription className="text-xs leading-relaxed">
+              保持原图人物、构图与排版质感不变，将图内可见文字精准重排为目标语言
+              {translateTarget && translateTarget.creditCost > 0
+                ? `（消耗 ${translateTarget.creditCost} 积分，失败自动退还）`
+                : ''}
+              。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="flex flex-wrap gap-1.5 py-1">
+            {IMAGE_TRANSLATE_LANGUAGES.map((lang) => (
+              <button
+                key={lang.id}
+                type="button"
+                onClick={() => setTranslateLang(lang.id)}
+                className={cn(
+                  'h-8 cursor-pointer rounded-full border px-3 text-xs font-semibold transition-colors',
+                  translateLang === lang.id
+                    ? 'border-[#E5A918]/75 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
+                    : 'border-border bg-secondary/50 text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {lang.label}
+              </button>
+            ))}
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              className="skin-accent-btn border-0"
+              onClick={() => void handleConfirmTranslate()}
+            >
+              开始翻译
+              {translateTarget && translateTarget.creditCost > 0
+                ? ` · ${translateTarget.creditCost} 积分`
+                : ''}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {svgEditorMounted && (
+        <Suspense fallback={null}>
+          <LayeredSvgEditorDialog
+            open={svgEditorOpen}
+            onOpenChange={setSvgEditorOpen}
+            initialSvgUrl={existingSvgUrl}
+            sourceRef={
+              !existingSvgUrl && item.imageUrl
+                ? {
+                    title: item.recipeSummary || '作品',
+                    imageUrl: item.imageUrl,
+                    r2Key: item.imageUrl.startsWith('/api/files/')
+                      ? item.imageUrl.slice('/api/files/'.length).split('?')[0]
+                      : undefined,
+                    aspectRatio:
+                      item.aspectRatio && item.aspectRatio !== 'auto'
+                        ? (item.aspectRatio as StudioAspectRatio)
+                        : undefined,
+                  }
+                : null
+            }
+          />
+        </Suspense>
+      )}
 
       {saveCharMounted && (
         <SaveToCharacterDialog

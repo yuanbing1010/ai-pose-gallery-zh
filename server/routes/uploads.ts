@@ -116,7 +116,11 @@ uploadRoutes.get('/files/*', async (c) => {
 
   const headers = new Headers()
   obj.writeHttpMetadata(headers)
-  if (!headers.has('Content-Type')) {
+  const isSvgFile = /\.svg$/i.test(key)
+  if (isSvgFile) {
+    headers.set('Content-Type', 'image/svg+xml; charset=utf-8')
+    headers.set('Content-Security-Policy', "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'")
+  } else if (!headers.has('Content-Type')) {
     headers.set('Content-Type', 'image/png')
   }
   headers.set('ETag', obj.httpEtag)

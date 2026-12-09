@@ -228,6 +228,7 @@ export interface StreamGenerationProgress {
   percent?: number
   jobId?: string
   creditBalance?: number
+  partialImageUrl?: string
 }
 
 export type StartGenerationStreamResult =
@@ -268,7 +269,9 @@ export async function startGenerationStreamApi(
   payload: {
     idempotencyKey: string
     generationMode?: StudioGenerationMode
-    sourceKind?: 'studio' | 'canvas' | 'extract' | 'kit'
+    sourceKind?: 'studio' | 'canvas' | 'extract' | 'kit' | 'upscale' | 'cutout' | 'translate' | 'expand' | 'panorama'
+    transparentBackground?: boolean
+    targetLanguage?: 'en' | 'ja' | 'fr' | 'ko' | 'zh'
     extractLabel?: string
     extractPresetId?: ExtractPresetId
     kitLabel?: string
@@ -865,5 +868,144 @@ export function removeCharacterItemApi(
   return requestJson(
     `/api/characters/${encodeURIComponent(characterId)}/items/${encodeURIComponent(itemId)}`,
     { method: 'DELETE' }
+  )
+}
+
+export interface DecomposedCanvasLayerDTO {
+  index: number
+  label: string
+  imageUrl: string
+  r2Key: string
+}
+
+async function requestJsonOrSse<T>(
+  url: string,
+  init?: RequestInit,
+  handlers?: { onStarted?: (info: { jobId: string }) => void }
+): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...init?.headers,
+    },
+  })
+  const contentType = res.headers.get('content-type') || ''
+  if (!contentType.includes('text/event-stream')) {
+    const text = await res.text()
+    let data: any = {}
+    try {
+      data = text ? JSON.parse(text) : {}
+    } catch {
+      data = {}
+    }
+    if (!res.ok) {
+      const fallbackMsg =
+        res.status === 502 || res.status === 504
+          ? '服务连接超时，请稍后重试'
+          : `请求失败 (HTTP ${res.status})`
+      throw new ApiError(data?.error?.message || fallbackMsg, res.status, data?.error?.code)
+    }
+    return data as T
+  }
+
+  const reader = res.body?.getReader()
+  if (!reader) throw new ApiError('流式响应不可用，请重试', 502)
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  let doneData: T | null = null
+  let streamErr: string | null = null
+
+  const consumeBlock = (block: string) => {
+    const lines = block.split(/\r?\n/)
+    let eventName = 'message'
+    const dataLines: string[] = []
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue
+      if (line.startsWith('event:')) eventName = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+    }
+    if (dataLines.length === 0) return
+    const rawData = dataLines.join('\n')
+    try {
+      const parsed = JSON.parse(rawData)
+      if (eventName === 'started' && typeof parsed?.jobId === 'string' && parsed.jobId) {
+        handlers?.onStarted?.({ jobId: parsed.jobId })
+      } else if (eventName === 'done') doneData = parsed as T
+      else if (eventName === 'error') streamErr = parsed?.message || '任务执行失败'
+    } catch {
+      if (eventName === 'error') streamErr = rawData || '任务执行失败'
+    }
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (value) buffer += decoder.decode(value, { stream: !done })
+    const parts = buffer.split(/\r?\n\r?\n/)
+    buffer = parts.pop() ?? ''
+    for (const block of parts) consumeBlock(block)
+    if (done) {
+      if (buffer.trim()) consumeBlock(buffer)
+      break
+    }
+  }
+
+  if (streamErr) throw new ApiError(streamErr, 502)
+  if (doneData !== null) return doneData
+  throw new ApiError('连接提前断开，请稍后在「我的作品」中查看结果', 502)
+}
+
+export function decomposeCanvasLayersApi(
+  payload: {
+    idempotencyKey?: string
+    imageUrl: string
+    r2Key?: string
+    profileId?: string
+    layerSpec?: string
+  },
+  handlers?: { onStarted?: (info: { jobId: string }) => void }
+): Promise<{
+  jobId: string
+  layers: DecomposedCanvasLayerDTO[]
+  creditsCost: number
+  creditBalance: number
+}> {
+  return requestJsonOrSse(
+    '/api/canvas/decompose-layers',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    handlers
+  )
+}
+
+export function generateLayeredSvgApi(
+  payload: {
+    idempotencyKey?: string
+    prompt: string
+    aspectRatio?: GenerationAspectRatio
+    imageUrl?: string
+    r2Key?: string
+    provider?: 'gemini' | 'gpt'
+    profileId?: string
+  },
+  handlers?: { onStarted?: (info: { jobId: string }) => void }
+): Promise<{
+  jobId: string
+  svgUrl: string
+  svgText: string
+  previewUrl: string | null
+  creditsCost: number
+  creditBalance: number
+}> {
+  return requestJsonOrSse(
+    '/api/canvas/layered-svg',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    handlers
   )
 }

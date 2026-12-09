@@ -9,13 +9,16 @@ import {
   ContactRoundIcon,
   DicesIcon,
   DownloadIcon,
+  ExpandIcon,
   EyeIcon,
   ImageIcon,
   ImagePlusIcon,
   ImagesIcon,
   InfoIcon,
+  LanguagesIcon,
   LayersIcon,
   LoaderCircleIcon,
+  Maximize2Icon,
   MoreHorizontalIcon,
   Paintbrush2Icon,
   PaletteIcon,
@@ -23,6 +26,7 @@ import {
   Share2Icon,
   SparklesIcon,
   Trash2Icon,
+  TypeIcon,
   UploadIcon,
   Volume2Icon,
   VolumeXIcon,
@@ -88,7 +92,6 @@ import { cn, formatShortcut } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { useTheme } from '@/components/theme/ThemeProvider'
 import {
-  LiveElapsedSeconds,
   StudioAspectResolutionControls,
   StudioGeneratePrimaryButton,
   StudioGeneratingAndFailedOverlay,
@@ -340,11 +343,16 @@ export function ClassicStudioLayout({
   const activeBrushName = s.activeProfile?.displayName || '选择画笔'
   const activeBrushColor = s.activeBrushPalette?.hex || '#E5A918'
   const selectedPainterAway = s.awayProviderIds.includes(s.selectedProvider)
+  // 前台生图/排队已有正中央大舞台展示进度与计时，右上角仅在失败或成图完成时出现，避免多处重复堆叠
   const showStatusPill =
-    s.showForegroundQueued ||
-    s.showGeneratingState ||
-    Boolean(s.generationError) ||
-    Boolean(s.previewUrl)
+    !s.showForegroundQueued &&
+    !s.showGeneratingState &&
+    (Boolean(s.generationError) || Boolean(s.previewUrl))
+  // 左上角「我的作品」仅在存在后台任务时才提示运行中，前台正在画的那张不再重复转圈
+  const backgroundActiveJobsCount = Math.max(
+    0,
+    s.activeJobsCount - (s.showGeneratingState ? 1 : 0)
+  )
 
   const MAX_VISIBLE_EXTRA_REFS = 3
   // 生成或交付动画期间真正收起参数浮层，避免生图结束后旧抽屉又自动弹回
@@ -784,18 +792,18 @@ export function ClassicStudioLayout({
               创作台
             </h1>
 
-            {(s.historyTotal > 0 || s.history.length > 0 || s.activeJobsCount > 0) && (
+            {(s.historyTotal > 0 || s.history.length > 0 || backgroundActiveJobsCount > 0) && (
               <button
                 type="button"
                 onClick={s.openGalleryModal}
                 className={cn(
                   'atelier-glass inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors',
-                  s.activeJobsCount > 0
+                  backgroundActiveJobsCount > 0
                     ? 'border-[#E5A918]/60 text-[#855B00] dark:text-[#F5C443]'
                     : 'text-foreground hover:border-foreground/30'
                 )}
               >
-                {s.activeJobsCount > 0 ? (
+                {backgroundActiveJobsCount > 0 ? (
                   <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
                 ) : (
                   <ImageIcon className="size-3.5 text-[#E5A918]" />
@@ -804,9 +812,9 @@ export function ClassicStudioLayout({
                 <span className="font-mono text-xs text-muted-foreground tabular-nums">
                   {s.historyTotal || s.history.length}
                 </span>
-                {s.activeBadgeLabel && (
+                {backgroundActiveJobsCount > 0 && (
                   <span className="rounded-full bg-[#E5A918]/20 px-1.5 py-0.5 text-xs font-bold leading-none text-[#855B00] dark:text-[#F5C443]">
-                    {s.activeBadgeLabel}
+                    {backgroundActiveJobsCount} 后台
                   </span>
                 )}
               </button>
@@ -864,24 +872,132 @@ export function ClassicStudioLayout({
                     </button>
                   </>
                 )}
-                <button
-                  type="button"
-                  aria-label="局部改图"
-                  title="局部改图"
-                  onClick={() => {
-                    if (!s.user) {
-                      toast.info('请先登录后使用局部改图')
-                      s.openAuthModal('login')
-                      return
-                    }
-                    playBrassDialTick()
-                    s.openLocalInpaintModal()
-                  }}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-semibold text-[#D9381E] transition-colors hover:bg-[#D9381E]/12 dark:text-[#FF7A63]"
-                >
-                  <Paintbrush2Icon className="size-3.5" />
-                  <span className="hidden sm:inline">局部改图</span>
-                </button>
+                <div className="inline-flex h-7 items-center rounded-full bg-[#D9381E]/[0.08] dark:bg-[#FF7A63]/12">
+                  <button
+                    type="button"
+                    aria-label="局部重绘"
+                    title="原地局部重绘"
+                    onClick={() => {
+                      if (!s.user) {
+                        toast.info('请先登录后使用局部重绘')
+                        s.openAuthModal('login')
+                        return
+                      }
+                      playBrassDialTick()
+                      s.openLocalInpaintModal()
+                    }}
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-l-full pr-1.5 pl-2 text-xs font-semibold text-[#D9381E] transition-colors hover:bg-[#D9381E]/14 dark:text-[#FF7A63]"
+                  >
+                    <Paintbrush2Icon className="size-3.5" />
+                    <span className="hidden sm:inline">局部重绘</span>
+                  </button>
+                  <span aria-hidden="true" className="h-3.5 w-px bg-[#D9381E]/25 dark:bg-[#FF7A63]/25" />
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label="更多图片精修功能"
+                        title="更多图片精修（图内翻译 / 4K 超分 / 活字排版）"
+                        className="inline-flex h-7 w-6 cursor-pointer items-center justify-center rounded-r-full text-[#D9381E] transition-colors hover:bg-[#D9381E]/14 dark:text-[#FF7A63]"
+                      >
+                        <ChevronDownIcon className="size-3" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" sideOffset={8} className="w-40 rounded-2xl p-1.5">
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          if (!s.user) {
+                            toast.info('请先登录后使用智能扩图')
+                            s.openAuthModal('login')
+                            return
+                          }
+                          void navigate({
+                            to: '/inpaint',
+                            search: { mode: 'expand', source: s.previewUrl },
+                          })
+                        }}
+                        className="cursor-pointer rounded-xl text-xs font-medium"
+                      >
+                        <ExpandIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                        <span>智能扩图</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          if (!s.user) {
+                            toast.info('请先登录后使用图内翻译')
+                            s.openAuthModal('login')
+                            return
+                          }
+                          void navigate({
+                            to: '/inpaint',
+                            search: { mode: 'translate', source: s.previewUrl },
+                          })
+                        }}
+                        className="cursor-pointer rounded-xl text-xs font-medium"
+                      >
+                        <LanguagesIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                        <span>图内翻译</span>
+                      </DropdownMenuItem>
+                      {s.previewResult?.resolution !== '4K' &&
+                        s.previewResult?.resolution !== '8K' &&
+                        s.providers.some(
+                          (p) =>
+                            p.providerId === 'gemini' &&
+                            p.enabled &&
+                            p.configured &&
+                            p.models.some(
+                              (m) =>
+                                m.enabled &&
+                                m.configured &&
+                                m.resolutions.some((r) => r.resolution === '4K' || r.resolution === '8K')
+                            )
+                        ) && (
+                          <DropdownMenuItem
+                            onSelect={() => {
+                              if (!s.user) {
+                                toast.info('请先登录后使用 4K 超分')
+                                s.openAuthModal('login')
+                                return
+                              }
+                              void navigate({
+                                to: '/inpaint',
+                                search: { mode: 'upscale', source: s.previewUrl },
+                              })
+                            }}
+                            className="cursor-pointer rounded-xl text-xs font-medium"
+                          >
+                            <Maximize2Icon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
+                            <span>4K 超分</span>
+                          </DropdownMenuItem>
+                        )}
+                      {s.providers.some(
+                        (p) =>
+                          p.providerId === 'gemini' &&
+                          p.enabled &&
+                          p.configured &&
+                          p.models.some((m) => m.enabled && m.configured)
+                      ) && (
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            if (!s.user) {
+                              toast.info('请先登录后使用活字排版')
+                              s.openAuthModal('login')
+                              return
+                            }
+                            void navigate({
+                              to: '/inpaint',
+                              search: { mode: 'svg', source: s.previewUrl },
+                            })
+                          }}
+                          className="cursor-pointer rounded-xl text-xs font-medium"
+                        >
+                          <TypeIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                          <span>活字排版</span>
+                        </DropdownMenuItem>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
                 <button
                   type="button"
                   aria-label="放大查看原图"
@@ -973,58 +1089,29 @@ export function ClassicStudioLayout({
               <span
                 className={cn(
                   'atelier-glass inline-flex h-8 shrink-0 items-center gap-2 rounded-full px-3 text-xs font-semibold tabular-nums',
-                  (s.showGeneratingState || s.showForegroundQueued) && 'hidden sm:inline-flex',
-                  s.showGeneratingState
-                    ? 'border-[#E5A918]/50 text-[#855B00] dark:text-[#F5C443]'
-                    : s.generationError
-                      ? 'border-destructive/50 text-destructive'
-                      : s.previewUrl
-                        ? 'border-[#19857B]/45 text-[#116E65] dark:text-[#5EEAD4]'
-                        : 'text-foreground/85'
+                  s.generationError
+                    ? 'border-destructive/50 text-destructive'
+                    : 'border-[#19857B]/45 text-[#116E65] dark:text-[#5EEAD4]'
                 )}
               >
                 <span
                   aria-hidden="true"
                   className={cn(
                     'size-1.5 rounded-full',
-                    s.showGeneratingState
-                      ? 'animate-pulse bg-[#E5A918] motion-reduce:animate-none'
-                      : s.generationError
-                        ? 'bg-destructive'
-                        : s.previewUrl
-                          ? 'bg-[#19857B] dark:bg-[#2DD4BF]'
-                          : 'bg-[#D9381E]'
+                    s.generationError ? 'bg-destructive' : 'bg-[#19857B] dark:bg-[#2DD4BF]'
                   )}
                 />
                 <span>
-                  {s.showForegroundQueued
-                    ? (
-                      <>
-                        排队 <span className="font-mono">#{s.foregroundJob?.queueInfo?.position ?? 1}</span>
-                      </>
-                    )
-                    : s.showGeneratingState
-                      ? (
-                        <>
-                          生成中 · <LiveElapsedSeconds startedAt={s.effectiveStartedAt} className="font-mono" />
-                        </>
-                      )
-                      : s.generationError
-                        ? '生成中断'
-                        : s.previewUrl
-                          ? (
-                            <>
-                              {s.previewResult?.resolution && (
-                                <span className="font-mono">{s.previewResult.resolution} · </span>
-                              )}
-                              已完成
-                            </>
-                          )
-                          : (
-                            <>
-                              参考 · <span className="font-mono">{totalAssetsCount}</span>
-                            </>
-                          )}
+                  {s.generationError ? (
+                    '生成中断'
+                  ) : (
+                    <>
+                      {s.previewResult?.resolution && (
+                        <span className="font-mono">{s.previewResult.resolution} · </span>
+                      )}
+                      已完成
+                    </>
+                  )}
                 </span>
               </span>
             )}
@@ -1319,9 +1406,7 @@ export function ClassicStudioLayout({
                           ? '画风与镜头'
                           : s.inpaintMode
                             ? '输出清晰度'
-                            : s.activeProfileResolutions.length >= 2
-                              ? '画幅与清晰度'
-                              : '画幅比例'}
+                            : '画幅与输出'}
                   </span>
                   <div className="flex items-center gap-1.5">
                     {effectiveTray === 'assets' && (
@@ -1418,6 +1503,85 @@ export function ClassicStudioLayout({
                       resolutionOnly={s.inpaintMode}
                       onHoverRatioChange={setHoveredRatio}
                     />
+                    {!s.inpaintMode && (
+                      <div className="flex items-center justify-between gap-3 border-t border-border/75 pt-3">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-foreground">生成张数</div>
+                          <div className="truncate text-xs text-muted-foreground">
+                            一次并行出多张，成图后在底部胶片条切换选优
+                          </div>
+                        </div>
+                        <div
+                          role="radiogroup"
+                          aria-label="单次生成张数"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 bg-secondary/50 p-0.5"
+                        >
+                          {([1, 2, 4] as const).map((count) => {
+                            const active = s.batchCount === count
+                            return (
+                              <button
+                                key={count}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                onClick={() => {
+                                  playMechanicalSwitch(active ? 0.94 : 1.04)
+                                  s.setBatchCount(count)
+                                }}
+                                className={cn(
+                                  'inline-flex h-6 min-w-[44px] cursor-pointer items-center justify-center rounded-full px-2.5 font-mono text-xs font-semibold transition-colors',
+                                  active
+                                    ? 'border border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
+                                    : 'text-muted-foreground hover:text-foreground'
+                                )}
+                              >
+                                {count} 张
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    {!s.inpaintMode && s.supportsTransparentBackground && (
+                      <div className="flex items-center justify-between gap-3 border-t border-border/75 pt-3">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span
+                            aria-hidden="true"
+                            className="size-6 shrink-0 rounded-lg border border-border"
+                            style={{
+                              backgroundImage:
+                                'linear-gradient(45deg, rgba(128,128,128,0.22) 25%, transparent 25%), linear-gradient(-45deg, rgba(128,128,128,0.22) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(128,128,128,0.22) 75%), linear-gradient(-45deg, transparent 75%, rgba(128,128,128,0.22) 75%)',
+                              backgroundSize: '8px 8px',
+                              backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0',
+                            }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-foreground">透明背景</div>
+                            <div className="truncate text-xs text-muted-foreground">
+                              直出带透明通道 PNG，适合贴纸、图标与电商免抠素材
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={s.transparentBackground}
+                          aria-label="切换透明背景输出"
+                          onClick={() => {
+                            playMechanicalSwitch(s.transparentBackground ? 0.92 : 1.06)
+                            s.setTransparentBackground(!s.transparentBackground)
+                          }}
+                          className={cn(
+                            'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors',
+                            s.transparentBackground
+                              ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
+                              : 'border-border bg-secondary/55 text-muted-foreground hover:border-foreground/30 hover:text-foreground'
+                          )}
+                        >
+                          <span>{s.transparentBackground ? '已开启' : '关闭'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
                 </div>
@@ -1791,7 +1955,7 @@ export function ClassicStudioLayout({
                   onClick={() => toggleTray('ratio')}
                   className={cn(
                     'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 font-mono text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3',
-                    effectiveTray === 'ratio'
+                    effectiveTray === 'ratio' || s.transparentBackground || (!s.inpaintMode && s.batchCount > 1)
                       ? 'border-[#E5A918]/70 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                       : 'border-border bg-secondary/50 text-foreground/85 hover:border-foreground/30 hover:text-foreground'
                   )}
@@ -1800,6 +1964,8 @@ export function ClassicStudioLayout({
                   <span>
                     {s.aspectRatio}
                     {s.activeResolution ? ` · ${s.activeResolution}` : ''}
+                    {!s.inpaintMode && s.batchCount > 1 ? ` · ×${s.batchCount}` : ''}
+                    {s.transparentBackground ? ' · 透明底' : ''}
                   </span>
                 </button>
               </div>

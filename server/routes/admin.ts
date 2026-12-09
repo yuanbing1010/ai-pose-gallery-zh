@@ -827,6 +827,7 @@ async function probeVertexSupplierApiKey(
       [
         ...(probeModels || []),
         'gemini-4-hydrogen',
+        'gemini-nano-banana-3',
         'gemini-3.1-flash-image',
         'gemini-3-pro-image',
         'gemini-3.1-flash-lite-image',

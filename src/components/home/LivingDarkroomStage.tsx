@@ -724,7 +724,7 @@ const AtelierWorkshopsStrip = memo(function AtelierWorkshopsStrip({
               专事专器，各自成局。
             </h2>
               <p className="text-sm text-muted-foreground">
-              无限画布、逆向拆图、局部改图、角色设定、表情包与多人合影，按意图直达。
+              无限画布、逆向拆图、图片精修、角色设定、表情包与多人合影，按意图直达。
             </p>
           </div>
         </div>

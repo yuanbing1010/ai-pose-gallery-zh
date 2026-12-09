@@ -121,6 +121,12 @@ export interface StudioLayoutProps {
 
   aspectRatio: StudioAspectRatio
   setAspectRatio: (r: StudioAspectRatio) => void
+  batchCount: 1 | 2 | 4
+  setBatchCount: (n: 1 | 2 | 4) => void
+  transparentBackground: boolean
+  setTransparentBackground: (v: boolean) => void
+  supportsTransparentBackground: boolean
+  partialPreviewUrl: string | null
   promptAspectRatioEnabled: boolean
   setPromptAspectRatioEnabled: (v: boolean) => void
   promptResolutionEnabled: boolean

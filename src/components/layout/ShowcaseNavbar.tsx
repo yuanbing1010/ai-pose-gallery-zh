@@ -38,10 +38,11 @@ import { NotificationBell } from './NotificationBell'
 const WORKSHOP_ITEMS = [
   { to: '/extract' as const, dividerBefore: false },
   { to: '/inpaint' as const, dividerBefore: false },
-  { to: '/character-sheet' as const, dividerBefore: false },
+  { to: '/character-sheet' as const, dividerBefore: true },
   { to: '/stickers' as const, dividerBefore: false },
   { to: '/group-shot' as const, dividerBefore: false },
-  { to: '/canvas' as const, dividerBefore: true },
+  { to: '/panorama' as const, dividerBefore: true },
+  { to: '/canvas' as const, dividerBefore: false },
 ].map(({ to, dividerBefore }) => ({
   to,
   dividerBefore,
