@@ -13,6 +13,7 @@ import {
   MegaphoneIcon,
   RefreshCwIcon,
 } from 'lucide-react'
+import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 import { Button } from '@/components/ui/button'
 import { fetchPublicStatusApi } from '@/lib/apiClient'
 import { cn } from '@/lib/utils'
@@ -375,8 +376,7 @@ function PublicStatusPage() {
   return (
     <div className="flex w-full flex-col gap-6 pb-8">
       {/* 页头 */}
-      <section className="atelier-glass relative overflow-hidden rounded-[24px] border border-border/85 p-5 sm:p-6">
-        <span aria-hidden="true" className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1px]" />
+      <header className="flex flex-col gap-4 border-b border-border/75 pb-4">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div className="space-y-2">
             <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-2xl border border-border/80 bg-card/80 px-3 py-1.5 text-xs font-medium sm:rounded-full sm:py-1">
@@ -393,7 +393,7 @@ function PublicStatusPage() {
               ) : data?.maintenance.active ? (
                 <span className="inline-flex items-center gap-2 whitespace-nowrap">
                   <span className="size-2 shrink-0 rounded-full bg-[#E5A918]" />
-                  <span className="text-[#7A5200] dark:text-[#F5C443]">服务维护中</span>
+                  <span className="text-[#855B00] dark:text-[#F5C443]">服务维护中</span>
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-2 whitespace-nowrap">
@@ -416,29 +416,13 @@ function PublicStatusPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div
-              role="radiogroup"
-              aria-label="统计时间范围"
-              className="inline-flex items-center gap-0.5 rounded-full border border-border bg-secondary/70 p-0.5"
-            >
-              {RANGE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={range === opt.id}
-                  onClick={() => setRange(opt.id)}
-                  className={cn(
-                    'h-7.5 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors',
-                    range === opt.id
-                      ? 'bg-foreground font-semibold text-background'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              items={RANGE_OPTIONS}
+              value={range}
+              onChange={setRange}
+              layoutId="status-range-tab"
+              ariaLabel="统计时间范围"
+            />
             <Button
               type="button"
               variant="outline"
@@ -452,8 +436,9 @@ function PublicStatusPage() {
             </Button>
             <Button
               asChild
+              variant="outline"
               size="sm"
-              className="skin-accent-btn h-8.5 rounded-full border-0 px-4 text-xs font-semibold text-white"
+              className="h-8.5 rounded-full border-border/85 bg-card px-4 text-xs font-semibold text-foreground hover:bg-secondary/80"
             >
               <Link to="/studio">
                 <span>开始创作</span>
@@ -464,7 +449,7 @@ function PublicStatusPage() {
         </div>
 
         {data?.maintenance.active && (
-          <div className="mt-4 flex items-start gap-2.5 rounded-2xl border border-[#E5A918]/45 bg-[#E5A918]/12 p-3.5 text-xs text-[#7A5200] dark:text-[#F5C443]">
+          <div className="flex items-start gap-2.5 rounded-2xl border border-[#E5A918]/45 bg-[#E5A918]/12 p-3.5 text-xs text-[#855B00] dark:text-[#F5C443]">
             <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
             <div className="space-y-0.5">
               <div className="font-bold">服务维护提示</div>
@@ -474,7 +459,7 @@ function PublicStatusPage() {
             </div>
           </div>
         )}
-      </section>
+      </header>
 
       {error && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-destructive/35 bg-destructive/10 px-4 py-3 text-xs text-destructive">
@@ -567,40 +552,16 @@ function PublicStatusPage() {
             <ActivityIcon className="size-4 text-[#E5A918]" />
             <h2 className="text-sm font-extrabold text-foreground">核心趋势</h2>
           </div>
-          <div
-            role="radiogroup"
-            aria-label="趋势图表切换"
-            className="inline-flex items-center gap-0.5 rounded-full border border-border bg-secondary/65 p-0.5"
-          >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={chartMode === 'volume'}
-              onClick={() => setChartMode('volume')}
-              className={cn(
-                'h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors',
-                chartMode === 'volume'
-                  ? 'bg-foreground font-semibold text-background'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              调用结果趋势
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={chartMode === 'latency'}
-              onClick={() => setChartMode('latency')}
-              className={cn(
-                'h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors',
-                chartMode === 'latency'
-                  ? 'bg-foreground font-semibold text-background'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              成功耗时趋势
-            </button>
-          </div>
+          <SegmentedTabs
+            items={[
+              { id: 'volume', label: '调用结果趋势' },
+              { id: 'latency', label: '成功耗时趋势' },
+            ]}
+            value={chartMode}
+            onChange={setChartMode}
+            layoutId="status-chart-mode-tab"
+            ariaLabel="趋势图表切换"
+          />
         </div>
 
         {loading && !data ? (

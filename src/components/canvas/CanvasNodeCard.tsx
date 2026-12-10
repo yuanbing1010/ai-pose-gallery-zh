@@ -1548,7 +1548,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
             {boundActors.map((m) => (
               <span
                 key={m.character.id}
-                className="inline-flex items-center gap-1 rounded-full border border-[#E5A918]/50 bg-[#E5A918]/12 py-0.5 pr-2 pl-1 text-xs font-semibold text-[#7A5200] dark:text-[#F5C443]"
+                className="inline-flex items-center gap-1 rounded-full border border-[#E5A918]/50 bg-[#E5A918]/12 py-0.5 pr-2 pl-1 text-xs font-semibold text-[#855B00] dark:text-[#F5C443]"
               >
                 <img
                   src={m.imageUrl}

@@ -362,7 +362,7 @@ export default defineConfig({
             { name: 'react-vendor', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
             { name: 'tanstack-vendor', test: /node_modules[\\/]@tanstack[\\/]/ },
             { name: 'motion-vendor', test: /node_modules[\\/](motion|framer-motion)[\\/]/ },
-            { name: 'ui-vendor', test: /node_modules[\\/](radix-ui|@radix-ui|lucide-react|sonner)[\\/]/ },
+            { name: 'ui-vendor', test: /node_modules[\\/](radix-ui|@radix-ui|sonner)[\\/]/ },
           ],
         },
       },

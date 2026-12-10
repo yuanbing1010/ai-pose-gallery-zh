@@ -1,5 +1,6 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import {
   ArrowUpRightIcon,
   BookmarkIcon,
@@ -7,6 +8,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
+  DownloadIcon,
   HeartIcon,
   ImageOffIcon,
   ImagesIcon,
@@ -19,6 +21,7 @@ import {
   SendIcon,
   SparklesIcon,
   Trash2Icon,
+  UserPlusIcon,
   UserRoundIcon,
   XIcon,
   ZoomInIcon,
@@ -39,9 +42,10 @@ import {
   fetchGalleryCommentsApi,
 } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
+import { downloadFileName } from '@/lib/recipeImages'
 import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
-import { referenceImageUrl } from '../../../shared/studio'
+import { formatAspectRatioLabel, referenceImageUrl } from '../../../shared/studio'
 import type { GalleryCommentDTO, GalleryItemDTO, PublicUser } from '@/types/gallery'
 import {
   canPrimaryRemixGalleryItem,
@@ -98,6 +102,8 @@ export function GalleryDetailDialog({
   onFilterByAspect,
 }: GalleryDetailDialogProps) {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const commentInputRef = useRef<HTMLTextAreaElement | null>(null)
   // 关闭退场动画期间保留最后一份作品快照，避免 130ms 退场瞬间塌缩为空白弹窗
   const [lastItem, setLastItem] = useState<GalleryItemDTO | null>(null)
   if (item && item !== lastItem) setLastItem(item)
@@ -274,7 +280,12 @@ export function GalleryDetailDialog({
         }}
         className="max-h-[92dvh] w-[96vw] max-w-[1060px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl focus:outline-none data-closed:pointer-events-none sm:max-w-[1060px] md:overflow-hidden"
       >
-        <div className="pointer-events-none sticky top-0 z-30 flex h-0 justify-end md:hidden">
+        <div
+          className={cn(
+            'pointer-events-none sticky top-0 z-30 flex h-0 justify-end',
+            !(!item && loadingDeepLink) && 'md:hidden'
+          )}
+        >
           <DialogClose asChild>
             <button
               type="button"
@@ -323,7 +334,12 @@ export function GalleryDetailDialog({
                       aria-label="上一件作品"
                       title="上一件作品 (←)"
                       onClick={() => stepNavigate(-1)}
-                      className="absolute top-1/2 left-3 z-20 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#C79326]/60 hover:bg-background active:scale-92 focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none dark:border-white/15 dark:bg-black/55 dark:text-white dark:hover:border-[#E5A918]/60 dark:hover:bg-black/85"
+                      className={cn(
+                        'absolute left-3 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#C79326]/60 hover:bg-background active:scale-92 focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none dark:border-white/15 dark:bg-black/55 dark:text-white dark:hover:border-[#E5A918]/60 dark:hover:bg-black/85',
+                        hasDetailRefs && detailViewMode === 'curtain'
+                          ? 'bottom-3'
+                          : 'top-1/2 -translate-y-1/2'
+                      )}
                     >
                       <ChevronLeftIcon className="size-4.5" />
                     </button>
@@ -335,7 +351,12 @@ export function GalleryDetailDialog({
                       aria-label="下一件作品"
                       title="下一件作品 (→)"
                       onClick={() => stepNavigate(1)}
-                      className="absolute top-1/2 right-3 z-20 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#C79326]/60 hover:bg-background active:scale-92 focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none dark:border-white/15 dark:bg-black/55 dark:text-white dark:hover:border-[#E5A918]/60 dark:hover:bg-black/85"
+                      className={cn(
+                        'absolute right-3 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#C79326]/60 hover:bg-background active:scale-92 focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none dark:border-white/15 dark:bg-black/55 dark:text-white dark:hover:border-[#E5A918]/60 dark:hover:bg-black/85',
+                        hasDetailRefs && detailViewMode === 'curtain'
+                          ? 'bottom-3'
+                          : 'top-1/2 -translate-y-1/2'
+                      )}
                     >
                       <ChevronRightIcon className="size-4.5" />
                     </button>
@@ -892,7 +913,7 @@ export function GalleryDetailDialog({
                           {item.aspectRatio}
                         </button>
                       ) : (
-                        <span className="font-mono">{item.aspectRatio}</span>
+                        <span className="font-mono">{formatAspectRatioLabel(item.aspectRatio)}</span>
                       )}
                       <GalleryModelBadge profileName={item.profileName} />
                     </div>
@@ -987,8 +1008,13 @@ export function GalleryDetailDialog({
                       const showRedrawFromResult = Boolean(
                         hasPrimaryRemix && !hasPublicRecipeSlots(item) && item.imageUrl
                       )
+                      const showSaveToCast = Boolean(item.imageUrl)
+                      const showDownload = Boolean(item.imageUrl)
                       const actionCount =
-                        (showReplayWithRef ? 1 : 0) + (showRedrawFromResult ? 1 : 0)
+                        (showReplayWithRef ? 1 : 0) +
+                        (showRedrawFromResult ? 1 : 0) +
+                        (showSaveToCast ? 1 : 0) +
+                        (showDownload ? 1 : 0)
                       if (actionCount === 0) return null
                       return (
                         <div
@@ -1019,6 +1045,55 @@ export function GalleryDetailDialog({
                             >
                               <ImagesIcon className="size-3.5 text-primary" />
                               <span>以此图转绘</span>
+                            </Button>
+                          )}
+                          {showSaveToCast && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              title="以此图为原型创建我的专属演员卡"
+                              onClick={() => {
+                                if (!user) {
+                                  onOpenAuth()
+                                  return
+                                }
+                                onClose()
+                                void navigate({
+                                  to: '/cast',
+                                  search: {
+                                    forge: 'image',
+                                    proto: item.imageUrl,
+                                    protoTitle: cleanGalleryTitle(item.title),
+                                  },
+                                })
+                              }}
+                              className="h-9 w-full rounded-full border-border bg-secondary/45 text-xs font-semibold text-foreground hover:bg-secondary dark:border-border dark:bg-secondary/45 dark:hover:bg-secondary"
+                            >
+                              <UserPlusIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                              <span>存为演员卡</span>
+                            </Button>
+                          )}
+                          {showDownload && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              title="下载原图"
+                              onClick={() => {
+                                const a = document.createElement('a')
+                                a.href = referenceImageUrl(item.imageUrl)
+                                a.download = downloadFileName(
+                                  cleanGalleryTitle(item.title) || '画廊作品',
+                                  item.imageUrl
+                                )
+                                a.rel = 'noopener'
+                                document.body.appendChild(a)
+                                a.click()
+                                a.remove()
+                              }}
+                              className="h-9 w-full rounded-full border-border bg-secondary/45 text-xs font-semibold text-foreground hover:bg-secondary dark:border-border dark:bg-secondary/45 dark:hover:bg-secondary"
+                            >
+                              <DownloadIcon className="size-3.5 text-muted-foreground" />
+                              <span>下载原图</span>
                             </Button>
                           )}
                         </div>
@@ -1097,7 +1172,14 @@ export function GalleryDetailDialog({
                                     <div className="flex items-center gap-1 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
                                       <button
                                         type="button"
-                                        onClick={() => setReplyTarget(cmt)}
+                                        onClick={() => {
+                                          if (!user) {
+                                            onOpenAuth()
+                                            return
+                                          }
+                                          setReplyTarget(cmt)
+                                          window.setTimeout(() => commentInputRef.current?.focus(), 0)
+                                        }}
                                         className="inline-flex cursor-pointer items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
                                       >
                                         <ReplyIcon className="size-3" />
@@ -1145,6 +1227,7 @@ export function GalleryDetailDialog({
                       )}
                       <div className="flex items-end gap-2">
                         <Textarea
+                          ref={commentInputRef}
                           rows={1}
                           maxLength={300}
                           aria-label="输入评论内容"

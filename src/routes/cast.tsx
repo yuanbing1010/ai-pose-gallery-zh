@@ -132,9 +132,10 @@ function CastDeckPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const routeSearch = Route.useSearch()
-  const { user, bootstrapLoaded } = useStudioShallow((s) => ({
+  const { user, bootstrapLoaded, firstCastRewardCredits } = useStudioShallow((s) => ({
     user: s.user,
     bootstrapLoaded: s.bootstrapLoaded,
+    firstCastRewardCredits: s.platform.firstCastRewardCredits ?? 0,
   }))
   const { openAuthModal } = useStudioActions()
 
@@ -255,6 +256,10 @@ function CastDeckPage() {
     setEditingName(false)
     setEditName('')
     setPickerOpen(false)
+    setForgeOpen(false)
+    setForgeProtoUrl('')
+    setForgeProtoR2Key(null)
+    setForgeProtoTitle('')
     setPendingDeleteChar(null)
     setZoomItem(null)
   }
@@ -467,8 +472,11 @@ function CastDeckPage() {
     return () => window.removeEventListener('paste', onPaste)
   }, [user, pickerOpen, zoomItem, forgeOpen, handleUploadFilesBatch])
 
+  const busyItemIdsRef = useRef<Set<string>>(new Set())
+
   const handleSetAsCover = async (item: UserCharacterItemDTO) => {
-    if (!activeChar) return
+    if (!activeChar || busyItemIdsRef.current.has(item.id)) return
+    busyItemIdsRef.current.add(item.id)
     try {
       await updateCharacterApi(activeChar.id, {
         coverUrl: item.imageUrl,
@@ -484,11 +492,14 @@ function CastDeckPage() {
       toast.success('已设为封面')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '更新封面失败')
+    } finally {
+      busyItemIdsRef.current.delete(item.id)
     }
   }
 
   const handleSetAsAnchor = async (item: UserCharacterItemDTO) => {
-    if (!activeChar) return
+    if (!activeChar || busyItemIdsRef.current.has(item.id)) return
+    busyItemIdsRef.current.add(item.id)
     try {
       await updateCharacterApi(activeChar.id, { anchorItemId: item.id })
       playInkStamp()
@@ -501,11 +512,14 @@ function CastDeckPage() {
       toast.success('已设为默认参考图')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '更新默认参考图失败')
+    } finally {
+      busyItemIdsRef.current.delete(item.id)
     }
   }
 
   const handleUpdateItemKind = async (item: UserCharacterItemDTO, nextKind: CharacterItemKind) => {
-    if (!activeChar || item.kind === nextKind) return
+    if (!activeChar || item.kind === nextKind || busyItemIdsRef.current.has(item.id)) return
+    busyItemIdsRef.current.add(item.id)
     try {
       const res = await updateCharacterItemApi(activeChar.id, item.id, { kind: nextKind })
       playBrassDialTick()
@@ -520,11 +534,14 @@ function CastDeckPage() {
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '修改分类失败')
+    } finally {
+      busyItemIdsRef.current.delete(item.id)
     }
   }
 
   const handleRemoveItem = async (item: UserCharacterItemDTO) => {
-    if (!activeChar) return
+    if (!activeChar || busyItemIdsRef.current.has(item.id)) return
+    busyItemIdsRef.current.add(item.id)
     try {
       await removeCharacterItemApi(activeChar.id, item.id)
       await Promise.all([
@@ -536,6 +553,8 @@ function CastDeckPage() {
       toast.success('已移出')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '移出失败')
+    } finally {
+      busyItemIdsRef.current.delete(item.id)
     }
   }
 
@@ -775,6 +794,11 @@ function CastDeckPage() {
             <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
               从图片创建、拖入或按 {formatShortcut('V')} 粘贴，也可用文字描述生成新角色。
             </p>
+            {firstCastRewardCredits > 0 && (
+              <p className="pt-1 text-xs font-semibold text-[#855B00] dark:text-[#F5C443]">
+                创建首张演员卡即赠 +{firstCastRewardCredits} 积分
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5">
             <Button
@@ -963,7 +987,7 @@ function CastDeckPage() {
                       <DropdownMenuItem asChild className="cursor-pointer rounded-xl px-2.5 py-2">
                         <Link
                           to="/stickers"
-                          search={{ source: char.anchorUrl || char.coverUrl }}
+                          search={{ characterId: char.id, source: char.anchorUrl || char.coverUrl }}
                           className="flex items-center gap-2 text-xs font-medium"
                         >
                           <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
@@ -973,7 +997,7 @@ function CastDeckPage() {
                       <DropdownMenuItem asChild className="cursor-pointer rounded-xl px-2.5 py-2">
                         <Link
                           to="/group-shot"
-                          search={{ source: char.anchorUrl || char.coverUrl }}
+                          search={{ characterId: char.id, source: char.anchorUrl || char.coverUrl }}
                           className="flex items-center gap-2 text-xs font-medium"
                         >
                           <UsersRoundIcon className="size-3.5 text-[#D9381E]" />
@@ -1053,7 +1077,7 @@ function CastDeckPage() {
                   )}
                 >
                   <img
-                    src={activeChar.coverUrl}
+                    src={toPrivateThumbUrl(activeChar.coverUrl)}
                     alt={activeChar.name}
                     className={cn(
                       'size-full',
@@ -1127,8 +1151,8 @@ function CastDeckPage() {
                   </div>
                 )}
 
-                {/* 快捷动作（设定图入口仅保留右栏顶部一处，避免同屏重复） */}
-                <div className="border-t border-border/75 pt-3">
+                {/* 快捷动作（设定图入口保留右栏顶部一处，下方补齐表情包与多人合影直达） */}
+                <div className="space-y-2 border-t border-border/75 pt-3">
                   <button
                     type="button"
                     onClick={() => handleGoStudioWithCast(activeChar.id)}
@@ -1137,6 +1161,30 @@ function CastDeckPage() {
                     <WandSparklesIcon className="size-3.5" />
                     <span>去创作台</span>
                   </button>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <Link
+                      to="/stickers"
+                      search={{
+                        characterId: activeChar.id,
+                        source: activeChar.anchorUrl || activeChar.coverUrl,
+                      }}
+                      className="inline-flex h-8.5 items-center justify-center gap-1 rounded-full border border-border/80 bg-card text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                    >
+                      <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                      <span>做表情包</span>
+                    </Link>
+                    <Link
+                      to="/group-shot"
+                      search={{
+                        characterId: activeChar.id,
+                        source: activeChar.anchorUrl || activeChar.coverUrl,
+                      }}
+                      className="inline-flex h-8.5 items-center justify-center gap-1 rounded-full border border-border/80 bg-card text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                    >
+                      <UsersRoundIcon className="size-3.5 text-[#D9381E]" />
+                      <span>多人合影</span>
+                    </Link>
+                  </div>
                 </div>
 
                 <div className="mt-auto pt-2">
@@ -1232,7 +1280,7 @@ function CastDeckPage() {
                         className="group relative aspect-video w-36 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-border/80 bg-white dark:bg-[#1E1D1A]"
                       >
                         <img
-                          src={activeChar.anchorUrl}
+                          src={toPrivateThumbUrl(activeChar.anchorUrl)}
                           alt={`${activeChar.name} 设定图`}
                           className="size-full object-contain"
                         />

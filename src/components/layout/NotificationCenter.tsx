@@ -84,7 +84,7 @@ function kindMeta(kind: NotificationKind) {
   if (kind === 'gallery_remix') {
     return {
       label: '同款激励',
-      pill: 'border-[#E5A918]/45 bg-[#E5A918]/14 text-[#7A5200] dark:text-[#F5C443]',
+      pill: 'border-[#E5A918]/45 bg-[#E5A918]/14 text-[#855B00] dark:text-[#F5C443]',
     }
   }
   if (kind === 'gallery_like') {
@@ -102,7 +102,7 @@ function kindMeta(kind: NotificationKind) {
   if (kind === 'service_notice') {
     return {
       label: '服务公告',
-      pill: 'border-[#E5A918]/40 bg-[#E5A918]/12 text-[#7A5200] dark:text-[#F5C443]',
+      pill: 'border-[#E5A918]/40 bg-[#E5A918]/12 text-[#855B00] dark:text-[#F5C443]',
     }
   }
   if (kind === 'feedback_reply') {
@@ -128,9 +128,11 @@ function formatNoticeTime(ts: number): string {
 
 export function NotificationCenter({
   defaultOpen = false,
+  defaultOpenFeedback = false,
   initialUnreadCount = 0,
 }: {
   defaultOpen?: boolean
+  defaultOpenFeedback?: boolean
   initialUnreadCount?: number
 } = {}) {
   const navigate = useNavigate()
@@ -146,7 +148,7 @@ export function NotificationCenter({
     bootstrapLoaded: s.bootstrapLoaded,
     maintenanceMode: Boolean(s.platform.maintenanceMode),
     maintenanceMessage: s.platform.maintenanceMessage || '',
-    feedbackRewardCredits: s.platform.feedbackRewardCredits ?? 2,
+    feedbackRewardCredits: s.platform.feedbackRewardCredits ?? 20,
     feedbackDailyLimit: s.platform.feedbackDailyLimit ?? 1,
   }))
   const { openAuthModal, refreshBootstrap } = useStudioActions()
@@ -159,8 +161,10 @@ export function NotificationCenter({
   const [loadError, setLoadError] = useState('')
   const [markingAll, setMarkingAll] = useState(false)
 
-  const [feedbackOpen, setFeedbackOpen] = useState(false)
-  const [feedbackView, setFeedbackView] = useState<'list' | 'form'>('list')
+  const [feedbackOpen, setFeedbackOpen] = useState(defaultOpenFeedback)
+  const [feedbackView, setFeedbackView] = useState<'list' | 'form'>(
+    defaultOpenFeedback ? 'form' : 'list'
+  )
   const [myFeedback, setMyFeedback] = useState<UserFeedbackDTO[]>([])
   const [loadingFeedback, setLoadingFeedback] = useState(false)
   const [feedbackError, setFeedbackError] = useState('')
@@ -186,7 +190,11 @@ export function NotificationCenter({
     setFbContent('')
   }
 
-  const loadNotifications = useCallback(async () => {
+  const lastNotifyFetchAtRef = useRef(0)
+  const loadNotifications = useCallback(async (force = true) => {
+    const now = Date.now()
+    if (!force && now - lastNotifyFetchAtRef.current < 1500) return
+    lastNotifyFetchAtRef.current = now
     const reqId = ++notifyReqIdRef.current
     setLoading(true)
     setLoadError('')
@@ -204,20 +212,45 @@ export function NotificationCenter({
   }, [])
 
   useEffect(() => {
-    if (!bootstrapLoaded) return
+    if (!bootstrapLoaded || !user?.id) return
     const timer = window.setTimeout(() => {
-      void loadNotifications()
+      void loadNotifications(false)
     }, 0)
     return () => window.clearTimeout(timer)
   }, [bootstrapLoaded, loadNotifications, user?.id])
 
   useEffect(() => {
-    if (!drawerOpen) return
+    if (!drawerOpen || !user?.id) return
     const timer = window.setTimeout(() => {
-      void loadNotifications()
+      void loadNotifications(false)
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [drawerOpen, loadNotifications])
+  }, [drawerOpen, loadNotifications, user?.id])
+
+  useEffect(() => {
+    if (!bootstrapLoaded || !user?.id) return
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      if (Date.now() - lastNotifyFetchAtRef.current < 60_000) return
+      void loadNotifications(true)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [bootstrapLoaded, loadNotifications, user?.id])
+
+  useEffect(() => {
+    const onOpenFeedback = () => {
+      if (!user?.id) {
+        openAuthModal('login')
+        return
+      }
+      setDrawerOpen(false)
+      setFeedbackView('form')
+      setFeedbackOpen(true)
+    }
+    window.addEventListener('castdeck-open-feedback', onOpenFeedback)
+    return () => window.removeEventListener('castdeck-open-feedback', onOpenFeedback)
+  }, [openAuthModal, user?.id])
 
   const userId = user?.id ?? null
   const loadMyFeedback = useCallback(async () => {
@@ -382,7 +415,7 @@ export function NotificationCenter({
           </SheetHeader>
 
           {maintenanceMode && (
-            <div className="shrink-0 border-b border-[#E5A918]/35 bg-[#E5A918]/12 px-4 py-2.5 text-xs text-[#7A5200] dark:text-[#F5C443]">
+            <div className="shrink-0 border-b border-[#E5A918]/35 bg-[#E5A918]/12 px-4 py-2.5 text-xs text-[#855B00] dark:text-[#F5C443]">
               <div className="font-bold">服务维护提醒</div>
               <p className="mt-0.5 leading-relaxed">
                 {maintenanceMessage || '当前平台处于维护窗口，部分模型可能出现短暂波动。'}
@@ -554,7 +587,7 @@ export function NotificationCenter({
                 <MessageSquarePlusIcon className="size-4 text-[#C42F16] dark:text-[#FF7A63]" />
                 <span>{feedbackView === 'form' ? '意见反馈' : '我的反馈'}</span>
               </DialogTitle>
-              {(feedbackView === 'form' || myFeedback.length > 0) && (
+              {(feedbackView === 'form' || myFeedback.length > 0 || Boolean(feedbackError)) && (
                 <Button
                   type="button"
                   variant="outline"
@@ -719,7 +752,7 @@ export function NotificationCenter({
                               ? 'bg-[#116E65]/12 text-[#116E65] dark:text-[#4FD1C5]'
                               : fb.status === 'closed'
                                 ? 'bg-muted text-muted-foreground'
-                                : 'bg-[#E5A918]/15 text-[#7A5200] dark:text-[#F5C443]'
+                                : 'bg-[#E5A918]/15 text-[#855B00] dark:text-[#F5C443]'
                           )}
                         >
                           {fb.status === 'replied'

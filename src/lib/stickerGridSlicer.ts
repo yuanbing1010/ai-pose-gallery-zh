@@ -800,9 +800,9 @@ export async function sliceGridImage(params: {
 }
 
 /**
- * 阶段二（按需导出合成）：将角色底图与自由拖拽定位的配字合成为最终 512×512 PNG Blob。
+ * 将单格贴纸底图与自由拖拽配字合成为离屏 Canvas（供 PNG 导出与循环 GIF 编码复用）。
  */
-export async function renderStickerTileBlob(params: {
+export function renderStickerTileCanvas(params: {
   tile: SlicedGridTile
   caption: string
   style: StickerCaptionStyle
@@ -810,10 +810,10 @@ export async function renderStickerTileBlob(params: {
   color: StickerCaptionColor
   scale: number
   coord?: StickerCaptionCoord
-}): Promise<Blob> {
+}): HTMLCanvasElement {
   const clean = params.caption.trim()
   if (params.style === 'none' || !clean) {
-    return params.tile.blob
+    return params.tile.baseCanvas
   }
 
   const outW = params.tile.baseCanvas.width || 512
@@ -836,6 +836,27 @@ export async function renderStickerTileBlob(params: {
     params.font,
     params.scale
   )
+  return canvas
+}
+
+/**
+ * 阶段二（按需导出合成）：将角色底图与自由拖拽定位的配字合成为最终 512×512 PNG Blob。
+ */
+export async function renderStickerTileBlob(params: {
+  tile: SlicedGridTile
+  caption: string
+  style: StickerCaptionStyle
+  font: StickerCaptionFont
+  color: StickerCaptionColor
+  scale: number
+  coord?: StickerCaptionCoord
+}): Promise<Blob> {
+  const clean = params.caption.trim()
+  if (params.style === 'none' || !clean) {
+    return params.tile.blob
+  }
+
+  const canvas = renderStickerTileCanvas(params)
 
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((b) => {

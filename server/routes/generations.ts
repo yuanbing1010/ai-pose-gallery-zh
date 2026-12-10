@@ -799,8 +799,15 @@ generationRoutes.post('/', async (c) => {
     typeof body.resolution === 'string' ? body.resolution.trim().toUpperCase() : ''
 
   let selectedResolution: StudioResolution | null = null
+  const allow8kForRequest = body.sourceKind === 'upscale' || body.sourceKind === 'panorama'
   if (enabledResolutions.length > 0) {
     if (rawResolution) {
+      if (rawResolution === '8K' && !allow8kForRequest) {
+        return c.json(
+          { error: { message: '8K 超清分辨率仅支持高清超分与全景片场，请切换其他清晰度' } },
+          400
+        )
+      }
       const matched = enabledResolutions.find((r) => r.resolution === rawResolution)
       if (!matched) {
         return c.json(
@@ -810,7 +817,16 @@ generationRoutes.post('/', async (c) => {
       }
       selectedResolution = matched.resolution
     } else {
-      selectedResolution = parsedProfile.defaultResolution ?? enabledResolutions[0].resolution
+      const candidateResolutions = allow8kForRequest
+        ? enabledResolutions
+        : enabledResolutions.filter((r) => r.resolution !== '8K')
+      const fallbackPool = candidateResolutions.length > 0 ? candidateResolutions : enabledResolutions
+      const defaultAllowed =
+        parsedProfile.defaultResolution &&
+        fallbackPool.some((r) => r.resolution === parsedProfile.defaultResolution)
+          ? parsedProfile.defaultResolution
+          : null
+      selectedResolution = defaultAllowed ?? fallbackPool[0].resolution
     }
   }
 

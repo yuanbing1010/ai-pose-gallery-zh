@@ -53,6 +53,7 @@ import {
   uploadReferenceFileApi,
 } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
+import { toPrivateThumbUrl } from '@/lib/recipeImages'
 import { getStyleVisualMeta } from '@/lib/stylePresets'
 import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -117,13 +118,11 @@ async function pollQueuedJobUntilDone(jobId: string, signal: AbortSignal) {
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
     await waitAbortable(2500, signal)
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    let job: Awaited<ReturnType<typeof fetchGenerationByIdApi>>['job']
     try {
-      const { job } = await fetchGenerationByIdApi(jobId)
+      const polled = await fetchGenerationByIdApi(jobId)
+      job = polled.job
       consecutiveErrors = 0
-      if (job.status === 'succeeded' && job.imageUrl) return job
-      if (job.status === 'failed' || job.status === 'cancelled') {
-        throw new Error(job.errorMessage || '生成未完成，积分已退还')
-      }
     } catch (err) {
       if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
         throw err
@@ -131,13 +130,15 @@ async function pollQueuedJobUntilDone(jobId: string, signal: AbortSignal) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
         throw err
       }
-      if (err instanceof Error && !(err instanceof ApiError) && err.message.includes('积分已退还')) {
-        throw err
-      }
       consecutiveErrors += 1
       if (consecutiveErrors >= 3) {
         throw err instanceof Error ? err : new Error('网络连接中断，请稍后在「我的作品」查看')
       }
+      continue
+    }
+    if (job.status === 'succeeded' && job.imageUrl) return job
+    if (job.status === 'failed' || job.status === 'cancelled') {
+      throw new Error(job.errorMessage || '生成未完成，积分已退还')
     }
   }
   throw new Error('生成等待超时，请稍后到「我的作品」查看')
@@ -231,7 +232,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
     [stylePreset, activeStyleItem]
   )
 
-  const openSig = `${open ? '1' : '0'}::${initialMode}::${initialProtoUrl || ''}::${initialProtoR2Key || ''}::${initialProtoTitle || ''}`
+  const openSig = `${user?.id || 'anon'}::${open ? '1' : '0'}::${initialMode}::${initialProtoUrl || ''}::${initialProtoR2Key || ''}::${initialProtoTitle || ''}`
   const [prevOpenSig, setPrevOpenSig] = useState(openSig)
   if (openSig !== prevOpenSig) {
     setPrevOpenSig(openSig)
@@ -657,7 +658,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                     {protoUrl ? (
                       <>
                         <img
-                          src={protoUrl}
+                          src={toPrivateThumbUrl(protoUrl)}
                           alt="角色图片"
                           className="size-full object-cover object-top"
                         />
@@ -713,7 +714,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                     className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
                   />
                   {cleanName && (
-                    <span className="max-w-[44%] shrink-0 truncate rounded-full bg-[#E5A918]/15 px-2 py-0.5 font-mono text-xs font-medium text-[#7A5200] dark:text-[#F5C443]">
+                    <span className="max-w-[44%] shrink-0 truncate rounded-full bg-[#E5A918]/15 px-2 py-0.5 font-mono text-xs font-medium text-[#855B00] dark:text-[#F5C443]">
                       @{cleanName}
                     </span>
                   )}
@@ -802,7 +803,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                         className={cn(
                           'inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors disabled:opacity-50',
                           stylePreset !== 'none'
-                            ? 'border-[#E5A918]/65 bg-[#E5A918]/14 text-[#7A5200] dark:text-[#F5C443]'
+                            ? 'border-[#E5A918]/65 bg-[#E5A918]/14 text-[#855B00] dark:text-[#F5C443]'
                             : 'border-border/85 bg-secondary/55 text-foreground hover:border-foreground/30 hover:bg-card'
                         )}
                       >
@@ -896,7 +897,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                               className="size-full cursor-pointer focus:outline-none"
                             >
                               <img
-                                src={cand.imageUrl}
+                                src={toPrivateThumbUrl(cand.imageUrl)}
                                 alt="生成的角色图"
                                 className="size-full object-cover object-top"
                               />
@@ -936,7 +937,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                         className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
                       />
                       {cleanName && (
-                        <span className="max-w-[44%] shrink-0 truncate rounded-full bg-[#E5A918]/15 px-2 py-0.5 font-mono text-xs font-medium text-[#7A5200] dark:text-[#F5C443]">
+                        <span className="max-w-[44%] shrink-0 truncate rounded-full bg-[#E5A918]/15 px-2 py-0.5 font-mono text-xs font-medium text-[#855B00] dark:text-[#F5C443]">
                           @{cleanName}
                         </span>
                       )}

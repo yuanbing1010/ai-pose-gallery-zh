@@ -857,8 +857,8 @@ export function LocalInpaintDialog({
                           top: `${((arrow.fromNy + arrow.toNy) / 2) * 100}%`,
                         }}
                         className={cn(
-                          'absolute z-25 flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white bg-[#2563EB] text-white shadow-sm transition-transform hover:scale-115 hover:bg-destructive',
-                          tool !== 'arrow' && 'pointer-events-none opacity-75'
+                          'absolute z-25 flex size-5 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white bg-[#2563EB] text-white shadow-sm transition-transform hover:scale-115 hover:bg-destructive',
+                          tool !== 'arrow' && 'opacity-80'
                         )}
                       >
                         <XIcon className="size-3" />
@@ -946,9 +946,43 @@ export function LocalInpaintDialog({
                             aria-label={`移除图钉 ${idx + 1}`}
                             onClick={(e) => {
                               e.stopPropagation()
-                              pushUndoSnapshot(strokes, pins)
+                              pushUndoSnapshot(strokes, pins, arrows)
                               setPins((prev) => prev.filter((p) => p.id !== pin.id))
                               if (activePinId === pin.id) setActivePinId(null)
+                            }}
+                            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/12 hover:text-destructive"
+                          >
+                            <XIcon className="size-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 移位箭头清单 */}
+                {arrows.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-foreground">移位箭头清单</span>
+                      <span className="font-mono text-muted-foreground">{arrows.length} 条</span>
+                    </div>
+                    <div className="max-h-28 space-y-1 overflow-y-auto pr-0.5">
+                      {arrows.map((arrow, idx) => (
+                        <div
+                          key={arrow.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="truncate text-foreground">
+                            移位箭头 #{idx + 1}（起点 → 目标位）
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`移除移位箭头 ${idx + 1}`}
+                            onClick={() => {
+                              playMechanicalSwitch(0.84)
+                              pushUndoSnapshot(strokes, pins, arrows)
+                              setArrows((prev) => prev.filter((a) => a.id !== arrow.id))
                             }}
                             className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/12 hover:text-destructive"
                           >

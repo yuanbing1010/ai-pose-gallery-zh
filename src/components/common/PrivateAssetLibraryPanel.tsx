@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -43,6 +43,9 @@ import {
 import { CARD_ACCENT_PALETTES, type CardAccent } from '@/lib/cardAccents'
 import { galleryGridClassName, type GalleryDesktopCols } from '@/lib/galleryDensity'
 import { toast } from '@/lib/notifications'
+import { toPrivateThumbUrl } from '@/lib/recipeImages'
+import { invalidateUserAssetsQueries } from '@/lib/studioPromptChips'
+import { compressReferenceBlob } from '@/services/aiGenerator'
 import { downloadFileName, uploadedReferences } from '@/lib/recipeImages'
 import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -70,8 +73,6 @@ const DIM_ACCENT: Record<CoreLibraryDimension, CardAccent> = {
   portrait: { ...CARD_ACCENT_PALETTES.gold, tilt: '' },
 }
 
-const UPLOAD_MAX_EDGE = 1600
-
 function readImageDimensions(url: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve) => {
     const img = new Image()
@@ -83,63 +84,6 @@ function readImageDimensions(url: string): Promise<{ width: number; height: numb
     img.onerror = () => resolve({ width: 1024, height: 1024 })
     img.src = url
   })
-}
-
-async function prepareLocalUpload(
-  file: File
-): Promise<{ file: Blob; filename: string; width?: number; height?: number }> {
-  const objUrl = URL.createObjectURL(file)
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image()
-      el.onload = () => resolve(el)
-      el.onerror = () => reject(new Error('图片解码失败'))
-      el.src = objUrl
-    })
-    const naturalW = img.naturalWidth || 1024
-    const naturalH = img.naturalHeight || 1024
-    const maxSide = Math.max(naturalW, naturalH)
-    if (maxSide <= UPLOAD_MAX_EDGE && (file.size <= 1.5 * 1024 * 1024 || file.type === 'image/gif')) {
-      return { file, filename: file.name, width: naturalW, height: naturalH }
-    }
-    const scale = Math.min(1, UPLOAD_MAX_EDGE / Math.max(1, maxSide))
-    const w = Math.max(64, Math.round(naturalW * scale))
-    const h = Math.max(64, Math.round(naturalH * scale))
-    const canvas = document.createElement('canvas')
-    canvas.width = w
-    canvas.height = h
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return { file, filename: file.name, width: naturalW, height: naturalH }
-    ctx.drawImage(img, 0, 0, w, h)
-    const webpBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/webp', 0.9)
-    )
-    if (webpBlob && (scale < 1 || webpBlob.size < file.size)) {
-      const nextName = file.name.replace(/\.[^.]+$/, '') + '.webp'
-      return { file: webpBlob, filename: nextName, width: w, height: h }
-    }
-    const jpegCanvas = document.createElement('canvas')
-    jpegCanvas.width = w
-    jpegCanvas.height = h
-    const jpegCtx = jpegCanvas.getContext('2d')
-    if (jpegCtx) {
-      jpegCtx.fillStyle = '#FFFFFF'
-      jpegCtx.fillRect(0, 0, w, h)
-      jpegCtx.drawImage(img, 0, 0, w, h)
-      const jpegBlob = await new Promise<Blob | null>((resolve) =>
-        jpegCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9)
-      )
-      if (jpegBlob && (scale < 1 || jpegBlob.size < file.size)) {
-        const nextName = file.name.replace(/\.[^.]+$/, '') + '.jpg'
-        return { file: jpegBlob, filename: nextName, width: w, height: h }
-      }
-    }
-    return { file, filename: file.name, width: naturalW, height: naturalH }
-  } catch {
-    return { file, filename: file.name }
-  } finally {
-    URL.revokeObjectURL(objUrl)
-  }
 }
 
 function PrivateAssetImage({
@@ -219,7 +163,7 @@ export function LibraryScopeToggle({
     <div
       role="group"
       aria-label="图库范围"
-      className="inline-flex h-10 shrink-0 items-center rounded-full border border-border bg-card p-0.5"
+      className="inline-flex h-9 shrink-0 items-center rounded-full border border-border bg-card p-0.5"
     >
       <button
         type="button"
@@ -291,10 +235,6 @@ export function PrivateAssetLibraryPanel({
     applyLibraryRedrawSwap,
   } = useStudioActions()
 
-  const [assets, setAssets] = useState<UserAssetDTO[]>([])
-  const [loadedKey, setLoadedKey] = useState<string | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [reloadNonce, setReloadNonce] = useState(0)
   const [uploading, setUploading] = useState(false)
   const [viewerNav, setViewerNav] = useState<{ index: number | null; dir: 1 | -1 }>({
     index: null,
@@ -311,13 +251,15 @@ export function PrivateAssetLibraryPanel({
   const dimsCacheRef = useRef<Map<string, { width: number; height: number }>>(new Map())
 
   const dimName = DIM_NAMES[dimension]
-  const currentLoadKey = user ? `${user.id}:${dimension}` : null
+  const userId = user?.id ?? null
+  const assetsQueryKey = useMemo(
+    () => ['user-assets', userId, dimension] as const,
+    [userId, dimension]
+  )
+  const currentLoadKey = userId ? `${userId}:${dimension}` : null
   const [prevLoadKey, setPrevLoadKey] = useState<string | null>(currentLoadKey)
   if (currentLoadKey !== prevLoadKey) {
     setPrevLoadKey(currentLoadKey)
-    setAssets([])
-    setLoadedKey(null)
-    setLoadError(null)
     setViewerOpen(false)
     setViewerNav({ index: null, dir: 1 })
     setRenamingId(null)
@@ -325,7 +267,19 @@ export function PrivateAssetLibraryPanel({
     setPendingDelete(null)
   }
 
-  const loading = Boolean(currentLoadKey && loadedKey !== currentLoadKey)
+  const assetsQuery = useQuery({
+    queryKey: assetsQueryKey,
+    enabled: Boolean(userId),
+    staleTime: 30_000,
+    queryFn: () => fetchUserAssetsApi(dimension),
+  })
+  const assets = useMemo(() => assetsQuery.data?.assets ?? [], [assetsQuery.data?.assets])
+  const loading = Boolean(userId && assetsQuery.isLoading)
+  const loadError = assetsQuery.isError
+    ? assetsQuery.error instanceof Error
+      ? assetsQuery.error.message
+      : `加载我的${dimName}素材失败`
+    : null
   const cleanSearch = searchQuery.trim().toLowerCase()
   const visibleAssets = useMemo(
     () =>
@@ -367,28 +321,6 @@ export function PrivateAssetLibraryPanel({
     return () => window.removeEventListener('keydown', onKey)
   }, [effectiveViewerOpen, viewerIndex, viewerStageMode, visibleAssets.length])
 
-  useEffect(() => {
-    if (!currentLoadKey) return
-    let alive = true
-    fetchUserAssetsApi(dimension)
-      .then((res) => {
-        if (alive) {
-          setAssets(res.assets)
-          setLoadError(null)
-          setLoadedKey(currentLoadKey)
-        }
-      })
-      .catch((err) => {
-        if (alive) {
-          setLoadError(err instanceof Error ? err.message : `加载我的${dimName}素材失败`)
-          setLoadedKey(currentLoadKey)
-        }
-      })
-    return () => {
-      alive = false
-    }
-  }, [currentLoadKey, dimension, dimName, reloadNonce])
-
   const handleUploadLocal = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = ''
@@ -403,7 +335,7 @@ export function PrivateAssetLibraryPanel({
     }
     setUploading(true)
     try {
-      const prepared = await prepareLocalUpload(file)
+      const prepared = await compressReferenceBlob(file, file.name)
       const uploaded = await uploadReferenceFileApi({
         file: prepared.file,
         filename: prepared.filename,
@@ -427,8 +359,10 @@ export function PrivateAssetLibraryPanel({
           height: prepared.height,
         })
       }
-      setAssets((prev) => [created.asset, ...prev])
-      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
+      queryClient.setQueryData<{ assets: UserAssetDTO[] }>(assetsQueryKey, (prev) => ({
+        assets: [created.asset, ...(prev?.assets ?? [])],
+      }))
+      invalidateUserAssetsQueries(queryClient)
       playInkStamp()
       toast.success(`已上传到我的${dimName}素材`)
     } catch (err) {
@@ -487,7 +421,7 @@ export function PrivateAssetLibraryPanel({
     else if (dimension === 'costume') setCostume(refs.costume)
     else setPortrait(refs.portrait)
     playInkStamp()
-    toast.success(`已将「${asset.title}」加入配方`)
+    toast.success(`已将「${asset.title}」加入参考组合`)
   }
 
   const handleConfirmRename = async (asset: UserAssetDTO) => {
@@ -501,9 +435,11 @@ export function PrivateAssetLibraryPanel({
     try {
       const res = await updateUserAssetApi(asset.id, { title: clean })
       if (res.asset) {
-        setAssets((prev) => prev.map((a) => (a.id === asset.id ? res.asset! : a)))
+        queryClient.setQueryData<{ assets: UserAssetDTO[] }>(assetsQueryKey, (prev) => ({
+          assets: (prev?.assets ?? []).map((a) => (a.id === asset.id ? res.asset! : a)),
+        }))
       }
-      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
+      invalidateUserAssetsQueries(queryClient)
       toast.success('已重命名')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '重命名失败')
@@ -520,8 +456,10 @@ export function PrivateAssetLibraryPanel({
     try {
       await deleteUserAssetApi(target.id)
       removeRecipeAssetByUrl(target.imageUrl || '', target.id)
-      setAssets((prev) => prev.filter((a) => a.id !== target.id))
-      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
+      queryClient.setQueryData<{ assets: UserAssetDTO[] }>(assetsQueryKey, (prev) => ({
+        assets: (prev?.assets ?? []).filter((a) => a.id !== target.id),
+      }))
+      invalidateUserAssetsQueries(queryClient)
       setPendingDelete(null)
       setViewerOpen(false)
       setViewerNav({ index: null, dir: 1 })
@@ -608,11 +546,7 @@ export function PrivateAssetLibraryPanel({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => {
-                setLoadError(null)
-                setLoadedKey(null)
-                setReloadNonce((n) => n + 1)
-              }}
+              onClick={() => void assetsQuery.refetch()}
               className="rounded-full text-xs"
             >
               <RotateCwIcon className="size-3.5" />
@@ -655,7 +589,7 @@ export function PrivateAssetLibraryPanel({
             return (
               <figure
                 key={asset.id}
-                className="group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 motion-reduce:transform-none"
+                className="cv-card group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 motion-reduce:transform-none"
               >
                 <div
                   className={cn(
@@ -668,7 +602,7 @@ export function PrivateAssetLibraryPanel({
                   <div className={cn('relative w-full overflow-hidden bg-muted/35', DIM_ASPECT_CLASS[dimension])}>
                     {asset.imageUrl && (
                       <PrivateAssetImage
-                        src={asset.imageUrl}
+                        src={toPrivateThumbUrl(asset.imageUrl)}
                         alt={asset.title}
                         isRedrawPick={isRedrawPick}
                         onDimensions={(dims) => dimsCacheRef.current.set(asset.id, dims)}
@@ -688,7 +622,7 @@ export function PrivateAssetLibraryPanel({
                             : '选为参考'
                           : active
                             ? '移除已选'
-                            : '加入配方'
+                            : '加入参考组合'
                       }
                       aria-label={
                         isRedrawPick
@@ -697,7 +631,7 @@ export function PrivateAssetLibraryPanel({
                             : '选为参考'
                           : active
                             ? '移除已选'
-                            : '加入配方'
+                            : '加入参考组合'
                       }
                       aria-pressed={active}
                       onClick={(e) => {
@@ -844,13 +778,13 @@ export function PrivateAssetLibraryPanel({
             categoryLabel={`我的${dimName}`}
             title={currentAsset.title}
             picked={picked}
-            stampLabel={isRedrawPick ? '已选为参考' : '已加入配方'}
+            stampLabel={isRedrawPick ? '已选为参考' : '已加入参考组合'}
             pickLabel={
               isRedrawPick
                 ? '选为参考'
                 : picked
                   ? '移除已选'
-                  : '加入配方'
+                  : '加入参考组合'
             }
             onTogglePick={() => void handlePick(currentAsset)}
             downloadHref={imageUrl}
@@ -928,29 +862,42 @@ export function PrivateAssetLibraryPanel({
             }
             sidebarBody={
               !isRedrawPick ? (
-                <div className="space-y-2.5">
-                  <div className="text-xs font-medium tracking-wide text-muted-foreground">
-                    直接用于创作
-                  </div>
-                  <div className="grid grid-cols-1 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        applyLibraryRedrawSwap({
-                          kind: dimension,
-                          itemId: `priv_${currentAsset.id}`,
-                          label: currentAsset.title,
-                          url: imageUrl,
-                          r2Key: currentAsset.r2Key ?? undefined,
-                        })
-                        setViewerOpen(false)
-                        void navigate({ to: '/studio' })
-                      }}
-                      className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
+                <div className="space-y-3">
+                  {picked && (
+                    <Link
+                      to="/studio"
+                      search={{ mode: 'recipe' }}
+                      onClick={() => setViewerOpen(false)}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[#19857B]/35 bg-[#19857B]/10 px-3 py-2 text-xs font-semibold text-[#116E65] transition-colors hover:bg-[#19857B]/16 dark:text-[#4FD1C5]"
                     >
-                      <SparklesIcon className="size-3.5 text-muted-foreground" />
-                      <span>创作台转绘</span>
-                    </button>
+                      <span>已加入当前参考组合 · 去创作台</span>
+                      <SparklesIcon className="size-3.5 shrink-0" />
+                    </Link>
+                  )}
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-medium tracking-wide text-muted-foreground">
+                      直接用于创作
+                    </div>
+                    <div className="grid grid-cols-1 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          applyLibraryRedrawSwap({
+                            kind: dimension,
+                            itemId: `priv_${currentAsset.id}`,
+                            label: currentAsset.title,
+                            url: imageUrl,
+                            r2Key: currentAsset.r2Key ?? undefined,
+                          })
+                          setViewerOpen(false)
+                          void navigate({ to: '/studio', search: { mode: 'edit' } })
+                        }}
+                        className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
+                      >
+                        <SparklesIcon className="size-3.5 text-muted-foreground" />
+                        <span>创作台转绘</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : undefined

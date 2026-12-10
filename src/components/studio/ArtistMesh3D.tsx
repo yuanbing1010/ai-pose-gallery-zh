@@ -2902,7 +2902,7 @@ export const ArtistMesh3D = memo(function ArtistMesh3D({
         Math.abs(target.pitchDeg - st.pitch) > 0.45 ||
         Math.abs(target.lookX - st.lookX) > 0.02 ||
         Math.abs(target.lookY - st.lookY) > 0.02
-      const minIntervalMs = isHighPriorityMotion ? 0 : 14.5
+      const minIntervalMs = isHighPriorityMotion ? 0 : 32
       if (minIntervalMs > 0 && nowMs - lastUiDrawMsRef.current < minIntervalMs) {
         return
       }

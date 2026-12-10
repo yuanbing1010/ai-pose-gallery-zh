@@ -11,7 +11,7 @@ import {
   TerminalSquareIcon,
   UserRoundIcon,
 } from 'lucide-react'
-import { Fragment, useRef, useState, type MouseEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import { useTheme } from '@/components/theme/ThemeProvider'
 import { BrandMark } from '@/components/common/BrandMark'
@@ -29,6 +29,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { fetchDailyCheckinStatusApi } from '@/lib/apiClient'
 import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { cn, formatShortcut } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
@@ -78,13 +79,49 @@ const MY_SPACE_ITEMS = [
 
 export function ShowcaseNavbar() {
   const pathname = useLocation({ select: (l) => l.pathname })
-  const { user, allowRegistration, hasRunningJob } = useStudioShallow((s) => ({
-    user: s.user,
-    allowRegistration: s.platform.allowRegistration,
-    hasRunningJob:
-      s.isSubmitting ||
-      s.history.some((item) => item.status === 'processing' || item.status === 'queued'),
-  }))
+  const { user, bootstrapLoaded, allowRegistration, dailyCheckinCredits, hasRunningJob } =
+    useStudioShallow((s) => ({
+      user: s.user,
+      bootstrapLoaded: s.bootstrapLoaded,
+      allowRegistration: s.platform.allowRegistration,
+      dailyCheckinCredits: s.platform.dailyCheckinCredits ?? 0,
+      hasRunningJob:
+        s.isSubmitting ||
+        s.history.some((item) => item.status === 'processing' || item.status === 'queued'),
+    }))
+  const [checkinUnclaimed, setCheckinUnclaimed] = useState(false)
+  const lastCheckinFetchAtRef = useRef(0)
+  useEffect(() => {
+    if (!bootstrapLoaded || !user?.id || dailyCheckinCredits <= 0) {
+      setCheckinUnclaimed(false)
+      return
+    }
+    let active = true
+    const pullCheckin = (force = false) => {
+      const now = Date.now()
+      if (!force && now - lastCheckinFetchAtRef.current < 300_000) return
+      lastCheckinFetchAtRef.current = now
+      void fetchDailyCheckinStatusApi()
+        .then((res) => {
+          if (active) {
+            setCheckinUnclaimed(Boolean(!res.checkedInToday && res.baseRewardCredits > 0))
+          }
+        })
+        .catch(() => {})
+    }
+    pullCheckin(true)
+    const onClaimed = () => setCheckinUnclaimed(false)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') pullCheckin(false)
+    }
+    window.addEventListener('castdeck:checkin-claimed', onClaimed)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      active = false
+      window.removeEventListener('castdeck:checkin-claimed', onClaimed)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [bootstrapLoaded, user?.id, dailyCheckinCredits])
   const { openAuthModal, openAccountModal } = useStudioActions()
   const { resolvedTheme, setTheme } = useTheme()
   const prefersReduced = useReducedMotion()
@@ -116,7 +153,7 @@ export function ShowcaseNavbar() {
   }
 
   return (
-    <header className="sticky top-0 z-40 w-full px-2.5 pt-[max(0.5rem,env(safe-area-inset-top))] pb-1 sm:px-5 lg:px-7">
+    <header className="sticky top-0 z-40 w-full bg-gradient-to-b from-background/92 via-background/60 to-transparent px-2.5 pt-[max(0.5rem,env(safe-area-inset-top))] pb-1 sm:px-5 lg:px-7">
       <div
         data-frosted-surface
         className={cn(
@@ -282,8 +319,15 @@ export function ShowcaseNavbar() {
                       }}
                       className="flex min-h-11 w-full cursor-pointer items-center justify-between rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs font-semibold transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97]"
                     >
-                      <span className="truncate">{user.displayName}</span>
-                      <span className="font-mono tabular-nums text-[#7A5200] dark:text-[#E5A918]">
+                      <span className="flex items-center gap-1.5 truncate">
+                        <span className="truncate">{user.displayName}</span>
+                        {checkinUnclaimed && (
+                          <span className="rounded-full bg-[#D9381E]/12 px-1.5 py-0.5 text-xs font-semibold text-[#C42F16] dark:bg-[#FF7A63]/18 dark:text-[#FF7A63]">
+                            可签到
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono tabular-nums text-[#855B00] dark:text-[#E5A918]">
                         {user.creditBalance.toLocaleString('zh-CN')} 积分
                       </span>
                     </button>
@@ -635,10 +679,16 @@ export function ShowcaseNavbar() {
             <button
               type="button"
               onClick={() => openAccountModal('overview')}
-              aria-label={`${user.displayName}，当前积分 ${user.creditBalance.toLocaleString('zh-CN')}`}
-              title="个人账户与积分"
-              className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/90 pr-2.5 pl-1.5 text-xs font-medium text-foreground transition-[transform,scale,translate,border-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 active:scale-[0.97] sm:h-9 sm:gap-2 sm:pr-3"
+              aria-label={`${user.displayName}，当前积分 ${user.creditBalance.toLocaleString('zh-CN')}${checkinUnclaimed ? '，今日签到可领积分' : ''}`}
+              title={checkinUnclaimed ? '今日签到可领积分 · 点击打开账户' : '个人账户与积分'}
+              className="relative inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/90 pr-2.5 pl-1.5 text-xs font-medium text-foreground transition-[transform,scale,translate,border-color] duration-150 ease-[var(--ease-out)] hover:border-foreground/30 active:scale-[0.97] sm:h-9 sm:gap-2 sm:pr-3"
             >
+              {checkinUnclaimed && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-[#D9381E] ring-2 ring-background xl:hidden"
+                />
+              )}
               {showAvatar && user.avatarUrl ? (
                 <img
                   src={user.avatarUrl}
@@ -655,10 +705,15 @@ export function ShowcaseNavbar() {
               <span className="hidden max-w-[78px] truncate font-semibold xl:inline">
                 {user.displayName}
               </span>
-              <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums text-[#7A5200] dark:text-[#E5A918]">
+              <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums text-[#855B00] dark:text-[#E5A918]">
                 <CoinsIcon className="size-3.5" />
                 <span>{user.creditBalance.toLocaleString('zh-CN')}</span>
               </span>
+              {checkinUnclaimed && (
+                <span className="hidden rounded-full bg-[#D9381E]/12 px-1.5 py-0.5 text-xs font-semibold text-[#C42F16] xl:inline dark:bg-[#FF7A63]/18 dark:text-[#FF7A63]">
+                  可签到
+                </span>
+              )}
             </button>
           ) : (
             <button

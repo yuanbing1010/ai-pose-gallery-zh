@@ -182,7 +182,7 @@ export interface StudioLayoutProps {
   skipResultIntro: boolean
 
   // 动作回调
-  handleGenerate: (overrides?: { textToImage?: boolean }) => void
+  handleGenerate: (overrides?: { textToImage?: boolean; promptOverride?: string }) => void
   handleMoveToBackground: () => void
   handleCancelBeforeJob: () => void
   handleCancelForegroundQueued: () => Promise<void>

@@ -20,6 +20,7 @@ export function NotificationBell() {
   }))
   const [mounted, setMounted] = useState(false)
   const [openOnMount, setOpenOnMount] = useState(false)
+  const [openFeedbackOnMount, setOpenFeedbackOnMount] = useState(false)
   const [unreadCount, setUnreadCount] = useState(0)
   const reqIdRef = useRef(0)
 
@@ -29,19 +30,43 @@ export function NotificationBell() {
     setUnreadCount(0)
   }
 
+  const lastFetchAtRef = useRef(0)
+
   useEffect(() => {
-    if (!bootstrapLoaded || mounted) return
-    const reqId = ++reqIdRef.current
-    void fetchNotificationsApi()
-      .then((res) => {
-        if (reqId === reqIdRef.current) {
-          setUnreadCount(res.unreadCount || 0)
-        }
-      })
-      .catch(() => {
-        // ignore silent badge fetch failure
-      })
+    if (!bootstrapLoaded || mounted || !userId) return
+    const pullBadge = (force = false) => {
+      const now = Date.now()
+      if (!force && now - lastFetchAtRef.current < 60_000) return
+      lastFetchAtRef.current = now
+      const reqId = ++reqIdRef.current
+      void fetchNotificationsApi()
+        .then((res) => {
+          if (reqId === reqIdRef.current) {
+            setUnreadCount(res.unreadCount || 0)
+          }
+        })
+        .catch(() => {
+          // ignore silent badge fetch failure
+        })
+    }
+    pullBadge(true)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') pullBadge(false)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
   }, [bootstrapLoaded, mounted, userId])
+
+  useEffect(() => {
+    if (mounted) return
+    const onOpenFeedback = () => {
+      setOpenOnMount(false)
+      setOpenFeedbackOnMount(true)
+      setMounted(true)
+    }
+    window.addEventListener('castdeck-open-feedback', onOpenFeedback)
+    return () => window.removeEventListener('castdeck-open-feedback', onOpenFeedback)
+  }, [mounted])
 
   if (mounted) {
     return (
@@ -61,7 +86,11 @@ export function NotificationBell() {
           </button>
         }
       >
-        <NotificationCenterDrawer defaultOpen={openOnMount} initialUnreadCount={unreadCount} />
+        <NotificationCenterDrawer
+          defaultOpen={openOnMount}
+          defaultOpenFeedback={openFeedbackOnMount}
+          initialUnreadCount={unreadCount}
+        />
       </Suspense>
     )
   }

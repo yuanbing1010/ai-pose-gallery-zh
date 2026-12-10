@@ -45,6 +45,7 @@ import {
   poseImagePath,
   poseThumbPath,
   referenceImageUrl,
+  toPrivateThumbUrl,
   uploadedReferences,
 } from '@/lib/recipeImages'
 import { playMechanicalSwitch } from '@/lib/tactileFoley'
@@ -445,7 +446,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
           {/* 抽屉头 */}
           <div className="flex items-center justify-between gap-2 border-b border-border/80 px-4 py-3.5">
             <div className="space-y-0.5">
-              <div className="text-xs font-bold tracking-wider text-[#B88300] dark:text-[#E5A918]">
+              <div className="text-xs font-bold tracking-wider text-[#855B00] dark:text-[#E5A918]">
                 素材库
               </div>
               <div className="text-xs text-muted-foreground">点击或拖拽到画布</div>
@@ -740,7 +741,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                               alt={costume.服装名称}
                               className={cn(
                                 'size-full transition-transform duration-300 group-hover:scale-105',
-                                contain ? 'bg-white object-contain p-1' : 'object-cover object-top'
+                                contain ? 'bg-secondary/75 object-contain p-1 dark:bg-[#161513]' : 'object-cover object-top'
                               )}
                             />
                             <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#19857B] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
@@ -869,13 +870,23 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                   </button>
                 </div>
               ) : visibleGalleryItems.length === 0 ? (
-                <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground">
+                <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
                   <ImagesIcon className="size-6 opacity-60" />
                   <span>
                     {galleryKind === 'bookmarks' && galleryItems.length === 0
                       ? '还没有收藏任何画廊作品'
                       : '暂无匹配的画廊灵感'}
                   </span>
+                  {galleryKind === 'bookmarks' && galleryItems.length < galleryTotal && (
+                    <button
+                      type="button"
+                      disabled={galleryLoadingMore}
+                      onClick={() => void handleLoadMoreGallery()}
+                      className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground hover:border-foreground/35 disabled:opacity-50"
+                    >
+                      {galleryLoadingMore ? '加载中…' : '加载更多收藏继续检索'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -1185,11 +1196,11 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                         >
                           <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
                             <DrawerThumbImage
-                              src={char.coverUrl}
+                              src={toPrivateThumbUrl(char.coverUrl)}
                               alt={char.name}
                               className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
                             />
-                            <span className="absolute top-1.5 left-1.5 rounded-full border border-border/60 bg-background/88 px-2 py-0.5 font-mono text-xs text-foreground backdrop-blur-xs dark:border-white/15 dark:bg-[#161513]/88 dark:text-white">
+                            <span className="absolute top-1.5 left-1.5 rounded-full border border-border/60 bg-background/92 px-2 py-0.5 font-mono text-xs text-foreground dark:border-white/15 dark:bg-[#161513]/92 dark:text-white">
                               {char.itemCount} 造型
                             </span>
                             <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#D9381E] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
@@ -1266,7 +1277,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex min-w-0 items-center gap-1.5">
-                                  <FileTextIcon className="size-3.5 shrink-0 text-[#B88300] dark:text-[#E5A918]" />
+                                  <FileTextIcon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#E5A918]" />
                                   <span className="truncate text-xs font-semibold text-foreground">
                                     {asset.title}
                                   </span>
@@ -1413,11 +1424,11 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                             >
                               <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
                                 <DrawerThumbImage
-                                  src={asset.imageUrl!}
+                                  src={toPrivateThumbUrl(asset.imageUrl!)}
                                   alt={asset.title}
                                   className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
                                 />
-                                <span className="absolute top-1.5 left-1.5 rounded-full border border-border/60 bg-background/88 px-2 py-0.5 text-xs text-foreground backdrop-blur-xs dark:border-white/15 dark:bg-[#161513]/88 dark:text-white">
+                                <span className="absolute top-1.5 left-1.5 rounded-full border border-border/60 bg-background/92 px-2 py-0.5 text-xs text-foreground dark:border-white/15 dark:bg-[#161513]/92 dark:text-white">
                                   {dimLabel}
                                 </span>
                                 <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#D9381E] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
@@ -1497,7 +1508,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                         >
                           <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
                             <DrawerThumbImage
-                              src={job.imageUrl}
+                              src={toPrivateThumbUrl(job.imageUrl)}
                               alt={job.recipeSummary || '历史成图'}
                               className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
                             />

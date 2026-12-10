@@ -251,8 +251,7 @@
 
 @media (prefers-reduced-motion: reduce) {
     .ks-keycap,
-    .ks-paper-keycap,
-    .md-tile-frame {
+    .ks-paper-keycap {
         transition: none;
     }
     .ks-keycap:active:not(:disabled),
@@ -303,32 +302,6 @@
     color: #f7f4ec;
 }
 
-.ks-elevation {
-    box-shadow: 0 1px 2px rgba(20, 20, 18, 0.05), 0 4px 12px rgba(20, 20, 18, 0.06), 0 16px 32px rgba(20, 20, 18, 0.06);
-}
-
-/* 全站统一的暖调柔光棚拍背景（亮暗双主题适配，全页无缝撑满 + 微米纸感纹理） */
-.sk-grid-bg {
-    background-color: #f3f1eb;
-    background-image:
-        radial-gradient(110% 85% at 50% 0%, rgba(255, 255, 255, 0.85) 0%, transparent 55%),
-        radial-gradient(120% 95% at 50% 38%, #faf9f6 0%, #efece5 62%, #e6e1d6 100%);
-}
-
-.dark .sk-grid-bg {
-    background-color: #11100f;
-    background-image:
-        radial-gradient(95% 65% at 50% 0%, rgba(229, 169, 24, 0.045) 0%, transparent 52%),
-        radial-gradient(120% 95% at 50% 38%, #1c1b18 0%, #121110 62%, #0a0a09 100%);
-}
-
-/* 细腻和纸 / 阳极氧化喷砂微粒（仅装饰层，零交互阻断） */
-.ks-paper-grain {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140' viewBox='0 0 140 140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
-    background-repeat: repeat;
-    background-size: 140px 140px;
-}
-
 /* 瑞士极简管理端：顶部线性扫描进度条 */
 @keyframes admin-scanline-move {
     0% { transform: translateX(-100%); }
@@ -360,42 +333,7 @@
     z-index: 9999;
 }
 
-/* Marked + StyleKit 协同：主题自适应画廊卡与磨砂胶囊 */
-.md-tile-frame {
-    background-color: var(--md-tile-frame);
-    border-radius: 22px;
-    transition: scale 220ms var(--ease-out), transform 220ms var(--ease-out);
-}
-
-.md-tile-frame:active {
-    scale: 0.985;
-    transition-duration: 160ms;
-    transition-timing-function: var(--md-ease-press);
-}
-
-.md-media-ring::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: 4;
-    border-radius: inherit;
-    pointer-events: none;
-    box-shadow: inset 0 0 0 1px var(--md-ring-media);
-}
-
-.md-pill {
-    background-color: rgba(255, 255, 255, 0.88);
-    color: #0a0a0a;
-    backdrop-filter: blur(12px) saturate(1.4);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08), inset 0 0 0 1px rgba(10, 10, 10, 0.09);
-}
-
-.dark .md-pill {
-    background-color: rgba(23, 23, 23, 0.86);
-    color: #f4f4f5;
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
-}
-
+/* 主题自适应磨砂弹层 */
 .md-glass {
     background-color: rgba(255, 255, 255, 0.88);
     backdrop-filter: blur(16px) saturate(1.5);
@@ -432,75 +370,6 @@
 .dark [data-slot="dialog-overlay"]:not([data-instant="true"]) {
     background-color: rgba(0, 0, 0, 0.72);
     backdrop-filter: blur(8px);
-}
-
-/* StyleKit + Marked 专题卡包与 Bento 卡 */
-.md-bento-card {
-    background-color: var(--card);
-    border-radius: 22px;
-    border: 1px solid var(--border);
-}
-
-.md-collection-card {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 12px 14px;
-    border-radius: var(--radius-xl);
-    background-color: var(--card);
-    border: 1px solid var(--border);
-    transition: background-color 180ms ease, border-color 180ms ease, scale 220ms var(--ease-out);
-}
-
-@media (hover: hover) and (pointer: fine) {
-    .md-collection-card:hover {
-        border-color: rgba(10, 10, 10, 0.22);
-        box-shadow: 0 8px 24px rgba(10, 10, 10, 0.06);
-    }
-
-    .dark .md-collection-card:hover {
-        background-color: #17171a;
-        border-color: rgba(255, 255, 255, 0.18);
-        box-shadow: none;
-    }
-}
-
-.md-collection-card:active {
-    scale: 0.985;
-    transition-duration: 140ms;
-    transition-timing-function: var(--ease-out);
-}
-
-.md-pile {
-    position: relative;
-    width: 72px;
-    height: 62px;
-    flex-shrink: 0;
-}
-
-.md-pile-print {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 38px;
-    height: 52px;
-    padding: 2px;
-    border-radius: 7px;
-    background: var(--card);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--border);
-    transform: translate(-50%, -50%) translate(var(--pile-x, 0px), var(--pile-y, 0px)) rotate(var(--pile-r, 0deg));
-    transition: transform 280ms var(--ease-out);
-}
-
-.dark .md-pile-print {
-    background: #242428;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.1);
-}
-
-@media (hover: hover) and (pointer: fine) {
-    .md-collection-card:hover .md-pile-print {
-        transform: translate(-50%, -50%) translate(var(--pile-hx, 0px), var(--pile-hy, 0px)) rotate(var(--pile-hr, 0deg));
-    }
 }
 
 @keyframes md-tile-enter {
@@ -544,44 +413,9 @@
         --tw-enter-scale: 1 !important;
         --tw-exit-scale: 1 !important;
     }
-    .md-tile-enter,
-    .md-caret-blink {
+    .md-tile-enter {
         animation: none;
     }
-    .md-pile-print {
-        transition: none;
-    }
-}
-
-.md-caret-blink {
-    animation: md-caret 1.06s steps(1) infinite;
-}
-
-@keyframes md-caret {
-    50% {
-        opacity: 0;
-    }
-}
-
-/* 暗房显影扫光（由 DarkroomExposureReveal 复用；3D 盲盒与精灵样式已按路由拆分至 src/styles/） */
-@keyframes st-reveal-sheen {
-    0% { transform: translateX(-130%) skewX(-22deg); opacity: 0; }
-    20% { opacity: 0.78; }
-    100% { transform: translateX(240%) skewX(-22deg); opacity: 0; }
-}
-.st-reveal-sheen {
-    opacity: 0;
-    animation: st-reveal-sheen 900ms var(--ease-out) forwards;
-}
-@media (prefers-reduced-motion: reduce) { .st-reveal-sheen { animation: none !important; opacity: 0 !important; } }
-
-.holo-gradient {
-    background-color: #D9381E;
-    color: #FFFFFF;
-}
-
-.aurora-surface {
-    background-color: var(--background);
 }
 
 @layer base {
@@ -821,15 +655,6 @@
   }
 }
 
-/* 暖黑曜石精密硬件舞台（与 DESIGN.md Obsidian Stage 统一暖炭色温） */
-.ks-obsidian-stage {
-  background: linear-gradient(180deg, #1b1916 0%, #131210 58%, #0e0d0c 100%);
-  border: 1px solid rgba(229, 169, 24, 0.22);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 18px 46px rgba(15, 13, 10, 0.28);
-}
-
 /* 金箔细线高光分割线 */
 .ks-foil-hairline {
   background: linear-gradient(
@@ -991,21 +816,6 @@
   animation: cta-sheen 3.2s var(--ease-in-out) infinite;
 }
 
-/* 编辑部紧凑展示大标（Minimal Gallery / FinalLap 字距张力） */
-.ed-headline-tight {
-  letter-spacing: -0.03em;
-  text-wrap: balance;
-}
-
-/* 等宽档案眉标（Landingfolio / Stripe Press） */
-.ed-eyebrow {
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.04em;
-  color: var(--muted-foreground);
-}
-
 /* 横向筛选条右侧渐隐遮罩（Curated Design，注册为 @utility 以支持响应式变体且不压过 utilities 层） */
 @utility ed-fade-mask-x {
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent 100%);
@@ -1028,25 +838,7 @@
     0 8px 24px rgba(0, 0, 0, 0.38);
 }
 
-/* Stripe Press 式档案慢速跑马灯（悬停即停 + 遵循降噪偏好） */
-@keyframes ed-marquee-scroll {
-  0% { transform: translate3d(0, 0, 0); }
-  100% { transform: translate3d(-50%, 0, 0); }
-}
-
-.ed-marquee-track {
-  animation: ed-marquee-scroll 42s linear infinite;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .ed-marquee-wrap:hover .ed-marquee-track {
-    animation-play-state: paused;
-  }
-}
-
-/* 离屏或后台页签自动暂停所有无限 CSS 动画（含主按钮伪元素扫光与长廊轨道） */
-.is-offscreen .ed-marquee-track,
-.ed-marquee-wrap.is-offscreen .ed-marquee-track,
+/* 离屏或后台页签自动暂停所有无限 CSS 动画 */
 .is-offscreen .ks-cta-glint,
 .ks-cta-glint.is-offscreen,
 .is-offscreen .cta-sheen-bar,
@@ -1057,7 +849,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ed-marquee-track,
   .ks-cta-glint,
   .hp-slot-pop,
   .dark .hp-slot-pop,
@@ -1075,7 +866,6 @@
 
 /* 降透与高对比度系统偏好适配（Apple Materials & Accessibility） */
 @media (prefers-reduced-transparency: reduce) {
-  .md-pill,
   .md-glass,
   .ks-liquid-glass,
   .atelier-glass,
@@ -1084,7 +874,6 @@
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
-  .dark .md-pill,
   .dark .md-glass,
   .dark .ks-liquid-glass,
   .dark .atelier-glass,
@@ -1115,15 +904,6 @@
   .dark {
     --border: rgba(255, 255, 255, 0.26);
     --muted-foreground: #d4d0c8;
-  }
-}
-.ks-accordion-inner {
-  overflow: hidden;
-  min-height: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .ks-accordion-grid {
-    transition: opacity 150ms ease;
   }
 }
 

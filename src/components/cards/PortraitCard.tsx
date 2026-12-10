@@ -1,6 +1,5 @@
-import { memo, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
+import { memo, useState, type MouseEvent } from 'react'
 import { CheckIcon, ImageOffIcon, PlusIcon, RotateCwIcon } from 'lucide-react'
-import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import { playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
@@ -25,9 +24,6 @@ export const PortraitCard = memo(function PortraitCard({
   onTogglePick,
   onOpenViewer,
 }: PortraitCardProps) {
-  const cardRef = useRef<HTMLDivElement>(null)
-  const rimRef = useRef<HTMLSpanElement>(null)
-  const rectRef = useRef<DOMRect | null>(null)
   const [imgError, setImgError] = useState(false)
   const [retryTick, setRetryTick] = useState(0)
   const displayLabel =
@@ -41,39 +37,9 @@ export const PortraitCard = memo(function PortraitCard({
     onTogglePick(item)
   }
 
-  const handlePointerEnter = () => {
-    const el = cardRef.current
-    if (el) rectRef.current = el.getBoundingClientRect()
-  }
-
-  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    const el = cardRef.current
-    if (!el || e.pointerType !== 'mouse' || prefersReducedMotionNow()) return
-    const rect = rectRef.current ?? el.getBoundingClientRect()
-    rectRef.current = rect
-    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)))
-    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)))
-    if (rimRef.current) {
-      rimRef.current.style.setProperty('--lx', `${(nx * 100).toFixed(1)}%`)
-      rimRef.current.style.setProperty('--ly', `${(ny * 100).toFixed(1)}%`)
-      rimRef.current.style.opacity = '1'
-    }
-  }
-
-  const handlePointerLeave = () => {
-    rectRef.current = null
-    if (rimRef.current) {
-      rimRef.current.style.opacity = '0'
-    }
-  }
-
   return (
     <figure className="cv-card md-tile-enter group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.985] motion-reduce:transform-none">
       <div
-        ref={cardRef}
-        onPointerEnter={handlePointerEnter}
-        onPointerMove={handlePointerMove}
-        onPointerLeave={handlePointerLeave}
         className={cn(
           'relative flex w-full flex-col overflow-hidden rounded-[14px] border bg-card transition-[border-color,box-shadow] duration-200 ease-[var(--ease-out)] group-hover:shadow-[0_14px_30px_rgba(10,10,10,0.09)] dark:group-hover:shadow-[0_16px_36px_rgba(0,0,0,0.65)]',
           picked
@@ -81,20 +47,6 @@ export const PortraitCard = memo(function PortraitCard({
             : 'border-border/90 group-hover:border-foreground/30'
         )}
       >
-        {/* 指针驱动暖金箔镜面边棱（对齐 GalleryHoloCard，零父级样式重算） */}
-        <span
-          ref={rimRef}
-          aria-hidden="true"
-          style={{
-            padding: '1.5px',
-            background:
-              'radial-gradient(150px circle at var(--lx, 50%) var(--ly, 50%), rgba(229, 169, 24, 0.72), rgba(217, 56, 30, 0.24) 46%, transparent 74%)',
-            WebkitMask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
-            WebkitMaskComposite: 'xor',
-            maskComposite: 'exclude',
-          }}
-          className="pointer-events-none absolute inset-0 z-20 rounded-[inherit] opacity-0 transition-opacity duration-200 motion-reduce:hidden"
-        />
 
         <div className="relative aspect-[4/5] w-full overflow-hidden bg-muted/35">
           {imgError ? (
@@ -143,7 +95,7 @@ export const PortraitCard = memo(function PortraitCard({
                   : '选为参考'
                 : picked
                   ? '移除已选'
-                  : '加入配方'
+                  : '加入参考组合'
             }
             aria-label={
               isRedrawPick
@@ -152,7 +104,7 @@ export const PortraitCard = memo(function PortraitCard({
                   : '选为参考'
                 : picked
                   ? '移除已选'
-                  : '加入配方'
+                  : '加入参考组合'
             }
             aria-pressed={picked}
             onClick={handleTogglePick}

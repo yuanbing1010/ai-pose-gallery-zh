@@ -504,7 +504,7 @@ export function StudioInlineInpaintCanvas({
   }, [])
 
   useEffect(() => {
-    if (inpaint.tool === 'pin') hideBrushRing()
+    if (inpaint.tool === 'pin' || inpaint.tool === 'arrow') hideBrushRing()
   }, [hideBrushRing, inpaint.tool])
 
   const canvasRectRef = useRef<DOMRect | null>(null)
@@ -746,7 +746,7 @@ export function StudioInlineInpaintCanvas({
         pinId,
         nx: targetPin.nx,
         ny: targetPin.ny,
-        snapshot: { strokes: inpaint.strokes, pins: inpaint.pins },
+        snapshot: { strokes: inpaint.strokes, pins: inpaint.pins, arrows: inpaint.arrows },
       }
     }
     inpaint.setActivePinId(pinId)
@@ -799,7 +799,11 @@ export function StudioInlineInpaintCanvas({
         finalNy !== undefined &&
         (Math.abs(finalNx - dragSnap.nx) > 0.002 || Math.abs(finalNy - dragSnap.ny) > 0.002)
       ) {
-        inpaint.pushUndoSnapshot(dragSnap.snapshot.strokes, dragSnap.snapshot.pins)
+        inpaint.pushUndoSnapshot(
+          dragSnap.snapshot.strokes,
+          dragSnap.snapshot.pins,
+          dragSnap.snapshot.arrows
+        )
       }
     }
   }
@@ -1038,7 +1042,6 @@ export function StudioInlineInpaintDock({
     inpaint.submitting ||
     !s.hydrated ||
     s.showGeneratingState ||
-    s.userQueueFull ||
     (Boolean(s.user) && (!s.activeProviderReady || !s.activeProfileModeCompatible))
 
   return (
@@ -1176,8 +1179,8 @@ export function StudioInlineInpaintDock({
             onClick={onSubmit}
             className={cn(
               'group relative h-10 flex-1 justify-between overflow-hidden rounded-full border-0 py-1 pr-1.5 pl-4 text-xs font-bold tracking-tight sm:text-sm',
-              s.insufficientCredits
-                ? 'bg-amber-600 text-white hover:bg-amber-700'
+              s.insufficientCredits || s.userQueueFull
+                ? 'bg-[#855B00] text-white hover:bg-[#6E4B00] dark:bg-[#B88300] dark:hover:bg-[#9E7000]'
                 : 'skin-accent-btn'
             )}
           >

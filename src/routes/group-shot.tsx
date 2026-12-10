@@ -5,9 +5,13 @@ export const Route = createFileRoute('/group-shot')({
   staticData: { title: '多人合影' },
   validateSearch: (
     search: Record<string, unknown>
-  ): { source?: string; compRef?: string; compLabel?: string } => ({
+  ): { source?: string; characterId?: string; compRef?: string; compLabel?: string } => ({
     source:
       typeof search.source === 'string' && search.source.trim() ? search.source.trim() : undefined,
+    characterId:
+      typeof search.characterId === 'string' && search.characterId.trim()
+        ? search.characterId.trim()
+        : undefined,
     compRef:
       typeof search.compRef === 'string' && search.compRef.trim()
         ? search.compRef.trim()
@@ -21,10 +25,11 @@ export const Route = createFileRoute('/group-shot')({
 })
 
 function GroupShotPage() {
-  const { source, compRef, compLabel } = Route.useSearch()
+  const { source, characterId, compRef, compLabel } = Route.useSearch()
   return (
     <TwoShotWorkshop
       initialSourceUrl={source}
+      initialCharacterId={characterId}
       initialCompRefUrl={compRef}
       initialCompRefLabel={compLabel}
     />

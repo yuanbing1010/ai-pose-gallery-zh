@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { motion } from 'motion/react'
 import { EyeIcon, EyeOffIcon, KeyRoundIcon, LoaderCircleIcon, SparklesIcon, UserPlusIcon } from 'lucide-react'
 import { BrandMark } from '@/components/common/BrandMark'
@@ -46,18 +46,33 @@ export function AuthModal() {
   const effectiveTab =
     bootstrapLoaded && !platform.allowRegistration ? 'login' : authModalTab
 
-  const [prevModalOpen, setPrevModalOpen] = useState(authModalOpen)
-  if (authModalOpen !== prevModalOpen) {
-    setPrevModalOpen(authModalOpen)
-    if (!authModalOpen) {
+  useEffect(() => {
+    if (authModalOpen) {
+      if (typeof window !== 'undefined') {
+        const urlInvite = (
+          new URLSearchParams(window.location.search).get('invite') || ''
+        )
+          .trim()
+          .toUpperCase()
+        if (urlInvite) {
+          const timer = window.setTimeout(() => {
+            setInviteCode((prev) => prev || urlInvite)
+          }, 0)
+          return () => window.clearTimeout(timer)
+        }
+      }
+      return
+    }
+    const timer = window.setTimeout(() => {
       setError('')
       setPassword('')
       setConfirmPassword('')
       setShowPassword(false)
       setShowConfirmPassword(false)
       setWechatMode(false)
-    }
-  }
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [authModalOpen])
 
   const handleOpenChange = (open: boolean) => {
     if (!open) {
@@ -205,10 +220,21 @@ export function AuthModal() {
           </div>
         )}
 
-        {effectiveTab === 'register' && bootstrapLoaded && platform.registerBonusCredits > 0 && (
-          <div className="flex items-center gap-2 rounded-xl border border-[#E5A918]/40 bg-[#E5A918]/10 px-3 py-2 text-xs font-medium text-foreground">
-            <SparklesIcon className="size-3.5 shrink-0 text-[#7A5200] dark:text-[#E5A918]" />
-            <span>新用户注册即赠 {platform.registerBonusCredits} 积分，立即可用</span>
+        {bootstrapLoaded && platform.allowRegistration && platform.registerBonusCredits > 0 && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E5A918]/40 bg-[#E5A918]/10 px-3 py-2 text-xs font-medium text-foreground">
+            <span className="flex items-center gap-2">
+              <SparklesIcon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#E5A918]" />
+              <span>新用户注册即赠 {platform.registerBonusCredits} 积分，立即可用</span>
+            </span>
+            {effectiveTab === 'login' && !wechatMode && (
+              <button
+                type="button"
+                onClick={() => switchTab('register')}
+                className="shrink-0 cursor-pointer font-semibold text-[#855B00] underline underline-offset-2 hover:opacity-80 dark:text-[#F5C443]"
+              >
+                去注册
+              </button>
+            )}
           </div>
         )}
 

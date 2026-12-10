@@ -1,4 +1,4 @@
-import { Suspense, lazy, memo, useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { Suspense, lazy, memo, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { motion, useReducedMotion } from 'motion/react'
 import {
@@ -58,7 +58,7 @@ import { startGenerationStreamApi } from '@/lib/apiClient'
 import { comparisonReferences } from '@/lib/comparisonReferences'
 import { toast } from '@/lib/notifications'
 import { downloadFileName, toPrivateThumbUrl } from '@/lib/recipeImages'
-import { formatFullDateTime, formatJobDuration } from '@/lib/studioPromptChips'
+import { formatFullDateTime, formatJobDuration, isWorkshopExclusiveJob } from '@/lib/studioPromptChips'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
@@ -111,12 +111,12 @@ const STATUS_META = {
   processing: {
     label: '生成中',
     dot: 'animate-pulse bg-[#E5A918] motion-reduce:animate-none',
-    pill: 'bg-[#E5A918]/15 text-[#7A5200] dark:text-[#F5C443]',
+    pill: 'bg-[#E5A918]/15 text-[#855B00] dark:text-[#F5C443]',
   },
   queued: {
     label: '排队中',
     dot: 'bg-[#E5A918]',
-    pill: 'bg-[#E5A918]/15 text-[#7A5200] dark:text-[#F5C443]',
+    pill: 'bg-[#E5A918]/15 text-[#855B00] dark:text-[#F5C443]',
   },
   failed: {
     label: '生成失败',
@@ -172,6 +172,14 @@ function WorkDetailDialogInner({
   const [saveCharOpen, setSaveCharOpen] = useState(false)
   const [saveCharMounted, setSaveCharMounted] = useState(false)
   const [loadedFullUrls, setLoadedFullUrls] = useState<Record<string, boolean>>({})
+  const quickActionAbortRef = useRef<Set<AbortController>>(new Set())
+  useEffect(() => {
+    const controllers = quickActionAbortRef.current
+    return () => {
+      for (const ctrl of controllers) ctrl.abort()
+      controllers.clear()
+    }
+  }, [])
   if (saveCharOpen && !saveCharMounted) setSaveCharMounted(true)
   if (svgEditorOpen && !svgEditorMounted) setSvgEditorMounted(true)
 
@@ -304,13 +312,7 @@ function WorkDetailDialogInner({
     return preset?.title || '自定义镜头'
   })()
   const durationLabel = formatJobDuration(item.startedAt ?? item.createdAt, item.finishedAt)
-  const isKitJob =
-    item.snapshot?.sourceKind === 'kit' ||
-    item.snapshot?.sourceKind === 'upscale' ||
-    item.snapshot?.sourceKind === 'cutout' ||
-    item.snapshot?.sourceKind === 'translate' ||
-    item.snapshot?.sourceKind === 'expand' ||
-    item.snapshot?.sourceKind === 'panorama'
+  const isKitJob = isWorkshopExclusiveJob(item)
   const isLocalEditJob = Boolean(item.snapshot?.localEdit)
   const isRunningJob = item.status === 'processing' || item.status === 'queued'
   const isPromptMode = item.snapshot?.generationMode === 'prompt'
@@ -353,7 +355,7 @@ function WorkDetailDialogInner({
       openAuthModal('login')
       return
     }
-    if (user.role !== 'admin' && user.creditBalance < upscale4kTarget.creditCost) {
+    if (user.creditBalance < upscale4kTarget.creditCost) {
       toast.error(`积分不足：4K 超分需 ${upscale4kTarget.creditCost} 积分`)
       openAccountModal('redeem')
       return
@@ -364,6 +366,9 @@ function WorkDetailDialogInner({
     setConfirmUpscaleOpen(false)
     setUpscaling(true)
     const toastId = toast.loading('正在发起 4K 高清超分…')
+    const ctrl = new AbortController()
+    quickActionAbortRef.current.add(ctrl)
+    let seenJobId = false
     try {
       const res = await startGenerationStreamApi(
         {
@@ -391,8 +396,12 @@ function WorkDetailDialogInner({
           },
         },
         {
+          signal: ctrl.signal,
           onProgress: (p) => {
-            if (p.jobId) void refreshHistory()
+            if (p.jobId && !seenJobId) {
+              seenJobId = true
+              void refreshHistory()
+            }
           },
         }
       )
@@ -404,8 +413,10 @@ function WorkDetailDialogInner({
         toast.info('已进入 4K 超分队列，稍后可在「我的作品」查看', { id: toastId })
       }
     } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return
       toast.error(err instanceof Error ? err.message : '4K 超分失败，积分已退还', { id: toastId })
     } finally {
+      quickActionAbortRef.current.delete(ctrl)
       setUpscaling(false)
     }
   }
@@ -416,7 +427,7 @@ function WorkDetailDialogInner({
       openAuthModal('login')
       return
     }
-    if (user.role !== 'admin' && user.creditBalance < cutoutTarget.creditCost) {
+    if (user.creditBalance < cutoutTarget.creditCost) {
       toast.error(`积分不足：透明抠图需 ${cutoutTarget.creditCost} 积分`)
       openAccountModal('redeem')
       return
@@ -427,6 +438,9 @@ function WorkDetailDialogInner({
     setConfirmCutoutOpen(false)
     setCuttingOut(true)
     const toastId = toast.loading('正在去除背景生成透明底 PNG…')
+    const ctrl = new AbortController()
+    quickActionAbortRef.current.add(ctrl)
+    let seenJobId = false
     try {
       const res = await startGenerationStreamApi(
         {
@@ -455,8 +469,12 @@ function WorkDetailDialogInner({
           },
         },
         {
+          signal: ctrl.signal,
           onProgress: (p) => {
-            if (p.jobId) void refreshHistory()
+            if (p.jobId && !seenJobId) {
+              seenJobId = true
+              void refreshHistory()
+            }
           },
         }
       )
@@ -468,8 +486,10 @@ function WorkDetailDialogInner({
         toast.info('已进入透明抠图队列，稍后可在「我的作品」查看', { id: toastId })
       }
     } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return
       toast.error(err instanceof Error ? err.message : '透明抠图失败，积分已退还', { id: toastId })
     } finally {
+      quickActionAbortRef.current.delete(ctrl)
       setCuttingOut(false)
     }
   }
@@ -480,7 +500,7 @@ function WorkDetailDialogInner({
       openAuthModal('login')
       return
     }
-    if (user.role !== 'admin' && user.creditBalance < translateTarget.creditCost) {
+    if (user.creditBalance < translateTarget.creditCost) {
       toast.error(`积分不足：图内翻译需 ${translateTarget.creditCost} 积分`)
       openAccountModal('redeem')
       return
@@ -493,6 +513,9 @@ function WorkDetailDialogInner({
     setConfirmTranslateOpen(false)
     setTranslating(true)
     const toastId = toast.loading(`正在将图内文字翻译为${langLabel}…`)
+    const ctrl = new AbortController()
+    quickActionAbortRef.current.add(ctrl)
+    let seenJobId = false
     try {
       const res = await startGenerationStreamApi(
         {
@@ -521,8 +544,12 @@ function WorkDetailDialogInner({
           },
         },
         {
+          signal: ctrl.signal,
           onProgress: (p) => {
-            if (p.jobId) void refreshHistory()
+            if (p.jobId && !seenJobId) {
+              seenJobId = true
+              void refreshHistory()
+            }
           },
         }
       )
@@ -534,8 +561,10 @@ function WorkDetailDialogInner({
         toast.info('已进入图内翻译队列，稍后可在「我的作品」查看', { id: toastId })
       }
     } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return
       toast.error(err instanceof Error ? err.message : '图内翻译失败，积分已退还', { id: toastId })
     } finally {
+      quickActionAbortRef.current.delete(ctrl)
       setTranslating(false)
     }
   }
@@ -871,7 +900,7 @@ function WorkDetailDialogInner({
                         className="group relative aspect-square overflow-hidden rounded-xl border border-border bg-muted/30"
                       >
                         <img
-                          src={ref.url}
+                          src={toPrivateThumbUrl(ref.url)}
                           alt={ref.label}
                           loading="lazy"
                           decoding="async"
@@ -1042,7 +1071,7 @@ function WorkDetailDialogInner({
                     onClick={() => onShareToGallery(item)}
                     className="h-8 flex-1 rounded-xl border-[#E5A918]/45 bg-[#E5A918]/8 text-xs font-semibold text-foreground hover:bg-[#E5A918]/15"
                   >
-                    <Share2Icon className="size-3.5 text-[#B47B00] dark:text-[#F5C443]" />
+                    <Share2Icon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
                     <span>投稿画廊</span>
                   </Button>
                 )}

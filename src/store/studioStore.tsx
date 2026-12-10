@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { toast } from '@/lib/notifications'
-import { LIBRARY_SWAP_TEMPLATES, type LibrarySwapKind } from '@/lib/studioPromptChips'
+import { LIBRARY_SWAP_TEMPLATES, resolveEffectiveStudioMode, type LibrarySwapKind } from '@/lib/studioPromptChips'
 
 function autoSaveJobImageLazy(job: GenerationHistoryItem): void {
   void import('@/lib/autoSaveLocal').then((m) => m.tryAutoSaveJobImage(job))
@@ -69,7 +69,7 @@ const INITIAL_CLIENT_PLATFORM_CONFIG: PlatformConfig = {
   maintenanceMode: false,
   maintenanceMessage: '',
   allowRegistration: true,
-  requireInviteCode: true,
+  requireInviteCode: false,
   inviteCodeHint: '',
   defaultStylePreset: 'none',
   defaultPromptPrefix: '',
@@ -378,19 +378,25 @@ export function resolveActiveProviderProfile(
 // oxlint-disable-next-line react/only-export-components
 export function resolveActiveProfileResolution(
   profile: ProviderModelPublicInfo | null | undefined,
-  savedResolution?: StudioResolution
+  savedResolution?: StudioResolution,
+  options?: { allow8k?: boolean }
 ): StudioResolution | null {
   if (!profile || profile.resolutions.length === 0) return null
-  if (savedResolution && profile.resolutions.some((r) => r.resolution === savedResolution)) {
+  const allow8k = options?.allow8k === true
+  const pool = allow8k
+    ? profile.resolutions
+    : profile.resolutions.filter((r) => r.resolution !== '8K')
+  const effectivePool = pool.length > 0 ? pool : profile.resolutions
+  if (savedResolution && effectivePool.some((r) => r.resolution === savedResolution)) {
     return savedResolution
   }
   if (
     profile.defaultResolution &&
-    profile.resolutions.some((r) => r.resolution === profile.defaultResolution)
+    effectivePool.some((r) => r.resolution === profile.defaultResolution)
   ) {
     return profile.defaultResolution
   }
-  return profile.resolutions[0]?.resolution ?? null
+  return effectivePool[0]?.resolution ?? null
 }
 
 type Updater<T> = T | ((prev: T) => T)
@@ -1364,6 +1370,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         }
         return
       }
+      if (err instanceof ApiError && err.status === 403) {
+        historyPollFailCountRef.current = 6
+        return
+      }
       const liveNow = useStudioStore.getState()
       const hasActive = liveNow.history.some(
         (x) => x.status === 'processing' || x.status === 'queued'
@@ -1372,6 +1382,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         historyPollFailCountRef.current += 1
         if (historyPollFailCountRef.current === 3) {
           toast.info('网络连接不稳定，正在继续尝试同步生成进度')
+        } else if (historyPollFailCountRef.current === 6) {
+          toast.info('网络连续异常，已暂停自动轮询，切回页面后将自动恢复')
         }
       }
     }
@@ -1723,10 +1735,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (!activeUserId || !hasActiveCloudJobs) return
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
+      if (historyPollFailCountRef.current >= 6) return
       void refreshHistory()
     }, 2500)
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
+        historyPollFailCountRef.current = 0
         void refreshHistory()
       }
     }
@@ -1749,9 +1763,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const openAuthModal = useCallback(
     (tab: AuthModalTab = 'login') => {
+      const wasOpen = useStudioStore.getState().authModalOpen
       setAuthModalTab(tab)
       setAuthModalOpen(true)
-      refreshBootstrapIfStale(0)
+      if (!wasOpen) refreshBootstrapIfStale(0)
     },
     [refreshBootstrapIfStale, setAuthModalOpen, setAuthModalTab]
   )
@@ -2517,14 +2532,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
       const batchTracker =
         batchCount > 1
-          ? { total: batchCount, succeeded: 0, failed: 0, settledToastShown: false }
+          ? { total: batchCount, succeeded: 0, failed: 0, queued: 0, settledToastShown: false }
           : null
 
       const notifyBatchSettledIfDone = () => {
         if (!batchTracker || batchTracker.settledToastShown) return
-        if (batchTracker.succeeded + batchTracker.failed < batchTracker.total) return
+        if (batchTracker.succeeded + batchTracker.failed + batchTracker.queued < batchTracker.total) return
         batchTracker.settledToastShown = true
-        if (batchTracker.failed === 0) {
+        if (batchTracker.queued > 0) {
+          toast.info(
+            `连抽已提交：${batchTracker.succeeded} 张已完成，${batchTracker.queued} 张云端排队中`
+          )
+        } else if (batchTracker.failed === 0) {
           toast.success(`连抽完成：共生成 ${batchTracker.succeeded} 张，可在底部胶片条切换选优`)
         } else if (batchTracker.succeeded > 0) {
           toast.info(
@@ -2634,6 +2653,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             if (siblingIdx > 0) {
               await new Promise<void>((resolve) => setTimeout(resolve, siblingIdx * 140))
             }
+            if (controller.signal.aborted) return
             try {
               const sibResult = await startGenerationStreamApi(
                 {
@@ -2641,7 +2661,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
                   idempotencyKey: crypto.randomUUID(),
                 },
                 {
+                  signal: controller.signal,
                   onProgress: (p) => {
+                    if (controller.signal.aborted) return
                     siblingMaxPercent = Math.max(
                       siblingMaxPercent,
                       typeof p.percent === 'number' ? p.percent : siblingMaxPercent
@@ -2693,11 +2715,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
                 }
               )
 
+              if (controller.signal.aborted) return
               if (sibResult.kind === 'queued') {
                 siblingJobId = sibResult.job.id
                 prevActiveStatusRef.current.set(sibResult.job.id, 'queued')
                 setUser((prev) => (prev ? { ...prev, creditBalance: sibResult.creditBalance } : prev))
                 setHistory((prev) => [sibResult.job, ...prev.filter((x) => x.id !== sibResult.job.id)])
+                if (batchTracker) {
+                  batchTracker.queued += 1
+                  notifyBatchSettledIfDone()
+                }
                 return
               }
 
@@ -2719,6 +2746,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
                 notifyBatchSettledIfDone()
               }
             } catch (sibErr) {
+              if (controller.signal.aborted) return
               const errJobId = sibErr instanceof ApiError ? sibErr.jobId || siblingJobId : siblingJobId
               if (errJobId) {
                 sseActiveJobIdsRef.current.delete(errJobId)
@@ -3155,10 +3183,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const hasAnyRef = hasCoreSlots || hasExtraRefs || hasCastRefs
       const cleanPrompt = (live.userPrompt || sceneNoteArg || '').trim()
 
-      // 统一创作台自动路由：
-      // - 未选姿势/服装/人像槽，且有文字（纯文生图、@演员出场或文字+附图转绘）→ prompt 协议
-      // - 选了任意姿势/服装/人像槽，或只放了参考图未写字 → recipe 协议（输入框文字透传为 sceneNote）
-      const isPromptRoute = !hasCoreSlots && (cleanPrompt.length >= 2 || (!hasExtraRefs && !hasCastRefs))
+      // 统一创作台自动路由（与 studio.tsx 共用 resolveEffectiveStudioMode 单一真相源）
+      const isPromptRoute =
+        resolveEffectiveStudioMode({ hasCoreSlots, hasExtraRefs, hasCastRefs, cleanPrompt }) ===
+        'prompt'
       if (!hasAnyRef && cleanPrompt.length < 2) {
         toast.error('请输入画面描述，或在下方选择 / 上传至少 1 张参考图')
         return

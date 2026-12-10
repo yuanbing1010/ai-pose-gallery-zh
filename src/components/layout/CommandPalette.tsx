@@ -7,7 +7,6 @@ import {
   CornerDownLeftIcon,
   DicesIcon,
   ImagesIcon,
-  LayersIcon,
   LogInIcon,
   MoonIcon,
   PersonStandingIcon,
@@ -80,7 +79,6 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
     openAccountModal,
     clearRecipe,
     randomizeRecipe,
-    setPoseDepthMode,
     togglePose,
     toggleCostume,
     togglePortrait,
@@ -124,17 +122,22 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
     return () => cancelAnimationFrame(raf)
   }, [open])
 
-  const hasSearchQuery = query.trim().length > 0
+  // 输入至少 1 字并停顿 280ms 后按需拉取三库静态 JSON（不因命中导航项而拦截“姿势/服装/人像”等关键词，且快速敲字母切页不会下载 4.1MB）
+  const lowerTrimmedQuery = query.trim().toLowerCase()
+  const shouldLoadCatalog = open && lowerTrimmedQuery.length >= 1
   useEffect(() => {
-    if (!open || !hasSearchQuery) return
-    void Promise.all([
-      qc.ensureQueryData(posesQuery),
-      qc.ensureQueryData(costumesQuery),
-      qc.ensureQueryData(portraitsQuery),
-    ])
-      .then(() => setCatalogLoaded((n) => n + 1))
-      .catch(() => {})
-  }, [open, hasSearchQuery, qc])
+    if (!shouldLoadCatalog) return
+    const timer = window.setTimeout(() => {
+      void Promise.all([
+        qc.ensureQueryData(posesQuery),
+        qc.ensureQueryData(costumesQuery),
+        qc.ensureQueryData(portraitsQuery),
+      ])
+        .then(() => setCatalogLoaded((n) => n + 1))
+        .catch(() => {})
+    }, 280)
+    return () => window.clearTimeout(timer)
+  }, [shouldLoadCatalog, qc])
 
   const closeAndRun = useCallback((fn: () => void) => {
     playMechanicalSwitch(1.06)
@@ -235,20 +238,6 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
           }),
       })
     }
-
-    list.push({
-      id: 'action:toggle-depth',
-      group: 'action',
-      label: poseDepthMode ? '姿势默认显示原图' : '姿势默认显示深度图',
-      subtitle: `当前姿势预览：${poseDepthMode ? '深度图' : '原图'}`,
-      keywords: 'depth 深度图 姿势 原图',
-      icon: <LayersIcon className="size-4 text-[#D9381E]" />,
-      onSelect: () =>
-        closeAndRun(() => {
-          setPoseDepthMode(!poseDepthMode)
-          toast.success(`已切换为${!poseDepthMode ? '深度图' : '原图'}预览`)
-        }),
-    })
 
     if (user) {
       list.push({
@@ -425,7 +414,6 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
     recipe.pose?.id,
     recipe.portrait?.id,
     resolvedTheme,
-    setPoseDepthMode,
     setTheme,
     toggleCostume,
     togglePortrait,
@@ -493,7 +481,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
 
         {/* 顶部检索输入槽 */}
         <div className="flex items-center gap-3 border-b border-border/80 px-4 py-3.5">
-          <SearchIcon className="size-4 shrink-0 text-[#B88300] dark:text-[#E5A918]" />
+          <SearchIcon className="size-4 shrink-0 text-[#855B00] dark:text-[#E5A918]" />
           <input
             ref={inputRef}
             type="text"
@@ -524,7 +512,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
                   playTypewriterKey()
                   setActiveIndex((prev) => (prev - 1 + commands.length) % commands.length)
                 }
-              } else if (e.key === 'Enter') {
+              } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 flatCommands[safeActiveIndex]?.onSelect()
               }
@@ -569,7 +557,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
         >
           {commands.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-              <SparklesIcon className="size-5 text-[#B88300]/75 dark:text-[#E5A918]/75" />
+              <SparklesIcon className="size-5 text-[#855B00]/75 dark:text-[#E5A918]/75" />
               <div className="text-xs font-medium text-foreground">未找到与「{query}」匹配的页面或参考图</div>
               <div className="text-xs text-muted-foreground">试试换个动作、服装品类或发型关键词</div>
             </div>
@@ -620,7 +608,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
                                 alt={cmd.label}
                                 className={cn(
                                   'h-10 w-8 rounded-lg border border-border bg-secondary',
-                                  cmd.thumbContain ? 'bg-white object-contain p-0.5' : 'object-cover object-top'
+                                  cmd.thumbContain ? 'bg-secondary/75 object-contain p-0.5 dark:bg-[#161513]' : 'object-cover object-top'
                                 )}
                               />
                             ) : (

@@ -124,7 +124,7 @@ export function CastMentionBar({
                   title={`切换 @${char.name} 参考图`}
                   className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-lg px-1 py-0.5 text-left hover:bg-foreground/6"
                 >
-                  <span className="max-w-[78px] truncate text-xs font-bold text-[#7A5200] dark:text-[#F5C443]">
+                  <span className="max-w-[78px] truncate text-xs font-bold text-[#855B00] dark:text-[#F5C443]">
                     @{char.name}
                   </span>
                   <span

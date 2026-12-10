@@ -125,7 +125,7 @@ export interface LivingDarkroomStageProps {
 }
 
 /** 单只首屏活画笔精灵：自动按 N 算弧度、点选即切换执笔画师、输入框打字时低头盯字挥笔 */
-function HeroSpriteSlot({
+const HeroSpriteSlot = memo(function HeroSpriteSlot({
   sprite,
   index,
   total,
@@ -329,7 +329,7 @@ function HeroSpriteSlot({
       />
     </div>
   )
-}
+})
 
 // 6 张桌面临界悬浮样片布局：围绕中心留白呼吸，滚动时沿径向景深飞散；矮屏笔记本自动隐藏易碰撞的底/中层卡片
 const FLOATING_CARD_LAYOUT = [
@@ -696,11 +696,13 @@ const ScrollCinemaRibbon = memo(function ScrollCinemaRibbon({
 
 const HOME_WORKSHOPS = [
   { to: '/canvas' as const, accentClass: 'text-[#C42F16] dark:text-[#FF7A63]' },
+  { to: '/cast' as const, accentClass: 'text-[#855B00] dark:text-[#F5C443]' },
   { to: '/extract' as const, accentClass: 'text-[#855B00] dark:text-[#F5C443]' },
   { to: '/inpaint' as const, accentClass: 'text-[#116E65] dark:text-[#4FD1C5]' },
   { to: '/character-sheet' as const, accentClass: 'text-[#116E65] dark:text-[#4FD1C5]' },
   { to: '/stickers' as const, accentClass: 'text-[#C42F16] dark:text-[#FF7A63]' },
   { to: '/group-shot' as const, accentClass: 'text-[#855B00] dark:text-[#F5C443]' },
+  { to: '/panorama' as const, accentClass: 'text-[#116E65] dark:text-[#4FD1C5]' },
 ].map(({ to, accentClass }) => ({
   to,
   accentClass,
@@ -709,7 +711,13 @@ const HOME_WORKSHOPS = [
   icon: NAV_ITEM_BY_PATH[to].icon,
 }))
 
-/** 垂类工坊与画布编辑部目录带：6 项对称 2×3 极细框线格，memo 隔离打字重渲染 */
+const HOME_STARTER_PROMPTS = [
+  { label: '胶片逆光人像', prompt: '午后窗边逆光暖调胶片人像，35mm 浅景深，自然松弛神态' },
+  { label: '赛博雨夜街头', prompt: '霓虹雨夜街头二次元少女，湿润地面倒影，机能风透明雨衣' },
+  { label: '水彩绘本角色', prompt: '温暖水彩绘本风角色立绘，手提玻璃油灯站在林间小径' },
+] as const
+
+/** 垂类工坊与演员资产目录带：8 项对称 2×4 极细框线格，memo 隔离打字重渲染 */
 const AtelierWorkshopsStrip = memo(function AtelierWorkshopsStrip({
   prefersReduced,
 }: {
@@ -724,12 +732,12 @@ const AtelierWorkshopsStrip = memo(function AtelierWorkshopsStrip({
               专事专器，各自成局。
             </h2>
               <p className="text-sm text-muted-foreground">
-              无限画布、逆向拆图、图片精修、角色设定、表情包与多人合影，按意图直达。
+              无限画布、我的演员卡、逆向拆图、图片精修、角色设定、表情包、多人合影与全景片场，按意图直达。
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 border-y border-border/70 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 border-y border-border/70 sm:grid-cols-2 lg:grid-cols-4">
           {HOME_WORKSHOPS.map((item, idx) => {
             const Icon = item.icon
             return (
@@ -746,7 +754,7 @@ const AtelierWorkshopsStrip = memo(function AtelierWorkshopsStrip({
                   },
                 }}
                 viewport={{ once: true, amount: 0.2 }}
-                className="border-b border-border/70 last:border-b-0 sm:odd:border-r sm:[&:nth-last-child(-n+2)]:border-b-0 lg:odd:border-r-0 lg:[&:not(:nth-child(3n))]:border-r lg:[&:nth-last-child(-n+3)]:border-b-0"
+                className="border-b border-border/70 last:border-b-0 sm:odd:border-r sm:[&:nth-last-child(-n+2)]:border-b-0 lg:odd:border-r-0 lg:[&:not(:nth-child(4n))]:border-r lg:[&:nth-last-child(-n+4)]:border-b-0"
               >
                 <Link
                   to={item.to}
@@ -1099,6 +1107,25 @@ export function LivingDarkroomStage({
               </div>
             </div>
           </motion.form>
+
+          {/* 快捷灵感示例：帮手机与小屏首屏用户一键填词起步 */}
+          <div className="relative z-30 mt-3.5 flex flex-wrap items-center justify-center gap-2">
+            {HOME_STARTER_PROMPTS.map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={() => {
+                  playBrassDialTick()
+                  onDraftPromptChange(chip.prompt)
+                  triggerTypingPulse()
+                }}
+                className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card/85 px-3 text-xs font-medium text-muted-foreground transition-colors hover:border-[#855B00]/50 hover:bg-card hover:text-foreground"
+              >
+                <SparklesIcon className="size-3 text-[#855B00] dark:text-[#F5C443]" />
+                <span>{chip.label}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </section>
 

@@ -229,7 +229,7 @@ export function insertActorMention(
 export function removeActorMention(text: string, actorName: string): string {
   const escaped = escapeRegExp(actorName)
   const re = new RegExp(
-    `(^|[^A-Za-z0-9._-])@${escaped}(?:/[^\\s@，。！？、；：,.!?;:()（）\\[\\]【】]+|(?![A-Za-z0-9_\\-\u4e00-\u9fff]))[ \\t]?`,
+    `(^|[^A-Za-z0-9._-])@${escaped}(?:/[^\\s@，。！？、；：,.!?;:()（）\\[\\]【】]+|(?![A-Za-z0-9_\\-]))[ \\t]?`,
     'g'
   )
   return text

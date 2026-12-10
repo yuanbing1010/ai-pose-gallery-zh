@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   ArrowUpRightIcon,
@@ -11,7 +11,11 @@ import {
   RotateCcwIcon,
   SparklesIcon,
 } from 'lucide-react'
-import { GeneratingSpriteStage } from '@/components/studio/ArtistSprite3D'
+const GeneratingSpriteStage = lazy(() =>
+  import('@/components/studio/ArtistSprite3D').then((m) => ({
+    default: m.GeneratingSpriteStage,
+  }))
+)
 import { AspectRatioLogo } from '@/components/studio/StudioEmblems'
 import { Button } from '@/components/ui/button'
 import {
@@ -81,7 +85,7 @@ export function StudioGeneratePrimaryButton({
             ? 'h-10 rounded-full py-1 pr-1.5 pl-4 text-xs sm:text-sm'
             : 'h-11 w-full justify-between rounded-full py-1.5 pr-1.5 pl-5 text-sm',
           s.insufficientCredits || s.userQueueFull
-            ? 'bg-amber-600 text-white hover:bg-amber-700'
+            ? 'bg-[#855B00] text-white hover:bg-[#6E4B00] dark:bg-[#B88300] dark:hover:bg-[#9E7000]'
             : 'skin-accent-btn',
           className
         )}
@@ -326,44 +330,52 @@ export function StudioGeneratingAndFailedOverlay({
           </span>
         </motion.div>
       ) : (
-        <GeneratingSpriteStage
-          providerId={
-            s.deliveryState
-              ? s.deliveryState.providerId
-              : s.showFailedStage && s.failedStageArtist
-                ? s.failedStageArtist.providerId
-                : s.runningArtistId
+        <Suspense
+          fallback={
+            <div className="flex h-36 items-center justify-center">
+              <LoaderCircleIcon className="size-6 animate-spin text-[#E5A918]" />
+            </div>
           }
-          brushColorHex={
-            s.deliveryState
-              ? s.deliveryState.brushHex
-              : s.showFailedStage && s.failedStageArtist
-                ? s.failedStageArtist.brushHex
-                : s.runningBrushColorHex
-          }
-          brushGlowHex={
-            s.deliveryState
-              ? s.deliveryState.brushGlow
-              : s.showFailedStage && s.failedStageArtist
-                ? s.failedStageArtist.brushGlow
-                : s.runningBrushGlowHex
-          }
-          stagePhase={
-            s.deliveryState?.phase === 'cheering'
-              ? 'cheering'
-              : s.deliveryState?.phase === 'throwing'
-                ? 'returning'
-                : s.showFailedStage
-                  ? 'frustrated'
-                  : s.isEnteringMonitor
-                    ? 'entering'
-                    : s.showForegroundQueued
-                      ? 'queued'
-                      : 'working'
-          }
-          previewImageUrl={s.deliveryState?.imageUrl}
-          reactionTick={s.stageResumeTick}
-        />
+        >
+          <GeneratingSpriteStage
+            providerId={
+              s.deliveryState
+                ? s.deliveryState.providerId
+                : s.showFailedStage && s.failedStageArtist
+                  ? s.failedStageArtist.providerId
+                  : s.runningArtistId
+            }
+            brushColorHex={
+              s.deliveryState
+                ? s.deliveryState.brushHex
+                : s.showFailedStage && s.failedStageArtist
+                  ? s.failedStageArtist.brushHex
+                  : s.runningBrushColorHex
+            }
+            brushGlowHex={
+              s.deliveryState
+                ? s.deliveryState.brushGlow
+                : s.showFailedStage && s.failedStageArtist
+                  ? s.failedStageArtist.brushGlow
+                  : s.runningBrushGlowHex
+            }
+            stagePhase={
+              s.deliveryState?.phase === 'cheering'
+                ? 'cheering'
+                : s.deliveryState?.phase === 'throwing'
+                  ? 'returning'
+                  : s.showFailedStage
+                    ? 'frustrated'
+                    : s.isEnteringMonitor
+                      ? 'entering'
+                      : s.showForegroundQueued
+                        ? 'queued'
+                        : 'working'
+            }
+            previewImageUrl={s.deliveryState?.imageUrl}
+            reactionTick={s.stageResumeTick}
+          />
+        </Suspense>
       )}
 
       {s.showForegroundQueued && s.foregroundJob ? (
@@ -541,7 +553,7 @@ export function StudioGeneratingAndFailedOverlay({
                     s.handleGenerate({ textToImage: true })
                   }}
                 >
-                  <FileTextIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
+                  <FileTextIcon className="size-3.5 text-[#855B00] dark:text-[#E5A918]" />
                   改用文字描述还原
                 </Button>
               )}
@@ -635,7 +647,7 @@ export function StudioAspectResolutionControls({
                   <motion.span
                     layoutId={`${layoutIdPrefix}-ratio-pill`}
                     transition={pillTransition}
-                    className="pointer-events-none absolute inset-0 rounded-lg bg-[#151412] shadow-xs dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/45"
+                    className="pointer-events-none absolute inset-0 rounded-lg bg-[#181715] shadow-xs dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/45"
                   />
                 )}
                 <AspectRatioLogo
@@ -687,7 +699,7 @@ export function StudioAspectResolutionControls({
                     <motion.span
                       layoutId={`${layoutIdPrefix}-res-pill`}
                       transition={pillTransition}
-                      className="pointer-events-none absolute inset-0 rounded-lg bg-[#151412] shadow-xs dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/45"
+                      className="pointer-events-none absolute inset-0 rounded-lg bg-[#181715] shadow-xs dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/45"
                     />
                   )}
                   <span className="relative z-10 font-mono text-xs font-bold leading-none">

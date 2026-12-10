@@ -1,5 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import {
+  ArrowUpRightIcon,
   BanIcon,
   CheckIcon,
   CheckSquareIcon,
@@ -45,8 +47,8 @@ import {
   type AutoSaveState,
 } from '@/lib/autoSaveLocal'
 import { formatAspectRatioLabel } from '@/lib/artists'
-import { downloadFileName } from '@/lib/recipeImages'
-import { formatJobDuration, formatShortTime } from '@/lib/studioPromptChips'
+import { downloadFileName, toPrivateThumbUrl } from '@/lib/recipeImages'
+import { formatJobDuration, formatShortTime, isWorkshopExclusiveJob } from '@/lib/studioPromptChips'
 import { cn } from '@/lib/utils'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
@@ -331,6 +333,12 @@ function CloudWorksDialogInner({
                 </span>
               </Button>
             )}
+            <Button asChild variant="outline" size="sm" className="h-8 rounded-full px-3 text-xs">
+              <Link to="/works" onClick={() => onOpenChange(false)}>
+                <span>完整作品页</span>
+                <ArrowUpRightIcon className="size-3.5" />
+              </Link>
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -536,7 +544,7 @@ function CloudWorksDialogInner({
               {filteredItems.map((h) => {
                 const duration = formatJobDuration(h.startedAt ?? h.createdAt, h.finishedAt)
                 const isPromptJob = h.snapshot?.generationMode === 'prompt'
-                const isKitJob = h.snapshot?.sourceKind === 'kit'
+                const isKitJob = isWorkshopExclusiveJob(h)
                 const isRunningJob = h.status === 'processing' || h.status === 'queued'
                 const descriptionText = isPromptJob
                   ? h.snapshot?.userPrompt?.trim() || ''
@@ -548,7 +556,7 @@ function CloudWorksDialogInner({
                   <article
                     key={h.id}
                     className={cn(
-                      'group flex overflow-hidden rounded-2xl border bg-card transition-colors',
+                      'cv-card group flex overflow-hidden rounded-2xl border bg-card transition-colors',
                       selected
                         ? 'border-[var(--skin-accent)] ring-1 ring-[var(--skin-accent)]/60'
                         : 'border-border/85 hover:border-foreground/25'
@@ -571,7 +579,7 @@ function CloudWorksDialogInner({
                           className="block h-full min-h-[168px] w-full cursor-pointer overflow-hidden"
                         >
                           <img
-                            src={h.imageUrl}
+                            src={toPrivateThumbUrl(h.imageUrl)}
                             alt={h.recipeSummary}
                             loading="lazy"
                             decoding="async"
@@ -598,7 +606,7 @@ function CloudWorksDialogInner({
                               在创作台查看
                             </Button>
                           ) : (
-                            <span className="rounded-full bg-[#E5A918]/15 px-2 py-0.5 text-xs font-semibold text-[#7A5200] dark:text-[#F5C443]">
+                            <span className="rounded-full bg-[#E5A918]/15 px-2 py-0.5 text-xs font-semibold text-[#855B00] dark:text-[#F5C443]">
                               前台展示中
                             </span>
                           )}
@@ -655,8 +663,8 @@ function CloudWorksDialogInner({
                         </button>
                       )}
 
-                      {/* 左上角磨砂时间戳胶囊 */}
-                      <span className="pointer-events-none absolute top-2 left-2 rounded-full border border-border/60 bg-background/88 px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-foreground backdrop-blur-sm">
+                      {/* 左上角时间戳胶囊（去除滚动列表内高频 backdrop-blur） */}
+                      <span className="pointer-events-none absolute top-2 left-2 rounded-full border border-border/60 bg-background/92 px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-foreground">
                         {formatShortTime(h.createdAt)}
                       </span>
 
@@ -721,7 +729,7 @@ function CloudWorksDialogInner({
                               'rounded-md px-1.5 py-0.5 font-semibold',
                               h.creditsRefunded > 0
                                 ? 'bg-[#116E65]/12 text-[#116E65] dark:text-[#4FD1C5]'
-                                : 'bg-[#E5A918]/15 text-[#7A5200] dark:text-[#F5C443]'
+                                : 'bg-[#E5A918]/15 text-[#855B00] dark:text-[#F5C443]'
                             )}
                           >
                             {h.creditsRefunded > 0 ? (

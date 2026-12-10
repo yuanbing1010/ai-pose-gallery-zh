@@ -1098,7 +1098,7 @@ export function PackStage({
         const el = document.createElement('div')
         el.className = 'hp-card'
         el.setAttribute('role', 'button')
-        el.setAttribute('aria-label', `将${spec.kindLabel}「${spec.title}」加入配方`)
+        el.setAttribute('aria-label', `将${spec.kindLabel}「${spec.title}」加入参考组合`)
         el.tabIndex = reduce ? 0 : -1
         el.addEventListener('keydown', (ke) => {
           if (ke.key === 'Enter' || ke.key === ' ') {
@@ -1119,7 +1119,7 @@ export function PackStage({
         img.alt = spec.title
         img.draggable = false
         if ('contain' in spec && spec.contain) {
-          win.style.background = '#e6e4de'
+          win.style.background = 'var(--secondary)'
           img.style.objectFit = 'contain'
         }
         win.appendChild(img)
@@ -1749,13 +1749,15 @@ export function PackStage({
           const f = c.f
           const w = t * 0.8 + c.i * 1.9
           const on = c.hover
+          // 鼠标离开舞台且展开落地超过 2.5s 后停止空闲正弦晃动，让弹簧收敛并触发 canSleep 零 CPU 休眠
+          const sway = pointer.in || t - spreadAt < 2.5 ? motion : 0
           p.x.to = f.x
           p.s.to = f.s
-          p.y.to = f.y + (on ? -16 : Math.sin(w * 1.2) * 5 * motion)
+          p.y.to = f.y + (on ? -16 : Math.sin(w * 1.2) * 5 * sway)
           p.z.to = f.z + (on ? 105 : 0)
           p.rz.to = on ? f.rz * 0.3 : f.rz
-          p.rx.to = on ? (0.5 - c.hy) * 30 : Math.cos(w * 0.9) * 3.5 * motion
-          p.ry.to = on ? (c.hx - 0.5) * 34 : Math.sin(w) * 7 * motion
+          p.rx.to = on ? (0.5 - c.hy) * 30 : Math.cos(w * 0.9) * 3.5 * sway
+          p.ry.to = on ? (c.hx - 0.5) * 34 : Math.sin(w) * 7 * sway
         }
         const loose = c.phase === 'spread' || c.phase === 'orbit'
         const rx = loose ? p.rx.x - clamp(p.y.v * 0.006, -8, 8) : P.rx.x
@@ -1858,15 +1860,15 @@ export function PackStage({
         )
       })
       const canSleep =
-        (drained &&
-          state === 'spread' &&
+        (state === 'spread' &&
           !pointer.in &&
+          (drained || reduce || t - spreadAt >= 2.5) &&
           allCardsSettled &&
           !fxUsed &&
+          !drag &&
           !fly &&
           glow.x < 0.005 &&
-          (!fall || fall.y >= (stageRect.height || 600))) ||
-        (reduce && state === 'spread' && !pointer.in && allCardsSettled && !fxUsed && !drag && !fly && glow.x < 0.005)
+          (!fall || fall.y >= (stageRect.height || 600)))
       if (canSleep && raf) {
         cancelAnimationFrame(raf)
         raf = 0
@@ -2013,7 +2015,7 @@ export function PackStage({
               </div>
               {!(lockedSlots.portrait && lockedSlots.costume && lockedSlots.pose) && (
                 <p className="text-xs text-muted-foreground">
-                  轻点单张卡牌可单独加入，或点击下方「全部加入配方」
+                  轻点单张卡牌可单独加入，或点击下方「全部加入参考组合」
                 </p>
               )}
             </motion.div>
@@ -2110,10 +2112,10 @@ export function PackStage({
           >
             <div className="pointer-events-auto flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border border-black/10 bg-white/88 px-5 py-4 text-center shadow-lg backdrop-blur-md sm:px-6 sm:py-5 dark:border-white/12 dark:bg-[#1E1D1A]/90">
               <div className="flex items-center gap-2">
-                <span className="inline-flex size-7 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                <span className="inline-flex size-7 items-center justify-center rounded-full bg-[#19857B]/15 text-[#116E65] dark:text-[#4FD1C5]">
                   <CheckIcon className="size-4 stroke-[2.5]" />
                 </span>
-                <span className="text-sm font-bold text-foreground">本包 3 张参考卡已加入配方</span>
+                <span className="text-sm font-bold text-foreground">本包 3 张参考卡已加入参考组合</span>
               </div>
               <p className="text-xs text-muted-foreground">
                 点击下方卡片即可单独换新，实时预览当前组合
@@ -2228,7 +2230,7 @@ export function PackStage({
               <button
                 type="button"
                 onClick={onRedraw}
-                className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full border border-black/15 bg-white px-5 text-xs font-semibold text-[#141414] shadow-sm transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-zinc-100 active:scale-[0.97] dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+                className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-5 text-xs font-semibold text-foreground shadow-sm transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-secondary active:scale-[0.97]"
               >
                 <DicesIcon className="size-3.5" />
                 <span>再抽一包</span>
@@ -2241,7 +2243,7 @@ export function PackStage({
                   className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-6 text-xs font-semibold text-background shadow-md transition-[transform,scale,translate,opacity,background-color] duration-150 ease-[var(--ease-out)] hover:-translate-y-0.5 hover:opacity-90 active:scale-[0.97] dark:border dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:hover:bg-[#E5A918]/30"
                 >
                   <LayersIcon className="size-3.5" />
-                  <span>全部加入配方</span>
+                  <span>全部加入参考组合</span>
                 </button>
               )}
             </motion.div>

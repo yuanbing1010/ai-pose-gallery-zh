@@ -5,6 +5,8 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   ArrowRightIcon,
   AtSignIcon,
+  BookmarkPlusIcon,
+  CheckIcon,
   ChevronDownIcon,
   ContactRoundIcon,
   DicesIcon,
@@ -36,7 +38,8 @@ import {
 } from 'lucide-react'
 import { CastMentionBar } from '@/components/cast/CastMentionBar'
 import { CastMentionPopover } from '@/components/cast/CastMentionPopover'
-import { addCharacterItemApi } from '@/lib/apiClient'
+import { addCharacterItemApi, createUserAssetApi } from '@/lib/apiClient'
+import { invalidateUserAssetsQueries } from '@/lib/studioPromptChips'
 import {
   detectActiveMention,
   filterMentionCandidates,
@@ -45,7 +48,9 @@ import {
   type ActiveMentionRange,
 } from '@/lib/castMentions'
 import { playInkStamp } from '@/lib/tactileFoley'
-import { ArtistStageSelector } from '@/components/studio/ArtistSprite3D'
+const ArtistStageSelector = lazy(() =>
+  import('@/components/studio/ArtistSprite3D').then((m) => ({ default: m.ArtistStageSelector }))
+)
 import {
   StudioInlineInpaintCanvas,
   StudioInlineInpaintDock,
@@ -57,6 +62,17 @@ const StudioInspirationDrawer = lazy(() =>
     default: m.StudioInspirationDrawer,
   }))
 )
+const SaveToCharacterDialog = lazy(() =>
+  import('@/components/common/SaveToCharacterDialog').then((m) => ({
+    default: m.SaveToCharacterDialog,
+  }))
+)
+
+const STUDIO_STARTER_PROMPTS = [
+  { label: '胶片人像', prompt: '午后逆光暖调胶片人像，窗边自然光影，35mm 浅景深，细腻皮肤质感' },
+  { label: '赛博雨夜', prompt: '霓虹雨夜街头二次元少女，湿润地面倒影，机能风透明雨衣，电影级构图' },
+  { label: '绘本角色', prompt: '温暖水彩绘本风格少女角色立绘，手持油灯站在林间小径，柔和光斑' },
+] as const
 import {
   StudioCameraAndCustomStyleRow,
   StudioUnifiedAssetRail,
@@ -86,7 +102,7 @@ import { comparisonReferences } from '@/lib/comparisonReferences'
 import { isContainCostumeSource } from '@/lib/costumeSources'
 import { MOTION_EASE_OUT, MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
-import { downloadFileName, poseImagePath, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
+import { downloadFileName, poseImagePath, poseThumbPath, referenceImageUrl, toPrivateThumbUrl } from '@/lib/recipeImages'
 import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn, formatShortcut } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
@@ -151,6 +167,9 @@ export function ClassicStudioLayout({
     }
     setLastSyncedStorePrompt(nextVal)
     s.setUserPrompt(nextVal)
+    if (!nextVal.trim() && s.sceneNote) {
+      s.setSceneNote('')
+    }
   }
 
   const schedulePromptSync = (prevVal: string, nextVal: string) => {
@@ -178,6 +197,9 @@ export function ClassicStudioLayout({
     ? getEstimatedOutputDimensions(s.selectedProvider, localDisplayRatio.id, s.activeResolution)
     : s.displayRatioDims
   const [quickSavingCast, setQuickSavingCast] = useState(false)
+  const [quickSavingVault, setQuickSavingVault] = useState(false)
+  const [savedVaultPreviewUrl, setSavedVaultPreviewUrl] = useState<string | null>(null)
+  const [savePreviewCharOpen, setSavePreviewCharOpen] = useState(false)
   const [activeMention, setActiveMention] = useState<ActiveMentionRange | null>(null)
   const [mentionIdx, setMentionIdx] = useState(0)
   const [mentionExpandedCharId, setMentionExpandedCharId] = useState<string | null>(null)
@@ -418,10 +440,10 @@ export function ClassicStudioLayout({
       }
       return
     }
-    if (e.key === '[' && inpaint.tool !== 'pin') {
+    if (e.key === '[' && inpaint.tool !== 'pin' && inpaint.tool !== 'arrow') {
       e.preventDefault()
       inpaint.setBrushSize((sz) => Math.max(12, sz - 8))
-    } else if (e.key === ']' && inpaint.tool !== 'pin') {
+    } else if (e.key === ']' && inpaint.tool !== 'pin' && inpaint.tool !== 'arrow') {
       e.preventDefault()
       inpaint.setBrushSize((sz) => Math.min(96, sz + 8))
     }
@@ -747,7 +769,7 @@ export function ClassicStudioLayout({
   )
 
   return (
-    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#F3F0EA] text-foreground dark:bg-[#121110] dark:text-[#F6F4F0]">
+    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-background text-foreground dark:bg-[#121110] dark:text-[#F6F4F0]">
       {/* ====================================================================
        * 1. 全屏温润影棚创作台（日间暖光画室 / 夜间暖炭灰影棚，抽屉悬浮其上绝不挤压成品图）
        * ==================================================================== */}
@@ -938,24 +960,25 @@ export function ClassicStudioLayout({
                         <LanguagesIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
                         <span>图内翻译</span>
                       </DropdownMenuItem>
-                      {s.previewResult?.resolution !== '4K' &&
-                        s.previewResult?.resolution !== '8K' &&
+                      {s.previewResult?.resolution !== '8K' &&
                         s.providers.some(
                           (p) =>
-                            p.providerId === 'gemini' &&
                             p.enabled &&
                             p.configured &&
                             p.models.some(
                               (m) =>
                                 m.enabled &&
                                 m.configured &&
-                                m.resolutions.some((r) => r.resolution === '4K' || r.resolution === '8K')
+                                m.supportsImageToImage !== false &&
+                                m.resolutions.some(
+                                  (r) => r.resolution === '4K' || r.resolution === '8K'
+                                )
                             )
                         ) && (
                           <DropdownMenuItem
                             onSelect={() => {
                               if (!s.user) {
-                                toast.info('请先登录后使用 4K 超分')
+                                toast.info('请先登录后使用高清超分')
                                 s.openAuthModal('login')
                                 return
                               }
@@ -967,15 +990,16 @@ export function ClassicStudioLayout({
                             className="cursor-pointer rounded-xl text-xs font-medium"
                           >
                             <Maximize2Icon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
-                            <span>4K 超分</span>
+                            <span>高清超分</span>
                           </DropdownMenuItem>
                         )}
                       {s.providers.some(
                         (p) =>
-                          p.providerId === 'gemini' &&
                           p.enabled &&
                           p.configured &&
-                          p.models.some((m) => m.enabled && m.configured)
+                          p.models.some(
+                            (m) => m.enabled && m.configured && m.supportsLayeredSvg === true
+                          )
                       ) && (
                         <DropdownMenuItem
                           onSelect={() => {
@@ -1132,9 +1156,9 @@ export function ClassicStudioLayout({
         {/* 主展示区 + 胶片缩略带 + 参数浮层容器：自动占据指令坞上方的精确剩余高度，确保手机端抽屉永不顶出顶部导航栏 */}
         <div className="relative flex min-h-0 w-full flex-1 flex-col">
         {/* 主核心展示区域（高度恒定，不受抽屉开关挤压；小画家作画/交作业浮层绝对居中） */}
-        <div className="relative flex min-h-0 w-full flex-1 items-center justify-center px-4 pt-20 pb-2 sm:px-8 sm:pt-16">
+        <div className="relative flex min-h-0 w-full flex-1 items-center justify-center px-4 pt-24 pb-2 sm:px-8 sm:pt-16">
           {(s.showGeneratingState || s.showDeliveryScene || s.showFailedStage) && (
-            <div className="pointer-events-none absolute inset-x-0 top-13 bottom-0 z-20 flex overflow-y-auto px-3 py-1.5 sm:top-14 sm:px-8 sm:py-2">
+            <div className="pointer-events-none absolute inset-x-0 top-20 bottom-0 z-20 flex overflow-y-auto px-3 py-1.5 sm:top-14 sm:px-8 sm:py-2">
               <div className="pointer-events-auto my-auto flex w-full justify-center">
                 <StudioGeneratingAndFailedOverlay s={s} surface={isDark ? 'darkroom' : 'default'} />
               </div>
@@ -1166,21 +1190,103 @@ export function ClassicStudioLayout({
                   />
                 </div>
               </div>
-              {!s.showDeliveryScene && singleResultCast && (
+              {!s.showDeliveryScene && s.previewResult && (
                 <div className="atelier-glass z-10 flex max-w-full shrink-0 flex-wrap items-center justify-center gap-1 rounded-full px-2 py-1 shadow-xs">
-                  <button
-                    type="button"
-                    disabled={quickSavingCast}
-                    onClick={() => void handleQuickArchiveToSingleCast()}
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium text-foreground/90 transition-colors hover:bg-foreground/10 hover:text-foreground disabled:opacity-50"
-                  >
-                    {quickSavingCast ? (
-                      <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
-                    ) : (
+                  {singleResultCast ? (
+                    <button
+                      type="button"
+                      disabled={quickSavingCast}
+                      onClick={() => void handleQuickArchiveToSingleCast()}
+                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium text-foreground/90 transition-colors hover:bg-foreground/10 hover:text-foreground disabled:opacity-50"
+                    >
+                      {quickSavingCast ? (
+                        <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
+                      ) : (
+                        <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                      )}
+                      <span>存入 @{singleResultCast.name}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playBrassDialTick()
+                        setSavePreviewCharOpen(true)
+                      }}
+                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium text-foreground/90 transition-colors hover:bg-foreground/10 hover:text-foreground"
+                    >
                       <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                    )}
-                    <span>存入 @{singleResultCast.name}</span>
-                  </button>
+                      <span>存为演员卡</span>
+                    </button>
+                  )}
+                  <span aria-hidden="true" className="h-3.5 w-px bg-border/80" />
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        disabled={quickSavingVault}
+                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium text-foreground/90 transition-colors hover:bg-foreground/10 hover:text-foreground disabled:opacity-60"
+                      >
+                        {quickSavingVault ? (
+                          <LoaderCircleIcon className="size-3.5 animate-spin text-[#19857B]" />
+                        ) : savedVaultPreviewUrl === s.previewUrl ? (
+                          <CheckIcon className="size-3.5 text-[#19857B]" />
+                        ) : (
+                          <BookmarkPlusIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                        )}
+                        <span>{savedVaultPreviewUrl === s.previewUrl ? '已存素材' : '存为素材'}</span>
+                        <ChevronDownIcon className="size-3 opacity-60" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="center" side="top" sideOffset={8} className="w-36 rounded-2xl p-1.5">
+                      {(
+                        [
+                          { id: 'portrait', label: '存为人像素材' },
+                          { id: 'costume', label: '存为服装素材' },
+                          { id: 'pose', label: '存为姿势素材' },
+                          { id: 'scene', label: '存为场景素材' },
+                        ] as const
+                      ).map((dim) => (
+                        <DropdownMenuItem
+                          key={dim.id}
+                          onSelect={async () => {
+                            if (!s.user) {
+                              openAuthModal('login')
+                              return
+                            }
+                            if (!s.previewUrl) return
+                            setQuickSavingVault(true)
+                            try {
+                              const r2Key = s.previewUrl.startsWith('/api/files/')
+                                ? s.previewUrl.slice('/api/files/'.length)
+                                : undefined
+                              await createUserAssetApi({
+                                dimension: dim.id,
+                                assetFormat: 'image',
+                                subType: 'studio-work',
+                                title: (s.previewResult?.recipeSummary || '创作台成图').slice(0, 36),
+                                r2Key,
+                                imageUrl: s.previewUrl,
+                                tags: ['创作台'],
+                                sourceJobId: s.previewResult?.id ?? null,
+                              })
+                              setSavedVaultPreviewUrl(s.previewUrl)
+                              invalidateUserAssetsQueries(queryClient)
+                              playInkStamp()
+                              toast.success(`已${dim.label}`)
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : '存入素材失败')
+                            } finally {
+                              setQuickSavingVault(false)
+                            }
+                          }}
+                          className="cursor-pointer rounded-xl text-xs font-medium"
+                        >
+                          <span>{dim.label}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </div>
               )}
             </div>
@@ -1200,16 +1306,34 @@ export function ClassicStudioLayout({
                 </div>
 
                 <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                  {STUDIO_STARTER_PROMPTS.map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => {
+                        playBrassDialTick()
+                        flushPromptNow(chip.prompt)
+                        promptInputRef.current?.focus()
+                      }}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card/80 px-3 text-xs font-medium text-muted-foreground transition-colors hover:border-[#855B00]/50 hover:bg-card hover:text-foreground"
+                    >
+                      <SparklesIcon className="size-3 text-[#855B00] dark:text-[#F5C443]" />
+                      <span>{chip.label}</span>
+                    </button>
+                  ))}
                   <button
                     type="button"
                     disabled={s.randomizingAll}
                     onClick={() => void s.handleRandom()}
-                    className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-4 text-xs font-medium text-muted-foreground transition-colors hover:border-[#C79326]/60 hover:bg-card hover:text-foreground disabled:opacity-50"
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-3.5 text-xs font-medium text-muted-foreground transition-colors hover:border-[#C79326]/60 hover:bg-card hover:text-foreground disabled:opacity-50"
                   >
                     <DicesIcon className={cn('size-3.5 text-[#D9381E]', s.randomizingAll && 'animate-spin')} />
                     <span>随机参考</span>
                   </button>
                 </div>
+                <p className="hidden text-xs text-muted-foreground/80 sm:block">
+                  按 <kbd className="rounded border border-border/80 bg-card/80 px-1.5 py-0.5 font-mono text-xs">{formatShortcut('Enter')}</kbd> 快速开始生成
+                </p>
               </div>
             ) : (
               <div className="relative flex w-full max-w-lg flex-col items-center gap-5 text-center">
@@ -1348,7 +1472,7 @@ export function ClassicStudioLayout({
                       )}
                     >
                       <img
-                        src={h.imageUrl}
+                        src={toPrivateThumbUrl(h.imageUrl)}
                         alt={h.recipeSummary}
                         loading="lazy"
                         decoding="async"
@@ -1449,32 +1573,41 @@ export function ClassicStudioLayout({
                 )}
 
                 {effectiveTray === 'brush' && (
-                  <ArtistStageSelector
-                    artists={STUDIO_ARTISTS}
-                    providers={s.providers}
-                    providersLoaded={s.providersLoaded}
-                    selectedProvider={s.selectedProvider}
-                    selectedProfileId={s.activeProfile?.profileId ?? null}
-                    selectedProfileByProvider={s.selectedProfileByProvider}
-                    studioMode={s.inpaintMode || s.hasAnyRef ? 'recipe' : 'prompt'}
-                    refCount={s.inpaintMode ? 2 : s.totalRefCount}
-                    textFallbackEnabled={
-                      s.inpaintMode ||
-                      (s.studioMode === 'prompt' && (s.extraImages.length > 0 || s.mentionedCast.length > 0))
-                        ? false
-                        : s.textFallbackFeatureEnabled
+                  <Suspense
+                    fallback={
+                      <div className="flex h-44 items-center justify-center gap-2 text-xs text-muted-foreground">
+                        <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                        <span>加载画笔面板…</span>
+                      </div>
                     }
-                    activeBrushColorHex={s.activeBrushPalette?.hex}
-                    activeBrushGlowHex={s.activeBrushPalette?.glowHex}
-                    brushReactionTick={s.artistReturnTick}
-                    generatingProviderId={s.showGeneratingState ? s.runningArtistId : null}
-                    awayProviderIds={s.awayProviderIds}
-                    frustratedAwayProviderId={s.frustratedAwayProviderId}
-                    onSelectProvider={(providerId) => s.setSelectedProvider(providerId)}
-                    onSelectProfile={(providerId, profileId) =>
-                      s.setSelectedProfileForProvider(providerId, profileId)
-                    }
-                  />
+                  >
+                    <ArtistStageSelector
+                      artists={STUDIO_ARTISTS}
+                      providers={s.providers}
+                      providersLoaded={s.providersLoaded}
+                      selectedProvider={s.selectedProvider}
+                      selectedProfileId={s.activeProfile?.profileId ?? null}
+                      selectedProfileByProvider={s.selectedProfileByProvider}
+                      studioMode={s.inpaintMode || s.hasAnyRef ? 'recipe' : 'prompt'}
+                      refCount={s.inpaintMode ? 2 : s.totalRefCount}
+                      textFallbackEnabled={
+                        s.inpaintMode ||
+                        (s.studioMode === 'prompt' && (s.extraImages.length > 0 || s.mentionedCast.length > 0))
+                          ? false
+                          : s.textFallbackFeatureEnabled
+                      }
+                      activeBrushColorHex={s.activeBrushPalette?.hex}
+                      activeBrushGlowHex={s.activeBrushPalette?.glowHex}
+                      brushReactionTick={s.artistReturnTick}
+                      generatingProviderId={s.showGeneratingState ? s.runningArtistId : null}
+                      awayProviderIds={s.awayProviderIds}
+                      frustratedAwayProviderId={s.frustratedAwayProviderId}
+                      onSelectProvider={(providerId) => s.setSelectedProvider(providerId)}
+                      onSelectProfile={(providerId, profileId) =>
+                        s.setSelectedProfileForProvider(providerId, profileId)
+                      }
+                    />
+                  </Suspense>
                 )}
 
                 {effectiveTray === 'style' && (
@@ -1827,7 +1960,7 @@ export function ClassicStudioLayout({
                       if (localPrompt !== lastSyncedStorePrompt) {
                         flushPromptNow(localPrompt)
                       }
-                      s.handleGenerate()
+                      s.handleGenerate({ promptOverride: localPrompt })
                     }
                   }}
                   placeholder={
@@ -1850,6 +1983,7 @@ export function ClassicStudioLayout({
                           : 'text-muted-foreground'
                     )}
                   >
+                    <span>参考图已锁定主体，补充细节上限 </span>
                     <span className="font-mono tabular-nums">{localPrompt.length}/500</span>
                     {localPrompt.length > 500 && ' · 超出部分将被截断'}
                   </div>
@@ -2035,8 +2169,8 @@ export function ClassicStudioLayout({
                       }}
                       className="cursor-pointer rounded-xl text-xs font-medium"
                     >
-                      <ImagesIcon className="size-3.5 text-[#E5A918]" />
-                      <span>画廊</span>
+                      <ImagesIcon className="size-3.5 text-[#855B00] dark:text-[#E5A918]" />
+                      <span>画廊同款</span>
                     </DropdownMenuItem>
                     {hasClearableContent && (
                       <>
@@ -2066,6 +2200,7 @@ export function ClassicStudioLayout({
                 )}
                 <button
                   type="button"
+                  title="浏览社区画廊并一键同款（将载入对应提示词与参考）"
                   onClick={() => {
                     playBrassDialTick()
                     setOpenTray(null)
@@ -2073,8 +2208,8 @@ export function ClassicStudioLayout({
                   }}
                   className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-secondary/50 px-3 text-xs font-medium whitespace-nowrap text-foreground/85 transition-colors hover:border-[#E5A918]/55 hover:text-foreground"
                 >
-                  <ImagesIcon className="size-3.5 text-[#E5A918]" />
-                  <span>画廊</span>
+                  <ImagesIcon className="size-3.5 text-[#855B00] dark:text-[#E5A918]" />
+                  <span>画廊同款</span>
                 </button>
               </div>
             </div>
@@ -2088,6 +2223,19 @@ export function ClassicStudioLayout({
           <StudioInspirationDrawer
             open={inspirationDrawerOpen}
             onOpenChange={setInspirationDrawerOpen}
+          />
+        </Suspense>
+      )}
+
+      {savePreviewCharOpen && s.previewUrl && (
+        <Suspense fallback={null}>
+          <SaveToCharacterDialog
+            open={savePreviewCharOpen}
+            onOpenChange={setSavePreviewCharOpen}
+            imageUrl={s.previewUrl}
+            defaultKind="work"
+            defaultTitle={(s.previewResult?.recipeSummary || '创作台成图').slice(0, 24)}
+            sourceJobId={s.previewResult?.id ?? null}
           />
         </Suspense>
       )}

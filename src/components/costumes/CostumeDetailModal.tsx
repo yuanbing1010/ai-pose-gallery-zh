@@ -115,8 +115,8 @@ export function CostumeDetailModal({
           ? `已选${activeViewLabel} · 移除`
           : '移除已选'
         : activeViewLabel
-          ? `加入配方（${activeViewLabel}）`
-          : '加入配方')
+          ? `加入参考组合（${activeViewLabel}）`
+          : '加入参考组合')
 
   const externalHref =
     item.source === 'shisei'
@@ -161,7 +161,7 @@ export function CostumeDetailModal({
       secondaryTag={styleKind !== displayCategory ? styleKind : undefined}
       title={item.服装名称}
       picked={picked}
-      stampLabel={isRedrawPick ? '已选为参考' : '已加入配方'}
+      stampLabel={isRedrawPick ? '已选为参考' : '已加入参考组合'}
       pickLabel={resolvedPickLabel}
       onTogglePick={onTogglePick}
       downloadHref={fullImageUrl}
@@ -253,7 +253,7 @@ export function CostumeDetailModal({
           {!isRedrawPick && picked && onGoStudio && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-[#19857B]/35 bg-[#19857B]/10 px-3 py-2 text-xs">
               <span className="font-medium text-[#116E65] dark:text-[#4FD1C5]">
-                已加入当前配方
+                已加入当前参考组合
               </span>
               <button
                 type="button"

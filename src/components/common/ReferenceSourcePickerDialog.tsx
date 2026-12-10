@@ -45,10 +45,10 @@ import {
   fetchUserAssetsApi,
 } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
-import { poseImagePath, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
+import { poseImagePath, poseThumbPath, referenceImageUrl, toPrivateThumbUrl } from '@/lib/recipeImages'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn, formatShortcut } from '@/lib/utils'
-import { useStudioShallow, useStudioStore } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow, useStudioStore } from '@/store/studioStore'
 import type {
   GenerationHistoryItem,
   UserAssetDTO,
@@ -154,19 +154,31 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
   onRequestLogin,
 }: ReferenceSourcePickerDialogProps) {
   const tab = activeTab
-  const { userId } = useStudioShallow((s) => ({ userId: s.user?.id ?? null }))
+  const { userId, historyTotal } = useStudioShallow((s) => ({
+    userId: s.user?.id ?? null,
+    historyTotal: s.historyTotal,
+  }))
+  const { loadMoreHistory } = useStudioActions()
   const storeHistory = useStudioStore((s) => (open && !recentWorks ? s.history : EMPTY_HISTORY))
+  const historyHasMore = !recentWorks && storeHistory.length < historyTotal
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false)
   const [searchText, setSearchText] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [sort, setSort] = useState<'featured' | 'popular' | 'latest' | 'bookmarks'>('featured')
   const [shuffleSeed, setShuffleSeed] = useState(
-    () => Math.floor(Math.random() * 2_000_000_000) + 1
+    () => Math.floor(Date.now() / (2 * 60 * 60 * 1000))
   )
   const [vaultDimFilter, setVaultDimFilter] = useState<'all' | UserAssetDimension>('all')
   const [expandedCharId, setExpandedCharId] = useState<string | null>(null)
   const [localLimit, setLocalLimit] = useState(LOCAL_PAGE_SIZE)
   const [isDraggingFile, setIsDraggingFile] = useState(false)
   const [previewItem, setPreviewItem] = useState<{ url: string; title: string } | null>(null)
+  const [prevPickerUserId, setPrevPickerUserId] = useState<string | null>(userId)
+  if (userId !== prevPickerUserId) {
+    setPrevPickerUserId(userId)
+    setExpandedCharId(null)
+    setPreviewItem(null)
+  }
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
@@ -675,7 +687,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
           e.stopPropagation()
           setPreviewItem({ url: card.fullUrl, title: card.title })
         }}
-        className="absolute top-1.5 right-1.5 z-10 flex size-7 cursor-pointer items-center justify-center rounded-full bg-black/62 text-white opacity-100 backdrop-blur-xs transition-opacity duration-150 hover:bg-black/82 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
+        className="absolute top-1.5 right-1.5 z-10 flex size-7 cursor-pointer items-center justify-center rounded-full bg-black/72 text-white opacity-100 transition-opacity duration-150 hover:bg-black/88 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
       >
         <ZoomInIcon className="size-3.5" />
       </button>
@@ -1031,7 +1043,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
             {tab === 'poses' && showPosesTab ? (
               poseLibraryQuery.isLoading ? (
                 <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#E5A918]" />
                   <span>加载姿势库中…</span>
                 </div>
               ) : poseLibraryQuery.isError ? (
@@ -1096,7 +1108,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
             ) : tab === 'portraits' && showPortraitsTab ? (
               portraitLibraryQuery.isLoading ? (
                 <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#E5A918]" />
                   <span>加载人像库中…</span>
                 </div>
               ) : portraitLibraryQuery.isError ? (
@@ -1178,7 +1190,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                   </div>
                 ) : galleryBookmarksQuery.isLoading ? (
                   <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
-                    <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                    <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#E5A918]" />
                     <span>加载收藏中…</span>
                   </div>
                 ) : galleryBookmarksQuery.isError ? (
@@ -1194,12 +1206,25 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                     </button>
                   </div>
                 ) : filteredBookmarkItems.length === 0 ? (
-                  <div className="flex h-full min-h-60 flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground">
+                  <div className="flex h-full min-h-60 flex-col items-center justify-center gap-2.5 text-center text-xs text-muted-foreground">
                     <span>
                       {allBookmarkItems.length === 0
                         ? '还没有收藏任何画廊作品，在画廊点收藏即可在此快速选用'
                         : '没有找到匹配的收藏作品'}
                     </span>
+                    {hasMoreCurrentTab && (
+                      <button
+                        type="button"
+                        disabled={isFetchingMore}
+                        onClick={handleLoadMore}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-60"
+                      >
+                        {isFetchingMore && (
+                          <LoaderCircleIcon className="size-3.5 animate-spin text-[#855B00] dark:text-[#E5A918]" />
+                        )}
+                        <span>{isFetchingMore ? '加载中…' : '加载更多收藏继续检索'}</span>
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <>
@@ -1234,7 +1259,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                           className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-card px-4 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-60"
                         >
                           {isFetchingMore && (
-                            <LoaderCircleIcon className="size-3.5 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                            <LoaderCircleIcon className="size-3.5 animate-spin text-[#855B00] dark:text-[#E5A918]" />
                           )}
                           <span>{isFetchingMore ? '加载中…' : '加载更多'}</span>
                         </button>
@@ -1244,7 +1269,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                 )
               ) : galleryQuery.isLoading ? (
                 <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#E5A918]" />
                   <span>加载画廊中…</span>
                 </div>
               ) : galleryQuery.isError ? (
@@ -1296,7 +1321,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                         className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-card px-4 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-60"
                       >
                         {isFetchingMore && (
-                          <LoaderCircleIcon className="size-3.5 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                          <LoaderCircleIcon className="size-3.5 animate-spin text-[#855B00] dark:text-[#E5A918]" />
                         )}
                         <span>{isFetchingMore ? '加载中…' : '加载更多'}</span>
                       </button>
@@ -1328,7 +1353,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
             ) : tab === 'cast' ? (
               charactersQuery.isLoading ? (
                 <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#E5A918]" />
                   <span>加载我的演员卡中…</span>
                 </div>
               ) : charactersQuery.isError ? (
@@ -1360,7 +1385,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                   </div>
                   {expandedCharItems.length === 0 && expandedCharDetailQuery.isLoading ? (
                     <div className="flex min-h-48 items-center justify-center gap-2 text-xs text-muted-foreground">
-                      <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                      <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#E5A918]" />
                       <span>加载角色参考图中…</span>
                     </div>
                   ) : expandedCharItems.length === 0 ? (
@@ -1374,7 +1399,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                       const isCover = item.imageUrl === expandedCharacter.coverUrl
                       return renderCard({
                         key: item.id,
-                        thumbUrl: item.imageUrl,
+                        thumbUrl: toPrivateThumbUrl(item.imageUrl),
                         fullUrl: item.imageUrl,
                         title: item.title || expandedCharacter.name,
                         badge: isAnchor ? '默认参考' : isCover ? '封面' : undefined,
@@ -1442,7 +1467,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                       >
                         <div className="relative aspect-[3/4] w-full overflow-hidden bg-muted">
                           <img
-                            src={char.coverUrl}
+                            src={toPrivateThumbUrl(char.coverUrl)}
                             alt={char.name}
                             loading="lazy"
                             decoding="async"
@@ -1453,7 +1478,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                               当前
                             </span>
                           ) : char.hasSheetAnchor ? (
-                            <span className="pointer-events-none absolute top-1.5 left-1.5 rounded-full bg-[#116E65]/90 px-2 py-0.5 text-xs font-semibold text-white backdrop-blur-xs">
+                            <span className="pointer-events-none absolute top-1.5 left-1.5 rounded-full bg-[#116E65]/92 px-2 py-0.5 text-xs font-semibold text-white">
                               设定图
                             </span>
                           ) : null}
@@ -1478,7 +1503,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                             setDebouncedQuery('')
                             setExpandedCharId(char.id)
                           }}
-                          className="absolute bottom-9 left-1.5 z-10 cursor-pointer rounded-full bg-black/72 px-2 py-0.5 font-mono text-xs text-white backdrop-blur-xs hover:bg-black/90"
+                          className="absolute bottom-9 left-1.5 z-10 cursor-pointer rounded-full bg-black/78 px-2 py-0.5 font-mono text-xs text-white hover:bg-black/92"
                         >
                           全部 {char.itemCount} 张
                         </button>
@@ -1492,7 +1517,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                           e.stopPropagation()
                           setPreviewItem({ url: effectiveUrl, title: char.name })
                         }}
-                        className="absolute top-1.5 right-1.5 z-10 flex size-7 cursor-pointer items-center justify-center rounded-full bg-black/62 text-white opacity-100 backdrop-blur-xs transition-opacity duration-150 hover:bg-black/82 focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
+                        className="absolute top-1.5 right-1.5 z-10 flex size-7 cursor-pointer items-center justify-center rounded-full bg-black/72 text-white opacity-100 transition-opacity duration-150 hover:bg-black/88 focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
                       >
                         <ZoomInIcon className="size-3.5" />
                       </button>
@@ -1504,7 +1529,7 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
             ) : tab === 'vault' ? (
               vaultAssetsQuery.isLoading ? (
                 <div className="flex h-full min-h-60 items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <LoaderCircleIcon className="size-4 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                  <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#E5A918]" />
                   <span>加载我的素材中…</span>
                 </div>
               ) : vaultAssetsQuery.isError ? (
@@ -1528,31 +1553,44 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                   </span>
                 </div>
               ) : (
-                <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
-                  {filteredVaultAssets.map((asset) => {
-                    const dimLabel = VAULT_DIM_LABEL[asset.dimension] || '素材'
-                    const fullUrl = asset.imageUrl!
-                    return renderCard({
-                      key: asset.id,
-                      thumbUrl: fullUrl,
-                      fullUrl,
-                      title: asset.title,
-                      badge: asset.subType === 'character-sheet' ? '设定图' : dimLabel,
-                      isCurrent: isCurrentUrl(fullUrl),
-                      onSelect: () => {
-                        if (onSelectVaultAsset) {
-                          onSelectVaultAsset(asset)
-                        } else {
-                          onSelectImage({
-                            imageUrl: fullUrl,
-                            title: asset.title,
-                            sourceKind: 'vault',
-                          })
-                        }
-                        handleClose(false)
-                      },
-                    })
-                  })}
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
+                    {filteredVaultAssets.slice(0, localLimit).map((asset) => {
+                      const dimLabel = VAULT_DIM_LABEL[asset.dimension] || '素材'
+                      const fullUrl = asset.imageUrl!
+                      return renderCard({
+                        key: asset.id,
+                        thumbUrl: toPrivateThumbUrl(fullUrl),
+                        fullUrl,
+                        title: asset.title,
+                        badge: asset.subType === 'character-sheet' ? '设定图' : dimLabel,
+                        isCurrent: isCurrentUrl(fullUrl),
+                        onSelect: () => {
+                          if (onSelectVaultAsset) {
+                            onSelectVaultAsset(asset)
+                          } else {
+                            onSelectImage({
+                              imageUrl: fullUrl,
+                              title: asset.title,
+                              sourceKind: 'vault',
+                            })
+                          }
+                          handleClose(false)
+                        },
+                      })
+                    })}
+                  </div>
+                  {filteredVaultAssets.length > localLimit && (
+                    <div className="flex justify-center pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setLocalLimit((n) => n + 48)}
+                        className="inline-flex h-8 cursor-pointer items-center rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground hover:bg-secondary"
+                      >
+                        加载更多（剩余 {filteredVaultAssets.length - localLimit} 项）
+                      </button>
+                    </div>
+                  )}
                 </div>
               )
             ) : filteredWorks.length === 0 ? (
@@ -1562,26 +1600,58 @@ export const ReferenceSourcePickerDialog = memo(function ReferenceSourcePickerDi
                 </span>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
-                {filteredWorks.map((work) => {
-                  const label = formatPickerWorkTitle(work)
-                  return renderCard({
-                    key: work.id,
-                    thumbUrl: work.imageUrl,
-                    fullUrl: work.imageUrl,
-                    title: label,
-                    visualOnly: true,
-                    isCurrent: isCurrentUrl(work.imageUrl),
-                    onSelect: () => {
-                      onSelectImage({
-                        imageUrl: work.imageUrl,
-                        title: label,
-                        sourceKind: 'works',
-                      })
-                      handleClose(false)
-                    },
-                  })
-                })}
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
+                  {filteredWorks.slice(0, localLimit).map((work) => {
+                    const label = formatPickerWorkTitle(work)
+                    return renderCard({
+                      key: work.id,
+                      thumbUrl: toPrivateThumbUrl(work.imageUrl),
+                      fullUrl: work.imageUrl,
+                      title: label,
+                      visualOnly: true,
+                      isCurrent: isCurrentUrl(work.imageUrl),
+                      onSelect: () => {
+                        onSelectImage({
+                          imageUrl: work.imageUrl,
+                          title: label,
+                          sourceKind: 'works',
+                        })
+                        handleClose(false)
+                      },
+                    })
+                  })}
+                </div>
+                {(filteredWorks.length > localLimit || (!recentWorks && historyHasMore)) && (
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      disabled={historyLoadingMore}
+                      onClick={() => {
+                        if (filteredWorks.length > localLimit) {
+                          setLocalLimit((n) => n + 48)
+                        } else if (!recentWorks && historyHasMore && !historyLoadingMore) {
+                          setHistoryLoadingMore(true)
+                          void loadMoreHistory()
+                            .then(() => setLocalLimit((n) => n + 48))
+                            .finally(() => setHistoryLoadingMore(false))
+                        }
+                      }}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-60"
+                    >
+                      {historyLoadingMore && (
+                        <LoaderCircleIcon className="size-3.5 animate-spin text-[#855B00] dark:text-[#E5A918]" />
+                      )}
+                      <span>
+                        {historyLoadingMore
+                          ? '加载更多作品中…'
+                          : filteredWorks.length > localLimit
+                            ? `加载更多（剩余 ${filteredWorks.length - localLimit} 件）`
+                            : '加载更早的作品'}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

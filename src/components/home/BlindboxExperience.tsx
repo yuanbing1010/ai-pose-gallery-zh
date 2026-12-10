@@ -26,11 +26,17 @@ export function BlindboxExperience() {
   const { data: posesData } = useSuspenseQuery(posesQuery)
   const { data: costumes } = useSuspenseQuery(costumesQuery)
   const { data: portraits } = useSuspenseQuery(portraitsQuery)
-  const { recipe, poseDepthMode } = useStudioShallow((s) => ({
+  const { recipe, poseDepthMode, poseFrontOnly } = useStudioShallow((s) => ({
     recipe: s.recipe,
     poseDepthMode: s.poseDepthMode,
+    poseFrontOnly: s.poseFrontOnly,
   }))
   const { setPortrait, setCostume, setPose } = useStudioActions()
+  const eligiblePoses = useMemo(() => {
+    if (!poseFrontOnly) return posesData.items
+    const front = posesData.items.filter((p) => p.角度 === '正面')
+    return front.length > 0 ? front : posesData.items
+  }, [posesData.items, poseFrontOnly])
 
   const [packSeed, setPackSeed] = useState(0)
   const [slotTitleOverrides, setSlotTitleOverrides] = useState<
@@ -42,8 +48,8 @@ export function BlindboxExperience() {
   const [muted, setMuted] = useState(() => getStudioMuted())
 
   const rollDrawnPack = useCallback((): DrawnPack | null => {
-    if (!posesData.items.length || !costumes.length || !portraits.length) return null
-    const pickedPose = posesData.items[Math.floor(Math.random() * posesData.items.length)]
+    if (!eligiblePoses.length || !costumes.length || !portraits.length) return null
+    const pickedPose = eligiblePoses[Math.floor(Math.random() * eligiblePoses.length)]
     return {
       portrait: portraits[Math.floor(Math.random() * portraits.length)],
       costume: costumes[Math.floor(Math.random() * costumes.length)],
@@ -52,7 +58,7 @@ export function BlindboxExperience() {
         useDepth: hasPoseDepthMap(pickedPose) ? poseDepthMode : false,
       },
     }
-  }, [posesData.items, costumes, portraits, poseDepthMode])
+  }, [eligiblePoses, costumes, portraits, poseDepthMode])
 
   const [drawnPack, setDrawnPack] = useState<DrawnPack | null>(() => rollDrawnPack())
 
@@ -140,9 +146,9 @@ export function BlindboxExperience() {
           setAcceptedSlotIds((prev) => ({ ...prev, costume: pick.id }))
           toast.success(`已单换服装：${pick.服装名称}`)
         }
-      } else if (slot === 'pose' && posesData.items.length > 0) {
-        const pool = posesData.items.filter((p) => p.id !== recipe.pose?.id)
-        const pick = (pool.length > 0 ? pool : posesData.items)[Math.floor(Math.random() * (pool.length || posesData.items.length))]
+      } else if (slot === 'pose' && eligiblePoses.length > 0) {
+        const pool = eligiblePoses.filter((p) => p.id !== recipe.pose?.id)
+        const pick = (pool.length > 0 ? pool : eligiblePoses)[Math.floor(Math.random() * (pool.length || eligiblePoses.length))]
         if (pick) {
           setPose({
             ...pick,
@@ -159,7 +165,7 @@ export function BlindboxExperience() {
         })
       )
     },
-    [costumes, poseDepthMode, portraits, posesData.items, recipe.costume?.id, recipe.portrait?.id, recipe.pose?.id, setCostume, setPortrait, setPose]
+    [costumes, eligiblePoses, poseDepthMode, portraits, recipe.costume?.id, recipe.portrait?.id, recipe.pose?.id, setCostume, setPortrait, setPose]
   )
 
   const recipeSlots = useMemo<Record<'portrait' | 'costume' | 'pose', PackSlotSnapshot | null>>(

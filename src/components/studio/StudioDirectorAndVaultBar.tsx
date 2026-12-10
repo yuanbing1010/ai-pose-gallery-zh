@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   ApertureIcon,
+  ArrowUpRightIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -45,6 +46,7 @@ import {
   poseImagePath,
   poseThumbPath,
   referenceImageUrl,
+  toPrivateThumbUrl,
   uploadedReferences,
 } from '@/lib/recipeImages'
 import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
@@ -252,6 +254,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
               >
                 <Link
                   to="/poses"
+                  title="前往姿势库挑选姿势参考"
                   onClick={() => playBrassDialTick()}
                   className={cn(
                     'inline-flex h-9 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition-colors',
@@ -262,6 +265,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                 >
                   <PersonStandingIcon className="size-4 text-[#D9381E]" />
                   <span>{poseItem ? '换姿势' : '选姿势'}</span>
+                  <ArrowUpRightIcon className="size-3 opacity-55" />
                 </Link>
               </motion.div>
 
@@ -272,6 +276,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
               >
                 <Link
                   to="/costumes"
+                  title="前往服装库挑选穿搭参考"
                   onClick={() => playBrassDialTick()}
                   className={cn(
                     'inline-flex h-9 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition-colors',
@@ -282,6 +287,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                 >
                   <ShirtIcon className="size-4 text-[#19857B]" />
                   <span>{costumeItem ? '换服装' : '选服装'}</span>
+                  <ArrowUpRightIcon className="size-3 opacity-55" />
                 </Link>
               </motion.div>
 
@@ -292,6 +298,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
               >
                 <Link
                   to="/portraits"
+                  title="前往人像库挑选造型参考"
                   onClick={() => playBrassDialTick()}
                   className={cn(
                     'inline-flex h-9 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition-colors',
@@ -300,8 +307,9 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                       : 'border-border/85 bg-card text-foreground shadow-[0_1px_2px_rgba(15,13,10,0.04)] hover:border-foreground/35 hover:bg-secondary/60'
                   )}
                 >
-                  <UserRoundIcon className="size-4 text-[#B88300] dark:text-[#E5A918]" />
+                  <UserRoundIcon className="size-4 text-[#855B00] dark:text-[#E5A918]" />
                   <span>{portraitItem ? '换人像' : '选人像'}</span>
+                  <ArrowUpRightIcon className="size-3 opacity-55" />
                 </Link>
               </motion.div>
             </div>
@@ -316,7 +324,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                   setSourcePickerOpen(true)
                 }}
               >
-                <ImagesIcon className="size-4 text-[#B88300] dark:text-[#E5A918]" />
+                <ImagesIcon className="size-4 text-[#855B00] dark:text-[#E5A918]" />
                 <span>选参考图</span>
               </DockButton>
 
@@ -575,7 +583,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                     className="relative size-13 shrink-0 cursor-zoom-in overflow-hidden rounded-xl bg-muted"
                   >
                     <img
-                      src={imgUrl}
+                      src={toPrivateThumbUrl(imgUrl)}
                       alt={role.cleanTitle}
                       className="size-full object-cover object-top"
                     />

@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,9 +11,12 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { ChevronDownIcon } from 'lucide-react'
-import { ArtistStageSelector } from '@/components/studio/ArtistSprite3D'
+import { ChevronDownIcon, LoaderCircleIcon } from 'lucide-react'
 import { STUDIO_ARTISTS } from '@/lib/artists'
+
+const ArtistStageSelector = lazy(() =>
+  import('@/components/studio/ArtistSprite3D').then((m) => ({ default: m.ArtistStageSelector }))
+)
 import { getBrushPalette } from '@/lib/brushPalettes'
 import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
@@ -111,18 +116,33 @@ export function BrushPickerDock({
 
   const effectiveOpen = disabled ? false : rawOpen
 
+  const effectiveProviders = hideUnsupported
+    ? providers
+        .map((p) => {
+          if (!p.enabled || !p.configured) return null
+          const compatModels = p.models.filter(
+            (m) =>
+              m.enabled &&
+              m.configured &&
+              getProfileModeCompatibility(m, studioMode, {
+                textFallbackEnabled: false,
+                refCount,
+                autoStitchSupported,
+              }).compatible
+          )
+          if (compatModels.length === 0) return null
+          return { ...p, models: compatModels }
+        })
+        .filter((p): p is ProviderPublicInfo => p !== null)
+    : providers
+
   const visibleArtists = hideUnsupported
     ? STUDIO_ARTISTS.filter((artist) =>
-        providers.some(
-          (p) =>
-            p.providerId === artist.id &&
-            p.enabled &&
-            p.configured &&
-            p.models.some((m) => m.enabled && m.configured)
-        )
+        effectiveProviders.some((p) => p.providerId === artist.id)
       )
     : STUDIO_ARTISTS
   const effectiveArtists = visibleArtists.length > 0 ? visibleArtists : STUDIO_ARTISTS
+  const panelProviders = effectiveProviders.length > 0 ? effectiveProviders : providers
 
   // 按「模型精灵排布宽度」与「画笔最多那个模型的整排画笔展开宽度」取较大值，
   // 尽量打开即见全部画笔、不出现左右切换箭头，同时以 BRUSH_PANEL_IDEAL_WIDTH (740px) 封顶
@@ -140,7 +160,7 @@ export function BrushPickerDock({
     return total
   }
   const maxBrushRackWidth = effectiveArtists.reduce((best, artist) => {
-    const prov = providers.find((p) => p.providerId === artist.id)
+    const prov = panelProviders.find((p) => p.providerId === artist.id)
     const enabledModels = (prov?.models ?? []).filter((m) => m.enabled && m.configured)
     return Math.max(best, estimateBrushRackWidth(enabledModels))
   }, 0)
@@ -189,10 +209,18 @@ export function BrushPickerDock({
   useLayoutEffect(() => {
     if (!effectiveOpen) return
     updatePanelGeometry()
-    const onScrollOrResize = () => updatePanelGeometry()
+    let rafId = 0
+    const onScrollOrResize = () => {
+      if (rafId !== 0) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0
+        updatePanelGeometry()
+      })
+    }
     window.addEventListener('resize', onScrollOrResize)
     window.addEventListener('scroll', onScrollOrResize, { capture: true, passive: true })
     return () => {
+      if (rafId !== 0) window.cancelAnimationFrame(rafId)
       window.removeEventListener('resize', onScrollOrResize)
       window.removeEventListener('scroll', onScrollOrResize, { capture: true })
     }
@@ -377,22 +405,31 @@ export function BrushPickerDock({
                   </button>
                 </div>
 
-                <ArtistStageSelector
-                  artists={effectiveArtists}
-                  providers={providers}
-                  providersLoaded={providersLoaded}
-                  selectedProvider={activeProviderId}
-                  selectedProfileId={activeProfileId}
-                  selectedProfileByProvider={selectedProfileByProvider}
-                  studioMode={studioMode}
-                  refCount={refCount}
-                  autoStitchSupported={autoStitchSupported}
-                  textFallbackEnabled={false}
-                  activeBrushColorHex={activeBrushPalette?.hex}
-                  activeBrushGlowHex={activeBrushPalette?.glowHex}
-                  onSelectProvider={handleSelectProviderSafe}
-                  onSelectProfile={handleSelectProfileSafe}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex h-44 items-center justify-center gap-2 text-xs text-muted-foreground">
+                      <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                      <span>加载画笔面板…</span>
+                    </div>
+                  }
+                >
+                  <ArtistStageSelector
+                    artists={effectiveArtists}
+                    providers={panelProviders}
+                    providersLoaded={providersLoaded}
+                    selectedProvider={activeProviderId}
+                    selectedProfileId={activeProfileId}
+                    selectedProfileByProvider={selectedProfileByProvider}
+                    studioMode={studioMode}
+                    refCount={refCount}
+                    autoStitchSupported={autoStitchSupported}
+                    textFallbackEnabled={false}
+                    activeBrushColorHex={activeBrushPalette?.hex}
+                    activeBrushGlowHex={activeBrushPalette?.glowHex}
+                    onSelectProvider={handleSelectProviderSafe}
+                    onSelectProfile={handleSelectProfileSafe}
+                  />
+                </Suspense>
               </motion.div>
             )}
           </AnimatePresence>,

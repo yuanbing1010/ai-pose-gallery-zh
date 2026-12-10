@@ -163,7 +163,7 @@ export function ShowcaseDialog({
   sidebarBody,
   picked,
   pickLabel,
-  stampLabel = '已加入配方',
+  stampLabel = '已加入参考组合',
   onTogglePick,
   downloadHref,
   downloadName,

@@ -12,7 +12,7 @@ export const CARD_ACCENT_PALETTES = {
     ring: 'border-[#E5A918]/40',
     beam: 'via-[#E5A918]/80',
     dot: 'bg-[#E5A918]',
-    pill: 'bg-[#E5A918]/15 text-[#7A5200] dark:text-[#E5A918] ring-[#E5A918]/35',
+    pill: 'bg-[#E5A918]/15 text-[#855B00] dark:text-[#E5A918] ring-[#E5A918]/35',
     glow: 'from-[#E5A918]/18',
   },
   cyan: {

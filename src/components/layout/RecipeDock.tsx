@@ -33,7 +33,7 @@ import {
 import { isContainCostumeSource, selectCostumeView } from '@/lib/costumeSources'
 import { MOTION_EASE_OUT, MOTION_SPRING_TACTILE, useOffscreenPauseRef } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
-import { hasPoseDepthMap, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
+import { hasPoseDepthMap, poseThumbPath, referenceImageUrl, toPrivateThumbUrl } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 
@@ -269,8 +269,8 @@ export function RecipeDock() {
           <button
             type="button"
             onClick={() => toggleMinimized(false)}
-            aria-label="展开底部配方栏"
-            title="展开底部配方栏"
+            aria-label="展开底部参考组合栏"
+            title="展开底部参考组合栏"
             className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full bg-secondary/75 px-3.5 text-xs font-semibold text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-secondary active:scale-[0.97] sm:h-8 sm:px-3"
           >
             <span className="flex items-center gap-1" aria-hidden="true">
@@ -279,7 +279,7 @@ export function RecipeDock() {
               <span className={cn('size-2 rounded-full', recipe.portrait ? 'bg-[#E5A918]' : 'bg-foreground/20')} />
             </span>
             <span className="whitespace-nowrap">
-              配方 {coreSlotsFilled}/3{extraCount > 0 ? ` +${extraCount}` : ''}
+              参考组合 {coreSlotsFilled}/3{extraCount > 0 ? ` +${extraCount}` : ''}
             </span>
             <ChevronUpIcon className="size-3.5 text-muted-foreground" />
           </button>
@@ -294,8 +294,8 @@ export function RecipeDock() {
             onPointerLeave={(e) => {
               if (e.pointerType === 'mouse') miniDiceIconRef.current?.stopAnimation()
             }}
-            aria-label="随机抽一套配方"
-            title="随机抽一套配方"
+            aria-label="随机抽一套参考组合"
+            title="随机抽一套参考组合"
             className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95 disabled:cursor-wait disabled:opacity-50 sm:size-8"
           >
             <AnimatedDicesIcon
@@ -353,8 +353,8 @@ export function RecipeDock() {
           <button
             type="button"
             onClick={() => toggleMinimized(true)}
-            aria-label="收起底部配方栏"
-            title="收起底部配方栏"
+            aria-label="收起底部参考组合栏"
+            title="收起底部参考组合栏"
             className="absolute -top-5 right-1 z-20 inline-flex size-11 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.96] sm:-top-3 sm:right-2.5 sm:size-7"
           >
             <span className="inline-flex size-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-xs transition-colors hover:bg-muted hover:text-foreground">
@@ -421,7 +421,7 @@ export function RecipeDock() {
                           alt={recipe.pose.姿势名称}
                           className={cn(
                             'h-20 w-15 shrink-0 rounded-xl border border-border object-contain',
-                            recipe.pose.useDepth ? 'bg-[#22211E]' : 'bg-white'
+                            recipe.pose.useDepth ? 'bg-[#22211E]' : 'bg-[#F5F2EB] dark:bg-[#EAE5DA]'
                           )}
                         />
                         <div className="min-w-0 flex-1 space-y-1">
@@ -701,7 +701,7 @@ export function RecipeDock() {
                           className="h-20 w-15 shrink-0 rounded-xl border border-border bg-muted/30 object-cover object-top"
                         />
                         <div className="min-w-0 flex-1 space-y-1">
-                          <div className="text-xs font-semibold text-[#7A5200] dark:text-[#E5A918]">人像</div>
+                          <div className="text-xs font-semibold text-[#855B00] dark:text-[#E5A918]">人像</div>
                           <div className="line-clamp-2 text-xs font-bold leading-snug">
                             {recipe.portrait.标题 || recipe.portrait.发型名称}
                           </div>
@@ -796,7 +796,7 @@ export function RecipeDock() {
                         className="flex items-center gap-2 rounded-xl border border-border bg-muted/40 p-1.5"
                       >
                         <img
-                          src={referenceImageUrl(img.url)}
+                          src={toPrivateThumbUrl(referenceImageUrl(img.url))}
                           alt={img.name}
                           className="size-10 shrink-0 rounded-lg border border-border object-cover"
                         />
@@ -819,37 +819,44 @@ export function RecipeDock() {
 
           {/* 右侧上下两行操作区：上排整理配方，下排主 CTA */}
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 sm:min-w-[208px] sm:gap-2">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={randomizing}
-                onClick={handleRandom}
-                onPointerEnter={(e) => {
-                  if (e.pointerType === 'mouse') diceIconRef.current?.startAnimation()
-                }}
-                onPointerLeave={(e) => {
-                  if (e.pointerType === 'mouse') diceIconRef.current?.stopAnimation()
-                }}
-                className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-wait disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3.5"
-              >
-                <AnimatedDicesIcon
-                  ref={diceIconRef}
-                  className={cn('size-3.5 text-[#855B00] dark:text-[#E5A918]', randomizing && 'animate-spin')}
-                  size={14}
-                />
-                <span>随机</span>
-              </button>
+            {(pathname !== '/blindbox' || hasAnyItem) && (
+              <div className="flex items-center gap-1.5">
+                {pathname !== '/blindbox' && (
+                  <button
+                    type="button"
+                    disabled={randomizing}
+                    onClick={handleRandom}
+                    onPointerEnter={(e) => {
+                      if (e.pointerType === 'mouse') diceIconRef.current?.startAnimation()
+                    }}
+                    onPointerLeave={(e) => {
+                      if (e.pointerType === 'mouse') diceIconRef.current?.stopAnimation()
+                    }}
+                    className="inline-flex h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-full border border-border bg-card px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-[scale,background-color,border-color,color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-[0.97] disabled:cursor-wait disabled:opacity-50 sm:h-9 sm:gap-1.5 sm:px-3.5"
+                  >
+                    <AnimatedDicesIcon
+                      ref={diceIconRef}
+                      className={cn('size-3.5 text-[#855B00] dark:text-[#E5A918]', randomizing && 'animate-spin')}
+                      size={14}
+                    />
+                    <span>随机</span>
+                  </button>
+                )}
 
-              {hasAnyItem && (
-                <TactileHoldButton
-                  label="长按清空"
-                  holdingLabel="松开取消…"
-                  icon={<Trash2Icon className="size-3.5" />}
-                  onConfirm={clearRecipe}
-                  className="h-11 shrink-0 px-2.5 sm:h-9 sm:px-3"
-                />
-              )}
-            </div>
+                {hasAnyItem && (
+                  <TactileHoldButton
+                    label="长按清空"
+                    holdingLabel="松开取消…"
+                    icon={<Trash2Icon className="size-3.5" />}
+                    onConfirm={clearRecipe}
+                    className={cn(
+                      'h-11 shrink-0 px-2.5 sm:h-9 sm:px-3',
+                      pathname === '/blindbox' && 'flex-1 justify-center'
+                    )}
+                  />
+                )}
+              </div>
+            )}
 
             {/* 立即合成主按钮（三槽就位触发冲击波纹 + 周期性高光流光） */}
             <div className="relative w-full">

@@ -1,7 +1,7 @@
 import { ZoomViewport } from '@/components/common/ZoomViewport'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
-import { motion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import {
   ArrowUpRightIcon,
   ChevronLeftIcon,
@@ -108,7 +108,7 @@ const PoseGridCard = memo(function PoseGridCard({
             : undefined
       }
       secondaryPickedLabel={secondaryPickedLabel}
-      pickLabel={isRedrawPick ? '选为参考' : '加入配方'}
+      pickLabel={isRedrawPick ? '选为参考' : '加入参考组合'}
       pickedLabel={isRedrawPick ? '已选为参考' : '移除已选'}
       onPickToggle={handlePickToggle}
       onOpenViewer={handleOpen}
@@ -292,6 +292,7 @@ function useMasonryColumns(desktopCols: GalleryDesktopCols) {
 }
 
 function PosesPage() {
+  const prefersReduced = useReducedMotion()
   const { data } = useSuspenseQuery(posesQuery)
   const { recipePose, poseDepthMode, extraImages } = useStudioShallow((s) => ({
     recipePose: s.recipe.pose,
@@ -818,7 +819,7 @@ function PosesPage() {
                   {!poseDepthMode && (
                     <motion.span
                       layoutId="pose-depth-mode-pill"
-                      transition={{ type: 'spring', stiffness: 520, damping: 36 }}
+                      transition={prefersReduced ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 36 }}
                       className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
                     />
                   )}
@@ -836,7 +837,7 @@ function PosesPage() {
                   {poseDepthMode && (
                     <motion.span
                       layoutId="pose-depth-mode-pill"
-                      transition={{ type: 'spring', stiffness: 520, damping: 36 }}
+                      transition={prefersReduced ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 36 }}
                       className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
                     />
                   )}
@@ -1036,7 +1037,7 @@ function PosesPage() {
             secondaryTag={it.角度}
             title={it.姿势名称}
             picked={picked}
-            stampLabel={isRedrawPick ? '已选为参考' : '已加入配方'}
+            stampLabel={isRedrawPick ? '已选为参考' : '已加入参考组合'}
             pickLabel={
               isRedrawPick
                 ? hasDepth
@@ -1045,8 +1046,8 @@ function PosesPage() {
                 : picked
                   ? '移除已选'
                   : hasDepth
-                    ? `加入配方（${viewerDepth ? '深度图' : '原图'}）`
-                    : '加入配方'
+                    ? `加入参考组合（${viewerDepth ? '深度图' : '原图'}）`
+                    : '加入参考组合'
             }
             onTogglePick={() => handlePickPose(it, viewerDepth)}
             downloadHref={activeImgUrl}
@@ -1136,13 +1137,13 @@ function PosesPage() {
                 {!isRedrawPick && picked && (
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-[#19857B]/35 bg-[#19857B]/10 px-3 py-2 text-xs">
                     <span className="font-medium text-[#116E65] dark:text-[#4FD1C5]">
-                      已加入当前配方
+                      已加入当前参考组合
                     </span>
                     <button
                       type="button"
                       onClick={() => {
                         setViewerOpen(false)
-                        void navigate({ to: '/studio' })
+                        void navigate({ to: '/studio', search: { mode: 'recipe' } })
                       }}
                       className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-foreground px-2.5 py-1 text-xs font-semibold text-background transition-opacity hover:opacity-90"
                     >

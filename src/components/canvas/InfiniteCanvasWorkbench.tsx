@@ -12,7 +12,6 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
-  type WheelEvent as ReactWheelEvent,
 } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
@@ -752,7 +751,7 @@ export function InfiniteCanvasWorkbench({
     }
   }, [bootstrapLoaded, user?.id])
 
-  // 防抖写入 IndexedDB（优先在内容变动或停稳后写入，减少纯缩放/平移的重复全项目序列化）
+  // 防抖写入 IndexedDB（仅在内容版本或活跃项目变更后写入，避免纯平移/缩放反复全量序列化所有画布）
   useEffect(() => {
     if (!hydrated) return
     const timer = window.setTimeout(() => {
@@ -760,12 +759,12 @@ export function InfiniteCanvasWorkbench({
         version: 2,
         ownerUserId: user?.id ?? null,
         activeProjectId,
-        projects: projects.map(sanitizeProjectForStorage),
+        projects: projectsRef.current.map(sanitizeProjectForStorage),
       }
       void idbSet(CANVAS_PROJECTS_IDB_KEY, payload)
     }, 500)
     return () => window.clearTimeout(timer)
-  }, [projects, activeProjectId, hydrated, user?.id])
+  }, [contentVersion, activeProjectId, hydrated, user?.id])
 
   const flushProjectToCloud = useCallback(
     async (
@@ -1055,6 +1054,8 @@ export function InfiniteCanvasWorkbench({
       redoStackRef.current.push({ nodes: currentProj.nodes, edges: currentProj.edges })
     }
     playMechanicalSwitch(0.92)
+    dirtyProjectIdsRef.current.add(activeProject.id)
+    setContentVersion((v) => v + 1)
     setProjects((list) =>
       list.map((proj) =>
         proj.id === activeProject.id
@@ -1078,6 +1079,8 @@ export function InfiniteCanvasWorkbench({
       undoStackRef.current.push({ nodes: currentProj.nodes, edges: currentProj.edges })
     }
     playMechanicalSwitch(1.06)
+    dirtyProjectIdsRef.current.add(activeProject.id)
+    setContentVersion((v) => v + 1)
     setProjects((list) =>
       list.map((proj) =>
         proj.id === activeProject.id
@@ -1360,7 +1363,7 @@ export function InfiniteCanvasWorkbench({
     [getLiveViewportTransform, getViewportRect]
   )
 
-  const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+  const handleNativeWheel = useEffectEvent((e: WheelEvent) => {
     if ((e.target as HTMLElement).closest('textarea, select, [data-canvas-scrollable="true"]')) {
       return
     }
@@ -1401,7 +1404,16 @@ export function InfiniteCanvasWorkbench({
     wheelCommitTimerRef.current = window.setTimeout(() => {
       flushPendingWheelTransform()
     }, 110)
-  }
+  })
+
+  // 原生非 passive wheel 监听，避免 React 合成 onWheel 在 Chromium 下触发 passive preventDefault 警告并阻止浏览器 Ctrl+滚轮缩放
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el) return
+    const listener = (e: WheelEvent) => handleNativeWheel(e)
+    el.addEventListener('wheel', listener, { passive: false })
+    return () => el.removeEventListener('wheel', listener)
+  }, [])
 
   const setZoomCentered = useCallback(
     (targetZoom: number) => {
@@ -1414,11 +1426,15 @@ export function InfiniteCanvasWorkbench({
       const cy = viewportSize.height / 2
       const wx = (cx - live.pan.x) / live.zoom
       const wy = (cy - live.pan.y) / live.zoom
-      updateActiveProject((p) => ({
-        ...p,
-        zoom: nextZoom,
-        pan: { x: Math.round(cx - wx * nextZoom), y: Math.round(cy - wy * nextZoom) },
-      }))
+      updateActiveProject(
+        (p) => ({
+          ...p,
+          zoom: nextZoom,
+          pan: { x: Math.round(cx - wx * nextZoom), y: Math.round(cy - wy * nextZoom) },
+        }),
+        false,
+        true
+      )
     },
     [activeProject.pan, activeProject.zoom, flushPendingWheelTransform, updateActiveProject, viewportSize]
   )
@@ -1471,7 +1487,7 @@ export function InfiniteCanvasWorkbench({
   const handleFitView = () => {
     playBrassDialTick()
     const fit = computeFitViewport(activeProject.nodes)
-    updateActiveProject((p) => ({ ...p, ...fit }))
+    updateActiveProject((p) => ({ ...p, ...fit }), false, true)
   }
 
   const groupMemberMap = useMemo(
@@ -1678,7 +1694,9 @@ export function InfiniteCanvasWorkbench({
       return
     }
 
-    setSelectedIds(new Set())
+    if (!spacePanActive) {
+      setSelectedIds(new Set())
+    }
     dragRef.current = {
       mode: 'pan',
       startClientX: e.clientX,
@@ -1697,6 +1715,7 @@ export function InfiniteCanvasWorkbench({
     if ((e.target as HTMLElement).closest('button, textarea, input, select, a, [data-canvas-port]')) {
       return
     }
+    flushPendingWheelTransform()
     e.stopPropagation()
 
     let nextSelected: Set<string>
@@ -2219,7 +2238,7 @@ export function InfiniteCanvasWorkbench({
     const world = screenToWorld(e.clientX, e.clientY)
     setContextMenu({
       screenX: Math.min(rect.width - 216, Math.max(12, e.clientX - rect.left)),
-      screenY: Math.min(rect.height - 290, Math.max(12, e.clientY - rect.top)),
+      screenY: Math.min(rect.height - 370, Math.max(12, e.clientY - rect.top)),
       worldX: Math.round(world.x),
       worldY: Math.round(world.y),
     })
@@ -2237,7 +2256,7 @@ export function InfiniteCanvasWorkbench({
     const world = screenToWorld(e.clientX, e.clientY)
     setContextMenu({
       screenX: Math.min(rect.width - 216, Math.max(12, e.clientX - rect.left)),
-      screenY: Math.min(rect.height - 260, Math.max(12, e.clientY - rect.top)),
+      screenY: Math.min(rect.height - 370, Math.max(12, e.clientY - rect.top)),
       worldX: Math.round(world.x),
       worldY: Math.round(world.y),
       targetNodeId: node.id,
@@ -2247,6 +2266,12 @@ export function InfiniteCanvasWorkbench({
   const spawnNodeAt = useCallback(
     (node: CanvasNode, connectFromId?: string) => {
       playTypewriterKey()
+      if (
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement.closest('[data-canvas-drawer="true"]')
+      ) {
+        document.activeElement.blur()
+      }
       updateActiveProject((p) => {
         const edges = connectFromId
           ? [...p.edges, { id: makeId('edge'), fromId: connectFromId, toId: node.id }]
@@ -2262,12 +2287,22 @@ export function InfiniteCanvasWorkbench({
     [updateActiveProject]
   )
 
-  // 通过 URL 参数 ?source=...&label=... 自动带入参考图到当前画布
+  // 通过 URL 参数 ?source=...&label=... 自动带入参考图到当前画布（私密图未登录先拦认证）
+  const authPromptedCanvasSourceRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!bootstrapLoaded || user || !initialSourceUrl?.startsWith('/api/files/')) return
+    if (authPromptedCanvasSourceRef.current === initialSourceUrl) return
+    authPromptedCanvasSourceRef.current = initialSourceUrl
+    toast.info('请先登录后将站内参考图加入画布')
+    openAuthModal('login')
+  }, [bootstrapLoaded, user, initialSourceUrl, openAuthModal])
+
   useEffect(() => {
     if (!hydrated || !bootstrapLoaded || !cloudInitialSettled) return
     if (!initialSourceUrl || initialSourceAppliedRef.current === initialSourceUrl) return
     const safeUrl = initialSourceUrl.trim()
     if (!safeUrl.startsWith('/') && !/^https?:\/\//i.test(safeUrl)) return
+    if (safeUrl.startsWith('/api/files/') && !user) return
     initialSourceAppliedRef.current = initialSourceUrl
 
     const currProject = projectsRef.current.find((p) => p.id === activeProjectIdRef.current) ?? projectsRef.current[0]
@@ -2308,6 +2343,7 @@ export function InfiniteCanvasWorkbench({
     measuredHeights,
     viewportSize.width,
     viewportSize.height,
+    user,
     spawnNodeAt,
   ])
 
@@ -2436,6 +2472,8 @@ export function InfiniteCanvasWorkbench({
         promptPayload: cleanText.slice(0, 1200),
       })
       playInkStamp()
+      void qc.invalidateQueries({ queryKey: ['user-assets'] })
+      void qc.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
       void qc.invalidateQueries({ queryKey: ['canvas-drawer-vault'] })
       toast.success(`已存入我的素材：${node.title || '画布描述'}`)
     } catch (err) {
@@ -2968,8 +3006,8 @@ export function InfiniteCanvasWorkbench({
     const prov = providers.find((p) => p.providerId === 'gemini' && p.enabled && p.configured)
     if (!prov) return null
     const chosen =
-      prov.models.find((m) => m.enabled && m.isDefault) ??
-      prov.models.find((m) => m.enabled) ??
+      prov.models.find((m) => m.enabled && m.configured && m.isDefault) ??
+      prov.models.find((m) => m.enabled && m.configured) ??
       null
     if (!chosen) return null
     const cost = user?.role === 'admin' ? 0 : Math.max(1, chosen.creditCost * 2)
@@ -2995,7 +3033,7 @@ export function InfiniteCanvasWorkbench({
       return
     }
     if (!decomposeLayerTarget) {
-      toast.error('当前未配置可用的 Nano Banana 画笔')
+      toast.error('当前暂无支持拆分图层的可用画笔')
       return
     }
     const r2Key =
@@ -3063,6 +3101,12 @@ export function InfiniteCanvasWorkbench({
         occupied = [...occupied, child]
       })
 
+      if (activeProjectIdRef.current === targetProjectId && targetProj) {
+        undoStackRef.current.push({ nodes: targetProj.nodes, edges: targetProj.edges })
+        if (undoStackRef.current.length > 40) undoStackRef.current.shift()
+        redoStackRef.current = []
+        syncHistoryCounts()
+      }
       dirtyProjectIdsRef.current.add(targetProjectId)
       setContentVersion((v) => v + 1)
       setProjects((list) =>
@@ -3077,7 +3121,7 @@ export function InfiniteCanvasWorkbench({
             : proj
         )
       )
-      if (activeProject.id === targetProjectId) {
+      if (activeProjectIdRef.current === targetProjectId) {
         setSelectedIds(new Set(createdNodes.map((n) => n.id)))
       }
       playInkStamp()
@@ -3168,42 +3212,48 @@ export function InfiniteCanvasWorkbench({
     toast.success('已创建双图融合节点，点击生成即可合成')
   }
 
-  const handleUngroupNode = (groupId: string) => {
+  const handleUngroupNodes = (groupIds: string[]) => {
+    if (groupIds.length === 0) return
+    const groupIdSet = new Set(groupIds)
     playMechanicalSwitch(0.95)
     const p = projectsRef.current.find((proj) => proj.id === activeProject.id)
     if (!p) return
-    const group = p.nodes.find((n) => n.id === groupId && n.kind === 'group')
-    const memberIds =
-      group && group.kind === 'group' ? getGroupMemberIds(group, p.nodes, measuredHeights) : []
-    const outgoing = p.edges.filter((edge) => edge.fromId === groupId)
-    const remainingNodes = p.nodes.filter((n) => n.id !== groupId)
+    const remainingNodes = p.nodes.filter((n) => !(n.kind === 'group' && groupIdSet.has(n.id)))
     const remainingEdges = p.edges.filter(
-      (edge) => edge.fromId !== groupId && edge.toId !== groupId
+      (edge) => !groupIdSet.has(edge.fromId) && !groupIdSet.has(edge.toId)
     )
     const existingKeys = new Set(remainingEdges.map((e) => `${e.fromId}=>${e.toId}`))
     const transferredEdges: CanvasEdge[] = []
-    for (const edge of outgoing) {
-      for (const mid of memberIds) {
-        if (mid === edge.toId) continue
-        const key = `${mid}=>${edge.toId}`
-        if (existingKeys.has(key)) continue
-        if (
-          wouldCreateCycle(
-            [...remainingEdges, ...transferredEdges],
-            mid,
-            edge.toId,
-            remainingNodes,
-            measuredHeights
-          )
-        ) {
-          continue
+    for (const groupId of groupIds) {
+      const group = p.nodes.find((n) => n.id === groupId && n.kind === 'group')
+      const memberIds =
+        group && group.kind === 'group'
+          ? getGroupMemberIds(group, p.nodes, measuredHeights).filter((id) => !groupIdSet.has(id))
+          : []
+      const outgoing = p.edges.filter((edge) => edge.fromId === groupId && !groupIdSet.has(edge.toId))
+      for (const edge of outgoing) {
+        for (const mid of memberIds) {
+          if (mid === edge.toId) continue
+          const key = `${mid}=>${edge.toId}`
+          if (existingKeys.has(key)) continue
+          if (
+            wouldCreateCycle(
+              [...remainingEdges, ...transferredEdges],
+              mid,
+              edge.toId,
+              remainingNodes,
+              measuredHeights
+            )
+          ) {
+            continue
+          }
+          existingKeys.add(key)
+          transferredEdges.push({
+            id: makeId('edge'),
+            fromId: mid,
+            toId: edge.toId,
+          })
         }
-        existingKeys.add(key)
-        transferredEdges.push({
-          id: makeId('edge'),
-          fromId: mid,
-          toId: edge.toId,
-        })
       }
     }
     updateActiveProject(
@@ -3214,12 +3264,19 @@ export function InfiniteCanvasWorkbench({
       }),
       true
     )
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      for (const gid of groupIds) next.delete(gid)
+      return next
+    })
     toast.info(
       transferredEdges.length > 0
         ? '已解散编组，原编组连线已继承至组内节点'
         : '已解散编组'
     )
   }
+
+  const handleUngroupNode = (groupId: string) => handleUngroupNodes([groupId])
 
   const pollJobUntilSettled = useCallback(
     async (
@@ -3702,6 +3759,25 @@ export function InfiniteCanvasWorkbench({
           lastProfileName: brush.profile.displayName || '默认画笔',
           lastRefCount: effectiveRefCount,
         })
+        if (node.pendingLocalEdit) {
+          // 首次局部重绘完成后自动断开“局部标注”红漆引导连线，避免后续点“重新生成”把红线涂抹当普通参考烤进成图
+          setProjects((list) =>
+            list.map((proj) => {
+              if (proj.id !== targetProjectId) return proj
+              const maskSourceIds = new Set(
+                proj.nodes
+                  .filter((n) => n.kind === 'asset' && n.title === '局部标注')
+                  .map((n) => n.id)
+              )
+              if (maskSourceIds.size === 0) return proj
+              const nextEdges = proj.edges.filter(
+                (edge) => !(edge.toId === node.id && maskSourceIds.has(edge.fromId))
+              )
+              if (nextEdges.length === proj.edges.length) return proj
+              return { ...proj, edges: nextEdges }
+            })
+          )
+        }
         toast.success(`「${node.title}」已在画布生成完成`)
         void Promise.all([refreshBootstrap(), refreshHistory()])
         return
@@ -3924,6 +4000,8 @@ export function InfiniteCanvasWorkbench({
     playInkStamp()
     const nextName = getNextCanvasName(projects)
     const next = blank ? createBlankProject(nextName) : createStarterProject(nextName)
+    dirtyProjectIdsRef.current.add(next.id)
+    setContentVersion((v) => v + 1)
     setProjects((prev) => [next, ...prev])
     switchToProject(next.id)
     toast.success(blank ? `已新建空白画布：${next.name}` : `已新建画布：${next.name}`)
@@ -3962,6 +4040,8 @@ export function InfiniteCanvasWorkbench({
           : n
       ),
     }
+    dirtyProjectIdsRef.current.add(copy.id)
+    setContentVersion((v) => v + 1)
     setProjects((prev) => [copy, ...prev])
     switchToProject(copy.id)
     toast.success(`已复制画布：${copy.name}`)
@@ -4044,6 +4124,8 @@ export function InfiniteCanvasWorkbench({
       nodes: hydratedNodes,
     }
 
+    dirtyProjectIdsRef.current.add(nextProject.id)
+    setContentVersion((v) => v + 1)
     setProjects((prev) => [nextProject, ...prev])
     switchToProject(nextProject.id)
     toast.success(`已创建模板画布：${nextProject.name}`)
@@ -4068,6 +4150,8 @@ export function InfiniteCanvasWorkbench({
         text,
         file.name.replace(/\.json$/i, '') || getNextCanvasName(projects)
       )
+      dirtyProjectIdsRef.current.add(imported.id)
+      setContentVersion((v) => v + 1)
       setProjects((prev) => [imported, ...prev])
       switchToProject(imported.id)
       toast.success(`已导入画布：${imported.name}`)
@@ -4216,7 +4300,7 @@ export function InfiniteCanvasWorkbench({
           (n) => selectedIds.has(n.id) && n.kind === 'group'
         )
         if (selectedGroups.length > 0) {
-          for (const g of selectedGroups) handleUngroupNode(g.id)
+          handleUngroupNodes(selectedGroups.map((g) => g.id))
         }
       } else {
         handleGroupSelected()
@@ -4377,6 +4461,8 @@ export function InfiniteCanvasWorkbench({
   if (publishJob !== null && !publishMounted) setPublishMounted(true)
   const [inpaintMounted, setInpaintMounted] = useState(false)
   if (inpaintNode !== null && !inpaintMounted) setInpaintMounted(true)
+  const [svgMounted, setSvgMounted] = useState(false)
+  if (svgDialog.open && !svgMounted) setSvgMounted(true)
 
   const handleCutEdge = useCallback(
     (edgeId: string) => {
@@ -4779,7 +4865,7 @@ export function InfiniteCanvasWorkbench({
                 : effectiveCloudSyncState === 'syncing'
                   ? 'border-[#E5A918]/45 bg-[#E5A918]/14 text-[#855B00] dark:text-[#F5C443]'
                   : effectiveCloudSyncState === 'error'
-                    ? 'border-rose-500/45 bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                    ? 'border-destructive/45 bg-destructive/12 text-destructive'
                     : 'border-border/80 bg-secondary/50 text-muted-foreground hover:border-foreground/30 hover:text-foreground'
             )}
           >
@@ -4857,7 +4943,7 @@ export function InfiniteCanvasWorkbench({
             onClick={handleAutoArrange}
             className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/85 bg-card/80 px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:border-[#E5A918]/50 hover:text-foreground"
           >
-            <NetworkIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
+            <NetworkIcon className="size-3.5 text-[#855B00] dark:text-[#E5A918]" />
             <span className="hidden md:inline">整理排版</span>
           </button>
 
@@ -4885,7 +4971,6 @@ export function InfiniteCanvasWorkbench({
       <div
         ref={viewportRef}
         data-impeccable-ignore="radial-spotlight-glow"
-        onWheel={handleWheel}
         onPointerDownCapture={handleViewportPointerDownCapture}
         onPointerDown={handleViewportPointerDown}
         onPointerMove={handleViewportPointerMove}
@@ -4923,7 +5008,7 @@ export function InfiniteCanvasWorkbench({
         <div
           data-canvas-interactive="true"
           onPointerDown={(e) => e.stopPropagation()}
-          className="atelier-glass absolute top-3 left-3 z-20 inline-flex items-center gap-0.5 rounded-full border border-border/90 bg-card/92 p-1 shadow-md backdrop-blur-md lg:hidden"
+          className="atelier-glass absolute top-3 left-3 z-20 inline-flex items-center gap-0.5 rounded-full border border-border/90 bg-card/92 p-1 shadow-md lg:hidden"
         >
           <button
             type="button"
@@ -4976,7 +5061,7 @@ export function InfiniteCanvasWorkbench({
               exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -8 }}
               transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
               className={cn(
-                'atelier-glass absolute top-14 left-1/2 z-25 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[#D9381E]/45 bg-card/95 py-1.5 pr-1.5 pl-3.5 text-xs shadow-xl sm:top-3',
+                'atelier-glass absolute top-14 left-1/2 z-25 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[#D9381E]/45 bg-card/95 py-1.5 pr-1.5 pl-3.5 text-xs shadow-xl lg:top-3',
                 drawerOpen && 'md:left-[calc((100%-352px)/2)]'
               )}
             >
@@ -5002,11 +5087,11 @@ export function InfiniteCanvasWorkbench({
               exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -8 }}
               transition={{ duration: 0.14, ease: MOTION_EASE_OUT }}
               className={cn(
-                'atelier-glass pointer-events-none absolute top-14 left-1/2 z-25 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[#E5A918]/55 bg-card/95 px-3.5 py-1.5 text-xs shadow-xl sm:top-3',
+                'atelier-glass pointer-events-none absolute top-14 left-1/2 z-25 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[#E5A918]/55 bg-card/95 px-3.5 py-1.5 text-xs shadow-xl lg:top-3',
                 drawerOpen && 'md:left-[calc((100%-352px)/2)]'
               )}
             >
-              <Link2Icon className="size-3.5 shrink-0 text-[#B88300] dark:text-[#F5C443]" />
+              <Link2Icon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#F5C443]" />
               <span className="truncate font-medium text-foreground">
                 拖到目标节点松手连线，或拖到空白处松手直接新建生图节点 · Esc 取消
               </span>
@@ -5031,7 +5116,7 @@ export function InfiniteCanvasWorkbench({
               <div
                 data-canvas-interactive="true"
                 onPointerDown={(e) => e.stopPropagation()}
-                className="atelier-glass pointer-events-auto w-full max-w-[520px] rounded-3xl border border-border/90 bg-card/94 p-5 shadow-[0_20px_52px_rgba(20,18,14,0.12)] backdrop-blur-md dark:shadow-[0_20px_52px_rgba(0,0,0,0.48)]"
+                className="atelier-glass pointer-events-auto w-full max-w-[520px] rounded-3xl border border-border/90 bg-card/94 p-5 shadow-[0_20px_52px_rgba(20,18,14,0.12)] dark:shadow-[0_20px_52px_rgba(0,0,0,0.48)]"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-sm font-bold text-foreground">从这里开始画布创作</div>
@@ -5089,7 +5174,7 @@ export function InfiniteCanvasWorkbench({
                       <TypeIcon className="size-4" />
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-xs font-bold text-foreground">活字 SVG 海报 / 角色卡</span>
+                      <span className="block text-xs font-bold text-foreground">活字排版 海报 / 角色卡</span>
                       <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
                         生成带可编辑文字层的海报或档案卡，点击文字即可免费改字、换色并导出 PNG / SVG
                       </span>
@@ -5155,7 +5240,7 @@ export function InfiniteCanvasWorkbench({
                 transition={{ duration: 0.16, ease: MOTION_EASE_OUT }}
                 className="rounded-2xl border border-[#E5A918]/50 bg-card px-6 py-4 text-center text-foreground shadow-2xl"
               >
-                <UploadIcon className="mx-auto mb-2 size-7 text-[#B88300] dark:text-[#F5C443]" />
+                <UploadIcon className="mx-auto mb-2 size-7 text-[#855B00] dark:text-[#F5C443]" />
                 <div className="text-sm font-bold">松开鼠标，将本地图片放入画布</div>
                 <div className="mt-1 text-xs text-muted-foreground">
                   支持多图同时拖入，连线即可参与参考生成
@@ -5330,7 +5415,7 @@ export function InfiniteCanvasWorkbench({
                         }}
                         className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
                       >
-                        <span>活字 SVG</span>
+                        <span>活字排版</span>
                         <TypeIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
                       </button>
                     </>
@@ -5434,7 +5519,7 @@ export function InfiniteCanvasWorkbench({
                         spawnNodeAt(createGroupNode(contextMenu.worldX, contextMenu.worldY)),
                     },
                     {
-                      label: '活字 SVG',
+                      label: '活字排版',
                       action: () => setSvgDialog({ open: true, sourceRef: null }),
                     },
                   ].map((item) => (
@@ -5448,7 +5533,7 @@ export function InfiniteCanvasWorkbench({
                       className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-secondary active:scale-[0.98]"
                     >
                       <span>{item.label}</span>
-                      <PlusIcon className="size-3 text-[#B88300] dark:text-[#E5A918]" />
+                      <PlusIcon className="size-3 text-[#855B00] dark:text-[#E5A918]" />
                     </button>
                   ))}
                   <div className="my-1 h-px bg-border/75" />
@@ -5529,7 +5614,7 @@ export function InfiniteCanvasWorkbench({
               )}
             </AnimatePresence>
 
-            <div className="atelier-glass inline-flex items-center gap-0.5 rounded-full border border-border/90 bg-card/92 p-1 shadow-[0_12px_30px_rgba(20,18,14,0.14)] backdrop-blur-md dark:shadow-[0_12px_30px_rgba(0,0,0,0.48)]">
+            <div className="atelier-glass inline-flex items-center gap-0.5 rounded-full border border-border/90 bg-card/92 p-1 shadow-[0_12px_30px_rgba(20,18,14,0.14)] dark:shadow-[0_12px_30px_rgba(0,0,0,0.48)]">
               <button
                 type="button"
                 onClick={() => {
@@ -5659,7 +5744,7 @@ export function InfiniteCanvasWorkbench({
           <div
             data-canvas-interactive="true"
             onPointerDown={(e) => e.stopPropagation()}
-            className="atelier-glass no-scrollbar pointer-events-auto flex max-w-full min-w-0 items-center gap-1 overflow-x-auto rounded-full border border-border/90 bg-card/94 p-1 shadow-[0_14px_36px_rgba(20,18,14,0.16)] backdrop-blur-md dark:shadow-[0_16px_40px_rgba(0,0,0,0.55)]"
+            className="atelier-glass no-scrollbar pointer-events-auto flex max-w-full min-w-0 items-center gap-1 overflow-x-auto rounded-full border border-border/90 bg-card/94 p-1 shadow-[0_14px_36px_rgba(20,18,14,0.16)] dark:shadow-[0_16px_40px_rgba(0,0,0,0.55)]"
           >
             {/* 模式切换：选择 / 平移 */}
             <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-secondary/65 p-0.5">
@@ -5742,7 +5827,7 @@ export function InfiniteCanvasWorkbench({
               title="新建光影词卡，连线到生图节点叠加布光与镜头"
               className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
-              <ApertureIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
+              <ApertureIcon className="size-3.5 text-[#855B00] dark:text-[#E5A918]" />
               <span>光影</span>
             </button>
 
@@ -5762,18 +5847,18 @@ export function InfiniteCanvasWorkbench({
               title="新建编组框，打包整理多个相关节点"
               className="hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground xl:inline-flex"
             >
-              <GroupIcon className="size-3.5 text-[#B88300] dark:text-[#E5A918]" />
+              <GroupIcon className="size-3.5 text-[#855B00] dark:text-[#E5A918]" />
               <span>编组</span>
             </button>
 
             <button
               type="button"
               onClick={() => setSvgDialog({ open: true, sourceRef: null })}
-              title="打开活字 SVG 排版台：生成可编辑文字层的海报或角色卡"
+              title="打开活字排版 排版台：生成可编辑文字层的海报或角色卡"
               className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
               <TypeIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
-              <span className="hidden sm:inline">活字 SVG</span>
+              <span className="hidden sm:inline">活字排版</span>
             </button>
 
             {/* 选中节点时上下文删除按钮 */}
@@ -5921,7 +6006,7 @@ export function InfiniteCanvasWorkbench({
         </Suspense>
       )}
 
-      {svgDialog.open && (
+      {svgMounted && (
         <Suspense fallback={null}>
           <LayeredSvgEditorDialog
             open={svgDialog.open}
@@ -6029,7 +6114,7 @@ export function InfiniteCanvasWorkbench({
             placeholder="输入新的画布名称"
             autoFocus
             onKeyDown={(e) => {
-              if (e.key === 'Enter') handleConfirmRenameProject()
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleConfirmRenameProject()
             }}
             className="h-10 text-base sm:text-sm"
           />

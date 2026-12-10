@@ -198,7 +198,7 @@ export const SpriteTravelPortal = memo(function SpriteTravelPortal({
 
             {/* 3D 卡牌背面：旋转翻面时一闪而过的极简收藏箔金卡背 */}
             <div
-              className="absolute inset-0 flex flex-col items-center justify-center overflow-hidden rounded-xl border-2 border-[#E5A918]/70 bg-gradient-to-br from-[#171614] via-[#23211D] to-[#100F0D] p-3 text-center text-[#FAF8F4]"
+              className="absolute inset-0 flex flex-col items-center justify-center overflow-hidden rounded-xl border-2 border-[#E5A918]/70 bg-gradient-to-br from-[#1B1916] via-[#22201D] to-[#121110] p-3 text-center text-[#FAF8F4]"
               style={{
                 backfaceVisibility: 'hidden',
                 transform: 'rotateY(180deg)',

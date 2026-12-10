@@ -1707,7 +1707,7 @@ export function GeneratingSpriteStage({
           className="pointer-events-none absolute -inset-0.5 rounded-full border border-foreground/[0.07]"
         />
         {isQueued && (
-          <span className="pointer-events-none absolute -top-2 left-1/2 z-30 -translate-x-1/2 rounded-full border border-[#E5A918]/50 bg-card px-2 py-0.5 text-xs font-semibold whitespace-nowrap text-[#7A5200] shadow-xs dark:text-[#F5C443]">
+          <span className="pointer-events-none absolute -top-2 left-1/2 z-30 -translate-x-1/2 rounded-full border border-[#E5A918]/50 bg-card px-2 py-0.5 text-xs font-semibold whitespace-nowrap text-[#855B00] shadow-xs dark:text-[#F5C443]">
             握笔排队待命中…
           </span>
         )}
@@ -2475,7 +2475,7 @@ function ArtistBrushRack({
                 !activeCompat.compatible
                   ? 'bg-destructive/15 text-destructive'
                   : activeCompat.requiresTextFallback
-                    ? 'bg-[#E5A918]/18 text-[#7A5200] dark:text-[#F5C443]'
+                    ? 'bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
                     : 'bg-foreground/[0.06] text-muted-foreground dark:bg-white/[0.08]'
               )}
             >

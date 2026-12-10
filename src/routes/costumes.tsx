@@ -965,7 +965,7 @@ function CostumesPage() {
           }
           onGoStudio={() => {
             setViewerOpen(false)
-            void navigate({ to: '/studio' })
+            void navigate({ to: '/studio', search: { mode: 'recipe' } })
           }}
           currentIndex={viewerIndex}
           totalCount={filtered.length}

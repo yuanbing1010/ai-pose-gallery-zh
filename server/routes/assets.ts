@@ -546,16 +546,41 @@ assetRoutes.patch('/:id', async (c) => {
     return c.json({ error: { message: '请求体 JSON 格式错误' } }, 400)
   }
 
-  const title = String(body.title || '').trim().slice(0, 60)
-  if (!title) {
-    return c.json({ error: { message: '素材名称不能为空' } }, 400)
+  const hasTitle = body.title !== undefined
+  const hasDimension = body.dimension !== undefined
+  if (!hasTitle && !hasDimension) {
+    return c.json({ error: { message: '缺少要更新的字段' } }, 400)
+  }
+
+  const sets: string[] = []
+  const binds: unknown[] = []
+
+  if (hasTitle) {
+    const title = String(body.title || '').trim().slice(0, 60)
+    if (!title) {
+      return c.json({ error: { message: '素材名称不能为空' } }, 400)
+    }
+    sets.push('title = ?')
+    binds.push(title)
+  }
+
+  if (hasDimension) {
+    const dimension = String(body.dimension || '').trim() as UserAssetDimension
+    if (!ALLOWED_DIMENSIONS.has(dimension)) {
+      return c.json({ error: { message: '不支持的素材维度' } }, 400)
+    }
+    sets.push('dimension = ?')
+    binds.push(dimension)
   }
 
   const now = Date.now()
+  sets.push('updated_at = ?')
+  binds.push(now, id, user.id)
+
   const updated = await c.env.DB.prepare(
-    `UPDATE user_assets SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?`
+    `UPDATE user_assets SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`
   )
-    .bind(title, now, id, user.id)
+    .bind(...binds)
     .run()
 
   if (!updated.meta.changes) {

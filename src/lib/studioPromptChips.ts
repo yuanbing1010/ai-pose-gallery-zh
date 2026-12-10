@@ -1,4 +1,43 @@
+import type { QueryClient } from '@tanstack/react-query'
+import type { GenerationHistoryItem } from '@/types/gallery'
+
 export type LibrarySwapKind = 'portrait' | 'costume' | 'pose'
+
+/** 创作台前端预览与提交共用的唯一底层协议推导口径 */
+export function resolveEffectiveStudioMode(opts: {
+  hasCoreSlots: boolean
+  hasExtraRefs: boolean
+  hasCastRefs: boolean
+  cleanPrompt: string
+}): 'prompt' | 'recipe' {
+  if (opts.hasCoreSlots) return 'recipe'
+  if (opts.hasExtraRefs && !opts.hasCastRefs && opts.cleanPrompt.length < 2) return 'recipe'
+  return 'prompt'
+}
+
+const WORKSHOP_EXCLUSIVE_SOURCE_KINDS = new Set([
+  'kit',
+  'upscale',
+  'cutout',
+  'translate',
+  'expand',
+  'panorama',
+])
+
+/** 工坊专属任务（套件/超分/抠图/翻译/扩图/全景/图层拆分）禁止在创作台整图套用或重绘 */
+export function isWorkshopExclusiveJob(item: GenerationHistoryItem): boolean {
+  const kind = item.snapshot?.sourceKind
+  if (kind && WORKSHOP_EXCLUSIVE_SOURCE_KINDS.has(kind)) return true
+  if (item.snapshot?.decomposedLayers && item.snapshot.decomposedLayers.length > 0) return true
+  return false
+}
+
+/** 统一刷新全站「我的素材」相关的全部 React Query 缓存键 */
+export function invalidateUserAssetsQueries(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries({ queryKey: ['user-assets'] })
+  void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
+  void queryClient.invalidateQueries({ queryKey: ['canvas-drawer-vault'] })
+}
 
 /** 参考转绘「单维替换」自动填充模板（保图1整体，仅用图2替换单一维度） */
 export const LIBRARY_SWAP_TEMPLATES: Record<LibrarySwapKind, string> = {

@@ -27,7 +27,7 @@ export const GalleryHoloCard = memo(function GalleryHoloCard({
   onOpenViewer,
   footerMeta,
   secondaryPickedLabel,
-  pickLabel = '加入配方',
+  pickLabel = '加入参考组合',
   pickedLabel = '移除已选',
   media,
 }: GalleryHoloCardProps) {

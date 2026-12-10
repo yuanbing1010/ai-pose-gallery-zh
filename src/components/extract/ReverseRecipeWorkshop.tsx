@@ -56,6 +56,7 @@ import {
 } from '@/components/ui/dialog'
 import {
   ApiError,
+  cancelQueuedGenerationApi,
   createUserAssetApi,
   decomposeCanvasLayersApi,
   fetchGenerationByIdApi,
@@ -69,6 +70,7 @@ import {
 import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { downloadFileName, uploadedReferences } from '@/lib/recipeImages'
+import { invalidateUserAssetsQueries } from '@/lib/studioPromptChips'
 import {
   playBrassDialTick,
   playCameraShutter,
@@ -552,9 +554,10 @@ export function ReverseRecipeWorkshop({
 
   const [source, setSource] = useState<SourceImageDraft | null>(() => {
     if (shouldRestoreSession) return initialSession?.source ?? null
-    return initialSourceUrl
-      ? createSourceDraftFromUrl(initialSourceUrl, '参考图', 'passed')
-      : null
+    if (initialSourceUrl && (!initialSourceUrl.startsWith('/api/files/') || Boolean(user))) {
+      return createSourceDraftFromUrl(initialSourceUrl, '参考图', 'passed')
+    }
+    return null
   })
   const [uploadingSource, setUploadingSource] = useState(false)
   const [dragOver, setDragOver] = useState(false)
@@ -821,15 +824,19 @@ export function ReverseRecipeWorkshop({
         if (!prof.enabled || !prof.configured) continue
         const compat = getProfileModeCompatibility(prof, 'recipe', { textFallbackEnabled: false })
         if (!compat.compatible) continue
+        const non8kResolutions = prof.resolutions.filter((r) => r.resolution !== '8K')
+        const resPool = non8kResolutions.length > 0 ? non8kResolutions : prof.resolutions
         const chosenRes =
           selectedResolutionByProfile[prof.profileId] ??
           prof.defaultResolution ??
-          prof.resolutions[0]?.resolution ??
+          resPool[0]?.resolution ??
           null
         const resValid =
-          chosenRes && prof.resolutions.some((r) => r.resolution === chosenRes)
+          chosenRes && resPool.some((r) => r.resolution === chosenRes)
             ? chosenRes
-            : prof.defaultResolution ?? prof.resolutions[0]?.resolution ?? null
+            : prof.defaultResolution && resPool.some((r) => r.resolution === prof.defaultResolution)
+              ? prof.defaultResolution
+              : resPool[0]?.resolution ?? null
         out.push({
           key: `${prov.providerId}:${prof.profileId}`,
           providerId: prov.providerId,
@@ -873,7 +880,8 @@ export function ReverseRecipeWorkshop({
   )
 
   const geminiLayerBrush = useMemo(() => {
-    const prov = layerProviders[0]
+    const prov =
+      layerProviders.find((p) => p.providerId === selectedProvider) ?? layerProviders[0]
     if (!prov) return null
     const chosenId = selectedProfileByProvider[prov.providerId]
     const sorted = [...prov.models].sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
@@ -885,7 +893,7 @@ export function ReverseRecipeWorkshop({
       displayName: model.displayName,
       creditCost: getEffectiveProfileCreditCost(model, model.defaultResolution ?? null),
     }
-  }, [layerProviders, selectedProfileByProvider])
+  }, [layerProviders, selectedProvider, selectedProfileByProvider])
 
   const cutoutProviders = useMemo(
     () =>
@@ -923,10 +931,8 @@ export function ReverseRecipeWorkshop({
     }
   }, [cutoutBrushChoice])
 
-  const isAnyRunning =
+  const isDimensionRunning =
     uploadingSource ||
-    decomposingLayers ||
-    cuttingOut ||
     Object.values(channelStates).some(
       (st) =>
         st.status === 'waiting' ||
@@ -934,6 +940,8 @@ export function ReverseRecipeWorkshop({
         st.status === 'queued' ||
         st.status === 'generating'
     )
+
+  const isAnyRunning = isDimensionRunning || decomposingLayers || cuttingOut
 
   const resetForNewSource = useCallback(() => {
     stopBatchRequestedRef.current = true
@@ -1206,9 +1214,32 @@ export function ReverseRecipeWorkshop({
     [isAnyRunning, resetForNewSource]
   )
 
-  const initialSourceAppliedRef = useRef<string | null>(initialSourceUrl ?? null)
+  const authPromptedSourceRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!bootstrapLoaded || user || !initialSourceUrl?.startsWith('/api/files/')) return
+    if (authPromptedSourceRef.current === initialSourceUrl) return
+    authPromptedSourceRef.current = initialSourceUrl
+    toast.info('请先登录后加载带入参考图')
+    openAuthModal('login')
+  }, [bootstrapLoaded, user, initialSourceUrl, openAuthModal])
+
+  const initialModeAppliedRef = useRef<ExtractWorkshopMode | undefined>(initialMode)
+  useEffect(() => {
+    if (!initialMode || initialMode === initialModeAppliedRef.current) return
+    if (initialMode === 'layers' || initialMode === 'cutout' || initialMode === 'dimensions') {
+      initialModeAppliedRef.current = initialMode
+      setExtractMode(initialMode)
+    }
+  }, [initialMode])
+
+  const initialSourceAppliedRef = useRef<string | null>(
+    initialSourceUrl && (!initialSourceUrl.startsWith('/api/files/') || Boolean(user))
+      ? initialSourceUrl
+      : null
+  )
   useEffect(() => {
     if (!initialSourceUrl || initialSourceAppliedRef.current === initialSourceUrl) return
+    if (initialSourceUrl.startsWith('/api/files/') && !user) return
     initialSourceAppliedRef.current = initialSourceUrl
     // 若与当前参考图一致则保留现有拆解现场
     if (
@@ -1223,7 +1254,7 @@ export function ReverseRecipeWorkshop({
       title: '参考图',
       sourceKind: 'passed',
     })
-  }, [initialSourceUrl, applyPlatformImageAsSource])
+  }, [initialSourceUrl, user, applyPlatformImageAsSource])
 
   // 为初始带入或恢复的参考图后台补齐自然尺寸，不阻塞即时预览
   const sourcePreviewUrlForDims = source?.previewUrl ?? null
@@ -1289,25 +1320,57 @@ export function ReverseRecipeWorkshop({
   const handleSelectBrushProvider = useCallback(
     (providerId: ImageProviderId) => {
       const preferredProfileId = selectedProfileByProvider[providerId]
+      if (extractMode === 'layers') {
+        const prov = layerProviders.find((p) => p.providerId === providerId)
+        if (prov) {
+          setSelectedProvider(providerId)
+        } else {
+          toast.info('该分组暂无支持拆分图层的画笔，已保持当前可用画笔')
+        }
+        return
+      }
+      const pool =
+        extractMode === 'cutout'
+          ? availableBrushes.filter((b) => b.profile.supportsTransparentBackground === true)
+          : availableBrushes
       const matchingBrush =
         (preferredProfileId
-          ? availableBrushes.find(
+          ? pool.find(
               (b) => b.providerId === providerId && b.profile.profileId === preferredProfileId
             )
-          : null) ?? availableBrushes.find((b) => b.providerId === providerId)
+          : null) ?? pool.find((b) => b.providerId === providerId)
       if (matchingBrush) {
         setSelectedProvider(providerId)
         setSelectedBrushKey(matchingBrush.key)
       } else {
-        toast.info('该分组暂无支持拆图的画笔，已保持当前可用画笔')
+        toast.info(
+          extractMode === 'cutout'
+            ? '该分组暂无支持透明抠图的画笔，已保持当前可用画笔'
+            : '该分组暂无支持拆图的画笔，已保持当前可用画笔'
+        )
       }
     },
-    [availableBrushes, selectedProfileByProvider, setSelectedProvider]
+    [availableBrushes, extractMode, layerProviders, selectedProfileByProvider, setSelectedProvider]
   )
 
   const handleSelectBrushProfile = useCallback(
     (providerId: ImageProviderId, profileId: string) => {
-      const hit = availableBrushes.find(
+      if (extractMode === 'layers') {
+        const prov = layerProviders.find((p) => p.providerId === providerId)
+        const model = prov?.models.find((m) => m.profileId === profileId)
+        if (model) {
+          setSelectedProvider(providerId)
+          setSelectedProfileForProvider(providerId, profileId)
+        } else {
+          toast.info('该画笔暂不支持原生多图层拆分')
+        }
+        return
+      }
+      const pool =
+        extractMode === 'cutout'
+          ? availableBrushes.filter((b) => b.profile.supportsTransparentBackground === true)
+          : availableBrushes
+      const hit = pool.find(
         (b) => b.providerId === providerId && b.profile.profileId === profileId
       )
       if (hit) {
@@ -1315,10 +1378,14 @@ export function ReverseRecipeWorkshop({
         setSelectedProfileForProvider(providerId, profileId)
         setSelectedBrushKey(hit.key)
       } else {
-        toast.info('该画笔仅支持纯文生图，请选择支持图生图的画笔')
+        toast.info(
+          extractMode === 'cutout'
+            ? '该画笔暂不支持透明背景抠图'
+            : '该画笔仅支持纯文生图，请选择支持图生图的画笔'
+        )
       }
     },
-    [availableBrushes, setSelectedProfileForProvider, setSelectedProvider]
+    [availableBrushes, extractMode, layerProviders, setSelectedProfileForProvider, setSelectedProvider]
   )
 
   const activeChannelList = useMemo(
@@ -1453,7 +1520,7 @@ export function ReverseRecipeWorkshop({
             setVaultAssets((prev) =>
               prev.map((a) => (a.id === updated.asset!.id ? updated.asset! : a))
             )
-            void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
+            invalidateUserAssetsQueries(queryClient)
           })
           .catch(() => {
             // 同步名称失败不影响主流程
@@ -1529,7 +1596,7 @@ export function ReverseRecipeWorkshop({
             setVaultAssets((prev) =>
               prev.map((a) => (a.id === updated.asset!.id ? updated.asset! : a))
             )
-            void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
+            invalidateUserAssetsQueries(queryClient)
           }
         }
       } catch {
@@ -1742,6 +1809,14 @@ export function ReverseRecipeWorkshop({
       for (const chId of targetIds) {
         controllersRef.current[chId]?.abort()
         delete controllersRef.current[chId]
+        const curState = channelStatesRef.current[chId]
+        if (curState?.status === 'queued' && curState.jobId) {
+          void cancelQueuedGenerationApi(curState.jobId)
+            .then(() => {
+              void refreshBootstrap()
+            })
+            .catch(() => {})
+        }
       }
       setChannelStates((prev) => {
         const next = { ...prev }
@@ -1979,7 +2054,7 @@ export function ReverseRecipeWorkshop({
       return
     }
     const neededCredits = activeBrush.cost * targets.length
-    if (user.role !== 'admin' && user.creditBalance < neededCredits) {
+    if (user.creditBalance < neededCredits) {
       toast.error(`积分不足：本次需要 ${neededCredits} 积分，当前剩余 ${user.creditBalance} 积分`)
       openAccountModal('redeem')
       return
@@ -2243,6 +2318,9 @@ export function ReverseRecipeWorkshop({
     playCameraShutter()
     setDecomposeError(null)
     setDecomposingLayers(true)
+    window.setTimeout(() => {
+      layersSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }, 80)
     try {
       let uploadedRef: { url: string; r2Key?: string }
       if (source.uploadedUrl && source.r2Key) {
@@ -2696,7 +2774,11 @@ export function ReverseRecipeWorkshop({
               )}
             />
             <span>
-              {isAnyRunning ? (
+              {decomposingLayers ? (
+                '拆分图层中…'
+              ) : cuttingOut ? (
+                '透明抠图中…'
+              ) : isAnyRunning ? (
                 <>
                   生成中 ·{' '}
                   <span className="font-mono tabular-nums">
@@ -2781,8 +2863,8 @@ export function ReverseRecipeWorkshop({
               extractMode === 'layers'
                 ? undefined
                 : extractMode === 'cutout'
-                  ? cutoutBrush?.resolutions
-                  : activeBrush?.profile.resolutions
+                  ? cutoutBrush?.resolutions?.filter((r) => r.resolution !== '8K')
+                  : activeBrush?.profile.resolutions.filter((r) => r.resolution !== '8K')
             }
             hasAvailableBrush={availableBrushes.length > 0}
             onOpenSourcePicker={() => {
@@ -2848,6 +2930,20 @@ export function ReverseRecipeWorkshop({
                     <ScissorsIcon className="size-4 text-[#19857B] dark:text-[#4FD1C5]" />
                     <span>透明抠图结果</span>
                   </h2>
+                  {cuttingOut && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        patchExtractSession((prev) => ({ ...prev, pendingCutoutJobId: null }))
+                        setPendingCutoutJobId(null)
+                        setCuttingOut(false)
+                        toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
+                      }}
+                      className="ml-1 inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-3 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+                    >
+                      <span>停止等待</span>
+                    </button>
+                  )}
                   {!cuttingOut && (cutoutResult || cutoutError) && (
                     <button
                       type="button"
@@ -2993,6 +3089,20 @@ export function ReverseRecipeWorkshop({
                       <span className="font-mono tabular-nums opacity-80">
                         {decomposedLayers.length}
                       </span>
+                    </button>
+                  )}
+                  {decomposingLayers && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        patchExtractSession((prev) => ({ ...prev, pendingDecomposeJobId: null }))
+                        setPendingDecomposeJobId(null)
+                        setDecomposingLayers(false)
+                        toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
+                      }}
+                      className="ml-1 inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-3 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+                    >
+                      <span>停止等待</span>
                     </button>
                   )}
                   {!decomposingLayers && (decomposedLayers.length > 0 || decomposeError) && (
@@ -3150,7 +3260,7 @@ export function ReverseRecipeWorkshop({
                       <ArrowRightIcon className="size-3.5" />
                     </button>
                   )}
-                  {isAnyRunning ? (
+                  {isDimensionRunning ? (
                     activeResultChannels.length > 1 && (
                       <Button
                         type="button"
@@ -3179,7 +3289,7 @@ export function ReverseRecipeWorkshop({
                 </div>
 
                 <span className="text-xs text-muted-foreground">
-                  {isAnyRunning ? '生成中' : '已完成'}{' '}
+                  {isDimensionRunning ? '生成中' : '已完成'}{' '}
                   <span className="font-mono font-semibold text-foreground tabular-nums">
                     {extractedReadyCount} / {activeResultChannels.length}
                   </span>

@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { costumesQuery, homePreviewQuery, portraitsQuery } from '@/api/gallery'
+import { homePreviewQuery } from '@/api/gallery'
 import type { CuratedFormulaCase } from '@/components/home/curatedFormulaCases'
 import { resolveHomeSprites } from '@/components/home/homeSprites'
 import {
@@ -17,7 +17,7 @@ import { isContainCostumeSource } from '@/lib/costumeSources'
 import { toast } from '@/lib/notifications'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import { playMechanicalSwitch } from '@/lib/tactileFoley'
-import { useStudioActions, useStudioShallow } from '@/store/studioStore'
+import { useStudioActions, useStudioShallow, useStudioStore } from '@/store/studioStore'
 
 const AttributionDialog = lazy(() =>
   import('@/components/home/AttributionDialog').then((m) => ({ default: m.AttributionDialog }))
@@ -40,19 +40,28 @@ function cleanPlateTitle(raw: string | null | undefined, fallback = '精选灵�
 
 export function EditorialHome() {
   const navigate = useNavigate()
-  const { userPrompt, providers, selectedProvider, selectedProfileByProvider, hasExistingRecipe } =
-    useStudioShallow((s) => ({
-      userPrompt: s.userPrompt,
-      providers: s.providers,
-      selectedProvider: s.selectedProvider,
-      selectedProfileByProvider: s.selectedProfileByProvider,
-      hasExistingRecipe: Boolean(
-        s.recipe.pose ||
-          s.recipe.costume ||
-          s.recipe.portrait ||
-          (s.recipe.extraImages?.length ?? 0) > 0
-      ),
-    }))
+  const {
+    userPrompt,
+    providers,
+    selectedProvider,
+    selectedProfileByProvider,
+    recipeExtraImages,
+    hasCoreRecipe,
+    hasExistingRecipe,
+  } = useStudioShallow((s) => ({
+    userPrompt: s.userPrompt,
+    providers: s.providers,
+    selectedProvider: s.selectedProvider,
+    selectedProfileByProvider: s.selectedProfileByProvider,
+    recipeExtraImages: s.recipe.extraImages || [],
+    hasCoreRecipe: Boolean(s.recipe.pose || s.recipe.costume || s.recipe.portrait),
+    hasExistingRecipe: Boolean(
+      s.recipe.pose ||
+        s.recipe.costume ||
+        s.recipe.portrait ||
+        (s.recipe.extraImages?.length ?? 0) > 0
+    ),
+  }))
   const {
     setUserPrompt,
     setSelectedProvider,
@@ -79,10 +88,22 @@ export function EditorialHome() {
     userPrompt.length <= 80 ? userPrompt : ''
   )
   const [promptDirty, setPromptDirty] = useState(false)
-  const draftStateRef = useRef({ draftPrompt, promptDirty, hasExistingRecipe })
+  const draftStateRef = useRef({
+    draftPrompt,
+    promptDirty,
+    hasExistingRecipe,
+    hasCoreRecipe,
+    recipeExtraImages,
+  })
   useEffect(() => {
-    draftStateRef.current = { draftPrompt, promptDirty, hasExistingRecipe }
-  }, [draftPrompt, promptDirty, hasExistingRecipe])
+    draftStateRef.current = {
+      draftPrompt,
+      promptDirty,
+      hasExistingRecipe,
+      hasCoreRecipe,
+      recipeExtraImages,
+    }
+  }, [draftPrompt, promptDirty, hasExistingRecipe, hasCoreRecipe, recipeExtraImages])
   const [attributionOpen, setAttributionOpen] = useState(false)
 
   const publicGalleryRes = useQuery({
@@ -98,28 +119,20 @@ export function EditorialHome() {
     },
   })
 
-  // 仅在公共画廊为空需要兜底时按需拉取静态参考预览与图库 JSON，正常首屏零多余请求
+  // 仅在公共画廊为空需要兜底时按需拉取轻量 home-preview.json（7.3KB），不下载 3.56MB 全量静态库 JSON
   const galleryEmpty =
     publicGalleryRes.isFetched && (publicGalleryRes.data?.items?.length ?? 0) === 0
   const previewRes = useQuery({ ...homePreviewQuery, enabled: galleryEmpty })
-  const costumesRes = useQuery({ ...costumesQuery, enabled: galleryEmpty })
-  const portraitsRes = useQuery({ ...portraitsQuery, enabled: galleryEmpty })
 
-  const sampleCostumes = useMemo(() => {
-    const pool = (costumesRes.data ?? []).filter((c) => Boolean(c.缩略图))
-    if (pool.length === 0) {
-      return previewRes.data?.sampleCostume ? [previewRes.data.sampleCostume] : []
-    }
-    return pool.slice(0, 12)
-  }, [costumesRes.data, previewRes.data])
+  const sampleCostumes = useMemo(
+    () => (previewRes.data?.sampleCostume ? [previewRes.data.sampleCostume] : []),
+    [previewRes.data]
+  )
 
-  const samplePortraits = useMemo(() => {
-    const pool = (portraitsRes.data ?? []).filter((p) => Boolean(p.缩略图))
-    if (pool.length === 0) {
-      return previewRes.data?.samplePortrait ? [previewRes.data.samplePortrait] : []
-    }
-    return pool.slice(0, 12)
-  }, [portraitsRes.data, previewRes.data])
+  const samplePortraits = useMemo(
+    () => (previewRes.data?.samplePortrait ? [previewRes.data.samplePortrait] : []),
+    [previewRes.data]
+  )
 
   // 首屏桌面漂浮样片 + 胶片长河作品池
   const showcasePlates = useMemo<DarkroomPlate[]>(() => {
@@ -171,24 +184,41 @@ export function EditorialHome() {
 
   const handleLaunchStudio = useCallback(
     (mode: 'prompt' | 'edit' = 'prompt') => {
-      const { draftPrompt: curDraft, promptDirty: isDirty, hasExistingRecipe: hasRecipe } =
-        draftStateRef.current
+      const {
+        draftPrompt: curDraft,
+        promptDirty: isDirty,
+        hasExistingRecipe: hasRecipe,
+        hasCoreRecipe: hasCore,
+        recipeExtraImages: extras,
+      } = draftStateRef.current
       const trimmed = curDraft.trim()
       setRemixGallerySource(null)
+      if (mode === 'edit' && hasCore) {
+        // 参考转绘清理残留三轨槽位避免被旧槽位劫持，仅保留已有附图，并提供撤销入口
+        const prevSnapshot = useStudioStore.getState().recipe
+        applyRecipe({
+          portrait: null,
+          costume: null,
+          pose: null,
+          extraImages: extras,
+        })
+        toast.info('已切换为参考转绘并暂清旧参考组合', {
+          action: {
+            label: '恢复旧组合',
+            onClick: () => applyRecipe(prevSnapshot),
+          },
+        })
+      }
       if (!trimmed && !isDirty) {
         if (mode === 'prompt' && hasRecipe) {
           void navigate({ to: '/studio', search: { mode: 'recipe' } })
-          return
-        }
-        if (mode === 'edit' && hasRecipe) {
-          void navigate({ to: '/studio', search: { mode: 'edit' } })
           return
         }
         void navigate({ to: '/studio', search: { mode } })
         return
       }
       if (mode !== 'edit') {
-        clearRecipe({ silent: true })
+        clearRecipe({ silent: !hasRecipe })
       }
       dismissPreview()
       setStudioMode('prompt')
@@ -197,7 +227,15 @@ export function EditorialHome() {
       }
       void navigate({ to: '/studio', search: { mode } })
     },
-    [clearRecipe, dismissPreview, navigate, setRemixGallerySource, setStudioMode, setUserPrompt]
+    [
+      applyRecipe,
+      clearRecipe,
+      dismissPreview,
+      navigate,
+      setRemixGallerySource,
+      setStudioMode,
+      setUserPrompt,
+    ]
   )
 
   const handleApplyTheaterRecipe = useCallback(

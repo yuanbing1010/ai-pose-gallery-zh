@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { toPrivateThumbUrl } from '@/lib/recipeImages'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 
@@ -75,11 +76,11 @@ export function SheetResultWorkbench({
                 )}
               >
                 <img
-                  src={ver.imageUrl}
+                  src={toPrivateThumbUrl(ver.imageUrl)}
                   alt={ver.title}
                   loading="lazy"
                   decoding="async"
-                  className="h-full w-14 rounded-lg bg-white object-cover"
+                  className="h-full w-14 rounded-lg bg-secondary/75 object-cover dark:bg-[#161513]"
                 />
                 <span className="font-mono text-xs font-medium tabular-nums">
                   #{versions.length - idx}

@@ -197,6 +197,7 @@ export function LayeredSvgEditorDialog({
   const [svgSource, setSvgSource] = useState('')
   const [loadedInitialSvgUrl, setLoadedInitialSvgUrl] = useState<string | null>(null)
   const [genError, setGenError] = useState<string | null>(null)
+  const [loadSavedError, setLoadSavedError] = useState<string | null>(null)
   const [localRef, setLocalRef] = useState<LayeredSvgSourceRef | null>(null)
   const [ignoreSourceRef, setIgnoreSourceRef] = useState(false)
   const [prevSourceKey, setPrevSourceKey] = useState<string>(
@@ -205,9 +206,12 @@ export function LayeredSvgEditorDialog({
   const nextSourceKey = `${sourceRef?.imageUrl ?? ''}::${initialSvgUrl ?? ''}`
   if (nextSourceKey !== prevSourceKey) {
     setPrevSourceKey(nextSourceKey)
+    setPrompt('')
+    setAspectRatio(sourceRef?.aspectRatio ?? '3:4')
     setLocalRef(null)
     setIgnoreSourceRef(false)
     setGenError(null)
+    setLoadSavedError(null)
     if (!initialSvgUrl) {
       setSvgSource('')
       setLoadedInitialSvgUrl(null)
@@ -215,7 +219,7 @@ export function LayeredSvgEditorDialog({
   }
   const activeSourceRef = localRef ?? (ignoreSourceRef ? null : sourceRef)
   const loadingSavedSvg = Boolean(
-    open && initialSvgUrl && loadedInitialSvgUrl !== initialSvgUrl && !genError
+    open && initialSvgUrl && loadedInitialSvgUrl !== initialSvgUrl && !loadSavedError
   )
   const [textEntries, setTextEntries] = useState<EditableTextSnapshot[]>([])
   const [activeTextIndex, setActiveTextIndex] = useState<number>(0)
@@ -238,17 +242,18 @@ export function LayeredSvgEditorDialog({
       .then((raw) => {
         if (!alive) return
         const safe = sanitizeLayeredSvg(raw)
-        if (!safe) throw new Error('未能解析有效的活字 SVG 内容')
+        if (!safe) throw new Error('未能解析有效的活字排版内容')
         setSvgSource(safe)
         setTextEntries(parseInitialTextSnapshots(safe))
         setActiveTextIndex(0)
         setLoadedInitialSvgUrl(initialSvgUrl)
+        setLoadSavedError(null)
         setGenError(null)
       })
       .catch((err) => {
         if (!alive) return
         setLoadedInitialSvgUrl(initialSvgUrl)
-        setGenError(err instanceof Error ? err.message : '读取已保存的活字 SVG 失败')
+        setLoadSavedError(err instanceof Error ? err.message : '读取已保存的活字排版失败')
       })
     return () => {
       alive = false
@@ -370,7 +375,7 @@ export function LayeredSvgEditorDialog({
     }
   }, [svgSource, loadingSavedSvg, open])
 
-  // 实时同步选中态高亮与文本属性到 DOM（0ms 零重绘）
+  // 实时同步选中态高亮与文本属性到 DOM（0ms 零重绘；包含 open/svgSource 确保保活重开后保留已改文字）
   useEffect(() => {
     textEntriesRef.current = textEntries
     textElsRef.current.forEach((node, idx) => {
@@ -385,6 +390,8 @@ export function LayeredSvgEditorDialog({
       const fontSpec = SVG_FONT_OPTIONS.find((f) => f.id === entry.fontId)
       if (fontSpec && fontSpec.family) {
         node.setAttribute('font-family', fontSpec.family)
+      } else {
+        node.removeAttribute('font-family')
       }
       const nextTransform =
         entry.dx !== 0 || entry.dy !== 0
@@ -401,7 +408,7 @@ export function LayeredSvgEditorDialog({
         node.style.outline = ''
       }
     })
-  }, [textEntries, activeTextIndex])
+  }, [textEntries, activeTextIndex, svgSource, loadingSavedSvg, open])
 
   const activeEntry = textEntries[activeTextIndex] ?? null
 
@@ -525,7 +532,7 @@ export function LayeredSvgEditorDialog({
           <DialogHeader className="space-y-0">
             <DialogTitle className="flex items-center gap-2 text-base font-bold text-foreground">
               <TypeIcon className="size-4 text-[#D9381E] dark:text-[#FF7A63]" />
-              <span>活字 SVG 排版台</span>
+              <span>活字排版</span>
             </DialogTitle>
           </DialogHeader>
           <DialogClose asChild>
@@ -553,6 +560,25 @@ export function LayeredSvgEditorDialog({
               <div className="flex flex-col items-center gap-3 text-center">
                 <LoaderCircleIcon className="size-8 animate-spin text-[#D9381E]" />
                 <p className="text-sm font-semibold text-foreground">正在载入活字图层…</p>
+              </div>
+            ) : loadSavedError && !generating ? (
+              <div className="flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-destructive/35 bg-card p-5 text-center shadow-xs">
+                <CircleAlertIcon className="size-7 text-destructive" />
+                <p className="text-sm font-semibold text-destructive">活字图层加载失败</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">{loadSavedError}</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setLoadSavedError(null)
+                    setLoadedInitialSvgUrl(null)
+                  }}
+                  className="h-8 rounded-full px-3.5 text-xs font-semibold"
+                >
+                  <RotateCcwIcon className="size-3.5" />
+                  <span>重新加载</span>
+                </Button>
               </div>
             ) : genError && !generating ? (
               <div className="flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-destructive/35 bg-card p-5 text-center shadow-xs">
@@ -601,17 +627,9 @@ export function LayeredSvgEditorDialog({
               </div>
             ) : (
               <div className="flex max-w-sm flex-col items-center gap-3 text-center">
-                {activeSourceRef?.imageUrl ? (
-                  <img
-                    src={activeSourceRef.imageUrl}
-                    alt={activeSourceRef.title || '参考图'}
-                    className="max-h-56 rounded-xl border border-border object-contain shadow-sm"
-                  />
-                ) : (
-                  <div className="flex size-14 items-center justify-center rounded-2xl border border-border bg-card text-[#855B00] dark:text-[#F5C443]">
-                    <TypeIcon className="size-6" />
-                  </div>
-                )}
+                <div className="flex size-14 items-center justify-center rounded-2xl border border-border bg-card text-[#855B00] dark:text-[#F5C443]">
+                  <TypeIcon className="size-6" />
+                </div>
                 <p className="text-sm font-semibold text-foreground">
                   生成可改字的海报、封面或角色档案卡
                 </p>
@@ -881,8 +899,8 @@ export function LayeredSvgEditorDialog({
                           </span>
                           <input
                             type="range"
-                            min={-160}
-                            max={160}
+                            min={-600}
+                            max={600}
                             step={4}
                             value={activeEntry.dx}
                             onChange={(e) => patchActiveText({ dx: Number(e.target.value) })}
@@ -896,8 +914,8 @@ export function LayeredSvgEditorDialog({
                           </span>
                           <input
                             type="range"
-                            min={-160}
-                            max={160}
+                            min={-600}
+                            max={600}
                             step={4}
                             value={activeEntry.dy}
                             onChange={(e) => patchActiveText({ dy: Number(e.target.value) })}

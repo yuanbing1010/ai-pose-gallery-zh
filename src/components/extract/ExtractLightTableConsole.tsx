@@ -707,7 +707,7 @@ export function ExtractLightTableConsole({
         <div className="-mx-4 -mb-4 mt-5 rounded-b-[22px] border-t border-border/80 bg-card/94 px-4 py-3 backdrop-blur-xl sm:-mx-5 sm:-mb-5 sm:px-5 dark:bg-[#181715]/94">
           <BrushPickerDock
             providers={providers}
-            hideUnsupported={isLayerMode || isCutoutMode}
+            hideUnsupported
             providersLoaded={providersLoaded}
             activeProviderId={activeProviderId}
             activeProfileId={activeProfileId}

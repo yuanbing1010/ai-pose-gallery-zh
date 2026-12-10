@@ -22,6 +22,7 @@ import {
   fetchCharactersApi,
 } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
+import { toPrivateThumbUrl } from '@/lib/recipeImages'
 import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
@@ -212,7 +213,7 @@ export function SaveToCharacterDialog({
               >
                 {normalizedUrl && (
                   <img
-                    src={normalizedUrl}
+                    src={toPrivateThumbUrl(normalizedUrl)}
                     alt={defaultTitle || '待保存图片'}
                     className={cn(
                       'size-full',
@@ -306,7 +307,7 @@ export function SaveToCharacterDialog({
                       >
                         <div className="relative aspect-[3/4] w-full overflow-hidden bg-muted">
                           <img
-                            src={char.coverUrl}
+                            src={toPrivateThumbUrl(char.coverUrl)}
                             alt={char.name}
                             loading="lazy"
                             className="size-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.04]"
@@ -320,7 +321,14 @@ export function SaveToCharacterDialog({
                           <span className="absolute top-1.5 right-1.5 rounded-full bg-black/70 px-2 py-0.5 font-mono text-xs text-white">
                             {char.itemCount}
                           </span>
-                          <span className="absolute right-2 bottom-2 flex size-6 items-center justify-center rounded-full bg-[#C42F16] text-white opacity-0 shadow-xs transition-opacity group-hover:opacity-100">
+                          <span
+                            className={cn(
+                              'absolute right-2 bottom-2 flex size-6 items-center justify-center rounded-full bg-[#C42F16] text-white shadow-xs transition-opacity',
+                              busy
+                                ? 'opacity-100'
+                                : 'opacity-0 [@media(hover:hover)]:group-hover:opacity-100'
+                            )}
+                          >
                             {busy ? (
                               <LoaderCircleIcon className="size-3.5 animate-spin" />
                             ) : (
@@ -369,7 +377,7 @@ export function SaveToCharacterDialog({
                     className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
                   />
                   {cleanNewName && (
-                    <span className="max-w-[44%] shrink-0 truncate rounded-full bg-[#E5A918]/15 px-2 py-0.5 font-mono text-xs font-medium text-[#7A5200] dark:text-[#F5C443]">
+                    <span className="max-w-[44%] shrink-0 truncate rounded-full bg-[#E5A918]/15 px-2 py-0.5 font-mono text-xs font-medium text-[#855B00] dark:text-[#F5C443]">
                       @{cleanNewName}
                     </span>
                   )}

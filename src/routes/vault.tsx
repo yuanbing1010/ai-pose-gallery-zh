@@ -1,10 +1,11 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRightIcon,
   CheckIcon,
   ChevronDownIcon,
+  ContactRoundIcon,
   DownloadIcon,
   LoaderCircleIcon,
   MountainIcon,
@@ -21,6 +22,11 @@ import {
 } from 'lucide-react'
 import { ImageViewer } from '@/components/common/ImageViewer'
 import { SegmentedTabs } from '@/components/common/SegmentedTabs'
+const SaveToCharacterDialog = lazy(() =>
+  import('@/components/common/SaveToCharacterDialog').then((m) => ({
+    default: m.SaveToCharacterDialog,
+  }))
+)
 import { computeGalleryCols, distributeMasonryCols } from '@/components/gallery/galleryUtils'
 import { EditorialTextEffect } from '@/components/motion/SignatureBlocks'
 import {
@@ -49,6 +55,7 @@ import {
 } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
 import { downloadFileName, toPrivateThumbUrl, uploadedReferences } from '@/lib/recipeImages'
+import { invalidateUserAssetsQueries } from '@/lib/studioPromptChips'
 import { playInkStamp } from '@/lib/tactileFoley'
 import { compressReferenceBlob } from '@/services/aiGenerator'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
@@ -86,10 +93,11 @@ export const Route = createFileRoute('/vault')({
 function MyVaultPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { user } = useStudioShallow((s) => ({ user: s.user }))
+  const { user, recipe } = useStudioShallow((s) => ({ user: s.user, recipe: s.recipe }))
   const {
     openAuthModal,
     dismissPreview,
+    applyRecipe,
     setStudioMode,
     setRemixGallerySource,
     setPose,
@@ -109,6 +117,8 @@ function MyVaultPage() {
   const [pendingDelete, setPendingDelete] = useState<UserAssetDTO | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [zoomImage, setZoomImage] = useState<{ url: string; title: string } | null>(null)
+  const [saveCharAsset, setSaveCharAsset] = useState<UserAssetDTO | null>(null)
+  const [dragOver, setDragOver] = useState(false)
 
   const vaultUserId = user?.id ?? null
   const [prevVaultUserId, setPrevVaultUserId] = useState<string | null>(vaultUserId)
@@ -118,6 +128,7 @@ function MyVaultPage() {
     setRenamingValue('')
     setPendingDelete(null)
     setZoomImage(null)
+    setSaveCharAsset(null)
   }
   const [masonryColCount, setMasonryColCount] = useState(() =>
     computeGalleryCols(typeof window !== 'undefined' ? window.innerWidth : 1280, 5)
@@ -209,56 +220,143 @@ function MyVaultPage() {
     fileInputRef.current?.click()
   }
 
+  const uploadImageFiles = useCallback(
+    async (files: File[], dim: ActiveVaultDim) => {
+      if (!user || files.length === 0 || uploading) return
+      const allImageFiles = files.filter((f) => f.type.startsWith('image/'))
+      if (allImageFiles.length === 0) {
+        toast.error('请上传图片文件')
+        return
+      }
+      const imageFiles = allImageFiles.slice(0, 12)
+      if (allImageFiles.length > 12) {
+        toast.info('单次最多批量上传 12 张素材，已自动截取前 12 张')
+      }
+      setUploading(true)
+      const createdAssets: UserAssetDTO[] = []
+      try {
+        for (const file of imageFiles) {
+          const compressed = await compressReferenceBlob(file, file.name)
+          const uploaded = await uploadReferenceFileApi({
+            file: compressed.file,
+            filename: compressed.filename,
+            purpose: dim === 'scene' ? 'extra' : dim,
+            width: compressed.width,
+            height: compressed.height,
+          })
+          const baseTitle = file.name.replace(/\.[^.]+$/, '').slice(0, 36) || `我的${VAULT_DIM_LABEL[dim]}`
+          const created = await createUserAssetApi({
+            dimension: dim,
+            assetFormat: 'image',
+            subType: 'user_upload',
+            title: baseTitle,
+            r2Key: uploaded.r2Key,
+            imageUrl: uploaded.url,
+            tags: ['自主上传'],
+          })
+          createdAssets.push(created.asset)
+        }
+        if (createdAssets.length > 0) {
+          playInkStamp()
+          toast.success(
+            createdAssets.length === 1
+              ? `已上传到我的${VAULT_DIM_LABEL[dim]}素材`
+              : `已批量上传 ${createdAssets.length} 张到我的${VAULT_DIM_LABEL[dim]}素材`
+          )
+        }
+      } catch (err) {
+        toast.error(
+          createdAssets.length > 0
+            ? `已成功上传 ${createdAssets.length} 张，其余失败：${err instanceof Error ? err.message : '上传失败'}`
+            : err instanceof Error
+              ? err.message
+              : '上传失败'
+        )
+      } finally {
+        if (createdAssets.length > 0) {
+          queryClient.setQueryData<{ assets: UserAssetDTO[] }>(assetsQueryKey, (prev) => ({
+            assets: [...createdAssets.slice().reverse(), ...(prev?.assets ?? [])],
+          }))
+          if (activeTab !== 'all' && activeTab !== dim) {
+            setActiveTab(dim)
+          }
+          invalidateUserAssetsQueries(queryClient)
+        }
+        setUploading(false)
+      }
+    },
+    [user, uploading, queryClient, assetsQueryKey, activeTab]
+  )
+
   const handleUploadFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
+    const files = Array.from(e.target.files ?? [])
     e.target.value = ''
-    if (!file || !user) return
-    if (!file.type.startsWith('image/')) {
-      toast.error('请上传图片文件')
+    if (files.length === 0) return
+    await uploadImageFiles(files, uploadDimRef.current)
+  }
+
+  // 支持 Ctrl/Cmd+V 粘贴图片直接入库（归入当前筛选分类，默认人像）
+  useEffect(() => {
+    if (!user) return
+    const onPaste = (e: ClipboardEvent) => {
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"]'
+        )
+      ) {
+        return
+      }
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return
+      }
+      const items = Array.from(e.clipboardData?.items ?? [])
+      const files = items
+        .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+        .map((it) => it.getAsFile())
+        .filter((f): f is File => Boolean(f))
+      if (files.length === 0) return
+      e.preventDefault()
+      const dim: ActiveVaultDim = activeTab === 'all' ? 'portrait' : activeTab
+      void uploadImageFiles(files, dim)
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [user, activeTab, uploadImageFiles])
+
+  const handleDropFiles = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    setDragOver(false)
+    if (!user) {
+      openAuthModal('login')
       return
     }
-    const dim = uploadDimRef.current
-    setUploading(true)
-    try {
-      const compressed = await compressReferenceBlob(file, file.name)
-      const uploaded = await uploadReferenceFileApi({
-        file: compressed.file,
-        filename: compressed.filename,
-        purpose: dim === 'scene' ? 'extra' : dim,
-        width: compressed.width,
-        height: compressed.height,
-      })
-      const baseTitle = file.name.replace(/\.[^.]+$/, '').slice(0, 36) || `我的${VAULT_DIM_LABEL[dim]}`
-      const created = await createUserAssetApi({
-        dimension: dim,
-        assetFormat: 'image',
-        subType: 'user_upload',
-        title: baseTitle,
-        r2Key: uploaded.r2Key,
-        imageUrl: uploaded.url,
-        tags: ['自主上传'],
-      })
-      queryClient.setQueryData<{ assets: UserAssetDTO[] }>(assetsQueryKey, (prev) => ({
-        assets: [created.asset, ...(prev?.assets ?? [])],
-      }))
-      if (activeTab !== 'all' && activeTab !== dim) {
-        setActiveTab(dim)
-      }
-      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
-      playInkStamp()
-      toast.success(`已上传到我的${VAULT_DIM_LABEL[dim]}素材`)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '上传失败')
-    } finally {
-      setUploading(false)
-    }
+    const files = Array.from(e.dataTransfer.files ?? [])
+    if (files.length === 0) return
+    const dim: ActiveVaultDim = activeTab === 'all' ? 'portrait' : activeTab
+    void uploadImageFiles(files, dim)
   }
 
   const applyToStudio = (asset: UserAssetDTO) => {
     if (!asset.imageUrl || !isActiveVaultDim(asset.dimension)) return
     dismissPreview()
     setRemixGallerySource(null)
+    let prevCoreRecipe: typeof recipe | null = null
     if (asset.dimension === 'scene') {
+      if (recipe.portrait || recipe.costume || recipe.pose) {
+        prevCoreRecipe = {
+          portrait: recipe.portrait,
+          costume: recipe.costume,
+          pose: recipe.pose,
+          extraImages: recipe.extraImages || [],
+        }
+        applyRecipe({
+          portrait: null,
+          costume: null,
+          pose: null,
+          extraImages: recipe.extraImages || [],
+        })
+      }
       setStudioMode('prompt')
       addExtraImage({
         name: `场景：${asset.title}`,
@@ -281,8 +379,37 @@ function MyVaultPage() {
       else setPortrait(refs.portrait)
     }
     playInkStamp()
-    toast.success(`已将${VAULT_DIM_LABEL[asset.dimension]}「${asset.title}」发至创作台`)
-    void navigate({ to: '/studio' })
+    toast.success(
+      `已将${VAULT_DIM_LABEL[asset.dimension]}「${asset.title}」发至创作台`,
+      prevCoreRecipe
+        ? {
+            action: {
+              label: '恢复旧组合',
+              onClick: () => applyRecipe(prevCoreRecipe!),
+            },
+          }
+        : undefined
+    )
+    void navigate({
+      to: '/studio',
+      search: { mode: asset.dimension === 'scene' ? 'edit' : 'recipe' },
+    })
+  }
+
+  const handleChangeDimension = async (asset: UserAssetDTO, nextDim: ActiveVaultDim) => {
+    if (asset.dimension === nextDim) return
+    try {
+      const res = await updateUserAssetApi(asset.id, { dimension: nextDim })
+      if (res.asset) {
+        queryClient.setQueryData<{ assets: UserAssetDTO[] }>(assetsQueryKey, (prev) => ({
+          assets: (prev?.assets ?? []).map((a) => (a.id === asset.id ? res.asset! : a)),
+        }))
+      }
+      invalidateUserAssetsQueries(queryClient)
+      toast.success(`已移至「${VAULT_DIM_LABEL[nextDim]}」分类`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '修改分类失败')
+    }
   }
 
   const handleConfirmRename = async (assetId: string) => {
@@ -301,7 +428,7 @@ function MyVaultPage() {
           assets: (prev?.assets ?? []).map((a) => (a.id === assetId ? res.asset! : a)),
         }))
       }
-      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
+      invalidateUserAssetsQueries(queryClient)
       toast.success('已更新名称')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '改名失败')
@@ -321,7 +448,7 @@ function MyVaultPage() {
         assets: (prev?.assets ?? []).filter((a) => a.id !== target.id),
       }))
       removeRecipeAssetByUrl(target.imageUrl || '', target.id)
-      void queryClient.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
+      invalidateUserAssetsQueries(queryClient)
       setPendingDelete(null)
       toast.success(`已删除「${target.title}」`)
     } catch (err) {
@@ -332,11 +459,28 @@ function MyVaultPage() {
   }
 
   return (
-    <div className="flex w-full flex-1 flex-col gap-5">
+    <div
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault()
+          setDragOver(true)
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false)
+      }}
+      onDrop={handleDropFiles}
+      className={
+        dragOver
+          ? 'flex w-full flex-1 flex-col gap-5 rounded-[22px] ring-2 ring-[#E5A918]/70 ring-offset-4 ring-offset-background'
+          : 'flex w-full flex-1 flex-col gap-5'
+      }
+    >
       <input
         ref={fileInputRef}
         type="file"
         accept="image/*"
+        multiple
         onChange={(e) => void handleUploadFile(e)}
         className="hidden"
       />
@@ -532,33 +676,59 @@ function MyVaultPage() {
                         key={asset.id}
                         className="cv-card group flex flex-col overflow-hidden rounded-[20px] border border-border/85 bg-card transition-colors hover:border-foreground/35"
                       >
-                        <button
-                          type="button"
-                          aria-label={`放大查看 ${asset.title}`}
-                          onClick={() =>
-                            asset.imageUrl && setZoomImage({ url: asset.imageUrl, title: asset.title })
-                          }
-                          className="relative w-full cursor-zoom-in overflow-hidden bg-secondary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          <img
-                            src={toPrivateThumbUrl(asset.imageUrl)}
-                            alt={asset.title}
-                            loading={idx < masonryColCount * 2 ? 'eager' : 'lazy'}
-                            fetchPriority={idx < 4 ? 'high' : undefined}
-                            decoding="async"
-                            className="block h-auto w-full transition-transform duration-300 group-hover:scale-[1.03]"
-                          />
+                        <div className="relative w-full overflow-hidden bg-secondary">
+                          <button
+                            type="button"
+                            aria-label={`放大查看 ${asset.title}`}
+                            onClick={() =>
+                              asset.imageUrl && setZoomImage({ url: asset.imageUrl, title: asset.title })
+                            }
+                            className="block w-full cursor-zoom-in focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                          >
+                            <img
+                              src={toPrivateThumbUrl(asset.imageUrl)}
+                              alt={asset.title}
+                              loading={idx < masonryColCount * 2 ? 'eager' : 'lazy'}
+                              fetchPriority={idx < 4 ? 'high' : undefined}
+                              decoding="async"
+                              className="block h-auto w-full transition-transform duration-300 group-hover:scale-[1.03]"
+                            />
+                          </button>
                           <div className="pointer-events-none absolute top-2.5 right-2.5 left-2.5 flex flex-wrap items-center gap-1.5">
-                            <span className="rounded-full bg-black/78 px-2.5 py-0.5 text-xs font-medium text-white">
-                              {dimLabel}
-                            </span>
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <button
+                                  type="button"
+                                  title="点击修改素材分类"
+                                  aria-label={`修改「${asset.title}」分类（当前：${dimLabel}）`}
+                                  className="pointer-events-auto inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-black/78 px-2.5 py-0.5 text-xs font-medium text-white transition-colors hover:bg-black/92"
+                                >
+                                  <span>{dimLabel}</span>
+                                  <ChevronDownIcon className="size-3 opacity-80" />
+                                </button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="start" className="w-28 rounded-xl p-1">
+                                {ACTIVE_VAULT_DIMS.map((d) => (
+                                  <DropdownMenuItem
+                                    key={d.id}
+                                    onClick={() => void handleChangeDimension(asset, d.id)}
+                                    className="cursor-pointer justify-between rounded-lg text-xs font-medium"
+                                  >
+                                    <span>{d.label}</span>
+                                    {asset.dimension === d.id && (
+                                      <CheckIcon className="size-3.5 text-[#19857B]" />
+                                    )}
+                                  </DropdownMenuItem>
+                                ))}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                             {primaryTag && (
                               <span className="max-w-[110px] truncate rounded-full bg-black/68 px-2 py-0.5 text-xs text-white/90">
                                 {primaryTag}
                               </span>
                             )}
                           </div>
-                        </button>
+                        </div>
 
                         <div className="flex flex-col justify-between gap-2.5 p-3">
                           {isRenaming ? (
@@ -566,28 +736,33 @@ function MyVaultPage() {
                               <input
                                 type="text"
                                 value={renamingValue}
+                                disabled={renamingSaving}
                                 autoFocus
                                 maxLength={40}
                                 onChange={(e) => setRenamingValue(e.target.value)}
                                 onKeyDown={(e) => {
-                                  if (e.key === 'Enter') void handleConfirmRename(asset.id)
+                                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                    void handleConfirmRename(asset.id)
+                                  }
                                   if (e.key === 'Escape') setRenamingId(null)
                                 }}
-                                className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-2 text-base text-foreground outline-none focus:border-[#E5A918] sm:text-xs"
+                                className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-2 text-base text-foreground outline-none focus:border-[#E5A918] disabled:opacity-60 sm:text-xs"
                               />
                               <button
                                 type="button"
                                 aria-label="确认改名"
+                                disabled={renamingSaving}
                                 onClick={() => void handleConfirmRename(asset.id)}
-                                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-foreground text-background"
+                                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-foreground text-background disabled:opacity-50"
                               >
                                 <CheckIcon className="size-3.5" />
                               </button>
                               <button
                                 type="button"
                                 aria-label="取消改名"
+                                disabled={renamingSaving}
                                 onClick={() => setRenamingId(null)}
-                                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-secondary/60 text-muted-foreground hover:text-foreground"
+                                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-secondary/60 text-muted-foreground hover:text-foreground disabled:opacity-50"
                               >
                                 <XIcon className="size-3.5" />
                               </button>
@@ -630,6 +805,17 @@ function MyVaultPage() {
                               <span className="truncate">发创作台</span>
                               <ArrowRightIcon className="size-3.5 shrink-0" />
                             </button>
+                            {asset.dimension === 'portrait' && (
+                              <button
+                                type="button"
+                                onClick={() => setSaveCharAsset(asset)}
+                                aria-label={`将「${asset.title}」存为演员卡`}
+                                title="存为演员卡"
+                                className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-[#855B00] transition-colors hover:bg-secondary dark:text-[#F5C443]"
+                              >
+                                <ContactRoundIcon className="size-3.5" />
+                              </button>
+                            )}
                             <a
                               href={asset.imageUrl}
                               download={downloadFileName(asset.title, asset.imageUrl)}
@@ -659,6 +845,20 @@ function MyVaultPage() {
         imageUrl={zoomImage?.url || ''}
         title={zoomImage?.title || '素材预览'}
       />
+
+      {saveCharAsset && saveCharAsset.imageUrl && (
+        <Suspense fallback={null}>
+          <SaveToCharacterDialog
+            open={Boolean(saveCharAsset)}
+            onOpenChange={(next) => {
+              if (!next) setSaveCharAsset(null)
+            }}
+            imageUrl={saveCharAsset.imageUrl}
+            defaultKind="portrait"
+            defaultTitle={saveCharAsset.title.slice(0, 24)}
+          />
+        </Suspense>
+      )}
 
       <AlertDialog
         open={pendingDelete !== null}

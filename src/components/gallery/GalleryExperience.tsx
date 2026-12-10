@@ -237,12 +237,22 @@ export function GalleryExperience() {
     type: 'withdraw' | 'delete'
     item: GalleryItemDTO
   } | null>(null)
+  const [prevGalleryUserId, setPrevGalleryUserId] = useState<string | null>(user?.id ?? null)
+  if ((user?.id ?? null) !== prevGalleryUserId) {
+    setPrevGalleryUserId(user?.id ?? null)
+    setActiveItemSnapshot(null)
+    setZoomUrl(null)
+    setPendingMineAction(null)
+  }
   const [filterPopoverOpen, setFilterPopoverOpen] = useState(false)
   const [interactionPendingIds, setInteractionPendingIds] = useState<Record<string, boolean>>({})
 
   const rerollShuffle = () => {
     playBrassDialTick()
     setShuffleSeed(Math.floor(Math.random() * 2_000_000_000) + 1)
+    if (typeof window !== 'undefined' && window.scrollY > 120) {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
   }
 
   const syncDebouncedSearch = useEffectEvent((trimmed: string) => {
@@ -412,8 +422,16 @@ export function GalleryExperience() {
   }, [urlItemId, deepLinkItemQuery.isError, deepLinkItemQuery.error])
 
   const triggerLoadNextPage = useEffectEvent(() => {
-    if (publicQuery.hasNextPage && !publicQuery.isFetchingNextPage) {
-      void publicQuery.fetchNextPage()
+    if (mainTab === 'public') {
+      if (publicQuery.hasNextPage && !publicQuery.isFetchingNextPage) {
+        void publicQuery.fetchNextPage()
+      }
+    } else if (mainTab === 'bookmarks') {
+      if (bookmarksQuery.hasNextPage && !bookmarksQuery.isFetchingNextPage) {
+        void bookmarksQuery.fetchNextPage()
+      }
+    } else if (mineQuery.hasNextPage && !mineQuery.isFetchingNextPage) {
+      void mineQuery.fetchNextPage()
     }
   })
 
@@ -461,16 +479,22 @@ export function GalleryExperience() {
   const browsePositionLabel =
     activeBrowseIndex >= 0 ? `${activeBrowseIndex + 1} / ${browseList.length}` : undefined
 
+  const hasMoreActiveTab =
+    mainTab === 'public'
+      ? hasMorePublic
+      : mainTab === 'bookmarks'
+        ? Boolean(bookmarksQuery.hasNextPage)
+        : Boolean(mineQuery.hasNextPage)
+
   useEffect(() => {
     if (
-      mainTab === 'public' &&
       activeBrowseIndex >= 0 &&
       activeBrowseIndex >= browseList.length - 3 &&
-      hasMorePublic
+      hasMoreActiveTab
     ) {
       triggerLoadNextPage()
     }
-  }, [mainTab, activeBrowseIndex, browseList.length, hasMorePublic])
+  }, [mainTab, activeBrowseIndex, browseList.length, hasMoreActiveTab])
 
   const distributedPublicCols = useMemo(
     () => distributeMasonryCols(publicItems, publicMasonryColCount),

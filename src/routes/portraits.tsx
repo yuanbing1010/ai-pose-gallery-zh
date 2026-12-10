@@ -453,7 +453,7 @@ function PortraitsPage() {
     cardHandlersRef.current.open(idx)
   }, [])
 
-  const filterSig = `${section}|${hair}|${styleName}|${query}`
+  const filterSig = `${section}|${hair}|${styleName}|${trait}|${query}`
   const [prevFilterSig, setPrevFilterSig] = useState(filterSig)
   if (filterSig !== prevFilterSig) {
     setPrevFilterSig(filterSig)
@@ -800,13 +800,13 @@ function PortraitsPage() {
             secondaryTag={currentItem.发长}
             title={displayTitle}
             picked={picked}
-            stampLabel={isRedrawPick ? '已选为参考' : '已加入配方'}
+            stampLabel={isRedrawPick ? '已选为参考' : '已加入参考组合'}
             pickLabel={
               isRedrawPick
                 ? '选为参考'
                 : picked
                   ? '移除已选'
-                  : '加入配方'
+                  : '加入参考组合'
             }
             onTogglePick={() => handlePickPortrait(currentItem)}
             downloadHref={fullImageUrl}
@@ -886,13 +886,13 @@ function PortraitsPage() {
                 {picked && !isRedrawPick && (
                   <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#19857B]/35 bg-[#19857B]/10 px-3.5 py-2.5 text-xs">
                     <span className="font-semibold text-[#116E65] dark:text-[#4FD1C5]">
-                      已加入当前配方
+                      已加入当前参考组合
                     </span>
                     <button
                       type="button"
                       onClick={() => {
                         setViewerOpen(false)
-                        void navigate({ to: '/studio' })
+                        void navigate({ to: '/studio', search: { mode: 'recipe' } })
                       }}
                       className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-foreground px-3 text-xs font-semibold text-background transition-opacity hover:opacity-90"
                     >
@@ -975,7 +975,7 @@ function PortraitsPage() {
                           url: fullImageUrl,
                         })
                         setViewerOpen(false)
-                        void navigate({ to: '/studio' })
+                        void navigate({ to: '/studio', search: { mode: 'edit' } })
                       }}
                       className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
                     >

@@ -1071,8 +1071,11 @@ promptGalleryRoutes.post('/publish', requireAuth, async (c) => {
     snapshot = null
   }
 
-  const isKitWork = snapshot?.sourceKind === 'kit'
-  const isPromptMode = snapshot?.generationMode === 'prompt' && !isKitWork
+  const sourceKind = snapshot?.sourceKind
+  const isWorkshopOrEditWork =
+    Boolean(snapshot?.localEdit) ||
+    (Boolean(sourceKind) && sourceKind !== 'studio')
+  const isPromptMode = snapshot?.generationMode === 'prompt' && !isWorkshopOrEditWork
   const castPrep = isPromptMode
     ? prepareCastWorkForGallery(snapshot?.userPrompt, snapshot?.castRefs)
     : null

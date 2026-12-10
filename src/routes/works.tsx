@@ -37,11 +37,11 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { toast } from '@/lib/notifications'
 import { downloadFileName, toPrivateThumbUrl } from '@/lib/recipeImages'
-import { formatShortTime } from '@/lib/studioPromptChips'
+import { formatShortTime, isWorkshopExclusiveJob } from '@/lib/studioPromptChips'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
-import { getEffectiveStyleCatalog, type StudioAspectRatio } from '../../shared/studio'
+import { getEffectiveStyleCatalog, PUBLIC_CAMERA_PRESETS, type StudioAspectRatio } from '../../shared/studio'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
 const ImageViewer = lazy(() =>
@@ -95,9 +95,11 @@ export const Route = createFileRoute('/works')({
 
 function MyWorksPage() {
   const navigate = useNavigate()
-  const { user, platform, history, historyTotal } = useStudioShallow((s) => ({
+  const { user, platform, providers, recipe, history, historyTotal } = useStudioShallow((s) => ({
     user: s.user,
     platform: s.platform,
+    providers: s.providers,
+    recipe: s.recipe,
     history: s.history,
     historyTotal: s.historyTotal,
   }))
@@ -111,6 +113,9 @@ function MyWorksPage() {
     dismissPreview,
     applyRecipe,
     addExtraImage,
+    setSelectedProvider,
+    setSelectedProfileForProvider,
+    setSelectedResolutionForProfile,
     setUserPrompt,
     setSceneNote,
     setAspectRatio,
@@ -163,10 +168,10 @@ function MyWorksPage() {
     setPendingDelete(null)
   }
   useEffect(() => {
-    if (userId) {
+    if (userId && history.length === 0) {
       void refreshHistory()
     }
-  }, [userId, refreshHistory])
+  }, [userId, history.length, refreshHistory])
 
   const styleCatalog = useMemo(() => getEffectiveStyleCatalog(platform), [platform])
   const styleLabelMap = useMemo(
@@ -309,8 +314,8 @@ function MyWorksPage() {
   }, [])
 
   const handleApplyRecipeToStudio = (item: GenerationHistoryItem) => {
-    if (item.snapshot?.sourceKind === 'kit' || item.snapshot?.sourceKind === 'panorama') {
-      toast.info('该工坊作品暂不支持套用配置，可设为参考图带入创作台')
+    if (isWorkshopExclusiveJob(item)) {
+      toast.info('该工坊专属作品暂不支持套用配置，可设为参考图带入创作台')
       return
     }
     if (item.snapshot?.localEdit) {
@@ -365,21 +370,58 @@ function MyWorksPage() {
           }
         : null
     )
-    setActiveCameraCard(
-      snap.cameraDirective
-        ? {
-            id: 'restored-camera',
-            title: '作品原镜头',
-            tags: [],
-            promptPayload: snap.cameraDirective,
-            source: 'public',
-          }
-        : null
-    )
+    if (snap.cameraDirective) {
+      const matchedCam = PUBLIC_CAMERA_PRESETS.find((c) => c.promptPayload === snap.cameraDirective)
+      setActiveCameraCard(
+        matchedCam
+          ? {
+              id: matchedCam.id,
+              title: matchedCam.title,
+              tags: [matchedCam.shotLabel, matchedCam.angleLabel, matchedCam.lensLabel],
+              focalBadge: matchedCam.focalBadge,
+              promptPayload: matchedCam.promptPayload,
+              source: 'public',
+            }
+          : {
+              id: 'restored-camera',
+              title: '作品原镜头',
+              tags: [],
+              promptPayload: snap.cameraDirective,
+              source: 'public',
+            }
+      )
+    } else {
+      setActiveCameraCard(null)
+    }
     setTextToImageMode(Boolean(snap.textFallbackOnly))
+    if (snap.provider) {
+      const matchedProv = providers.find(
+        (p) => p.providerId === snap.provider && p.enabled && p.configured
+      )
+      if (matchedProv) {
+        setSelectedProvider(matchedProv.providerId)
+        const matchedProfile = snap.profileId
+          ? matchedProv.models.find(
+              (m) => m.profileId === snap.profileId && m.enabled && m.configured
+            )
+          : undefined
+        if (matchedProfile) {
+          setSelectedProfileForProvider(matchedProv.providerId, matchedProfile.profileId)
+          if (
+            snap.resolution &&
+            matchedProfile.resolutions?.some((r) => r.resolution === snap.resolution)
+          ) {
+            setSelectedResolutionForProfile(matchedProfile.profileId, snap.resolution)
+          }
+        }
+      }
+    }
     setDetailItemId(null)
     toast.success('已载入配置到创作台')
-    void navigate({ to: '/studio' })
+    void navigate({
+      to: '/studio',
+      search: { mode: snap.generationMode === 'prompt' ? 'prompt' : 'recipe' },
+    })
   }
 
   const handleUseAsExtraRef = (item: GenerationHistoryItem) => {
@@ -388,6 +430,14 @@ function MyWorksPage() {
       ? item.imageUrl.slice('/api/files/'.length)
       : undefined
     dismissPreview()
+    if (recipe.portrait || recipe.costume || recipe.pose) {
+      applyRecipe({
+        portrait: null,
+        costume: null,
+        pose: null,
+        extraImages: recipe.extraImages || [],
+      })
+    }
     setStudioMode('prompt')
     addExtraImage({
       name: '我的作品',
@@ -397,7 +447,7 @@ function MyWorksPage() {
     })
     setDetailItemId(null)
     toast.success('已设为参考图并带入创作台')
-    void navigate({ to: '/studio' })
+    void navigate({ to: '/studio', search: { mode: 'edit' } })
   }
 
   const handleConfirmSingleDelete = async () => {
@@ -435,7 +485,8 @@ function MyWorksPage() {
   )
 
   useEffect(() => {
-    if (!userId || !hasMore) return
+    // 筛选后空态由页面内「加载更多作品」手动触发，避免哨兵始终在视口内引发无限循环加载
+    if (!userId || !hasMore || filteredItems.length === 0) return
     const el = loadMoreRef.current
     if (!el || typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(
@@ -448,7 +499,7 @@ function MyWorksPage() {
     )
     observer.observe(el)
     return () => observer.disconnect()
-  }, [userId, hasMore, history.length, handleLoadMore])
+  }, [userId, hasMore, history.length, filteredItems.length, handleLoadMore])
 
   useEffect(() => {
     if (

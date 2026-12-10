@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import { LoaderCircleIcon, SendIcon, ShieldCheckIcon, SparklesIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -21,6 +23,8 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { publishToGalleryApi } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
+import { toPrivateThumbUrl } from '@/lib/recipeImages'
+import { isWorkshopExclusiveJob } from '@/lib/studioPromptChips'
 import { useStudioShallow } from '@/store/studioStore'
 import {
   formatAspectRatioLabel,
@@ -45,8 +49,10 @@ function PublishFormContent({
   onOpenChange: (open: boolean) => void
   onPublished?: (item: GalleryItemDTO) => void
 }) {
-  const isKitWork = job.snapshot?.sourceKind === 'kit'
-  const isPromptMode = job.snapshot?.generationMode === 'prompt' && !isKitWork
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const isWorkshopOrEditWork = isWorkshopExclusiveJob(job) || Boolean(job.snapshot?.localEdit)
+  const isPromptMode = job.snapshot?.generationMode === 'prompt' && !isWorkshopOrEditWork
   const hasExtraRefs = (job.snapshot?.recipe?.extraImages?.length ?? 0) > 0
   const hasPublicRecipe = Boolean(
     job.snapshot?.recipe?.pose || job.snapshot?.recipe?.costume || job.snapshot?.recipe?.portrait
@@ -60,21 +66,23 @@ function PublishFormContent({
   const shareablePrompt = hasCastRefs ? castPrep?.reusablePrompt || '' : userPrompt
   const canSharePrompt = isPromptMode && Boolean(shareablePrompt)
 
-  const workKindLabel = isKitWork
-    ? '工坊作品'
-    : isPromptMode
-      ? hasCastRefs && !canSharePrompt
-        ? '纯图参考'
-        : hasExtraRefs
-          ? '参考转绘作品'
-          : '文生图作品'
-      : hasPublicRecipe
-        ? '参考组合作品'
-        : '参考转绘作品'
+  const workKindLabel = job.snapshot?.localEdit
+    ? '精修作品'
+    : isWorkshopOrEditWork
+      ? '工坊作品'
+      : isPromptMode
+        ? hasCastRefs && !canSharePrompt
+          ? '纯图参考'
+          : hasExtraRefs
+            ? '参考转绘作品'
+            : '文生图作品'
+        : hasPublicRecipe
+          ? '参考组合作品'
+          : '参考转绘作品'
 
   const summaryFallback =
     (job.recipeSummary || '').split(/\s*\+\s*/)[0]?.trim().slice(0, 32) || '灵感作品'
-  const defaultTitle = isKitWork
+  const defaultTitle = isWorkshopOrEditWork
     ? summaryFallback
     : isPromptMode && (castPrep?.suggestedTitle || userPrompt)
       ? (castPrep?.suggestedTitle || userPrompt.replace(/\s+/g, ' ').slice(0, 32))
@@ -102,7 +110,13 @@ function PublishFormContent({
         category,
         promptPublic: canSharePrompt ? promptPublic : false,
       })
-      toast.success('已提交审核，审核通过后将在画廊展示')
+      void queryClient.invalidateQueries({ queryKey: ['gallery-mine'] })
+      toast.success('已提交审核，审核通过后将在画廊展示', {
+        action: {
+          label: '查看投稿',
+          onClick: () => void navigate({ to: '/gallery', search: { tab: 'submissions' } }),
+        },
+      })
       if (res.item) {
         onPublished?.(res.item)
       }
@@ -119,7 +133,7 @@ function PublishFormContent({
       <div className="space-y-4 py-2">
         <div className="flex items-start gap-3 rounded-2xl border border-border/80 bg-secondary/50 p-3">
           <img
-            src={job.imageUrl}
+            src={toPrivateThumbUrl(job.imageUrl)}
             alt={job.recipeSummary}
             className="h-24 w-20 shrink-0 rounded-xl border border-border object-cover"
           />
@@ -198,7 +212,7 @@ function PublishFormContent({
           </div>
         )}
 
-        {(hasAnyRefs || isKitWork || !isPromptMode) && (
+        {(hasAnyRefs || isWorkshopOrEditWork || !isPromptMode) && (
           <div className="flex items-start gap-2 rounded-2xl border border-border/80 bg-secondary/50 p-3 text-xs leading-relaxed text-muted-foreground">
             <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-[#19857B]" />
             <span>
@@ -247,9 +261,9 @@ export function PublishToGalleryDialog({
   onPublished,
 }: PublishToGalleryDialogProps) {
   const { publishReward, remixStep, remixReward } = useStudioShallow((s) => ({
-    publishReward: s.platform.galleryPublishRewardCredits ?? 2,
+    publishReward: s.platform.galleryPublishRewardCredits ?? 20,
     remixStep: s.platform.galleryRemixMilestoneStep ?? 3,
-    remixReward: s.platform.galleryRemixRewardCredits ?? 1,
+    remixReward: s.platform.galleryRemixRewardCredits ?? 10,
   }))
   const [lastJob, setLastJob] = useState<GenerationHistoryItem | null>(null)
   if (job && job !== lastJob) setLastJob(job)

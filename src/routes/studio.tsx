@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import type { DragEndEvent } from '@dnd-kit/core'
 import { LayersIcon } from 'lucide-react'
 import {
@@ -84,6 +84,7 @@ import {
   setStudioMuted,
   unlockStudioAudio,
 } from '@/lib/studioAudio'
+import { isWorkshopExclusiveJob, resolveEffectiveStudioMode } from '@/lib/studioPromptChips'
 import { getStyleVisualMeta } from '@/lib/stylePresets'
 import {
   compressReferenceBlob,
@@ -105,6 +106,7 @@ import {
   resolveActiveProviderProfile,
   useStudioActions,
   useStudioShallow,
+  useStudioStore,
 } from '@/store/studioStore'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
@@ -258,6 +260,7 @@ function StudioPage() {
     removeHistoryItems,
   } = useStudioActions()
 
+  const navigate = useNavigate()
   const {
     mode: routeMode,
     source: routeSource,
@@ -288,12 +291,28 @@ function StudioPage() {
 
   // 支持从演员卡页面直达 /studio?cast=<id>&look=<itemId>：切换到自由创作、自动写入 @演员名 并聚焦
   useEffect(() => {
-    if (!hydrated || !routeCastId || userCharacters.length === 0) return
+    if (!hydrated || !routeCastId || !user) return
+    if (!charactersQuery.isFetched) return
     const routeKey = `${routeCastId}::${routeLookId || ''}`
     if (appliedRouteCastRef.current === routeKey) return
     const targetChar = userCharacters.find((c) => c.id === routeCastId)
-    if (!targetChar) return
+    if (!targetChar) {
+      appliedRouteCastRef.current = routeKey
+      toast.info('未找到对应的演员卡，可能已被删除')
+      void navigate({ to: '/studio', search: {}, replace: true })
+      return
+    }
     appliedRouteCastRef.current = routeKey
+    // 清理残留三轨槽位避免劫持 @演员 自由创作，仅保留已有附图
+    const curRecipe = useStudioStore.getState().recipe
+    if (curRecipe.portrait || curRecipe.costume || curRecipe.pose) {
+      applyRecipe({
+        portrait: null,
+        costume: null,
+        pose: null,
+        extraImages: curRecipe.extraImages || [],
+      })
+    }
     setStudioMode('prompt')
     dismissStorePreview()
     setUserPrompt((prev) => {
@@ -307,6 +326,15 @@ function StudioPage() {
       ...prev,
       [targetChar.id]: routeLookId || null,
     }))
+    void navigate({
+      to: '/studio',
+      search: {
+        ...(routeSource ? { source: routeSource } : {}),
+        ...(routeLabel ? { label: routeLabel } : {}),
+        ...(routeWorks ? { works: routeWorks } : {}),
+      },
+      replace: true,
+    })
     const timer = window.setTimeout(() => {
       const el = document.getElementById('studio-t2i-prompt') as HTMLTextAreaElement | null
       if (el) {
@@ -318,15 +346,20 @@ function StudioPage() {
     return () => window.clearTimeout(timer)
   }, [
     hydrated,
+    user,
+    charactersQuery.isFetched,
     routeCastId,
     routeLookId,
     userCharacters,
+    applyRecipe,
     setStudioMode,
     dismissStorePreview,
     setUserPrompt,
+    navigate,
   ])
 
   useEffect(() => {
+    if (!routeMode) return
     if (routeMode === 'prompt' || routeMode === 'recipe') {
       dismissStorePreview()
       setStudioMode(routeMode)
@@ -334,7 +367,10 @@ function StudioPage() {
       dismissStorePreview()
       setStudioMode('prompt')
     }
-  }, [routeMode, setStudioMode, dismissStorePreview])
+    if (!routeSource && !routeCastId && !routeWorks) {
+      void navigate({ to: '/studio', search: {}, replace: true })
+    }
+  }, [routeMode, routeSource, routeCastId, routeWorks, setStudioMode, dismissStorePreview, navigate])
 
   // 未登录访问需要认证的 URL 接力（?cast= / ?source=/api/files/... / ?works=1）时先弹出登录
   const authPromptedForRouteRef = useRef<string | null>(null)
@@ -360,17 +396,46 @@ function StudioPage() {
     if (appliedRouteSourceRef.current === routeSource) return
     appliedRouteSourceRef.current = routeSource
     dismissStorePreview()
-    const alreadyExists = (recipe.extraImages || []).some((img) => img.url === routeSource)
-    if (alreadyExists) return
-    const r2Key = routeSource.startsWith('/api/files/')
-      ? routeSource.slice('/api/files/'.length)
-      : undefined
-    addExtraImage({
-      name: routeLabel?.slice(0, 24) || '参考图',
-      url: routeSource,
-      ...(r2Key ? { r2Key } : {}),
+    // 外部传图进入创作台时清空残留三轨槽位避免被旧槽位劫持
+    const curRecipe = useStudioStore.getState().recipe
+    if (curRecipe.portrait || curRecipe.costume || curRecipe.pose) {
+      applyRecipe({
+        portrait: null,
+        costume: null,
+        pose: null,
+        extraImages: curRecipe.extraImages || [],
+      })
+    }
+    const alreadyExists = (curRecipe.extraImages || []).some((img) => img.url === routeSource)
+    if (!alreadyExists) {
+      const r2Key = routeSource.startsWith('/api/files/')
+        ? routeSource.slice('/api/files/'.length)
+        : undefined
+      addExtraImage({
+        name: routeLabel?.slice(0, 24) || '参考图',
+        url: routeSource,
+        ...(r2Key ? { r2Key } : {}),
+      })
+    }
+    void navigate({
+      to: '/studio',
+      search: {
+        ...(routeCastId ? { cast: routeCastId } : {}),
+        ...(routeLookId ? { look: routeLookId } : {}),
+        ...(routeWorks ? { works: routeWorks } : {}),
+      },
+      replace: true,
     })
-  }, [hydrated, routeSource, routeLabel, user, recipe.extraImages, addExtraImage, dismissStorePreview])
+  }, [
+    hydrated,
+    routeSource,
+    routeLabel,
+    user,
+    applyRecipe,
+    addExtraImage,
+    dismissStorePreview,
+    navigate,
+  ])
   const handleExtraDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
     if (over && active.id !== over.id) {
@@ -427,8 +492,9 @@ function StudioPage() {
     if (routeWorks === '1' && user && !openedRouteWorksRef.current) {
       openedRouteWorksRef.current = true
       setGalleryModalOpen(true)
+      void navigate({ to: '/studio', search: {}, replace: true })
     }
-  }, [routeWorks, user])
+  }, [routeWorks, user, navigate])
   const [allDiceSpin, setAllDiceSpin] = useState(0)
   const [slotActionSpin, setSlotActionSpin] = useState<Record<string, number>>({})
   const [studioMuted, setStudioMutedState] = useState(() => getStudioMuted())
@@ -502,10 +568,13 @@ function StudioPage() {
   const totalRefCount = coreCount + extraImages.length + mentionedCast.length
   const hasAnyRef = totalRefCount > 0
   const cleanPrompt = userPrompt.trim()
-  // 统一工作台按内容自动推导底层生成协议：
-  // 选了姿势/服装/人像槽，或只放图未写字 → 'recipe'；纯文字、@演员出场或文字+本地附图 → 'prompt'
-  const effectiveStudioMode: 'prompt' | 'recipe' =
-    hasCoreSlots || (hasExtraRefs && !hasCastRefs && cleanPrompt.length < 2) ? 'recipe' : 'prompt'
+  // 统一工作台按内容自动推导底层生成协议（与 studioStore 提交口径一致）
+  const effectiveStudioMode: 'prompt' | 'recipe' = resolveEffectiveStudioMode({
+    hasCoreSlots,
+    hasExtraRefs,
+    hasCastRefs,
+    cleanPrompt,
+  })
 
   const activeProviderInfo =
     providers.find((p) => p.providerId === selectedProvider) ?? {
@@ -1558,8 +1627,8 @@ function StudioPage() {
   )
 
   const handleApplyHistoryRecipe = (item: GenerationHistoryItem, opts?: { silent?: boolean }) => {
-    if (item.snapshot?.sourceKind === 'kit') {
-      toast.info('角色设定 / 合影 / 表情包套件作品暂不支持套用或重绘，可设为参考图继续创作')
+    if (isWorkshopExclusiveJob(item)) {
+      toast.info('该工坊专属作品暂不支持在创作台整图套用或重绘，可设为参考图继续创作')
       return false
     }
     if (item.snapshot?.localEdit) {
@@ -1696,8 +1765,8 @@ function StudioPage() {
   )
 
   const handleRegenerateFromHistory = (item: GenerationHistoryItem) => {
-    if (item.snapshot?.sourceKind === 'kit') {
-      toast.info('角色设定 / 合影 / 表情包套件作品暂不支持套用或重绘，可设为参考图继续创作')
+    if (isWorkshopExclusiveJob(item)) {
+      toast.info('该工坊专属作品暂不支持在创作台整图套用或重绘，可设为参考图继续创作')
       return
     }
     if (item.snapshot?.localEdit) {
@@ -1771,7 +1840,7 @@ function StudioPage() {
     })
   }
 
-  const handleGenerate = (opts?: { textToImage?: boolean }) => {
+  const handleGenerate = (opts?: { textToImage?: boolean; promptOverride?: string }) => {
     if (!user) {
       openAuthModal('login')
       return
@@ -1813,16 +1882,24 @@ function StudioPage() {
       )
       return
     }
-    if (!hasAnyRef && cleanPrompt.length < 2) {
+    // 优先读取实时 promptOverride（避免 Ctrl/Cmd+Enter 在 160ms 防抖同步前读到旧闭包）
+    const liveRawPrompt = opts?.promptOverride ?? useStudioStore.getState().userPrompt ?? userPrompt
+    const liveCleanPrompt = liveRawPrompt.trim()
+    const liveMentionedCast =
+      opts?.promptOverride !== undefined
+        ? extractMentionedActors(liveRawPrompt, userCharacters, castLookOverrides)
+        : mentionedCast
+    const liveHasAnyRef = coreCount + extraImages.length + liveMentionedCast.length > 0
+    if (!liveHasAnyRef && liveCleanPrompt.length < 2) {
       toast.error('请输入画面描述，或在下方选择 / 上传至少 1 张参考图')
       return
     }
-    const castRefsPayload = toCastReferenceInputs(mentionedCast)
-    for (const m of mentionedCast) {
+    const castRefsPayload = toCastReferenceInputs(liveMentionedCast)
+    for (const m of liveMentionedCast) {
       recordRecentActorUse(m.character.id)
     }
     const genOpts = {
-      ...opts,
+      ...(opts?.textToImage !== undefined ? { textToImage: opts.textToImage } : {}),
       ...(effectiveBatch > 1 ? { batchCount: effectiveBatch } : {}),
       ...(supportsTransparentBackground && transparentBackground
         ? { transparentBackground: true }
@@ -1838,7 +1915,7 @@ function StudioPage() {
       entranceStartedRef.current = true
       setStageResumeTick((n) => n + 1)
       playSpriteSelect(selectedProvider)
-      void startGeneration(cleanPrompt, genOpts)
+      void startGeneration(liveCleanPrompt, genOpts)
       return
     }
     if (showFailedStage) {
@@ -1864,7 +1941,7 @@ function StudioPage() {
         : null
     unlockStudioAudio()
     setShutterTick((n) => n + 1)
-    void startGeneration(cleanPrompt, genOpts)
+    void startGeneration(liveCleanPrompt, genOpts)
   }
 
   const styleCatalog = useMemo(() => getEffectiveStyleCatalog(platform), [platform])

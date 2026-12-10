@@ -684,7 +684,7 @@ export function createUserAssetApi(payload: {
 
 export function updateUserAssetApi(
   id: string,
-  payload: { title: string }
+  payload: { title?: string; dimension?: UserAssetDimension }
 ): Promise<{ asset: UserAssetDTO | null }> {
   return requestJson(`/api/assets/${encodeURIComponent(id)}`, {
     method: 'PATCH',

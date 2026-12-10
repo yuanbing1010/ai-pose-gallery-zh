@@ -66,8 +66,19 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [loadError, setLoadError] = useState(false)
+  const [reloadTick, setReloadTick] = useState(0)
   const [previewItem, setPreviewItem] = useState<GalleryItemDTO | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+
+  const [prevDrawerUserId, setPrevDrawerUserId] = useState<string | null>(userId)
+  if (userId !== prevDrawerUserId) {
+    setPrevDrawerUserId(userId)
+    setItems([])
+    setTotal(0)
+    setPreviewItem(null)
+    setLoadError(false)
+  }
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(searchInput.trim()), 260)
@@ -84,6 +95,7 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
     let active = true
     const timer = window.setTimeout(() => {
       setLoading(true)
+      setLoadError(false)
       const req =
         kind === 'bookmarks'
           ? fetchMyGalleryBookmarksApi(24, 0)
@@ -104,6 +116,7 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
           if (!active || reqSeq !== reqSeqRef.current) return
           setItems([])
           setTotal(0)
+          setLoadError(true)
         })
         .finally(() => {
           if (active && reqSeq === reqSeqRef.current) setLoading(false)
@@ -113,7 +126,7 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
       active = false
       window.clearTimeout(timer)
     }
-  }, [open, kind, debouncedQuery, bookmarkUserId])
+  }, [open, kind, debouncedQuery, bookmarkUserId, reloadTick])
 
   const visibleItems = useMemo(() => {
     if (kind !== 'bookmarks') return items
@@ -461,6 +474,21 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
                   <LoaderCircleIcon className="size-5 animate-spin text-[#E5A918]" />
                   <span>{kind === 'bookmarks' ? '正在加载收藏…' : '正在加载画廊…'}</span>
+                </div>
+              ) : loadError ? (
+                <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
+                  <ImagesIcon className="size-7 text-muted-foreground/60" />
+                  <div className="text-sm font-bold text-foreground">加载画廊失败</div>
+                  <p className="text-xs text-muted-foreground">网络波动，请点击重试</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setReloadTick((n) => n + 1)}
+                    className="rounded-full text-xs"
+                  >
+                    重新加载
+                  </Button>
                 </div>
               ) : visibleItems.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">

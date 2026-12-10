@@ -34,6 +34,7 @@ import {
   clampStickerCaptionCoord,
   DEFAULT_CAPTION_COORD,
   normalizeCaptionHex,
+  renderStickerTileCanvas,
   resolveCaptionPalette,
   resolveStickerCaptionLayout,
   STICKER_CAPTION_FONTS,
@@ -176,23 +177,30 @@ export function StickerResultWorkbench({
     dragRef.current = null
   }, [scopeSig])
 
-  const activeGifTiles = useMemo(
-    () => tiles.filter((_, idx) => !gifExcludedIndices.includes(idx)),
+  const activeGifEntries = useMemo(
+    () =>
+      tiles
+        .map((tile, idx) => ({ tile, idx }))
+        .filter(({ idx }) => !gifExcludedIndices.includes(idx)),
     [tiles, gifExcludedIndices]
   )
+  const activeGifTiles = useMemo(() => activeGifEntries.map((e) => e.tile), [activeGifEntries])
 
   useEffect(() => {
-    if (!gifPanelOpen || !gifPlaying || activeGifTiles.length <= 1) return
+    if (!gifPanelOpen || !gifPlaying || activeGifEntries.length <= 1) return
     const intervalMs = Math.max(60, Math.round(1000 / Math.max(1, Math.min(20, gifFps))))
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
       setGifFrameTick((n) => n + 1)
     }, intervalMs)
     return () => window.clearInterval(timer)
-  }, [activeGifTiles.length, gifFps, gifPanelOpen, gifPlaying])
+  }, [activeGifEntries.length, gifFps, gifPanelOpen, gifPlaying])
 
-  const currentGifPreviewTile =
-    activeGifTiles.length > 0 ? activeGifTiles[gifFrameTick % activeGifTiles.length] ?? null : null
+  const currentGifPreviewEntry =
+    activeGifEntries.length > 0
+      ? activeGifEntries[gifFrameTick % activeGifEntries.length] ?? null
+      : null
+  const currentGifPreviewTile = currentGifPreviewEntry?.tile ?? null
 
   const toggleGifFrame = (idx: number) => {
     setGifExcludedIndices((prev) => {
@@ -206,29 +214,60 @@ export function StickerResultWorkbench({
   }
 
   const handleExportAnimatedGif = () => {
-    if (exportingGif || activeGifTiles.length === 0) return
+    if (exportingGif || activeGifEntries.length === 0) return
     setExportingGif(true)
-    try {
-      const blob = encodeCanvasesToGifBlob(
-        activeGifTiles.map((t) => t.baseCanvas),
-        { fps: gifFps, transparent: removeBg, maxSide: 420 }
-      )
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = downloadFileName(title || 'sticker-loop', '', 'gif')
-      a.rel = 'noopener'
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
-      playInkStamp()
-      toast.success(`已导出循环动图 GIF（${activeGifTiles.length} 帧 · ${gifFps} FPS）`)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'GIF 编码失败')
-    } finally {
-      setExportingGif(false)
-    }
+    // 先让浏览器绘制「编码中…」按钮状态，并分帧让出主线程避免移动端导出 GIF 卡死界面
+    window.requestAnimationFrame(() => {
+      void (async () => {
+        const tempCanvases: HTMLCanvasElement[] = []
+        try {
+          const frameCanvases: HTMLCanvasElement[] = []
+          for (let i = 0; i < activeGifEntries.length; i++) {
+            const { tile, idx } = activeGifEntries[i]!
+            const caption = (stickerCells[idx]?.caption ?? '').trim()
+            const canvas = renderStickerTileCanvas({
+              tile,
+              caption,
+              style: captionStyle,
+              font: captionFont,
+              color: normalizedColor,
+              scale: captionScale,
+              coord: captionPositions[idx] ?? DEFAULT_CAPTION_COORD,
+            })
+            if (canvas !== tile.baseCanvas) tempCanvases.push(canvas)
+            frameCanvases.push(canvas)
+            if (i % 2 === 1) {
+              await new Promise<void>((r) => window.setTimeout(r, 0))
+            }
+          }
+          await new Promise<void>((r) => window.setTimeout(r, 0))
+          const blob = encodeCanvasesToGifBlob(frameCanvases, {
+            fps: gifFps,
+            transparent: removeBg,
+            maxSide: 420,
+          })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          a.href = url
+          a.download = downloadFileName(title || 'sticker-loop', '', 'gif')
+          a.rel = 'noopener'
+          document.body.appendChild(a)
+          a.click()
+          a.remove()
+          window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+          playInkStamp()
+          toast.success(`已导出循环动图 GIF（${activeGifEntries.length} 帧 · ${gifFps} FPS）`)
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'GIF 编码失败')
+        } finally {
+          for (const c of tempCanvases) {
+            c.width = 0
+            c.height = 0
+          }
+          setExportingGif(false)
+        }
+      })()
+    })
   }
 
   const normalizedColor = normalizeCaptionHex(captionColor)
@@ -624,15 +663,65 @@ export function StickerResultWorkbench({
         <div className="grid grid-cols-1 gap-4 rounded-2xl border border-[#E5A918]/45 bg-card/90 p-4 shadow-xs sm:grid-cols-12">
           <div className="flex flex-col items-center justify-center gap-2.5 sm:col-span-5">
             <div
-              className="relative flex aspect-square w-full max-w-[220px] items-center justify-center overflow-hidden rounded-2xl border border-border/80 p-3"
+              className="relative flex aspect-square w-full max-w-[220px] items-center justify-center overflow-hidden rounded-2xl border border-border/80 [container-type:inline-size]"
               style={removeBg ? CHECKERBOARD_STYLE : undefined}
             >
-              {currentGifPreviewTile ? (
-                <img
-                  src={currentGifPreviewTile.dataUrl}
-                  alt="GIF 动图预览"
-                  className="max-h-full max-w-full object-contain"
-                />
+              {currentGifPreviewTile && currentGifPreviewEntry ? (
+                <>
+                  <img
+                    src={currentGifPreviewTile.dataUrl}
+                    alt="GIF 动图预览"
+                    className="size-full object-contain"
+                  />
+                  {(() => {
+                    const previewIdx = currentGifPreviewEntry.idx
+                    const previewCaption = (stickerCells[previewIdx]?.caption ?? '').trim()
+                    const previewLayout = captionLayouts[previewIdx]
+                    if (captionStyle === 'none' || !previewCaption || !previewLayout) return null
+                    const coord = clampStickerCaptionCoord(
+                      captionPositions[previewIdx] ?? DEFAULT_CAPTION_COORD,
+                      previewLayout.bounds
+                    )
+                    const previewCaptionStyle: CSSProperties =
+                      captionStyle === 'badge'
+                        ? {
+                            left: `${coord.x * 100}%`,
+                            top: `${coord.y * 100}%`,
+                            fontFamily: fontSpec.family,
+                            fontWeight: fontSpec.weight,
+                            fontSize: `calc(${previewLayout.fontSizeRatio} * 100cqw)`,
+                            lineHeight: 1.05,
+                            backgroundColor: palette.badgeBg,
+                            color: palette.badgeText,
+                            borderColor: palette.badgeBorder,
+                            borderWidth: 'calc(0.01 * 100cqw)',
+                            borderStyle: 'solid',
+                            padding: `calc(${previewLayout.fontSizeRatio * 0.26} * 100cqw) calc(${previewLayout.fontSizeRatio * 0.55} * 100cqw)`,
+                            borderRadius: '9999px',
+                          }
+                        : {
+                            left: `${coord.x * 100}%`,
+                            top: `${coord.y * 100}%`,
+                            fontFamily: fontSpec.family,
+                            fontWeight: fontSpec.weight,
+                            fontSize: `calc(${previewLayout.fontSizeRatio} * 100cqw)`,
+                            lineHeight: 1.05,
+                            color: palette.hex,
+                            WebkitTextStroke: `calc(${previewLayout.strokeRatio} * 100cqw) ${palette.outline}`,
+                            paintOrder: 'stroke fill',
+                            filter: 'drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28))',
+                          }
+                    return (
+                      <div
+                        aria-hidden="true"
+                        style={previewCaptionStyle}
+                        className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap select-none"
+                      >
+                        {previewCaption}
+                      </div>
+                    )
+                  })()}
+                </>
               ) : null}
               <span className="pointer-events-none absolute top-2 left-2 rounded-full bg-background/88 px-2 py-0.5 font-mono text-xs font-semibold text-foreground backdrop-blur-xs">
                 {(gifFrameTick % Math.max(1, activeGifTiles.length)) + 1}/{activeGifTiles.length}
@@ -652,7 +741,7 @@ export function StickerResultWorkbench({
                 size="sm"
                 disabled={exportingGif || activeGifTiles.length === 0}
                 onClick={handleExportAnimatedGif}
-                className="h-7 rounded-full border-0 skin-accent-btn px-3.5 text-xs font-bold"
+                className="h-7 rounded-full border-0 bg-foreground px-3.5 text-xs font-bold text-background hover:opacity-90"
               >
                 <DownloadIcon className="size-3.5" />
                 <span>{exportingGif ? '编码中…' : '导出 GIF 动图'}</span>
@@ -697,7 +786,7 @@ export function StickerResultWorkbench({
                           toggleGifFrame(idx)
                         }}
                         className={cn(
-                          'relative size-12 cursor-pointer overflow-hidden rounded-xl border p-1 transition-all',
+                          'relative size-12 cursor-pointer overflow-hidden rounded-xl border p-1 transition-[border-color,opacity,filter]',
                           included
                             ? 'border-[#E5A918]/75 bg-card opacity-100'
                             : 'border-border/70 bg-secondary/40 opacity-35 grayscale'
@@ -871,7 +960,7 @@ export function StickerResultWorkbench({
                     style={removeBg ? CHECKERBOARD_STYLE : undefined}
                     className={cn(
                       'relative aspect-square w-full overflow-hidden select-none [container-type:inline-size]',
-                      !removeBg && 'bg-white'
+                      !removeBg && 'bg-[#F5F2EB] dark:bg-[#1C1B18]'
                     )}
                   >
                     <button

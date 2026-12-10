@@ -67,10 +67,11 @@ function formatTime(ts: number): string {
 }
 
 export function AccountModal() {
-  const { user, wechatLogin, accountModalOpen, accountModalTab, totalSucceededCount } =
+  const { user, wechatLogin, platform, accountModalOpen, accountModalTab, totalSucceededCount } =
     useStudioShallow((s) => ({
       user: s.user,
       wechatLogin: s.wechatLogin,
+      platform: s.platform,
       accountModalOpen: s.accountModalOpen,
       accountModalTab: s.accountModalTab,
       totalSucceededCount:
@@ -126,10 +127,9 @@ export function AccountModal() {
   }
 
   const isDialogOpen = accountModalOpen && Boolean(user)
-  const [prevDialogOpen, setPrevDialogOpen] = useState(isDialogOpen)
-  if (isDialogOpen !== prevDialogOpen) {
-    setPrevDialogOpen(isDialogOpen)
-    if (!isDialogOpen) {
+  useEffect(() => {
+    if (isDialogOpen) return
+    const timer = window.setTimeout(() => {
       setCode('')
       setCurrentPassword('')
       setNewPassword('')
@@ -139,8 +139,9 @@ export function AccountModal() {
       setShowConfirmPwd(false)
       setBindingWechat(false)
       setConfirmingUnbind(false)
-    }
-  }
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [isDialogOpen])
 
   useEffect(() => {
     if (!accountModalOpen || !userId) return
@@ -209,6 +210,7 @@ export function AccountModal() {
         streakMaxDays: prev?.streakMaxDays ?? 7,
         recentDates: [res.checkinDate, ...(prev?.recentDates || []).filter((d) => d !== res.checkinDate)],
       }))
+      window.dispatchEvent(new CustomEvent('castdeck:checkin-claimed'))
       await refreshBootstrap()
       toast.success(
         `签到成功，获得 +${res.credits.toLocaleString('zh-CN')} 积分（连续 ${res.streakDays} 天）`
@@ -384,7 +386,7 @@ export function AccountModal() {
                 </span>
               )}
             </DialogTitle>
-            <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#E5A918]/40 bg-[#E5A918]/12 px-3 py-1 font-mono text-xs font-bold text-[#7A5200] dark:text-[#E5A918]">
+            <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#E5A918]/40 bg-[#E5A918]/12 px-3 py-1 font-mono text-xs font-bold text-[#855B00] dark:text-[#E5A918]">
               <CoinsIcon className="size-3.5" />
               <span>{user.creditBalance.toLocaleString('zh-CN')} 积分</span>
             </div>
@@ -778,6 +780,69 @@ export function AccountModal() {
                 </Button>
               </div>
             </div>
+
+            {/* 免费获取积分引导：避免零积分用户陷入纯兑换码死胡同 */}
+            {((platform.dailyCheckinCredits ?? 0) > 0 ||
+              (platform.galleryPublishRewardCredits ?? 0) > 0 ||
+              (platform.firstCastRewardCredits ?? 0) > 0 ||
+              (platform.feedbackRewardCredits ?? 0) > 0) && (
+              <div className="space-y-2 rounded-xl border border-[#E5A918]/35 bg-[#E5A918]/8 p-3.5 text-xs">
+                <div className="font-semibold text-foreground">免费获取积分途径</div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {(platform.dailyCheckinCredits ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => openAccountModal('overview')}
+                      className="flex cursor-pointer items-center justify-between rounded-lg border border-border/80 bg-card px-2.5 py-2 text-left transition-colors hover:border-[#855B00]/50"
+                    >
+                      <span className="font-medium text-foreground">每日签到领积分</span>
+                      <span className="font-mono font-bold text-[#855B00] dark:text-[#F5C443]">
+                        +{platform.dailyCheckinCredits}
+                      </span>
+                    </button>
+                  )}
+                  {(platform.galleryPublishRewardCredits ?? 0) > 0 && (
+                    <Link
+                      to="/works"
+                      onClick={closeAccountModal}
+                      className="flex items-center justify-between rounded-lg border border-border/80 bg-card px-2.5 py-2 transition-colors hover:border-[#855B00]/50"
+                    >
+                      <span className="font-medium text-foreground">投稿画廊过审</span>
+                      <span className="font-mono font-bold text-[#855B00] dark:text-[#F5C443]">
+                        +{platform.galleryPublishRewardCredits}
+                      </span>
+                    </Link>
+                  )}
+                  {(platform.firstCastRewardCredits ?? 0) > 0 && (
+                    <Link
+                      to="/cast"
+                      onClick={closeAccountModal}
+                      className="flex items-center justify-between rounded-lg border border-border/80 bg-card px-2.5 py-2 transition-colors hover:border-[#855B00]/50"
+                    >
+                      <span className="font-medium text-foreground">创建首张演员卡</span>
+                      <span className="font-mono font-bold text-[#855B00] dark:text-[#F5C443]">
+                        +{platform.firstCastRewardCredits}
+                      </span>
+                    </Link>
+                  )}
+                  {(platform.feedbackRewardCredits ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeAccountModal()
+                        window.dispatchEvent(new CustomEvent('castdeck-open-feedback'))
+                      }}
+                      className="flex cursor-pointer items-center justify-between rounded-lg border border-border/80 bg-card px-2.5 py-2 text-left transition-colors hover:border-[#855B00]/50"
+                    >
+                      <span className="font-medium text-foreground">通知中心提反馈</span>
+                      <span className="font-mono font-bold text-[#855B00] dark:text-[#F5C443]">
+                        +{platform.feedbackRewardCredits}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </form>
         )}
 
@@ -923,7 +988,7 @@ export function AccountModal() {
                   </div>
 
                   {user.wechatBound && !hasPassword && (
-                    <div className="mt-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-300">
+                    <div className="mt-2.5 rounded-lg border border-[#E5A918]/40 bg-[#E5A918]/12 px-2.5 py-1.5 text-xs text-[#855B00] dark:text-[#F5C443]">
                       解绑微信前请先在下方设置账号登录密码，以免解绑后无法登录。
                     </div>
                   )}

@@ -373,7 +373,7 @@ export function OpticalSplitCurtain({
         }}
         className={cn(
           'relative h-[220px] w-full cursor-ew-resize touch-pan-y overflow-hidden rounded-[14px] border border-border/70 select-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:outline-none sm:h-[260px]',
-          backdropTone === 'neutral' ? 'bg-secondary/75 dark:bg-[#161513]' : 'bg-white',
+          backdropTone === 'neutral' ? 'bg-secondary/75 dark:bg-[#161513]' : 'bg-card',
           viewportClassName
         )}
       >
