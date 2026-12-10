@@ -325,7 +325,7 @@ generationRoutes.get('/:id', async (c) => {
   if (!row) {
     return c.json({ error: { message: '生成记录不存在' } }, 404)
   }
-  if (row.user_id !== user.id && user.role !== 'admin') {
+  if (row.user_id !== user.id && c.get('adminUser')?.role !== 'admin') {
     return c.json({ error: { message: '无权查看该记录' } }, 403)
   }
 
@@ -349,7 +349,7 @@ generationRoutes.post('/:id/cancel', async (c) => {
   const id = c.req.param('id')
   const res = await cancelQueuedJobViaCoordinator(c.env, {
     jobId: id,
-    expectedUserId: user.role === 'admin' ? undefined : user.id,
+    expectedUserId: c.get('adminUser')?.role === 'admin' ? undefined : user.id,
     reason: '用户已取消排队，积分已全额退还',
     ledgerNote: '用户取消排队退还',
   })
@@ -388,7 +388,7 @@ generationRoutes.delete('/:id', async (c) => {
   if (!row) {
     return c.json({ error: { message: '生成记录不存在' } }, 404)
   }
-  if (row.user_id !== user.id && user.role !== 'admin') {
+  if (row.user_id !== user.id && c.get('adminUser')?.role !== 'admin') {
     return c.json({ error: { message: '无权删除该记录' } }, 403)
   }
   if (row.status === 'processing' || row.status === 'queued') {
@@ -438,6 +438,12 @@ generationRoutes.post('/', async (c) => {
   }
 
   const platform = await getPlatformConfig(c.env.DB)
+  if (platform.maintenanceMode && user.role !== 'admin' && c.get('adminUser')?.role !== 'admin') {
+    return c.json(
+      { error: { message: platform.maintenanceMessage?.trim() || '系统正在维护中，暂时停止生成服务' } },
+      503
+    )
+  }
 
   // 服务端实时编译角色设定 / 表情包 / 灵感拆图 / 4K 超分 / 透明抠图 / 图内翻译模板，前端不暴露内部提示词
   const rawKitPayload = body.kitPayload

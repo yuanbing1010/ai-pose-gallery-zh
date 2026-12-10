@@ -284,6 +284,9 @@ export function AdminProvidersTab({
   const [channelDialogOpen, setChannelDialogOpen] = useState(false)
   const [channelForm, setChannelForm] = useState<ChannelFormState | null>(null)
   const [savingChannel, setSavingChannel] = useState(false)
+  const [togglingProfileId, setTogglingProfileId] = useState<string | null>(null)
+  const [togglingChannelId, setTogglingChannelId] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState('')
   const [prevInitialProvider, setPrevInitialProvider] = useState(initialProvider)
 
   if (initialProvider !== prevInitialProvider) {
@@ -295,6 +298,7 @@ export function AdminProvidersTab({
 
   const loadData = useCallback(async () => {
     onLoadingChange(true)
+    setLoadError('')
     try {
       const [pRes, sRes] = await Promise.all([
         fetchAdminProvidersApi(),
@@ -319,7 +323,9 @@ export function AdminProvidersTab({
         })
       )
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载画笔档位与路由配置失败')
+      const msg = err instanceof Error ? err.message : '加载画笔档位与路由配置失败'
+      setLoadError(msg)
+      toast.error(msg)
     } finally {
       onLoadingChange(false)
     }
@@ -558,14 +564,31 @@ export function AdminProvidersTab({
   }
 
   const handleToggleProfileEnabled = async (prof: ModelProfileDTO) => {
-    try {
-      const res = await updateAdminProfileApi(prof.id, { enabled: !prof.enabled })
-      setSlots(res.slots)
-      await onRefreshBootstrap()
-      toast.success(!prof.enabled ? `已开放画笔「${prof.displayName}」` : `已停用画笔「${prof.displayName}」`)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '操作失败')
+    if (togglingProfileId === prof.id) return
+    const exec = async () => {
+      setTogglingProfileId(prof.id)
+      try {
+        const res = await updateAdminProfileApi(prof.id, { enabled: !prof.enabled })
+        setSlots(res.slots)
+        await onRefreshBootstrap()
+        toast.success(!prof.enabled ? `已开放画笔「${prof.displayName}」` : `已停用画笔「${prof.displayName}」`)
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '操作失败')
+      } finally {
+        setTogglingProfileId(null)
+      }
     }
+    if (prof.enabled) {
+      onConfirm({
+        title: `停用画笔「${prof.displayName}」？`,
+        description: '停用后前台用户将无法再选用此画笔发起新任务，已提交任务不受影响。确认停用？',
+        confirmLabel: '确认停用',
+        destructive: true,
+        run: exec,
+      })
+      return
+    }
+    await exec()
   }
 
   const handleSetDefaultProfile = async (prof: ModelProfileDTO) => {
@@ -734,6 +757,12 @@ export function AdminProvidersTab({
           enabled: Boolean(nextUnusedSup?.enabled && nextUnusedSup?.hasApiKey),
           model: nextModelPair.model,
           customModel: nextModelPair.customModel,
+          params: nextSetup?.endpointMode
+            ? ({
+                ...DEFAULT_PROVIDER_PARAMS[channelForm.providerId],
+                endpointMode: nextSetup.endpointMode,
+              } as ChannelFormState['params'])
+            : channelForm.params,
         })
         toast.success('渠道已添加，可继续选择下一个供应商')
       } else {
@@ -748,14 +777,36 @@ export function AdminProvidersTab({
   }
 
   const handleToggleChannelEnabled = async (ch: ProviderChannelDTO) => {
-    try {
-      const res = await updateAdminChannelApi(ch.id, { enabled: !ch.enabled })
-      setSlots(res.slots)
-      await onRefreshBootstrap()
-      toast.success(!ch.enabled ? `已启用渠道「${ch.name}」` : `已停用渠道「${ch.name}」`)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '操作失败')
+    if (togglingChannelId === ch.id) return
+    const exec = async () => {
+      setTogglingChannelId(ch.id)
+      try {
+        const res = await updateAdminChannelApi(ch.id, { enabled: !ch.enabled })
+        setSlots(res.slots)
+        await onRefreshBootstrap()
+        toast.success(!ch.enabled ? `已启用渠道「${ch.name}」` : `已停用渠道「${ch.name}」`)
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '操作失败')
+      } finally {
+        setTogglingChannelId(null)
+      }
     }
+    if (ch.enabled) {
+      const otherReady = (activeProfile?.channels || []).filter(
+        (c) => c.id !== ch.id && c.enabled && c.supplierEnabled && c.supplierHasKey
+      ).length
+      if (otherReady === 0) {
+        onConfirm({
+          title: `停用最后一条可用渠道「${ch.name}」？`,
+          description: '当前画笔档位下没有其他可用路由渠道，停用后该画笔将暂时无法出图。确认停用？',
+          confirmLabel: '确认停用',
+          destructive: true,
+          run: exec,
+        })
+        return
+      }
+    }
+    await exec()
   }
 
   const handleDeleteChannel = (ch: ProviderChannelDTO) => {
@@ -777,9 +828,18 @@ export function AdminProvidersTab({
     return (
       <div className="space-y-6">
         <AdminPageHeader
+          eyebrow="SECTION 06 // BRUSH PROFILES & ROUTING"
           title="画笔档位、分辨率定价与路由调度"
-          description="正在同步画笔档位与渠道路由信息…"
+          description={loadError ? '加载画笔档位与渠道路由信息失败。' : '正在同步画笔档位与渠道路由信息…'}
         />
+        {loadError && (
+          <div className="flex items-center justify-between gap-3 border border-red-500/50 bg-red-500/5 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+            <span>{loadError}</span>
+            <Button type="button" size="sm" variant="outline" className={ADMIN_BTN_CLS} onClick={() => void loadData()}>
+              重试加载
+            </Button>
+          </div>
+        )}
       </div>
     )
   }
@@ -792,7 +852,7 @@ export function AdminProvidersTab({
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="SECTION 04 // BRUSH PROFILES & ROUTING"
+        eyebrow="SECTION 06 // BRUSH PROFILES & ROUTING"
         title="画笔档位、分辨率定价与路由调度"
         description="每位画师家族下可开放多支画笔（建议用直白中文命名与简短特点词，如 GPT Sunburst 设为「稳绘精修 · 画得稳」、Flare 设为「疾速草图 · 画得快」），分别配置分辨率开关与积分价格；每支画笔内部独立挂载多条官方/中转站渠道做容灾调度。"
       />
@@ -889,7 +949,7 @@ export function AdminProvidersTab({
       {/* 全局生图参考传输策略 */}
       <AdminPanel
         title="全局生图参考传输策略"
-        subtitle="设置向游上游 AI 厂商传递姿势/服装/人像参考图的协议方式，以及多参考图三合一拼图附加策略。"
+        subtitle="设置向上游 AI 厂商传递姿势/服装/人像参考图的协议方式，以及多参考图三合一拼图附加策略。"
       >
         <div className="grid gap-4 sm:grid-cols-2">
           <AdminField label="全局参考图传参方式">

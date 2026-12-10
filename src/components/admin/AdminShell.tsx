@@ -106,12 +106,25 @@ export function AdminShell({
         !cmdOpen
       ) {
         e.preventDefault()
-        onRefresh()
+        if (onBeforeLeave) {
+          onBeforeLeave(onRefresh)
+        } else {
+          onRefresh()
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onRefresh, loading, cmdOpen])
+  }, [onRefresh, onBeforeLeave, loading, cmdOpen])
+
+  const handleGuardedRefresh = () => {
+    if (!onRefresh) return
+    if (onBeforeLeave) {
+      onBeforeLeave(onRefresh)
+    } else {
+      onRefresh()
+    }
+  }
 
   const handleNavClick = (tabId: AdminTab) => {
     setMobileMenuOpen(false)
@@ -350,7 +363,7 @@ export function AdminShell({
             {onRefresh && (
               <button
                 type="button"
-                onClick={onRefresh}
+                onClick={handleGuardedRefresh}
                 disabled={loading}
                 title="刷新当前模块 (快捷键 R)"
                 className="inline-flex h-8 items-center gap-1.5 border border-zinc-300 px-2.5 font-mono transition-colors hover:border-zinc-950 disabled:opacity-60 dark:border-zinc-700 dark:hover:border-zinc-200"
@@ -376,7 +389,7 @@ export function AdminShell({
         onOpenChange={setCmdOpen}
         activeTab={activeTab}
         onSelectTab={handleNavClick}
-        onRefresh={onRefresh}
+        onRefresh={onRefresh ? handleGuardedRefresh : undefined}
         onQuickCreateUser={onQuickCreateUser}
         onGoFrontend={handleGoFrontend}
         onLogout={() => void handleLogout()}

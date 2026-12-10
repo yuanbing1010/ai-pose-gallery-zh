@@ -36,6 +36,7 @@ import {
   updateAdminSettingsApi,
 } from '@/lib/adminApiClient'
 import { toast } from '@/lib/notifications'
+import { toPrivateThumbUrl } from '@/lib/recipeImages'
 import type {
   PlatformConfig,
   ReferenceDescriptionDTO,
@@ -100,13 +101,22 @@ const DESC_PROMPT_FIELDS: ReadonlyArray<{
   { key: 'extraDescribePrompt', label: '附加参考图转文字指令提示词', defaultValue: DEFAULT_EXTRA_DESCRIBE_PROMPT },
 ]
 
-function resolveAdminPreviewSrc(previewPath: string): string | null {
+function resolveAdminPreviewSrc(previewPath: string): { thumb: string; fallback: string } | null {
   const trimmed = previewPath.trim()
   if (!trimmed) return null
   if (trimmed.startsWith('uploads/')) {
-    return `/api/admin/reference-descriptions/preview?key=${encodeURIComponent(trimmed)}`
+    const url = `/api/admin/reference-descriptions/preview?key=${encodeURIComponent(trimmed)}`
+    return { thumb: url, fallback: url }
   }
-  return referenceImageUrl(trimmed)
+  const fullUrl = referenceImageUrl(trimmed)
+  if (fullUrl.startsWith('/api/files/')) {
+    return { thumb: toPrivateThumbUrl(fullUrl), fallback: fullUrl }
+  }
+  if (trimmed.startsWith('img/')) {
+    const thumbPath = trimmed.replace(/^img\//, 'thumbs/').replace(/\.(png|jpe?g|webp)$/i, '.webp')
+    return { thumb: referenceImageUrl(thumbPath), fallback: fullUrl }
+  }
+  return { thumb: fullUrl, fallback: fullUrl }
 }
 
 export function AdminDescriptionsTab({
@@ -124,6 +134,7 @@ export function AdminDescriptionsTab({
   const [suppliers, setSuppliers] = useState<SupplierDTO[]>([])
   const [manualVisionModel, setManualVisionModel] = useState(false)
   const [savingConfig, setSavingConfig] = useState(false)
+  const [configLoadError, setConfigLoadError] = useState('')
 
   const [items, setItems] = useState<ReferenceDescriptionDTO[]>([])
   const [total, setTotal] = useState(0)
@@ -181,6 +192,7 @@ export function AdminDescriptionsTab({
 
   const loadConfig = useCallback(async () => {
     onLoadingChange(true)
+    setConfigLoadError('')
     try {
       const [settingsRes, suppliersRes] = await Promise.all([
         fetchAdminSettingsApi(),
@@ -192,7 +204,9 @@ export function AdminDescriptionsTab({
       setSavedVisionJson(JSON.stringify(mergedVision))
       setSuppliers(suppliersRes.suppliers || [])
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载图转文配置失败')
+      const msg = err instanceof Error ? err.message : '加载图转文配置失败'
+      setConfigLoadError(msg)
+      toast.error(msg)
     } finally {
       onLoadingChange(false)
     }
@@ -239,7 +253,10 @@ export function AdminDescriptionsTab({
   }, [isDirty, onDirtyChange])
 
   const handleSaveConfig = async () => {
-    if (!platformCfg) return
+    if (!platformCfg) {
+      toast.error('配置尚未加载完成，请先重试加载后再保存')
+      return
+    }
     if (!visionCfg.model.trim()) {
       toast.error('请填写视觉转译模型 ID（如 gemini-4-hydrogen）')
       return
@@ -362,14 +379,23 @@ export function AdminDescriptionsTab({
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="SECTION 09 // IMAGE-TO-TEXT CACHE"
+        eyebrow="SECTION 11 // IMAGE-TO-TEXT CACHE"
         title="图转文生图与描述库"
         description="开启后，前台工作台将常驻「带图生图 / 图转文生图」切换开关：用户选择图转文生图时，将把姿势图、服装图、人像图及附加参考图转译为文字描述并执行纯文生图（适用于 GPT / Grok / Gemini 自家协议渠道，跳过 WaveSpeed 渠道）。同一张图仅转译一次，后续命中 D1 缓存直读。"
       />
 
+      {!platformCfg && configLoadError && (
+        <div className="flex items-center justify-between gap-3 border border-red-500/50 bg-red-500/5 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+          <span>图转文配置加载失败：{configLoadError}</span>
+          <Button type="button" size="sm" variant="outline" className={ADMIN_BTN_CLS} onClick={() => void loadConfig()}>
+            重试加载
+          </Button>
+        </div>
+      )}
+
       <AdminPanel
         title="视觉转译模型配置"
-        subtitle="优先复用「03. 供应商凭证」中的渠道 URL 与密钥，支持任意切换模型与转换提示词"
+        subtitle="优先复用「05. 供应商凭证」中的渠道 URL 与密钥，支持任意切换模型与转换提示词"
         headerRight={
           <div className="flex flex-wrap items-center gap-2">
             {isDirty && <AdminBadge tone="warning">配置待保存</AdminBadge>}
@@ -673,10 +699,15 @@ export function AdminDescriptionsTab({
                   <div className="aspect-[3/4] w-[88px] overflow-hidden border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900">
                     {imgSrc ? (
                       <img
-                        src={imgSrc}
+                        src={imgSrc.thumb}
                         alt={item.sourceLabel || item.kind}
                         className="size-full object-contain"
                         loading="lazy"
+                        onError={(e) => {
+                          if (imgSrc.fallback && e.currentTarget.src !== imgSrc.fallback) {
+                            e.currentTarget.src = imgSrc.fallback
+                          }
+                        }}
                       />
                     ) : (
                       <div className="flex size-full items-center justify-center text-zinc-400">

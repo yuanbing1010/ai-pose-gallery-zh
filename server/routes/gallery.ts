@@ -204,8 +204,14 @@ galleryRoutes.get('/media/:filename', async (c) => {
 
   const headers = new Headers()
   obj.writeHttpMetadata(headers)
+  const contentType = (headers.get('Content-Type') || 'image/webp').toLowerCase()
   if (!headers.has('Content-Type')) {
     headers.set('Content-Type', 'image/webp')
+  }
+  if (contentType.includes('svg')) {
+    // 兜底防御：公共画廊介质严禁执行 SVG 同源脚本
+    headers.set('Content-Security-Policy', "sandbox; default-src 'none'")
+    headers.set('Content-Disposition', 'attachment')
   }
   headers.set('ETag', obj.httpEtag)
   headers.set('Cache-Control', 'public, max-age=31536000, immutable')
@@ -280,8 +286,7 @@ async function attachViewerInteractions(
 
 async function isAuthorizedIngestRequest(c: Context<AppEnv>): Promise<boolean> {
   const adminUser = c.get('adminUser')
-  const user = c.get('user')
-  if (adminUser?.role === 'admin' || user?.role === 'admin') return true
+  if (adminUser?.role === 'admin') return true
   const authHeader = c.req.header('authorization') || ''
   const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
     ? authHeader.slice(7).trim()
@@ -1139,16 +1144,27 @@ promptGalleryRoutes.post('/publish', requireAuth, async (c) => {
   if (!sourceObj || !sourceObj.body) {
     return c.json({ error: { message: '云端原图不存在或已过期，无法分享' } }, 404)
   }
-  const mime =
+  const rawMime =
     sourceObj.httpMetadata?.contentType ||
     job.result_mime ||
     'image/png'
+  const mime = rawMime.split(';')[0]!.trim().toLowerCase()
+  if (
+    !/^image\/(png|jpeg|jpg|webp|gif)$/.test(mime) ||
+    job.result_r2_key.toLowerCase().endsWith('.svg')
+  ) {
+    return c.json(
+      { error: { message: '矢量 SVG 作品暂不支持直接投稿画廊，请先导出 PNG 图片后再分享' } },
+      400
+    )
+  }
+  const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : mime
   const extFromMime =
-    mime === 'image/jpeg'
+    normalizedMime === 'image/jpeg'
       ? 'jpg'
-      : mime === 'image/webp'
+      : normalizedMime === 'image/webp'
         ? 'webp'
-        : mime === 'image/gif'
+        : normalizedMime === 'image/gif'
           ? 'gif'
           : 'png'
   const keyExtMatch = job.result_r2_key.match(/\.(png|jpe?g|webp|gif)$/i)
@@ -1161,7 +1177,7 @@ promptGalleryRoutes.post('/publish', requireAuth, async (c) => {
   // 直接流式复制 R2 对象，避免把整张 4K 成图全量缓冲进 128MB Worker 内存
   const imageBytes = sourceObj.size || 0
   await c.env.BUCKET.put(publicR2Key, sourceObj.body, {
-    httpMetadata: { contentType: mime },
+    httpMetadata: { contentType: normalizedMime },
     customMetadata: {
       galleryItemId: itemId,
       authorUserId: user.id,

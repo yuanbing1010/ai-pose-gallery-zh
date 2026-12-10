@@ -20,6 +20,7 @@ import {
   reconcileAdminQueueApi,
   updateAdminSettingsApi,
 } from '@/lib/adminApiClient'
+import { ApiError } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
 import type {
   AdminQueueSnapshotDTO,
@@ -99,6 +100,7 @@ export function AdminQueueTab({
   const [reconciling, setReconciling] = useState(false)
   const [savingConfig, setSavingConfig] = useState(false)
   const pollingInFlightRef = useRef(false)
+  const consecutivePollErrorsRef = useRef(0)
 
   const loadSnapshot = useCallback(
     async (opts?: { syncConfig?: boolean; silent?: boolean }) => {
@@ -107,6 +109,7 @@ export function AdminQueueTab({
       if (!opts?.silent) onLoadingChange(true)
       try {
         const data = await fetchAdminQueueApi()
+        consecutivePollErrorsRef.current = 0
         setSnapshot(data)
         if (opts?.syncConfig) {
           const normalized = mergeGenerationQueueConfig(data.config)
@@ -114,7 +117,15 @@ export function AdminQueueTab({
           setSavedConfigJson(JSON.stringify(normalized))
         }
       } catch (err) {
-        if (!opts?.silent) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setAutoRefresh(false)
+        } else if (opts?.silent) {
+          consecutivePollErrorsRef.current += 1
+          if (consecutivePollErrorsRef.current >= 3) {
+            setAutoRefresh(false)
+            toast.error('队列自动刷新连续失败，已暂停自动轮询，请检查网络或重新刷新')
+          }
+        } else {
           toast.error(err instanceof Error ? err.message : '加载任务队列与并发状态失败')
         }
       } finally {
@@ -174,8 +185,12 @@ export function AdminQueueTab({
       confirmLabel: '取消排队并退积分',
       destructive: true,
       run: async () => {
-        await cancelAdminQueueJobApi(jobId)
-        toast.success(`已取消排队任务并全额退还 ${cost} 积分`)
+        const res = await cancelAdminQueueJobApi(jobId)
+        toast.success(
+          res.refunded
+            ? `已取消排队任务并全额退还 ${cost} 积分`
+            : '已取消排队任务（该任务未扣积分或此前已退款）'
+        )
         await loadSnapshot({ syncConfig: false })
       },
     })
@@ -188,8 +203,12 @@ export function AdminQueueTab({
       confirmLabel: '强制中止并退积分',
       destructive: true,
       run: async () => {
-        await cancelAdminQueueJobApi(jobId, { forceProcessing: true })
-        toast.success(`已强制中止任务并全额退还 ${cost} 积分`)
+        const res = await cancelAdminQueueJobApi(jobId, { forceProcessing: true })
+        toast.success(
+          res.refunded
+            ? `已强制中止任务并全额退还 ${cost} 积分`
+            : '已强制中止任务（该任务未扣积分或此前已退款）'
+        )
         await loadSnapshot({ syncConfig: false })
       },
     })
@@ -250,7 +269,7 @@ export function AdminQueueTab({
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="SECTION 11 // LIVE QUEUE & CONCURRENCY"
+        eyebrow="SECTION 13 // LIVE QUEUE & CONCURRENCY"
         title="任务队列与并发调度"
         description="实时监控全站正在执行的绘制任务、FIFO 等待队列及各画笔档位占用；支持动态调整全站/单模型/单用户并发度与超时规则。"
         actions={

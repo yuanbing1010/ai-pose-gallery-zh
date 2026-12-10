@@ -72,25 +72,28 @@ export function AdminRedeemTab({
   const [creatingCodes, setCreatingCodes] = useState(false)
   const [renderedAt, setRenderedAt] = useState(() => Date.now())
 
-  const loadData = useCallback(async () => {
-    onLoadingChange(true)
-    try {
-      const res = await fetchAdminRedeemCodesApi({
-        limit: PAGE_LIMIT,
-        offset,
-        filter: codeFilter,
-        q: appliedQuery.trim() || undefined,
-      })
-      setCodes(res.codes)
-      setTotal(res.total)
-      setCounts(res.counts)
-      setRenderedAt(Date.now())
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载兑换码失败')
-    } finally {
-      onLoadingChange(false)
-    }
-  }, [appliedQuery, codeFilter, offset, onLoadingChange])
+  const loadData = useCallback(
+    async (offsetOverride?: number) => {
+      onLoadingChange(true)
+      try {
+        const res = await fetchAdminRedeemCodesApi({
+          limit: PAGE_LIMIT,
+          offset: offsetOverride ?? offset,
+          filter: codeFilter,
+          q: appliedQuery.trim() || undefined,
+        })
+        setCodes(res.codes)
+        setTotal(res.total)
+        setCounts(res.counts)
+        setRenderedAt(Date.now())
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '加载兑换码失败')
+      } finally {
+        onLoadingChange(false)
+      }
+    },
+    [appliedQuery, codeFilter, offset, onLoadingChange]
+  )
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -153,7 +156,7 @@ export function AdminRedeemTab({
         // Ignore clipboard fallback
       }
       setOffset(0)
-      await loadData()
+      await loadData(0)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '生成失败')
     } finally {
@@ -455,9 +458,13 @@ export function AdminRedeemTab({
                         <button
                           type="button"
                           aria-label="复制兑换码"
-                          onClick={() => {
-                            void navigator.clipboard.writeText(c.code)
-                            toast.success(`已复制 ${c.code}`)
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(c.code)
+                              toast.success(`已复制 ${c.code}`)
+                            } catch {
+                              toast.error('复制失败，请手动复制')
+                            }
                           }}
                           className="text-zinc-400 transition-colors hover:text-zinc-950 dark:hover:text-white"
                         >

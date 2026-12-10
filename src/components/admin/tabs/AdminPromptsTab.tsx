@@ -82,6 +82,7 @@ export function AdminPromptsTab({
   const [platformCfg, setPlatformCfg] = useState<PlatformConfig | null>(null)
   const [savedPlatformJson, setSavedPlatformJson] = useState('')
   const [savingPlatform, setSavingPlatform] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [activePromptSection, setActivePromptSection] = useState<
     'recipe' | 'sheet' | 'stickers' | 'extract'
   >('recipe')
@@ -95,12 +96,15 @@ export function AdminPromptsTab({
 
   const loadData = useCallback(async () => {
     onLoadingChange(true)
+    setLoadError('')
     try {
       const res = await fetchAdminSettingsApi()
       setPlatformCfg(res.platform)
       setSavedPlatformJson(JSON.stringify(res.platform))
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载提示词模板配置失败')
+      const msg = err instanceof Error ? err.message : '加载提示词模板配置失败'
+      setLoadError(msg)
+      toast.error(msg)
     } finally {
       onLoadingChange(false)
     }
@@ -246,9 +250,18 @@ export function AdminPromptsTab({
     return (
       <div className="space-y-6">
         <AdminPageHeader
+          eyebrow="SECTION 09 // PROMPT TEMPLATES"
           title="提示词模板"
-          description="正在加载提示词模板与约束配置…"
+          description={loadError ? '加载提示词模板与约束配置失败。' : '正在加载提示词模板与约束配置…'}
         />
+        {loadError && (
+          <div className="flex items-center justify-between gap-3 border border-red-500/50 bg-red-500/5 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+            <span>{loadError}</span>
+            <Button type="button" size="sm" variant="outline" className={ADMIN_BTN_CLS} onClick={() => void loadData()}>
+              重试加载
+            </Button>
+          </div>
+        )}
       </div>
     )
   }
@@ -468,7 +481,7 @@ export function AdminPromptsTab({
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="SECTION 07 // PROMPT TEMPLATES"
+        eyebrow="SECTION 09 // PROMPT TEMPLATES"
         title="提示词模板"
         description="统一管理创作台、角色设定、表情包与逆向拆图的服务端提示词模板，修改保存后立即生效且不下发至前端。"
       />

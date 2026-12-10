@@ -66,12 +66,6 @@ export function adminLoginApi(payload: {
   })
 }
 
-export function adminSessionFromFrontendApi(): Promise<{ user: PublicUser }> {
-  return requestJson('/api/admin/session-from-frontend', {
-    method: 'POST',
-  })
-}
-
 export function adminLogoutApi(): Promise<{ ok: boolean }> {
   return requestJson('/api/admin/logout', {
     method: 'POST',

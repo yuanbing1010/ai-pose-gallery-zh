@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeftRightIcon,
   CheckCircle2Icon,
@@ -332,10 +333,17 @@ export function AdminGalleryTab({
   const [commentsRefreshTick, setCommentsRefreshTick] = useState(0)
   const commentsTopRef = useRef<HTMLDivElement | null>(null)
 
+  const queryClient = useQueryClient()
   const [localRefreshTick, setLocalRefreshTick] = useState(0)
   const triggerRefreshGallery = useCallback(() => {
     setLocalRefreshTick((n) => n + 1)
-  }, [])
+    void queryClient.invalidateQueries({ queryKey: ['gallery-public'] })
+    void queryClient.invalidateQueries({ queryKey: ['gallery-mine'] })
+    void queryClient.invalidateQueries({ queryKey: ['gallery-item-detail'] })
+    void queryClient.invalidateQueries({ queryKey: ['gallery-comments'] })
+    void queryClient.invalidateQueries({ queryKey: ['gallery', 'poses'] })
+    void queryClient.invalidateQueries({ queryKey: ['gallery', 'costumes'] })
+  }, [queryClient])
 
   const [xSourcesRefreshTick, setXSourcesRefreshTick] = useState(0)
   const triggerRefreshXSources = useCallback(() => {
@@ -780,30 +788,29 @@ export function AdminGalleryTab({
   }
 
   const handleToggleParsedRefImage = (img: { url: string; width?: number; height?: number }) => {
-    setImportRefImages((prev) => {
-      const exists = prev.some((r) => r.imageUrl === img.url)
-      if (exists) {
-        const next = prev.filter((r) => r.imageUrl !== img.url)
-        if (next.length === 0) setImportCreationKind('t2i')
-        return next
-      }
-      if (prev.length >= 4) {
-        toast.warning('单条作品最多添加 4 张参考原图')
-        return prev
-      }
-      setImportCreationKind('i2i_redraw')
-      return [
-        ...prev,
-        {
-          id: `ref-${Date.now()}-${prev.length}`,
-          previewUrl: img.url,
-          imageUrl: img.url,
-          width: img.width,
-          height: img.height,
-          label: prev.length === 0 ? '参考原图' : `参考图 ${prev.length + 1}`,
-        },
-      ]
-    })
+    const exists = importRefImages.some((r) => r.imageUrl === img.url)
+    if (exists) {
+      const next = importRefImages.filter((r) => r.imageUrl !== img.url)
+      setImportRefImages(next)
+      if (next.length === 0) setImportCreationKind('t2i')
+      return
+    }
+    if (importRefImages.length >= 4) {
+      toast.warning('单条作品最多添加 4 张参考原图')
+      return
+    }
+    setImportRefImages([
+      ...importRefImages,
+      {
+        id: `ref-${Date.now()}-${importRefImages.length}`,
+        previewUrl: img.url,
+        imageUrl: img.url,
+        width: img.width,
+        height: img.height,
+        label: importRefImages.length === 0 ? '参考原图' : `参考图 ${importRefImages.length + 1}`,
+      },
+    ])
+    setImportCreationKind('i2i_redraw')
   }
 
   const handleSwapResultAndFirstRef = () => {
@@ -1666,7 +1673,14 @@ export function AdminGalleryTab({
                     size="sm"
                     disabled={batchBusy}
                     className={cn(ADMIN_BTN_SM_CLS, 'bg-emerald-700 text-white hover:bg-emerald-800')}
-                    onClick={() => void handleBatchAction('publish', '已批量通过上架')}
+                    onClick={() =>
+                      onConfirm({
+                        title: `确认批量通过上架 ${selectedIds.length} 条作品？`,
+                        description: `即将把已勾选的 ${selectedIds.length} 条作品全部设为公开发布状态并立即展示在前台画廊。`,
+                        confirmLabel: '确认批量上架',
+                        run: () => handleBatchAction('publish', '已批量通过上架'),
+                      })
+                    }
                   >
                     <CheckCircle2Icon className="size-3.5" />
                     <span>批量通过上架</span>
@@ -1677,7 +1691,15 @@ export function AdminGalleryTab({
                     size="sm"
                     disabled={batchBusy}
                     className={ADMIN_BTN_SM_CLS}
-                    onClick={() => void handleBatchAction('hide', '已批量下架')}
+                    onClick={() =>
+                      onConfirm({
+                        title: `确认批量下架 ${selectedIds.length} 条作品？`,
+                        description: `即将把已勾选的 ${selectedIds.length} 条作品从前台画廊隐藏，后续可随时重新上架。`,
+                        confirmLabel: '确认批量下架',
+                        destructive: true,
+                        run: () => handleBatchAction('hide', '已批量下架'),
+                      })
+                    }
                   >
                     <EyeOffIcon className="size-3.5" />
                     <span>批量下架</span>
@@ -1826,7 +1848,7 @@ export function AdminGalleryTab({
                                   className="size-4 object-cover"
                                 />
                               ) : (
-                                <span className="flex size-4 items-center justify-center bg-zinc-900 font-mono text-[10px] font-bold text-white dark:bg-zinc-100 dark:text-zinc-950">
+                                <span className="flex size-4 items-center justify-center bg-zinc-900 font-mono text-xs font-bold text-white dark:bg-zinc-100 dark:text-zinc-950">
                                   {author.initial}
                                 </span>
                               )}
@@ -1857,7 +1879,7 @@ export function AdminGalleryTab({
                       {item.promptText && (
                         <p className="line-clamp-2 border-l-2 border-border pl-2 font-mono text-xs text-muted-foreground">
                           {item.promptSource === 'ai_inferred' && (
-                            <span className="mr-1.5 inline-block border border-border bg-muted px-1 py-0.5 text-[10px] font-sans font-semibold text-foreground/80">
+                            <span className="mr-1.5 inline-block border border-border bg-muted px-1 py-0.5 text-xs font-sans font-semibold text-foreground/80">
                               仅搜索索引
                             </span>
                           )}
@@ -2500,11 +2522,11 @@ export function AdminGalleryTab({
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
             <div className="flex flex-wrap items-center gap-5">
               <label className="flex items-center gap-2 text-xs">
-                <Switch checked={importPublishNow} onCheckedChange={setImportPublishNow} />
+                <Switch className="rounded-none" checked={importPublishNow} onCheckedChange={setImportPublishNow} />
                 <span>导入后直接上架公共画廊</span>
               </label>
               <label className="flex items-center gap-2 text-xs">
-                <Switch checked={importFeatured} onCheckedChange={setImportFeatured} />
+                <Switch className="rounded-none" checked={importFeatured} onCheckedChange={setImportFeatured} />
                 <span>设为精选推荐</span>
               </label>
             </div>
@@ -2562,7 +2584,7 @@ export function AdminGalleryTab({
                 </SelectContent>
               </Select>
               <label className="flex items-center gap-1.5 text-xs">
-                <Switch checked={staticSitePublishNow} onCheckedChange={setStaticSitePublishNow} />
+                <Switch className="rounded-none" checked={staticSitePublishNow} onCheckedChange={setStaticSitePublishNow} />
                 <span>直接上架</span>
               </label>
               <Button
@@ -2840,6 +2862,7 @@ export function AdminGalleryTab({
               <div className="flex items-center justify-between gap-3">
                 <label className="flex items-center gap-1.5 text-xs">
                   <Switch
+                    className="rounded-none"
                     checked={newSourceAutoPublish}
                     onCheckedChange={setNewSourceAutoPublish}
                   />
@@ -2956,6 +2979,7 @@ export function AdminGalleryTab({
                         </Button>
                         <label className="flex items-center gap-1.5">
                           <Switch
+                            className="rounded-none"
                             checked={src.enabled}
                             onCheckedChange={(checked) => {
                               void updateAdminXSyncSourceApi(src.id, { enabled: checked })
@@ -2969,6 +2993,7 @@ export function AdminGalleryTab({
                         </label>
                         <label className="flex items-center gap-1.5">
                           <Switch
+                            className="rounded-none"
                             checked={src.autoPublish}
                             onCheckedChange={(checked) => {
                               void updateAdminXSyncSourceApi(src.id, { autoPublish: checked })
@@ -3118,9 +3143,13 @@ export function AdminGalleryTab({
                 variant="outline"
                 size="sm"
                 className={cn(ADMIN_BTN_SM_CLS, 'absolute top-2 right-2')}
-                onClick={() => {
-                  void navigator.clipboard.writeText(webhookExample)
-                  toast.success('已复制请求体示例')
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(webhookExample)
+                    toast.success('已复制请求体示例')
+                  } catch {
+                    toast.error('复制失败，请手动选中复制')
+                  }
                 }}
               >
                 <CopyIcon className="size-3" />
@@ -3191,6 +3220,7 @@ export function AdminGalleryTab({
                           await deleteAdminGalleryCommentApi(cmt.id)
                           toast.success('已删除该评论')
                           setCommentsRefreshTick((n) => n + 1)
+                          void queryClient.invalidateQueries({ queryKey: ['gallery-comments'] })
                         },
                       })
                     }
@@ -3448,7 +3478,7 @@ export function AdminGalleryTab({
               )}
 
               <label className="flex items-center gap-2 text-xs">
-                <Switch checked={editFeatured} onCheckedChange={setEditFeatured} />
+                <Switch className="rounded-none" checked={editFeatured} onCheckedChange={setEditFeatured} />
                 <span>设为精选推荐</span>
               </label>
             </div>

@@ -119,15 +119,19 @@ export function AdminStylesTab({
   const [subcategoryDialogOpen, setSubcategoryDialogOpen] = useState(false)
   const [subcategoryForm, setSubcategoryForm] = useState<SubcategoryFormState | null>(null)
   const [savingTaxonomy, setSavingTaxonomy] = useState(false)
+  const [loadError, setLoadError] = useState('')
 
   const loadData = useCallback(async () => {
     onLoadingChange(true)
+    setLoadError('')
     try {
       const res = await fetchAdminSettingsApi()
       setPlatformCfg(res.platform)
       setDefaultStyleDraft(res.platform.defaultStylePreset || 'none')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载画风图鉴数据失败')
+      const msg = err instanceof Error ? err.message : '加载画风图鉴数据失败'
+      setLoadError(msg)
+      toast.error(msg)
     } finally {
       onLoadingChange(false)
     }
@@ -230,9 +234,18 @@ export function AdminStylesTab({
     return (
       <div className="space-y-6">
         <AdminPageHeader
+          eyebrow="SECTION 07 // STYLE CATALOG"
           title="画风图鉴管理"
-          description="正在加载画风分类与预设数据…"
+          description={loadError ? '加载画风分类与预设数据失败。' : '正在加载画风分类与预设数据…'}
         />
+        {loadError && (
+          <div className="flex items-center justify-between gap-3 border border-red-500/50 bg-red-500/5 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+            <span>{loadError}</span>
+            <Button type="button" size="sm" variant="outline" className={ADMIN_BTN_CLS} onClick={() => void loadData()}>
+              重试加载
+            </Button>
+          </div>
+        )}
       </div>
     )
   }
@@ -261,7 +274,7 @@ export function AdminStylesTab({
       styleCategories?: StyleCategoryItem[]
       styleSubcategories?: StyleSubcategoryItem[]
     }
-  ) => {
+  ): Promise<boolean> => {
     setSavingStyle(true)
     try {
       const nextDefaultStyle =
@@ -284,8 +297,10 @@ export function AdminStylesTab({
       syncSavedTaxonomyState(res.platform)
       await onRefreshBootstrap()
       toast.success(successMsg)
+      return true
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '保存画风失败')
+      return false
     } finally {
       setSavingStyle(false)
     }
@@ -336,7 +351,7 @@ export function AdminStylesTab({
     nextSubcategories: StyleSubcategoryItem[],
     successMsg: string,
     nextPresetsOverride?: StylePresetItem[]
-  ) => {
+  ): Promise<boolean> => {
     setSavingTaxonomy(true)
     try {
       const res = await updateAdminSettingsApi({
@@ -347,8 +362,10 @@ export function AdminStylesTab({
       syncSavedTaxonomyState(res.platform)
       await onRefreshBootstrap()
       toast.success(successMsg)
+      return true
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '保存画风分类失败')
+      return false
     } finally {
       setSavingTaxonomy(false)
     }
@@ -390,13 +407,15 @@ export function AdminStylesTab({
     const nextCategories = categoryForm.isNew
       ? [...styleCategories, nextItem]
       : styleCategories.map((c) => (c.id === nextItem.id ? nextItem : c))
-    await persistStyleTaxonomy(
+    const ok = await persistStyleTaxonomy(
       nextCategories,
       styleSubcategories,
       categoryForm.isNew ? `已新增大类「${label}」` : `已更新大类「${label}」`
     )
-    setFocusedCategoryId(nextItem.id)
-    setCategoryDialogOpen(false)
+    if (ok) {
+      setFocusedCategoryId(nextItem.id)
+      setCategoryDialogOpen(false)
+    }
   }
 
   const handleDeleteCategory = (cat: StyleCategoryItem) => {
@@ -419,12 +438,12 @@ export function AdminStylesTab({
       destructive: true,
       run: async () => {
         const nextCategories = styleCategories.filter((c) => c.id !== cat.id)
-        await persistStyleTaxonomy(
+        const ok = await persistStyleTaxonomy(
           nextCategories,
           styleSubcategories,
           `已删除大类「${cat.label}」`
         )
-        if (focusedCategoryId === cat.id) {
+        if (ok && focusedCategoryId === cat.id) {
           setFocusedCategoryId('all')
         }
       },
@@ -513,13 +532,15 @@ export function AdminStylesTab({
         )
       : undefined
 
-    await persistStyleTaxonomy(
+    const ok = await persistStyleTaxonomy(
       styleCategories,
       nextSubcategories,
       subcategoryForm.isNew ? `已新增小类「${label}」` : `已更新小类「${label}」`,
       syncedPresets
     )
-    setSubcategoryDialogOpen(false)
+    if (ok) {
+      setSubcategoryDialogOpen(false)
+    }
   }
 
   const handleDeleteSubcategory = (sub: StyleSubcategoryItem) => {
@@ -668,11 +689,13 @@ export function AdminStylesTab({
       ? [...styleCatalog, nextItem]
       : styleCatalog.map((item) => (item.id === nextItem.id ? nextItem : item))
 
-    await persistStyleCatalog(
+    const ok = await persistStyleCatalog(
       nextPresets,
       styleForm.isNew ? `已添加画风「${label}」` : `已更新画风「${label}」`
     )
-    setStyleDialogOpen(false)
+    if (ok) {
+      setStyleDialogOpen(false)
+    }
   }
 
   const handleDeleteStyle = (item: StylePresetItem) => {
@@ -703,7 +726,7 @@ export function AdminStylesTab({
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="SECTION 05 // STYLE CATALOG"
+        eyebrow="SECTION 07 // STYLE CATALOG"
         title="画风图鉴管理"
         description="动态管理「大类 → 小类 → 画风预设」层级结构，实时同步至工作台 3D 展台与画风图鉴。"
       />

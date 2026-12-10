@@ -33,6 +33,8 @@ import {
   fetchAdminGenerationByIdApi,
   fetchAdminMeApi,
 } from '@/lib/adminApiClient'
+import { toast } from '@/lib/notifications'
+import { toPrivateThumbUrl } from '@/lib/recipeImages'
 import { useStudioShallow } from '@/store/studioStore'
 import type { PublicUser } from '@/types/gallery'
 import { PROVIDER_META, formatAspectRatioLabel, getStudioArtist, resolveStyleInfo } from '../../shared/studio'
@@ -79,6 +81,19 @@ function AdminJobDetailPage() {
     }
   }, [navigate])
 
+  useEffect(() => {
+    let redirected = false
+    const handleUnauthorized = () => {
+      if (redirected) return
+      redirected = true
+      setAdminUser(null)
+      toast.error('管理员会话已过期，请重新登录')
+      void navigate({ to: '/admin/login', replace: true })
+    }
+    window.addEventListener('castdeck-admin-unauthorized', handleUnauthorized)
+    return () => window.removeEventListener('castdeck-admin-unauthorized', handleUnauthorized)
+  }, [navigate])
+
   const detailQuery = useQuery({
     queryKey: ['admin', 'generation', jobId],
     queryFn: () => fetchAdminGenerationByIdApi(jobId),
@@ -119,7 +134,7 @@ function AdminJobDetailPage() {
     return (
       <AdminShell
         activeTab="jobs"
-        directoryLabel={`05. 生成记录审计 / 详情 ${jobId.slice(0, 8)}`}
+        directoryLabel={`12. 生成记录审计 / 详情 ${jobId.slice(0, 8)}`}
         adminUser={adminUser}
         headerLeftExtra={backButton}
         loading={loading}
@@ -137,7 +152,7 @@ function AdminJobDetailPage() {
     return (
       <AdminShell
         activeTab="jobs"
-        directoryLabel={`05. 生成记录审计 / 详情 ${jobId.slice(0, 8)}`}
+        directoryLabel={`12. 生成记录审计 / 详情 ${jobId.slice(0, 8)}`}
         adminUser={adminUser}
         headerLeftExtra={backButton}
         loading={loading}
@@ -218,7 +233,7 @@ function AdminJobDetailPage() {
   return (
     <AdminShell
       activeTab="jobs"
-      directoryLabel={`05. 生成记录审计 / 详情 ${job.id.slice(0, 8)}`}
+      directoryLabel={`12. 生成记录审计 / 详情 ${job.id.slice(0, 8)}`}
       adminUser={adminUser}
       headerLeftExtra={backButton}
       loading={loading}
@@ -789,8 +804,9 @@ function AdminJobDetailPage() {
                   className="group relative flex w-full cursor-zoom-in items-center justify-center bg-zinc-100 p-4 transition-colors hover:bg-zinc-200/70 dark:bg-zinc-900 dark:hover:bg-zinc-900/70"
                 >
                   <img
-                    src={job.imageUrl}
+                    src={toPrivateThumbUrl(job.imageUrl)}
                     alt="生成结果"
+                    loading="lazy"
                     className="max-h-[360px] w-auto max-w-full object-contain shadow-xs"
                   />
                 </button>
@@ -898,8 +914,9 @@ function AdminJobDetailPage() {
                           className="size-14 shrink-0 cursor-zoom-in overflow-hidden border border-zinc-200 bg-zinc-100 transition-colors hover:border-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-200"
                         >
                           <img
-                            src={thumbUrl}
+                            src={toPrivateThumbUrl(thumbUrl)}
                             alt={ref.label}
+                            loading="lazy"
                             className="h-full w-full object-cover object-top"
                           />
                         </button>

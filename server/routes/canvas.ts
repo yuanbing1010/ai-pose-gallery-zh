@@ -13,6 +13,7 @@ import {
 } from '../aiProviders'
 import {
   deductCreditsAndCreateJob,
+  getPlatformConfig,
   markJobSucceeded,
   refundFailedJob,
   resolveProfileForGeneration,
@@ -432,6 +433,13 @@ function resolveUserSourceInput(
 
 canvasRoutes.post('/decompose-layers', async (c) => {
   const user = c.get('user')!
+  const platform = await getPlatformConfig(c.env.DB)
+  if (platform.maintenanceMode && user.role !== 'admin' && c.get('adminUser')?.role !== 'admin') {
+    return c.json(
+      { error: { message: platform.maintenanceMessage?.trim() || '系统正在维护中，暂时停止生成服务' } },
+      503
+    )
+  }
   let body: Record<string, unknown>
   try {
     body = await c.req.json()
@@ -515,6 +523,16 @@ canvasRoutes.post('/decompose-layers', async (c) => {
       stylePreset: 'none',
       snapshotJson,
     })
+    if (deductRes.existing) {
+      return c.json(
+        {
+          error: { message: '检测到重复请求，请刷新后查看原有拆层结果' },
+          jobId: deductRes.existing.id,
+          creditBalance: deductRes.creditBalance,
+        },
+        409
+      )
+    }
     creditBalanceAfterDeduct = deductRes.creditBalance
   } catch (err) {
     const msg = err instanceof Error ? err.message : '扣费失败'
@@ -566,11 +584,13 @@ canvasRoutes.post('/decompose-layers', async (c) => {
         ...JSON.parse(snapshotJson),
         decomposedLayers: savedLayers,
       })
-      await c.env.DB.prepare(`UPDATE generation_jobs SET snapshot_json = ? WHERE id = ?`)
+      await c.env.DB.prepare(
+        `UPDATE generation_jobs SET snapshot_json = ? WHERE id = ? AND status = 'processing'`
+      )
         .bind(enrichedSnapshotJson, jobId)
         .run()
         .catch(() => {})
-      await markJobSucceeded(c.env.DB, {
+      const updated = await markJobSucceeded(c.env.DB, {
         jobId,
         resultR2Key: primarySaved.r2Key,
         resultMime: primaryLayer.mime,
@@ -581,6 +601,12 @@ canvasRoutes.post('/decompose-layers', async (c) => {
         supplierId: usedChannel.supplierId,
         supplierName: usedChannel.supplierName,
       })
+      if (!updated) {
+        await Promise.all(
+          savedLayers.map((l) => c.env.BUCKET.delete(l.r2Key).catch(() => {}))
+        )
+        throw new Error('任务已超时退积分或状态已变更，请重新发起')
+      }
 
       return {
         jobId,
@@ -613,6 +639,13 @@ const VALID_SVG_RATIOS = new Set<string>(STUDIO_ASPECT_RATIOS.map((r) => r.id))
 
 canvasRoutes.post('/layered-svg', async (c) => {
   const user = c.get('user')!
+  const platform = await getPlatformConfig(c.env.DB)
+  if (platform.maintenanceMode && user.role !== 'admin' && c.get('adminUser')?.role !== 'admin') {
+    return c.json(
+      { error: { message: platform.maintenanceMessage?.trim() || '系统正在维护中，暂时停止生成服务' } },
+      503
+    )
+  }
   let body: Record<string, unknown>
   try {
     body = await c.req.json()
@@ -720,6 +753,16 @@ canvasRoutes.post('/layered-svg', async (c) => {
       stylePreset: 'none',
       snapshotJson,
     })
+    if (deductRes.existing) {
+      return c.json(
+        {
+          error: { message: '检测到重复请求，请刷新后查看原有活字排版结果' },
+          jobId: deductRes.existing.id,
+          creditBalance: deductRes.creditBalance,
+        },
+        409
+      )
+    }
     creditBalanceAfterDeduct = deductRes.creditBalance
   } catch (err) {
     const msg = err instanceof Error ? err.message : '扣费失败'
@@ -774,7 +817,7 @@ canvasRoutes.post('/layered-svg', async (c) => {
         resultBytes = preview.bytes.byteLength
       }
 
-      await markJobSucceeded(c.env.DB, {
+      const updated = await markJobSucceeded(c.env.DB, {
         jobId,
         resultR2Key,
         resultMime,
@@ -785,6 +828,13 @@ canvasRoutes.post('/layered-svg', async (c) => {
         supplierId: usedChannel.supplierId,
         supplierName: usedChannel.supplierName,
       })
+      if (!updated) {
+        await c.env.BUCKET.delete(svgKey).catch(() => {})
+        if (resultR2Key !== svgKey) {
+          await c.env.BUCKET.delete(resultR2Key).catch(() => {})
+        }
+        throw new Error('任务已超时退积分或状态已变更，请重新发起')
+      }
 
       return {
         jobId,

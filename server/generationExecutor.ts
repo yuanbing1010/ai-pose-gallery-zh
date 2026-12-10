@@ -1014,14 +1014,8 @@ export async function executeGenerationJob(
       throw new Error('任务超时或已被取消，系统已自动退还积分，请重新发起生成')
     }
 
-    if (remixGalleryItemId) {
+    if (remixGalleryItemId && Number(updatedRow.credits_cost || 0) > 0) {
       const remixNow = Date.now()
-      await env.DB.prepare(
-        `UPDATE gallery_items SET remix_count = remix_count + 1, updated_at = ? WHERE id = ? AND status = 'published'`
-      )
-        .bind(remixNow, remixGalleryItemId)
-        .run()
-        .catch(() => {})
       const actorRow = await env.DB.prepare(
         `SELECT display_name, username FROM users WHERE id = ?`
       )
@@ -1032,6 +1026,7 @@ export async function executeGenerationJob(
         itemId: remixGalleryItemId,
         actorUserId: userId,
         actorName: (actorRow?.display_name || actorRow?.username || '创作者').trim(),
+        creditsCost: Number(updatedRow.credits_cost || 0),
         now: remixNow,
       })
     }

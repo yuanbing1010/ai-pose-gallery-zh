@@ -688,7 +688,9 @@ assetRoutes.post('/analyze', async (c) => {
     setCachedAnalyzeResult(rawKey, analysis)
     return c.json({ analysis })
   } catch (err) {
-    const msg = err instanceof Error ? err.message : '原型分层扫描失败'
+    console.error('[assets.analyze] vision scan failed:', err instanceof Error ? err.message : err)
+    const isAdmin = c.get('adminUser')?.role === 'admin'
+    const msg = isAdmin && err instanceof Error ? err.message : '原型分层扫描失败，请稍后重试'
     return c.json({ error: { message: msg } }, 502)
   }
 })
@@ -698,6 +700,9 @@ assetRoutes.post('/analyze', async (c) => {
  */
 assetRoutes.post('/name-extracts', async (c) => {
   const user = c.get('user')!
+  if (user.role !== 'admin' && user.creditBalance <= 0) {
+    return c.json({ titles: {}, fallback: true })
+  }
   let body: Record<string, unknown>
   try {
     body = await c.req.json()

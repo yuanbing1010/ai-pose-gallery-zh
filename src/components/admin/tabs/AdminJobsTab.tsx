@@ -86,7 +86,7 @@ export function AdminJobsTab({ reloadTick, onLoadingChange }: AdminJobsTabProps)
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="SECTION 11 // GENERATION AUDIT LOG"
+        eyebrow="SECTION 12 // GENERATION AUDIT LOG"
         title="全站生图任务与全链路调度审计"
         description="监控提示词、供应商/渠道调度队列、重试与降级链路及成图结果；点击「全链路」或任意行进入独立审计页。"
         actions={

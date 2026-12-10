@@ -14,7 +14,6 @@ import {
 } from 'lucide-react'
 import {
   adminLoginApi,
-  adminSessionFromFrontendApi,
   bootstrapAdminApi,
   fetchAdminBootstrapStatusApi,
   fetchAdminMeApi,
@@ -37,7 +36,6 @@ function AdminLoginPage() {
   const [requiresSetupToken, setRequiresSetupToken] = useState(false)
   const [remoteBlocked, setRemoteBlocked] = useState(false)
   const [frontendUser, setFrontendUser] = useState<PublicUser | null>(null)
-  const [authorizingFront, setAuthorizingFront] = useState(false)
 
   const [account, setAccount] = useState('')
   const [password, setPassword] = useState('')
@@ -61,6 +59,9 @@ function AdminLoginPage() {
         return
       }
       setFrontendUser(meRes.frontendUser)
+      if (meRes.frontendUser?.role === 'admin') {
+        setAccount((prev) => prev || meRes.frontendUser!.username)
+      }
       setNeedsSetup(statusRes.needsSetup)
       setRequiresSetupToken(statusRes.requiresSetupToken)
       setRemoteBlocked(statusRes.remoteBlocked)
@@ -81,20 +82,6 @@ function AdminLoginPage() {
     }, 0)
     return () => window.clearTimeout(timer)
   }, [checkStatus])
-
-  const handleAuthorizeFromFrontend = async () => {
-    setAuthorizingFront(true)
-    setError('')
-    try {
-      await adminSessionFromFrontendApi()
-      toast.success('已建立独立管理端会话')
-      void navigate({ to: '/admin', replace: true })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '快速授权失败，请使用账号密码登录')
-    } finally {
-      setAuthorizingFront(false)
-    }
-  }
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -276,23 +263,14 @@ function AdminLoginPage() {
               </div>
 
               {!needsSetup && frontendUser?.role === 'admin' && (
-                <div className="space-y-2.5 border border-emerald-600/40 bg-emerald-500/10 p-3.5 text-xs">
-                  <div className="font-bold text-emerald-800 dark:text-emerald-300">
-                    检测到前台已登录管理员 @{frontendUser.username}
+                <div className="space-y-1 border border-emerald-600/40 bg-emerald-500/10 p-3 text-xs">
+                  <div className="flex items-center gap-1.5 font-bold text-emerald-800 dark:text-emerald-300">
+                    <KeyRoundIcon className="size-3.5" />
+                    <span>检测到前台已登录管理员 @{frontendUser.username}</span>
                   </div>
-                  <button
-                    type="button"
-                    disabled={authorizingFront}
-                    onClick={() => void handleAuthorizeFromFrontend()}
-                    className="flex h-9 w-full items-center justify-center gap-2 border border-zinc-950 bg-zinc-950 text-xs font-bold text-white transition-opacity hover:opacity-90 disabled:opacity-50 dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
-                  >
-                    {authorizingFront ? (
-                      <LoaderCircleIcon className="size-3.5 animate-spin" />
-                    ) : (
-                      <KeyRoundIcon className="size-3.5" />
-                    )}
-                    <span>一键授权进入管理后台</span>
-                  </button>
+                  <div className="text-zinc-600 dark:text-zinc-400">
+                    已自动填充账号；为确保管理端会话严格隔离，请输入密码完成独立认证。
+                  </div>
                 </div>
               )}
 

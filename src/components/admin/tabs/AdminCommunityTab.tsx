@@ -72,21 +72,41 @@ export function AdminCommunityTab({
   const [creatingNotice, setCreatingNotice] = useState(false)
 
   const [feedbackList, setFeedbackList] = useState<UserFeedbackDTO[]>([])
+  const [openFeedbackCount, setOpenFeedbackCount] = useState(0)
   const [feedbackFilter, setFeedbackFilter] = useState<'all' | FeedbackStatus>('all')
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({})
   const [replyingId, setReplyingId] = useState<string | null>(null)
 
-  const loadData = useCallback(async () => {
+  const loadAnnouncements = useCallback(async () => {
     onLoadingChange(true)
     try {
-      const [annRes, fbRes] = await Promise.all([
-        fetchAdminAnnouncementsApi(),
-        fetchAdminFeedbackApi(feedbackFilter),
-      ])
+      const annRes = await fetchAdminAnnouncementsApi()
       setAnnouncements(annRes.items || [])
-      setFeedbackList(fbRes.items || [])
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载公告与反馈数据失败')
+      toast.error(err instanceof Error ? err.message : '加载公告数据失败')
+    } finally {
+      onLoadingChange(false)
+    }
+  }, [onLoadingChange])
+
+  const loadFeedback = useCallback(async () => {
+    onLoadingChange(true)
+    try {
+      const [fbRes, openRes] = await Promise.all([
+        fetchAdminFeedbackApi(feedbackFilter),
+        feedbackFilter === 'all' || feedbackFilter === 'open'
+          ? Promise.resolve(null)
+          : fetchAdminFeedbackApi('open'),
+      ])
+      const list = fbRes.items || []
+      setFeedbackList(list)
+      if (feedbackFilter === 'all' || feedbackFilter === 'open') {
+        setOpenFeedbackCount(list.filter((f) => f.status === 'open').length)
+      } else if (openRes) {
+        setOpenFeedbackCount((openRes.items || []).length)
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '加载用户反馈数据失败')
     } finally {
       onLoadingChange(false)
     }
@@ -94,10 +114,17 @@ export function AdminCommunityTab({
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void loadData()
+      void loadAnnouncements()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [loadData, reloadTick])
+  }, [loadAnnouncements, reloadTick])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadFeedback()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [loadFeedback, reloadTick])
 
   const handleCreateAnnouncement = async (e: FormEvent) => {
     e.preventDefault()
@@ -162,6 +189,7 @@ export function AdminCommunityTab({
     setReplyingId(fb.id)
     try {
       const res = await replyAdminFeedbackApi(fb.id, text)
+      const wasOpen = fb.status === 'open'
       setFeedbackList((prev) =>
         prev.map((x) =>
           x.id === fb.id
@@ -169,6 +197,7 @@ export function AdminCommunityTab({
             : x
         )
       )
+      if (wasOpen) setOpenFeedbackCount((c) => Math.max(0, c - 1))
       toast.success('已回复用户，通知红点已推送')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '回复失败')
@@ -180,14 +209,18 @@ export function AdminCommunityTab({
   const handleChangeFeedbackStatus = async (fb: UserFeedbackDTO, status: FeedbackStatus) => {
     try {
       await updateAdminFeedbackStatusApi(fb.id, status)
+      const prevStatus = fb.status
       setFeedbackList((prev) => prev.map((x) => (x.id === fb.id ? { ...x, status } : x)))
+      if (prevStatus === 'open' && status !== 'open') {
+        setOpenFeedbackCount((c) => Math.max(0, c - 1))
+      } else if (prevStatus !== 'open' && status === 'open') {
+        setOpenFeedbackCount((c) => c + 1)
+      }
       toast.success('反馈状态已更新')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '更新失败')
     }
   }
-
-  const openFeedbackCount = feedbackList.filter((f) => f.status === 'open').length
 
   return (
     <div className="space-y-6">

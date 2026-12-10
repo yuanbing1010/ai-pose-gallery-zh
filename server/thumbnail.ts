@@ -110,6 +110,7 @@ export async function serveThumbnailFromR2(
   sourceObj.writeHttpMetadata(sourceHeaders)
   const sourceMime = sourceHeaders.get('Content-Type') || 'image/webp'
   const lowerKey = sourceKey.toLowerCase()
+  const isSvg = lowerKey.endsWith('.svg') || sourceMime.toLowerCase().includes('svg')
   const isGif = lowerKey.endsWith('.gif') || sourceMime.toLowerCase().includes('gif')
   const isAlreadyTiny = sourceObj.size > 0 && sourceObj.size <= SKIP_TRANSFORM_MAX_BYTES
   const isTooLarge = sourceObj.size > MAX_TRANSFORM_SOURCE_BYTES
@@ -125,6 +126,10 @@ export async function serveThumbnailFromR2(
     headers.set('ETag', sourceObj.httpEtag)
     headers.set('Cache-Control', cc)
     headers.set('X-Content-Type-Options', 'nosniff')
+    if (isSvg) {
+      headers.set('Content-Security-Policy', "sandbox; default-src 'none'")
+      headers.set('Content-Disposition', 'attachment')
+    }
     headers.set('X-Thumb-Source', tag)
     const response = new Response(body, { headers })
     if (allowEdgeCache && edgeCache && edgeCacheKey) {
@@ -133,7 +138,7 @@ export async function serveThumbnailFromR2(
     return response
   }
 
-  if (!thumbKey || isGif || isAlreadyTiny || isTooLarge) {
+  if (!thumbKey || isSvg || isGif || isAlreadyTiny || isTooLarge) {
     return buildPassthrough(sourceObj.body, cacheControl, 'original', true)
   }
 

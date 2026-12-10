@@ -110,16 +110,11 @@ function generateRandomIngestKey(): string {
   return `cd_ingest_${hex}`
 }
 
-/** 读取或自动生成并加密保存画廊采集密钥（优先环境变量 GALLERY_INGEST_KEY，其次 D1 system_settings） */
+/** 读取或自动生成并加密保存画廊采集密钥（已轮换的 D1 托管密钥优先，未轮换时回退环境变量 GALLERY_INGEST_KEY） */
 export async function getOrCreateGalleryIngestKey(
   env: Env,
   options: { rotate?: boolean; createIfMissing?: boolean } = {}
 ): Promise<{ key: string; source: 'env' | 'db' | 'none' }> {
-  const envKey = (env.GALLERY_INGEST_KEY || '').trim()
-  if (envKey && !options.rotate) {
-    return { key: envKey, source: 'env' }
-  }
-
   if (!options.rotate) {
     const row = await env.DB.prepare(
       `SELECT value_json FROM system_settings WHERE key = ? LIMIT 1`
@@ -136,8 +131,13 @@ export async function getOrCreateGalleryIngestKey(
           }
         }
       } catch {
-        // ignore corrupted row and regenerate below if requested
+        // ignore corrupted row and fallback/regenerate below
       }
+    }
+
+    const envKey = (env.GALLERY_INGEST_KEY || '').trim()
+    if (envKey) {
+      return { key: envKey, source: 'env' }
     }
   }
 
@@ -158,16 +158,12 @@ export async function getOrCreateGalleryIngestKey(
   return { key: nextKey, source: 'db' }
 }
 
-/** 校验画廊采集请求密钥（同时兼容环境变量 GALLERY_INGEST_KEY 与 D1 托管加密密钥） */
+/** 校验画廊采集请求密钥（以当前生效密钥为准；一旦在后台轮换为 D1 密钥，旧环境变量密钥立即失效） */
 export async function verifyGalleryIngestKey(env: Env, suppliedKey: string): Promise<boolean> {
   const clean = suppliedKey.trim()
   if (!clean) return false
-  const envKey = (env.GALLERY_INGEST_KEY || '').trim()
-  if (envKey && (await timingSafeEqualText(clean, envKey))) {
-    return true
-  }
-  const dbRes = await getOrCreateGalleryIngestKey(env, { createIfMissing: false })
-  if (dbRes.key && (await timingSafeEqualText(clean, dbRes.key))) {
+  const active = await getOrCreateGalleryIngestKey(env, { createIfMissing: false })
+  if (active.key && (await timingSafeEqualText(clean, active.key))) {
     return true
   }
   return false

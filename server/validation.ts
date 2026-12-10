@@ -35,11 +35,13 @@ function isPrivateIpv4Octets(a: number, b: number, c: number, d: number): boolea
   if (a === 172 && b >= 16 && b <= 31) return true
   if (a === 192 && b === 168) return true
   if (a === 100 && b >= 64 && b <= 127) return true
+  if (a === 198 && (b === 18 || b === 19)) return true
+  if (a >= 224) return true
   return false
 }
 
 export function isPrivateOrLocalHostname(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
   if (
     !h ||
     h === 'localhost' ||
@@ -60,14 +62,14 @@ export function isPrivateOrLocalHostname(hostname: string): boolean {
     const [, a, b, c, d] = ipv4.map(Number)
     if (isPrivateIpv4Octets(a, b, c, d)) return true
   }
-  // IPv4-mapped IPv6 dotted form: ::ffff:127.0.0.1
-  const mappedDotted = h.match(/^(?:0{0,4}:){0,5}:ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i)
+  // IPv4-mapped / IPv4-translated IPv6 dotted form: ::ffff:127.0.0.1 / ::ffff:0:127.0.0.1
+  const mappedDotted = h.match(/^(?:0{0,4}:){0,5}:ffff:(?:0:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i)
   if (mappedDotted) {
     const [, a, b, c, d] = mappedDotted.map(Number)
     if (isPrivateIpv4Octets(a, b, c, d)) return true
   }
-  // IPv4-mapped IPv6 normalized hex form (what URL parser emits): ::ffff:7f00:1
-  const mappedHex = h.match(/^(?:0{0,4}:){0,5}:ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i)
+  // IPv4-mapped / IPv4-translated IPv6 normalized hex form: ::ffff:7f00:1 / ::ffff:0:7f00:1
+  const mappedHex = h.match(/^(?:0{0,4}:){0,5}:ffff:(?:0:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i)
   if (mappedHex) {
     const hi = parseInt(mappedHex[1], 16)
     const lo = parseInt(mappedHex[2], 16)
@@ -77,8 +79,10 @@ export function isPrivateOrLocalHostname(hostname: string): boolean {
     const d = lo & 0xff
     if (isPrivateIpv4Octets(a, b, c, d)) return true
   }
-  // IPv4-compatible IPv6 (::7f00:1) & NAT64 (64:ff9b::7f00:1)
-  const compatOrNat64Hex = h.match(/^(?::|(?:0{0,4}:){0,5}:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i)
+  // IPv4-compatible IPv6 (::7f00:1) & NAT64 (64:ff9b:: / 64:ff9b:1::)
+  const compatOrNat64Hex = h.match(
+    /^(?::|(?:0{0,4}:){0,5}:|64:ff9b:(?:1:)?:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i
+  )
   if (compatOrNat64Hex) {
     const hi = parseInt(compatOrNat64Hex[1], 16)
     const lo = parseInt(compatOrNat64Hex[2], 16)
@@ -88,8 +92,9 @@ export function isPrivateOrLocalHostname(hostname: string): boolean {
     const d = lo & 0xff
     if (isPrivateIpv4Octets(a, b, c, d)) return true
   }
-  // IPv6 unique local / link-local / multicast（必须包含冒号，严禁误杀 fc*/fd*/ff* 合法公网域名）
-  if (h.includes(':') && /^(fc|fd|fe8|fe9|fea|feb|ff)/i.test(h)) return true
+  if (h.includes(':') && /^64:ff9b:1:/i.test(h)) return true
+  // IPv6 unique local / link-local / deprecated site-local / multicast（必须包含冒号，严禁误杀 fc*/fd*/ff* 合法公网域名）
+  if (h.includes(':') && /^(fc|fd|fe8|fe9|fea|feb|fec|fed|fee|fef|ff)/i.test(h)) return true
   return false
 }
 

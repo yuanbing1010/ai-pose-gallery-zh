@@ -89,7 +89,7 @@ uploadRoutes.get('/files/*', async (c) => {
     return c.json({ error: { message: '非法的图片路径' } }, 400)
   }
 
-  const isAdminSession = adminUser?.role === 'admin' || user?.role === 'admin'
+  const isAdminSession = adminUser?.role === 'admin'
   const isOwner = Boolean(
     user && (key.startsWith(`uploads/${user.id}/`) || key.startsWith(`generations/${user.id}/`))
   )

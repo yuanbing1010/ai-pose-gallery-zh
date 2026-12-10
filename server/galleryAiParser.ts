@@ -1601,7 +1601,7 @@ export async function fetchStaticSiteGalleryWorks(
       return works
     }
   }
-  const res = await devProxyAwareFetch(
+  const res = await safeExternalFetch(
     valid.toString(),
     {
       method: 'GET',

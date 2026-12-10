@@ -528,6 +528,7 @@ export async function buildAdminQueueSnapshotDirect(
 
 export class GenerationQueueCoordinator extends DurableObject<Env> {
   private mutex: Promise<void> = Promise.resolve()
+  private oauthLocks = new Map<string, Promise<void>>()
   private lastSweepAt = 0
 
   private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
@@ -536,6 +537,22 @@ export class GenerationQueueCoordinator extends DurableObject<Env> {
       () => undefined,
       () => undefined
     )
+    return run
+  }
+
+  private runOAuthSerialized<T>(keyId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.oauthLocks.get(keyId) ?? Promise.resolve()
+    const run = prev.then(fn, fn)
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    )
+    this.oauthLocks.set(keyId, tail)
+    tail.finally(() => {
+      if (this.oauthLocks.get(keyId) === tail) {
+        this.oauthLocks.delete(keyId)
+      }
+    })
     return run
   }
 
@@ -727,7 +744,7 @@ export class GenerationQueueCoordinator extends DurableObject<Env> {
         if (!keyId) {
           return Response.json({ ok: false, error: 'Missing keyId' }, { status: 400 })
         }
-        const result = await this.runSerialized(() =>
+        const result = await this.runOAuthSerialized(keyId, () =>
           refreshSupplierOAuthKeyDirect(this.env, keyId, { force: payload.forceRefresh === true })
         )
         return Response.json({ ok: true, result })

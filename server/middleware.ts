@@ -18,14 +18,8 @@ export function isSecureRequest(c: Context<AppEnv>): boolean {
 }
 
 export function getRequestOrigin(c: Context<AppEnv>): string {
-  const proto = isSecureRequest(c) ? 'https' : 'http'
-  const forwardedHost = c.req.header('x-forwarded-host')?.split(',')[0]?.trim()
-  const hostHeader = c.req.header('host')?.trim()
-  const rawHost = forwardedHost || hostHeader || new URL(c.req.url).host
-  const safeHost = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost)
-    ? rawHost
-    : new URL(c.req.url).host
-  return `${proto}://${safeHost}`
+  // 始终以 Workers 路由解析出的真实请求 URL origin 为准，严禁信任客户端可伪造的 x-forwarded-host / host
+  return new URL(c.req.url).origin
 }
 
 export function setWechatStateCookie(c: Context<AppEnv>, rawToken: string): void {

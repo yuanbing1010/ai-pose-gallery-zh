@@ -42,6 +42,7 @@ import {
   type SupplierOAuthDeviceStartResult,
   type SupplierOAuthPkceStartResult,
 } from '@/lib/adminApiClient'
+import { ApiError } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
 import type {
   ImageProviderId,
@@ -204,6 +205,8 @@ function OAuthAuthorizePanel({
     []
   )
 
+  const consecutivePollErrorsRef = useRef(0)
+
   const runDevicePollOnce = useCallback(
     async (sessionId: string) => {
       if (pollInFlightRef.current || !mountedRef.current) return
@@ -214,6 +217,7 @@ function OAuthAuthorizePanel({
           sessionId,
         })
         if (!mountedRef.current) return
+        consecutivePollErrorsRef.current = 0
         if (res.status === 'completed') {
           await handleCompleted(res)
           toast.success(
@@ -233,7 +237,20 @@ function OAuthAuthorizePanel({
           )
         }
       } catch (err) {
-        if (mountedRef.current) {
+        if (!mountedRef.current) return
+        const isTerminalHttp =
+          err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)
+        consecutivePollErrorsRef.current += 1
+        if (isTerminalHttp || consecutivePollErrorsRef.current >= 3) {
+          setDeviceSession(null)
+          setPollingError(
+            isTerminalHttp
+              ? err instanceof Error
+                ? err.message
+                : '授权会话已失效，已停止轮询'
+              : '轮询连续失败 3 次，已停止自动轮询，请重新发起授权'
+          )
+        } else {
           setPollingError(err instanceof Error ? err.message : '轮询授权状态失败')
         }
       } finally {
@@ -429,9 +446,13 @@ function OAuthAuthorizePanel({
                       size="sm"
                       variant="outline"
                       className={ADMIN_BTN_SM_CLS}
-                      onClick={() => {
-                        void navigator.clipboard.writeText(deviceSession.userCode)
-                        toast.success('已复制设备码')
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(deviceSession.userCode)
+                          toast.success('已复制设备码')
+                        } catch {
+                          toast.error('复制失败，请手动复制')
+                        }
                       }}
                     >
                       <CopyIcon className="size-3" />
@@ -1119,15 +1140,7 @@ export function AdminSuppliersTab({
     }))
   }
 
-  const handleSaveSupplier = async () => {
-    if (!supplierForm.name.trim()) {
-      toast.error('请填写供应商名称')
-      return
-    }
-    if (!/^https:\/\//i.test(supplierForm.baseUrl.trim())) {
-      toast.error('接口基础地址必须以 https:// 开头')
-      return
-    }
+  const executeSaveSupplier = async () => {
     setSavingSupplier(true)
     try {
       const isOAuth = supplierForm.authMode !== 'api_key'
@@ -1152,6 +1165,7 @@ export function AdminSuppliersTab({
         })
         syncSuppliersState(res.suppliers)
         setSupplierDialogOpen(false)
+        setSupplierForm((prev) => ({ ...prev, apiKey: '', apiKeyLabel: '', rawKeysText: '' }))
         await onRefreshBootstrap()
         toast.success('供应商已更新（引用它的全部渠道已即时生效）')
       } else {
@@ -1181,6 +1195,7 @@ export function AdminSuppliersTab({
         })
         syncSuppliersState(res.suppliers)
         setSupplierDialogOpen(false)
+        setSupplierForm((prev) => ({ ...prev, apiKey: '', apiKeyLabel: '', rawKeysText: '' }))
         setDraftOAuthAccounts([])
         await onRefreshBootstrap()
         if (isOAuth) {
@@ -1202,6 +1217,31 @@ export function AdminSuppliersTab({
     } finally {
       setSavingSupplier(false)
     }
+  }
+
+  const handleSaveSupplier = async () => {
+    if (!supplierForm.name.trim()) {
+      toast.error('请填写供应商名称')
+      return
+    }
+    if (!/^https:\/\//i.test(supplierForm.baseUrl.trim())) {
+      toast.error('接口基础地址必须以 https:// 开头')
+      return
+    }
+    if (supplierForm.id && !supplierForm.enabled) {
+      const existing = suppliers.find((item) => item.id === supplierForm.id)
+      if (existing && existing.enabled && existing.channelCount > 0) {
+        onConfirm({
+          title: `确认停用供应商「${existing.name}」？`,
+          description: `该供应商当前被 ${existing.channelCount} 条路由渠道引用，停用后这些渠道将立即无法参与生图调度。确认停用并保存？`,
+          confirmLabel: '确认停用',
+          destructive: true,
+          run: executeSaveSupplier,
+        })
+        return
+      }
+    }
+    await executeSaveSupplier()
   }
 
   const handleClearSupplierKey = () => {
@@ -1328,6 +1368,7 @@ export function AdminSuppliersTab({
       run: async () => {
         const res = await deleteAdminSupplierApi(s.id)
         setSuppliers(res.suppliers)
+        await onRefreshBootstrap()
         toast.success(`已删除供应商「${s.name}」`)
       },
     })
@@ -1445,7 +1486,7 @@ export function AdminSuppliersTab({
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="SECTION 03 // SUPPLIER KEY VAULT"
+        eyebrow="SECTION 05 // SUPPLIER KEY VAULT"
         title={`供应商凭证池 (${suppliers.length})`}
         description="统一管理官方或中转站接口域名与多 Key 凭证池（AES-GCM 加密入库）；同一个站点只需配置 1 个供应商并导入多个 API Key，渠道即可自动轮询与池内容灾。"
         actions={
@@ -1669,6 +1710,12 @@ export function AdminSuppliersTab({
           if (!open) {
             setEditingKeyId(null)
             setEditingKeyLabel('')
+            setSupplierForm((prev) => ({
+              ...prev,
+              apiKey: '',
+              apiKeyLabel: '',
+              rawKeysText: '',
+            }))
           }
         }}
       >

@@ -48,18 +48,21 @@ export function sanitizeLayeredSvg(rawSvg: string): string {
     svg = svg.slice(0, lastClose + 6)
   }
 
-  // 移除 HTML/XML 注释（避免注释嵌套绕过）
-  svg = svg.replace(/<!--[\s\S]*?-->/g, '')
-
-  // 移除所有高危成对标签与自闭合标签
-  for (const tag of DANGEROUS_PAIRED_TAGS) {
-    const pairedRe = new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}\\s*>`, 'gi')
-    const selfRe = new RegExp(`<${tag}\\b[^>]*\\/?>`, 'gi')
-    svg = svg.replace(pairedRe, '').replace(selfRe, '')
+  // 迭代剥离注释、高危标签（含命名空间前缀如 <s:script>）及内联事件属性（含斜杠分隔 <svg/onload=...>），防止嵌套拼装绕过
+  for (let pass = 0; pass < 4; pass++) {
+    const before = svg
+    svg = svg.replace(/<!--[\s\S]*?-->/g, '')
+    for (const tag of DANGEROUS_PAIRED_TAGS) {
+      const pairedRe = new RegExp(
+        `<(?:[a-z0-9_-]+:)?${tag}\\b[\\s\\S]*?<\\/(?:[a-z0-9_-]+:)?${tag}\\s*>`,
+        'gi'
+      )
+      const selfRe = new RegExp(`<(?:[a-z0-9_-]+:)?${tag}\\b[^>]*\\/?>`, 'gi')
+      svg = svg.replace(pairedRe, '').replace(selfRe, '')
+    }
+    svg = svg.replace(/(?:[\s/]+)on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    if (svg === before) break
   }
-
-  // 移除所有内联事件属性 on*=（支持双引号、单引号与无引号）
-  svg = svg.replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
 
   // 清洗 <style> 内危险的 @import / expression() / url(javascript:...) / 外部 url(http...)
   svg = svg.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_match, css: string) => {
@@ -71,7 +74,7 @@ export function sanitizeLayeredSvg(rawSvg: string): string {
   })
 
   // 清洗 style 属性中的外部 url(...) 与 expression(...)
-  svg = svg.replace(/\sstyle\s*=\s*("([^"]*)"|'([^']*)')/gi, (_m, _q, dq?: string, sq?: string) => {
+  svg = svg.replace(/(?:[\s/]+)style\s*=\s*("([^"]*)"|'([^']*)')/gi, (_m, _q, dq?: string, sq?: string) => {
     const val = (dq ?? sq ?? '')
       .replace(/expression\s*\([^)]*\)/gi, '')
       .replace(/url\s*\(\s*(['"]?)(?!#)[^)]*\1\s*\)/gi, 'none')
@@ -80,7 +83,7 @@ export function sanitizeLayeredSvg(rawSvg: string): string {
 
   // 清洗 href / xlink:href：仅允许页内锚点 #id 或安全位图 data:image/(png|jpeg|webp|gif);base64,...
   svg = svg.replace(
-    /\s((?:xlink:)?href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    /(?:[\s/]+)((?:xlink:)?href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
     (_m, attr: string, v1?: string, v2?: string, v3?: string) => {
       const rawVal = (v1 ?? v2 ?? v3 ?? '').trim()
       if (!rawVal) return ''

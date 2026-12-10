@@ -317,6 +317,32 @@ authRoutes.post('/auth/change-password', requireAuth, async (c) => {
     return c.json({ error: { message: '请填写 6~128 位新密码' } }, 400)
   }
 
+  const now = Date.now()
+  const rlRules: RateLimitDescriptor[] = [
+    {
+      scope: 'pwd_user',
+      identifier: user.id,
+      maxAttempts: 5,
+      windowMs: 15 * 60 * 1000,
+      lockMs: 5 * 60 * 1000,
+    },
+    {
+      scope: 'pwd_ip',
+      identifier: getRequestClientIp(c),
+      maxAttempts: 15,
+      windowMs: 15 * 60 * 1000,
+      lockMs: 5 * 60 * 1000,
+    },
+  ]
+  const rlState = await inspectRateLimits(c.env.DB, rlRules, now)
+  if (rlState.blocked) {
+    c.header('Retry-After', String(rlState.retryAfterSec))
+    return c.json(
+      { error: { message: `密码修改尝试过于频繁，请 ${formatRetryWait(rlState.retryAfterSec)} 后重试` } },
+      429
+    )
+  }
+
   const row = await c.env.DB.prepare(`SELECT * FROM users WHERE id = ?`)
     .bind(user.id)
     .first<UserRow>()
@@ -330,14 +356,30 @@ authRoutes.post('/auth/change-password', requireAuth, async (c) => {
       return c.json({ error: { message: '请填写当前密码' } }, 400)
     }
     if (!(await verifyPassword(currentPassword, row.password_hash))) {
+      await recordRateLimitHit(c.env.DB, rlRules, rlState, now)
       return c.json({ error: { message: '当前密码不正确' } }, 401)
     }
   }
 
+  await clearRateLimits(c.env.DB, rlState.keys)
+
   const nextHash = await hashPassword(newPassword)
-  await c.env.DB.prepare(`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`)
-    .bind(nextHash, Date.now(), user.id)
-    .run()
+  const currentToken = getCookie(c, SESSION_COOKIE_NAME)
+  const currentTokenHash = currentToken ? await sha256Hex(currentToken) : null
+  const stmts = [
+    c.env.DB.prepare(`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`).bind(
+      nextHash,
+      Date.now(),
+      user.id
+    ),
+    currentTokenHash
+      ? c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`).bind(
+          user.id,
+          currentTokenHash
+        )
+      : c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(user.id),
+  ]
+  await c.env.DB.batch(stmts)
 
   return c.json({ ok: true, hasPassword: true })
 })

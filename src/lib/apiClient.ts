@@ -73,6 +73,16 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
     data = {}
   }
   if (!res.ok) {
+    if (
+      typeof window !== 'undefined' &&
+      url.startsWith('/api/admin/') &&
+      !url.startsWith('/api/admin/login') &&
+      !url.startsWith('/api/admin/me') &&
+      !url.startsWith('/api/admin/bootstrap') &&
+      (res.status === 401 || (res.status === 403 && data?.error?.message === '需要管理员权限'))
+    ) {
+      window.dispatchEvent(new CustomEvent('castdeck-admin-unauthorized'))
+    }
     const fallbackMsg =
       res.status === 502 || res.status === 504
         ? '服务连接超时，请稍后重试'

@@ -182,16 +182,21 @@ app.use('/api/gallery/*', async (c, next) => {
   if (!COLLECTOR_CORS_PATHS.has(path)) {
     return next()
   }
-  const reqOrigin = c.req.header('origin') || '*'
+  const reqUrl = new URL(c.req.url)
+  const reqOrigin = c.req.header('origin') || ''
+  const isSameOrigin = Boolean(reqOrigin && reqOrigin === reqUrl.origin)
   const applyCors = (headers: Headers) => {
-    headers.set('Access-Control-Allow-Origin', reqOrigin)
+    headers.set('Access-Control-Allow-Origin', reqOrigin || '*')
     headers.set('Vary', 'Origin')
     headers.set('Access-Control-Allow-Methods', 'POST, OPTIONS')
     headers.set(
       'Access-Control-Allow-Headers',
       'Authorization, Content-Type, X-Gallery-Ingest-Key'
     )
-    headers.set('Access-Control-Allow-Credentials', 'true')
+    // 仅同源允许携带 Cookie，跨域油猴采集脚本通过 X-Gallery-Ingest-Key / Bearer 鉴权，杜绝任意站点 CSRF 借用管理员会话
+    if (isSameOrigin) {
+      headers.set('Access-Control-Allow-Credentials', 'true')
+    }
     headers.set('Access-Control-Allow-Private-Network', 'true')
   }
   if (c.req.method === 'OPTIONS') {

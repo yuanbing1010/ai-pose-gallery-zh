@@ -20,11 +20,13 @@ import {
 
 export function CopyActionButton({
   text,
+  getText,
   label,
   toastMessage,
   className = '',
 }: {
-  text: string
+  text?: string
+  getText?: () => string
   label: string
   toastMessage: string
   className?: string
@@ -39,7 +41,8 @@ export function CopyActionButton({
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(text)
+      const value = getText ? getText() : text ?? ''
+      await navigator.clipboard.writeText(value)
       setCopied(true)
       toast.success(toastMessage)
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
@@ -265,7 +268,7 @@ export function TraceAttemptCard({
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <CopyActionButton
-              text={requestParamsText}
+              getText={() => requestParamsText || formatJsonText(attempt.request.params)}
               label="复制入参"
               toastMessage={`已复制第 ${attempt.attemptIndex} 次调用入参`}
             />
@@ -333,7 +336,9 @@ export function TraceAttemptCard({
           {attempt.response && (
             <div className="flex shrink-0 items-center gap-1.5">
               <CopyActionButton
-                text={responseBodyText}
+                getText={() =>
+                  responseBodyText || (attempt.response ? formatJsonText(attempt.response.body) : '')
+                }
                 label="复制出参"
                 toastMessage={`已复制第 ${attempt.attemptIndex} 次调用出参`}
               />

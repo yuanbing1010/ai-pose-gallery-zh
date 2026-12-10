@@ -195,12 +195,14 @@ adminGalleryRoutes.get('/', async (c) => {
 /** 获取或自动生成画廊采集密钥（供油猴脚本开箱即用，无需手改 .dev.vars） */
 adminGalleryRoutes.get('/collector-key', async (c) => {
   const info = await getOrCreateGalleryIngestKey(c.env, { createIfMissing: true })
+  c.header('Cache-Control', 'no-store')
   return c.json({ ok: true, key: info.key, source: info.source })
 })
 
 /** 轮换 D1 托管的画廊采集密钥 */
 adminGalleryRoutes.post('/collector-key/rotate', async (c) => {
   const info = await getOrCreateGalleryIngestKey(c.env, { rotate: true, createIfMissing: true })
+  c.header('Cache-Control', 'no-store')
   return c.json({ ok: true, key: info.key, source: info.source })
 })
 

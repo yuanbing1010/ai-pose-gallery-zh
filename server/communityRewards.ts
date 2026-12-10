@@ -15,6 +15,14 @@ function beijingDayStartMs(now: number): number {
   return Math.floor(shifted / DAY_MS) * DAY_MS - BEIJING_OFFSET_MS
 }
 
+function beijingDayKey(now: number): string {
+  const d = new Date(now + BEIJING_OFFSET_MS)
+  const y = d.getUTCFullYear()
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(d.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
 function shortTitle(raw: string | null | undefined, fallback = '画廊作品'): string {
   const clean = (raw || '').replace(/^▼\s*/, '').trim()
   if (!clean) return fallback
@@ -72,58 +80,90 @@ async function grantRewardCredits(
   }
 ): Promise<boolean> {
   if (params.delta <= 0) return false
-  if (params.refPrefixForDailyCap) {
-    const cap = params.dailyCap ?? 0
-    if (cap <= 0) return false
-    const dayStart = beijingDayStartMs(params.now)
-    const capRow = await db
-      .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM credit_ledger
-         WHERE user_id = ? AND type = 'gallery_reward' AND ref_id LIKE ? AND created_at >= ?`
-      )
-      .bind(params.userId, `${params.refPrefixForDailyCap}%`, dayStart)
-      .first<{ cnt: number }>()
-      .catch(() => null)
-
-    if ((capRow?.cnt ?? 0) >= cap) {
-      return false
-    }
-  }
+  const hasDailyCap = Boolean(params.refPrefixForDailyCap)
+  const cap = params.dailyCap ?? 0
+  if (hasDailyCap && cap <= 0) return false
+  const dayStart = hasDailyCap ? beijingDayStartMs(params.now) : 0
+  const prefixLike = hasDailyCap ? `${params.refPrefixForDailyCap}%` : ''
 
   try {
     const ledgerId = crypto.randomUUID()
-    await db.batch([
-      db
-        .prepare(
-          `UPDATE users
-           SET credit_balance = credit_balance + ?, updated_at = ?
-           WHERE id = ? AND status = 'active'`
-        )
-        .bind(params.delta, params.now, params.userId),
-      db
-        .prepare(
-          `INSERT INTO credit_ledger (
-             id, user_id, delta, balance_after, type, ref_id, note, operator_id, created_at
-           ) VALUES (
-             ?, ?, ?,
-             (SELECT credit_balance FROM users WHERE id = ? AND status = 'active'),
-             'gallery_reward', ?, ?, NULL, ?
-           )`
-        )
-        .bind(
-          ledgerId,
-          params.userId,
-          params.delta,
-          params.userId,
-          params.refId,
-          params.note.slice(0, 160),
-          params.now
-        ),
-    ])
-    return true
+    // 每日上限校验与入账同处单次 db.batch 原子事务内，彻底消除高并发 TOCTOU 刷积分窗口
+    const stmts = hasDailyCap
+      ? [
+          db
+            .prepare(
+              `UPDATE users
+               SET credit_balance = credit_balance + ?, updated_at = ?
+               WHERE id = ? AND status = 'active'
+                 AND (
+                   SELECT COUNT(*) FROM credit_ledger
+                   WHERE user_id = ? AND type = 'gallery_reward' AND ref_id LIKE ? AND created_at >= ?
+                 ) < ?`
+            )
+            .bind(params.delta, params.now, params.userId, params.userId, prefixLike, dayStart, cap),
+          db
+            .prepare(
+              `INSERT INTO credit_ledger (
+                 id, user_id, delta, balance_after, type, ref_id, note, operator_id, created_at
+               )
+               SELECT
+                 ?, ?, ?, u.credit_balance, 'gallery_reward', ?, ?, NULL, ?
+               FROM users u
+               WHERE u.id = ? AND u.status = 'active'
+                 AND (
+                   SELECT COUNT(*) FROM credit_ledger
+                   WHERE user_id = ? AND type = 'gallery_reward' AND ref_id LIKE ? AND created_at >= ?
+                 ) < ?`
+            )
+            .bind(
+              ledgerId,
+              params.userId,
+              params.delta,
+              params.refId,
+              params.note.slice(0, 160),
+              params.now,
+              params.userId,
+              params.userId,
+              prefixLike,
+              dayStart,
+              cap
+            ),
+        ]
+      : [
+          db
+            .prepare(
+              `UPDATE users
+               SET credit_balance = credit_balance + ?, updated_at = ?
+               WHERE id = ? AND status = 'active'`
+            )
+            .bind(params.delta, params.now, params.userId),
+          db
+            .prepare(
+              `INSERT INTO credit_ledger (
+                 id, user_id, delta, balance_after, type, ref_id, note, operator_id, created_at
+               )
+               SELECT
+                 ?, ?, ?, u.credit_balance, 'gallery_reward', ?, ?, NULL, ?
+               FROM users u
+               WHERE u.id = ? AND u.status = 'active'`
+            )
+            .bind(
+              ledgerId,
+              params.userId,
+              params.delta,
+              params.refId,
+              params.note.slice(0, 160),
+              params.now,
+              params.userId
+            ),
+        ]
+
+    const results = await db.batch(stmts)
+    const inserted = (results[1]?.meta?.changes ?? 0) > 0
+    return inserted
   } catch {
-    // 命中 idx_credit_ledger_unique_gallery_reward 说明该奖励已发过，幂等返回 false
+    // 命中 idx_credit_ledger_unique_gallery_reward 说明该奖励已发过，整批原子回滚并返回 false
     return false
   }
 }
@@ -269,16 +309,19 @@ export async function handleGalleryCommentNotification(
   }
 }
 
-/** 画廊作品被其他用户「做同款」成功出图时：发通知 + 每满 N 次自动发 +1 积分激励 */
+/** 画廊作品被其他用户付费「做同款」成功出图时：按 (作品, 操作者) 去重计次 + 每满 N 次发积分激励 */
 export async function handleGalleryRemixOutcome(
   db: D1Database,
   params: {
     itemId: string
     actorUserId: string
     actorName: string
+    creditsCost: number
     now?: number
   }
 ): Promise<void> {
+  // 仅真实付费生图计入同款激励与计数，防止用 0 积分免费模型空刷真积分
+  if (!Number.isFinite(params.creditsCost) || params.creditsCost <= 0) return
   const now = params.now ?? Date.now()
   const row = await db
     .prepare(
@@ -299,7 +342,45 @@ export async function handleGalleryRemixOutcome(
   if (!row || !row.author_user_id || row.author_user_id === params.actorUserId) return
 
   const label = shortTitle(row.title)
-  const count = Number(row.remix_count || 0)
+  // 借助 user_notifications 唯一索引 (user_id, kind, ref_id, actor_id) 按 (作品, 用户) 原子去重
+  const dedupeInsert = await db
+    .prepare(
+      `INSERT OR IGNORE INTO user_notifications (
+         id, user_id, kind, title, content, link_path, ref_id, actor_id, read_at, created_at
+       ) VALUES (?, ?, 'gallery_remix', ?, ?, ?, ?, ?, NULL, ?)`
+    )
+    .bind(
+      crypto.randomUUID(),
+      row.author_user_id,
+      `${params.actorName} 用你的作品做了同款`.slice(0, 120),
+      `作品《${label}》收到一次新的同款创作。`.slice(0, 300),
+      `/gallery?item=${encodeURIComponent(row.id)}`,
+      `remix_actor:${row.id}`,
+      params.actorUserId,
+      now
+    )
+    .run()
+    .catch(() => null)
+
+  if (!dedupeInsert || (dedupeInsert.meta?.changes ?? 0) === 0) {
+    // 该用户已对该作品计过一次同款，不重复计次与发奖
+    return
+  }
+
+  await db
+    .prepare(
+      `UPDATE gallery_items SET remix_count = remix_count + 1, updated_at = ? WHERE id = ? AND status = 'published'`
+    )
+    .bind(now, row.id)
+    .run()
+    .catch(() => {})
+
+  const updatedItem = await db
+    .prepare(`SELECT remix_count FROM gallery_items WHERE id = ?`)
+    .bind(row.id)
+    .first<{ remix_count: number }>()
+    .catch(() => null)
+  const count = Number(updatedItem?.remix_count ?? Number(row.remix_count || 0) + 1)
   const platform = await getPlatformConfig(db)
   const remixStep = Math.max(
     1,
@@ -313,7 +394,6 @@ export async function handleGalleryRemixOutcome(
     0,
     Math.floor(platform.galleryRemixDailyLimit ?? MAX_DAILY_REMIX_REWARDS)
   )
-  let rewarded = false
   if (
     row.source_type !== 'x_sync' &&
     remixReward > 0 &&
@@ -321,7 +401,7 @@ export async function handleGalleryRemixOutcome(
     count > 0 &&
     count % remixStep === 0
   ) {
-    rewarded = await grantRewardCredits(db, {
+    const rewarded = await grantRewardCredits(db, {
       userId: row.author_user_id,
       delta: remixReward,
       refId: `remix:${row.id}:${count}`,
@@ -330,25 +410,22 @@ export async function handleGalleryRemixOutcome(
       note: `作品《${label}》被同款达 ${count} 次激励`,
       now,
     })
+    if (rewarded) {
+      await createUserNotification(db, {
+        userId: row.author_user_id,
+        kind: 'gallery_remix',
+        title: `《${label}》被同款达 ${count} 次，获得 +${remixReward} 积分`,
+        content: `${params.actorName} 刚使用你的作品完成了同款创作，已自动发放 +${remixReward} 积分激励。`,
+        linkPath: `/gallery?item=${encodeURIComponent(row.id)}`,
+        refId: `remix_milestone:${row.id}:${count}`,
+        actorId: 'system',
+        now,
+      })
+    }
   }
-
-  await createUserNotification(db, {
-    userId: row.author_user_id,
-    kind: 'gallery_remix',
-    title: rewarded
-      ? `《${label}》被同款达 ${count} 次，获得 +${remixReward} 积分`
-      : `${params.actorName} 用你的作品做了同款`,
-    content: rewarded
-      ? `${params.actorName} 刚使用你的作品完成了同款创作，已自动发放 +${remixReward} 积分激励。`
-      : `作品《${label}》已累计被同款 ${count} 次。`,
-    linkPath: `/gallery?item=${encodeURIComponent(row.id)}`,
-    refId: rewarded ? `remix_milestone:${row.id}:${count}` : `remix:${row.id}:${now}`,
-    actorId: params.actorUserId,
-    now,
-  })
 }
 
-/** 提交意见反馈奖励（受每日上限与唯一索引约束防刷） */
+/** 提交意见反馈奖励（按北京日期槽位唯一索引 + 原子上限双重防并发刷积分） */
 export async function grantFeedbackSubmitReward(
   db: D1Database,
   params: { userId: string; feedbackId: string; title: string; now?: number }
@@ -363,16 +440,22 @@ export async function grantFeedbackSubmitReward(
     Math.floor(platform.feedbackDailyLimit ?? DEFAULT_PLATFORM_CONFIG.feedbackDailyLimit ?? 1)
   )
   if (delta <= 0 || cap <= 0) return 0
-  const ok = await grantRewardCredits(db, {
-    userId: params.userId,
-    delta,
-    refId: `feedback:${params.feedbackId}`,
-    refPrefixForDailyCap: 'feedback:',
-    dailyCap: cap,
-    note: `提交意见反馈奖励：${shortTitle(params.title, '意见反馈')}`,
-    now: params.now ?? Date.now(),
-  })
-  return ok ? delta : 0
+  const now = params.now ?? Date.now()
+  const dayKey = beijingDayKey(now)
+  const boundedCap = Math.min(cap, 20)
+  for (let slot = 0; slot < boundedCap; slot++) {
+    const ok = await grantRewardCredits(db, {
+      userId: params.userId,
+      delta,
+      refId: `feedback:${params.userId}:${dayKey}:${slot}`,
+      refPrefixForDailyCap: 'feedback:',
+      dailyCap: boundedCap,
+      note: `提交意见反馈奖励：${shortTitle(params.title, '意见反馈')}`,
+      now,
+    })
+    if (ok) return delta
+  }
+  return 0
 }
 
 /** 首次绑定微信奖励（每账号终身唯一，解绑重绑不可重复领取） */

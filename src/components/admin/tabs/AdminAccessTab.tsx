@@ -65,9 +65,11 @@ export function AdminAccessTab({
   const [wechatEnabledInput, setWechatEnabledInput] = useState(false)
   const [showWechatSecret, setShowWechatSecret] = useState(false)
   const [savingWechat, setSavingWechat] = useState(false)
+  const [loadError, setLoadError] = useState('')
 
   const loadData = useCallback(async () => {
     onLoadingChange(true)
+    setLoadError('')
     try {
       const [sRes, wRes] = await Promise.all([
         fetchAdminSettingsApi(),
@@ -85,7 +87,9 @@ export function AdminAccessTab({
         setWechatExpanded(true)
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载准入与生图策略失败')
+      const msg = err instanceof Error ? err.message : '加载准入与生图策略失败'
+      setLoadError(msg)
+      toast.error(msg)
     } finally {
       onLoadingChange(false)
     }
@@ -118,9 +122,18 @@ export function AdminAccessTab({
     return (
       <div className="space-y-6">
         <AdminPageHeader
+          eyebrow="SECTION 08 // ACCESS & REWARDS POLICY"
           title="准入与全局配置"
-          description="正在加载平台准入与微信登录配置…"
+          description={loadError ? '加载平台准入与微信登录配置失败。' : '正在加载平台准入与微信登录配置…'}
         />
+        {loadError && (
+          <div className="flex items-center justify-between gap-3 border border-red-500/50 bg-red-500/5 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+            <span>{loadError}</span>
+            <Button type="button" size="sm" variant="outline" className={ADMIN_BTN_CLS} onClick={() => void loadData()}>
+              重试加载
+            </Button>
+          </div>
+        )}
       </div>
     )
   }
@@ -206,7 +219,7 @@ export function AdminAccessTab({
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="SECTION 06 // ACCESS & REWARDS POLICY"
+        eyebrow="SECTION 08 // ACCESS & REWARDS POLICY"
         title="准入与积分奖励配置"
         description="统一管理访客自助注册、全站所有积分奖励数额与日上限、服务维护横幅及可选微信开放平台扫码登录。"
       />

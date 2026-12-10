@@ -319,6 +319,7 @@ communityRoutes.post('/feedback', requireAuth, async (c) => {
   }
 
   const id = crypto.randomUUID()
+  await recordRateLimitHit(c.env.DB, rlDescriptors, rlState, now)
   await c.env.DB.prepare(
     `INSERT INTO user_feedback (id, user_id, category, title, content, status, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`
@@ -326,7 +327,6 @@ communityRoutes.post('/feedback', requireAuth, async (c) => {
     .bind(id, user.id, category, title, content, now, now)
     .run()
 
-  await recordRateLimitHit(c.env.DB, rlDescriptors, rlState, now)
   const rewardedCredits = await grantFeedbackSubmitReward(c.env.DB, {
     userId: user.id,
     feedbackId: id,
@@ -379,17 +379,41 @@ communityRoutes.get('/status', async (c) => {
         `SELECT COUNT(*) AS total FROM generation_jobs WHERE status IN ('queued', 'processing')`
       ).first<{ total: number }>(),
       c.env.DB.prepare(
-        `SELECT status, created_at, started_at, finished_at
+        `SELECT
+           CAST((created_at - ?) / ? AS INTEGER) AS bucket_idx,
+           SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded_cnt,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_cnt,
+           SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_cnt,
+           SUM(CASE
+             WHEN status = 'succeeded'
+               AND finished_at IS NOT NULL
+               AND finished_at >= COALESCE(started_at, created_at)
+               AND (finished_at - COALESCE(started_at, created_at)) > 0
+               AND (finished_at - COALESCE(started_at, created_at)) <= 900000
+             THEN (finished_at - COALESCE(started_at, created_at))
+             ELSE 0
+           END) AS dur_sum_ms,
+           SUM(CASE
+             WHEN status = 'succeeded'
+               AND finished_at IS NOT NULL
+               AND finished_at >= COALESCE(started_at, created_at)
+               AND (finished_at - COALESCE(started_at, created_at)) > 0
+               AND (finished_at - COALESCE(started_at, created_at)) <= 900000
+             THEN 1
+             ELSE 0
+           END) AS dur_cnt
          FROM generation_jobs
          WHERE created_at >= ?
-         ORDER BY created_at ASC`
+         GROUP BY bucket_idx`
       )
-        .bind(windowStartMs)
+        .bind(windowStartMs, bucketMs, windowStartMs)
         .all<{
-          status: string
-          created_at: number
-          started_at: number | null
-          finished_at: number | null
+          bucket_idx: number
+          succeeded_cnt: number
+          failed_cnt: number
+          cancelled_cnt: number
+          dur_sum_ms: number
+          dur_cnt: number
         }>(),
       c.env.DB.prepare(
         `SELECT id, title, content, pinned, created_at
@@ -414,30 +438,24 @@ communityRoutes.get('/status', async (c) => {
   let totalDurMs = 0
   let totalDurCount = 0
 
-  for (const job of rangeJobsRes.results || []) {
-    const idx = Math.floor((job.created_at - windowStartMs) / bucketMs)
-    const bucket = idx >= 0 && idx < bucketCount ? buckets[idx] : null
-    if (job.status === 'succeeded') {
-      rangeSucceeded += 1
-      if (bucket) bucket.succeeded += 1
-      const startTs = job.started_at ?? job.created_at
-      if (job.finished_at && job.finished_at >= startTs) {
-        const dur = job.finished_at - startTs
-        // Cap obvious outliers (>15 min) from distorting average latency
-        if (dur > 0 && dur <= 900_000) {
-          totalDurMs += dur
-          totalDurCount += 1
-          if (bucket) {
-            bucket.durationSumMs += dur
-            bucket.durationCount += 1
-          }
-        }
-      }
-    } else if (job.status === 'failed') {
-      rangeFailed += 1
-      if (bucket) bucket.failed += 1
-    } else if (job.status === 'cancelled') {
-      rangeCancelled += 1
+  for (const agg of rangeJobsRes.results || []) {
+    const idx = Number(agg.bucket_idx)
+    const succeeded = Number(agg.succeeded_cnt) || 0
+    const failed = Number(agg.failed_cnt) || 0
+    const cancelled = Number(agg.cancelled_cnt) || 0
+    const durSum = Number(agg.dur_sum_ms) || 0
+    const durCnt = Number(agg.dur_cnt) || 0
+    rangeSucceeded += succeeded
+    rangeFailed += failed
+    rangeCancelled += cancelled
+    totalDurMs += durSum
+    totalDurCount += durCnt
+    if (idx >= 0 && idx < bucketCount) {
+      const bucket = buckets[idx]!
+      bucket.succeeded += succeeded
+      bucket.failed += failed
+      bucket.durationSumMs += durSum
+      bucket.durationCount += durCnt
     }
   }
 

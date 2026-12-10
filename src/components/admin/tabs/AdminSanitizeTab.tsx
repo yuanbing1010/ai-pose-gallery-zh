@@ -152,6 +152,7 @@ export function AdminSanitizeTab({
   const [cfg, setCfg] = useState<PoseSanitizeConfig | null>(null)
   const [savedJson, setSavedJson] = useState('')
   const [saving, setSaving] = useState(false)
+  const [loadError, setLoadError] = useState('')
 
   // Term editor state
   const [termInput, setTermInput] = useState('')
@@ -185,6 +186,7 @@ export function AdminSanitizeTab({
 
   const loadData = useCallback(async () => {
     onLoadingChange(true)
+    setLoadError('')
     try {
       const res = await fetchAdminSettingsApi()
       const normalized = mergePoseSanitizeConfig(res.platform.poseSanitize)
@@ -192,7 +194,9 @@ export function AdminSanitizeTab({
       setCfg(normalized)
       setSavedJson(JSON.stringify(normalized))
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载敏感词配置失败')
+      const msg = err instanceof Error ? err.message : '加载敏感词配置失败'
+      setLoadError(msg)
+      toast.error(msg)
     } finally {
       onLoadingChange(false)
     }
@@ -584,9 +588,18 @@ export function AdminSanitizeTab({
     return (
       <div className="space-y-6">
         <AdminPageHeader
+          eyebrow="SECTION 10 // SANITIZATION RULES"
           title="姿势图名称敏感词屏蔽"
-          description="正在加载敏感词与脱敏配置…"
+          description={loadError ? '加载敏感词与脱敏配置失败。' : '正在加载敏感词与脱敏配置…'}
         />
+        {loadError && (
+          <div className="flex items-center justify-between gap-3 border border-red-500/50 bg-red-500/5 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+            <span>{loadError}</span>
+            <Button type="button" size="sm" variant="outline" className={ADMIN_BTN_CLS} onClick={() => void loadData()}>
+              重试加载
+            </Button>
+          </div>
+        )}
       </div>
     )
   }
@@ -596,7 +609,7 @@ export function AdminSanitizeTab({
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        eyebrow="SECTION 08 // SANITIZATION RULES"
+        eyebrow="SECTION 10 // SANITIZATION RULES"
         title="姿势图名称敏感词屏蔽"
         description="配置调用云端生图模型时对姿势图名称、附加参考图名称进行脱敏清洗的敏感词库、替换规则与整类静默策略，防止仅因文本标签触发上游模型安全拦截。前台浏览与本地下载保留原名。"
         actions={

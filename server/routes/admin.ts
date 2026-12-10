@@ -412,17 +412,6 @@ adminRoutes.post('/login', async (c) => {
   return c.json({ user: mapUserRow({ ...row, last_login_at: now }) })
 })
 
-adminRoutes.post('/session-from-frontend', async (c) => {
-  const frontUser = c.get('user')
-  if (!frontUser || frontUser.role !== 'admin' || frontUser.status !== 'active') {
-    return c.json({ error: { message: '当前前台会话不具备管理员权限' } }, 403)
-  }
-  const { rawToken } = await createSession(c.env.DB, frontUser.id, c.req.header('user-agent'))
-  setAdminSessionCookie(c, rawToken)
-  c.header('Cache-Control', 'no-store')
-  return c.json({ user: frontUser })
-})
-
 adminRoutes.post('/logout', async (c) => {
   const adminToken = getCookie(c, ADMIN_SESSION_COOKIE_NAME)
   await deleteSession(c.env.DB, adminToken)
@@ -1423,6 +1412,14 @@ adminRoutes.post('/suppliers', async (c) => {
   if (!/^https:\/\/.+/i.test(baseUrl)) {
     return c.json({ error: { message: '接口基础地址必须以 https:// 开头' } }, 400)
   }
+  try {
+    const parsedBase = new URL(baseUrl)
+    if (isPrivateOrLocalHostname(parsedBase.hostname)) {
+      return c.json({ error: { message: '接口基础地址不能指向本机或内网地址' } }, 400)
+    }
+  } catch {
+    return c.json({ error: { message: '接口基础地址格式无效' } }, 400)
+  }
 
   const now = Date.now()
   const supplierId = crypto.randomUUID()
@@ -1495,6 +1492,14 @@ adminRoutes.put('/suppliers/:id', async (c) => {
       : existing.base_url
   if (!/^https:\/\//i.test(baseUrl)) {
     return c.json({ error: { message: '接口基础地址必须以 https:// 开头' } }, 400)
+  }
+  try {
+    const parsedBase = new URL(baseUrl)
+    if (isPrivateOrLocalHostname(parsedBase.hostname)) {
+      return c.json({ error: { message: '接口基础地址不能指向本机或内网地址' } }, 400)
+    }
+  } catch {
+    return c.json({ error: { message: '接口基础地址格式无效' } }, 400)
   }
 
   const enabled = typeof body.enabled === 'boolean' ? (body.enabled ? 1 : 0) : existing.enabled
@@ -4424,7 +4429,7 @@ adminRoutes.get('/announcements', async (c) => {
 })
 
 adminRoutes.post('/announcements', async (c) => {
-  const admin = c.get('user')!
+  const admin = c.get('adminUser')!
   let body: Record<string, unknown>
   try {
     body = await c.req.json()
@@ -4602,7 +4607,7 @@ adminRoutes.get('/feedback', async (c) => {
 })
 
 adminRoutes.post('/feedback/:id/reply', async (c) => {
-  const admin = c.get('user')!
+  const admin = c.get('adminUser')!
   const id = c.req.param('id')
   let body: Record<string, unknown>
   try {

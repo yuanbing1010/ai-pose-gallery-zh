@@ -12,6 +12,7 @@ import {
 import {
   fetchAdminMeApi,
 } from '@/lib/adminApiClient'
+import { toast } from '@/lib/notifications'
 import { useStudioActions } from '@/store/studioStore'
 import type { ImageProviderId, PublicUser } from '@/types/gallery'
 
@@ -132,6 +133,20 @@ function AdminHomePage() {
     return () => {
       active = false
     }
+  }, [navigate])
+
+  useEffect(() => {
+    let redirected = false
+    const handleUnauthorized = () => {
+      if (redirected) return
+      redirected = true
+      setTabDirty(false)
+      setAdminUser(null)
+      toast.error('管理员会话已过期，请重新登录')
+      void navigate({ to: '/admin/login', replace: true })
+    }
+    window.addEventListener('castdeck-admin-unauthorized', handleUnauthorized)
+    return () => window.removeEventListener('castdeck-admin-unauthorized', handleUnauthorized)
   }, [navigate])
 
   useEffect(() => {

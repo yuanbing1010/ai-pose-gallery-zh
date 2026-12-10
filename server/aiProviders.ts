@@ -1992,16 +1992,33 @@ async function runDreaminaGeneration(args: {
         const primaryUrl = preferPreview ? proxyUrl || imgUrl : downloadUrl || imgUrl
         const maxPrimaryAttempts = preferPreview ? 2 : 3
         const perAttemptTimeoutMs = preferPreview ? 30_000 : 22_000
+        let isSameOriginAsSupplier = false
+        try {
+          isSameOriginAsSupplier = new URL(primaryUrl).origin === new URL(origin).origin
+        } catch {
+          isSameOriginAsSupplier = false
+        }
+        if (!isSameOriginAsSupplier && !validateExternalImageUrl(primaryUrl)) {
+          throw new UpstreamError(`[${PROVIDER_META[provider].shortName}] 上游返回的成图链接不安全，已拦截`, false, 502, false)
+        }
 
         // 分多次短超时拉取（正常 1~3s 即完成），避免代理单条 TCP 假死白等 90s
         for (let dlAttempt = 0; dlAttempt < maxPrimaryAttempts; dlAttempt++) {
           try {
-            const imgRes = await devProxyAwareFetch(
-              primaryUrl,
-              { method: 'GET', headers: bridgeHeaders, signal: AbortSignal.timeout(perAttemptTimeoutMs) },
-              env,
-              perAttemptTimeoutMs
-            )
+            // 仅同源上游附带供应商认证头；跨源成图链接强制走防 SSRF 抓取且剥离凭证头，避免 Key 外泄
+            const imgRes = isSameOriginAsSupplier
+              ? await devProxyAwareFetch(
+                  primaryUrl,
+                  { method: 'GET', headers: bridgeHeaders, signal: AbortSignal.timeout(perAttemptTimeoutMs) },
+                  env,
+                  perAttemptTimeoutMs
+                )
+              : await safeExternalFetch(
+                  primaryUrl,
+                  { method: 'GET', signal: AbortSignal.timeout(perAttemptTimeoutMs) },
+                  env,
+                  perAttemptTimeoutMs
+                )
             loadedOut = await readResponseImage(imgRes, MAX_OUTPUT_IMAGE_BYTES)
             break
           } catch (dlErr) {
@@ -6049,7 +6066,7 @@ export async function runGeminiLayerDecomposition(args: {
       env,
       decomposeTimeoutMs
     )
-    const text = await res.text()
+    const text = await readResponseTextWithLimit(res, Math.max(MAX_UPSTREAM_JSON_BYTES, 48 * 1024 * 1024))
     let json: any = {}
     try {
       json = text ? JSON.parse(text) : {}
@@ -6213,7 +6230,7 @@ export async function runGeminiLayeredSvg(args: {
       env,
       svgTimeoutMs
     )
-    const text = await res.text()
+    const text = await readResponseTextWithLimit(res, MAX_UPSTREAM_JSON_BYTES)
     let json: any = {}
     try {
       json = text ? JSON.parse(text) : {}
@@ -6405,7 +6422,7 @@ export async function runOpenAiLayeredSvg(args: {
         45_000
       )
       if (dlRes.ok) {
-        const buf = new Uint8Array(await dlRes.arrayBuffer())
+        const buf = await readResponseBodyWithLimit(dlRes, 8 * 1024 * 1024)
         const maybeText = new TextDecoder('utf-8').decode(buf)
         if (/<svg\b/i.test(maybeText) && /<\/svg>/i.test(maybeText)) {
           rawSvg = maybeText

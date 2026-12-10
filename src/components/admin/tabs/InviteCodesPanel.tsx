@@ -66,25 +66,28 @@ export function InviteCodesPanel({ reloadTick, onConfirm }: InviteCodesPanelProp
   const [creating, setCreating] = useState(false)
   const [renderedAt, setRenderedAt] = useState(() => Date.now())
 
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await fetchAdminInviteCodesApi({
-        limit: PAGE_LIMIT,
-        offset,
-        filter: codeFilter,
-        q: appliedQuery.trim() || undefined,
-      })
-      setCodes(res.codes)
-      setTotal(res.total)
-      setCounts(res.counts)
-      setRenderedAt(Date.now())
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载邀请码失败')
-    } finally {
-      setLoading(false)
-    }
-  }, [appliedQuery, codeFilter, offset])
+  const loadData = useCallback(
+    async (offsetOverride?: number) => {
+      setLoading(true)
+      try {
+        const res = await fetchAdminInviteCodesApi({
+          limit: PAGE_LIMIT,
+          offset: offsetOverride ?? offset,
+          filter: codeFilter,
+          q: appliedQuery.trim() || undefined,
+        })
+        setCodes(res.codes)
+        setTotal(res.total)
+        setCounts(res.counts)
+        setRenderedAt(Date.now())
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '加载邀请码失败')
+      } finally {
+        setLoading(false)
+      }
+    },
+    [appliedQuery, codeFilter, offset]
+  )
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -141,7 +144,7 @@ export function InviteCodesPanel({ reloadTick, onConfirm }: InviteCodesPanelProp
         // Ignore clipboard fallback
       }
       setOffset(0)
-      await loadData()
+      await loadData(0)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '生成邀请码失败')
     } finally {
@@ -435,9 +438,13 @@ export function InviteCodesPanel({ reloadTick, onConfirm }: InviteCodesPanelProp
                           <button
                             type="button"
                             aria-label="复制邀请码"
-                            onClick={() => {
-                              void navigator.clipboard.writeText(c.code)
-                              toast.success(`已复制 ${c.code}`)
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(c.code)
+                                toast.success(`已复制 ${c.code}`)
+                              } catch {
+                                toast.error('复制失败，请手动复制')
+                              }
                             }}
                             className="text-zinc-400 transition-colors hover:text-zinc-950 dark:hover:text-white"
                           >

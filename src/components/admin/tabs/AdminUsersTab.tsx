@@ -93,7 +93,7 @@ export function AdminUsersTab({
   const [busyList, setBusyList] = useState(false)
 
   // 新建成员弹窗
-  const [createOpen, setCreateOpen] = useState(() => autoOpenCreate)
+  const [createOpen, setCreateOpen] = useState(false)
   const [createUsername, setCreateUsername] = useState('')
   const [createAdminNote, setCreateAdminNote] = useState('')
   const [createDisplayName, setCreateDisplayName] = useState('')
@@ -110,6 +110,24 @@ export function AdminUsersTab({
     displayName: string
     creditBalance: number
   } | null>(null)
+
+  useEffect(() => {
+    if (!autoOpenCreate) return
+    const timer = window.setTimeout(() => {
+      setCreateUsername('')
+      setCreateAdminNote('')
+      setCreateDisplayName('')
+      setCreateEmail('')
+      setCreatePassword(generateRandomPassword(10))
+      setCreateCredits(String(liveBonusCredits))
+      setCreateRole('user')
+      setShowCreatePwd(true)
+      setCreatedCredential(null)
+      setCreateOpen(true)
+      onAutoOpenConsumed?.()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [autoOpenCreate, liveBonusCredits, onAutoOpenConsumed])
 
   // 编辑成员（备注/昵称/改密/状态/角色）弹窗
   const [editTarget, setEditTarget] = useState<AdminUserItem | null>(null)
@@ -291,25 +309,50 @@ export function AdminUsersTab({
       toast.error('重置密码长度需在 6~128 位之间')
       return
     }
-    setSavingEdit(true)
-    try {
-      await updateAdminUserApi(editTarget.id, {
-        adminNote: editAdminNote.trim(),
-        displayName: editDisplayName.trim() || editTarget.displayName,
-        ...(editNewPassword ? { newPassword: editNewPassword } : {}),
-        ...(editTarget.id !== currentUser.id ? { role: editRole, status: editStatus } : {}),
-      })
-      toast.success(`已更新 @${editTarget.username} 的成员信息`)
-      if (editTarget.id === currentUser.id) {
-        await onRefreshBootstrap()
-      }
-      setEditTarget(null)
-      await loadData()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '保存失败')
-    } finally {
-      setSavingEdit(false)
+    const target = editTarget
+    const isSelf = target.id === currentUser.id
+    const riskItems: string[] = []
+    if (!isSelf && editRole !== target.role) {
+      riskItems.push(editRole === 'admin' ? '提升为系统管理员（拥有全站后台权限）' : '降级为普通成员')
     }
+    if (!isSelf && editStatus === 'disabled' && target.status !== 'disabled') {
+      riskItems.push('禁用账号（立即下线且禁止登录/生图）')
+    }
+    if (editNewPassword) {
+      riskItems.push('强制重置登录密码')
+    }
+    const runSave = async () => {
+      setSavingEdit(true)
+      try {
+        await updateAdminUserApi(target.id, {
+          adminNote: editAdminNote.trim(),
+          displayName: editDisplayName.trim() || target.displayName,
+          ...(editNewPassword ? { newPassword: editNewPassword } : {}),
+          ...(!isSelf ? { role: editRole, status: editStatus } : {}),
+        })
+        toast.success(`已更新 @${target.username} 的成员信息`)
+        if (isSelf) {
+          await onRefreshBootstrap()
+        }
+        setEditTarget(null)
+        await loadData()
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '保存失败')
+      } finally {
+        setSavingEdit(false)
+      }
+    }
+    if (riskItems.length > 0) {
+      onConfirm({
+        title: `确认修改高风险权限 · @${target.username}`,
+        description: `本次保存包含以下敏感变更：${riskItems.join('；')}。确认立即生效？`,
+        confirmLabel: '确认保存',
+        destructive: true,
+        run: runSave,
+      })
+      return
+    }
+    await runSave()
   }
 
   const handleToggleUserStatus = async (u: AdminUserItem) => {
@@ -336,28 +379,47 @@ export function AdminUsersTab({
     }
   }
 
-  const handleAdjustCredits = async () => {
+  const handleAdjustCredits = () => {
     if (!adjustTarget) return
+    const target = adjustTarget
     const delta = Number(adjustDelta)
     if (!Number.isInteger(delta) || delta === 0) {
       toast.error('请输入非零整数积分')
       return
     }
-    setAdjusting(true)
-    try {
-      await adjustUserCreditsApi(adjustTarget.id, delta, adjustNote.trim())
-      setAdjustTarget(null)
-      setAdjustNote('')
-      await loadData()
-      if (adjustTarget.id === currentUser.id) await onRefreshBootstrap()
-      toast.success(
-        `已为 @${adjustTarget.username} ${delta > 0 ? '充值' : '扣减'} ${Math.abs(delta)} 积分`
-      )
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '调整失败')
-    } finally {
-      setAdjusting(false)
+    const nextBalance = target.creditBalance + delta
+    if (nextBalance < 0) {
+      toast.error(`扣减后余额不能为负数（当前 ${target.creditBalance} 积分，最多可扣减 ${target.creditBalance}）`)
+      return
     }
+    const note = adjustNote.trim()
+    if (!note) {
+      toast.error('请填写调整原因备注（便于账本审计追踪）')
+      return
+    }
+    onConfirm({
+      title: `确认${delta > 0 ? '充值' : '扣减'}积分 · @${target.username}`,
+      description: `余额将从 ${target.creditBalance} 变更为 ${nextBalance} 积分（${delta > 0 ? `+${delta}` : delta}），备注：「${note}」。确认写入不可篡改账本？`,
+      confirmLabel: delta > 0 ? '确认充值' : '确认扣减',
+      destructive: delta < 0,
+      run: async () => {
+        setAdjusting(true)
+        try {
+          await adjustUserCreditsApi(target.id, delta, note)
+          setAdjustTarget(null)
+          setAdjustNote('')
+          await loadData()
+          if (target.id === currentUser.id) await onRefreshBootstrap()
+          toast.success(
+            `已为 @${target.username} ${delta > 0 ? '充值' : '扣减'} ${Math.abs(delta)} 积分`
+          )
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : '调整失败')
+        } finally {
+          setAdjusting(false)
+        }
+      },
+    })
   }
 
   return (
@@ -1075,8 +1137,28 @@ export function AdminUsersTab({
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4 pt-2 text-xs">
-            <div className="border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono dark:border-zinc-800 dark:bg-zinc-900">
-              当前可用余额：<span className="font-bold">{adjustTarget?.creditBalance ?? 0}</span> 积分
+            <div className="flex items-center justify-between border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono dark:border-zinc-800 dark:bg-zinc-900">
+              <span>
+                当前：<span className="font-bold">{adjustTarget?.creditBalance ?? 0}</span>
+              </span>
+              {(() => {
+                const parsedDelta = Number(adjustDelta)
+                const validDelta = Number.isInteger(parsedDelta) && parsedDelta !== 0
+                const nextBal = (adjustTarget?.creditBalance ?? 0) + (validDelta ? parsedDelta : 0)
+                return validDelta ? (
+                  <span
+                    className={
+                      nextBal < 0
+                        ? 'font-bold text-red-600 dark:text-red-400'
+                        : parsedDelta > 0
+                          ? 'font-bold text-emerald-700 dark:text-emerald-400'
+                          : 'font-bold text-amber-700 dark:text-amber-400'
+                    }
+                  >
+                    变动后：{nextBal} 积分
+                  </span>
+                ) : null
+              })()}
             </div>
             <AdminField label="变动值（正数为充值，负数为扣减）">
               <div className="space-y-1.5">
@@ -1100,11 +1182,11 @@ export function AdminUsersTab({
                 </div>
               </div>
             </AdminField>
-            <AdminField label="备注说明">
+            <AdminField label="备注说明" required>
               <Input
                 value={adjustNote}
                 onChange={(e) => setAdjustNote(e.target.value)}
-                placeholder="例如：额度补充 / 活动补偿"
+                placeholder="必填：例如 额度补充 / 活动补偿 / 错扣修正"
                 className={ADMIN_TEXT_INPUT_CLS}
               />
             </AdminField>

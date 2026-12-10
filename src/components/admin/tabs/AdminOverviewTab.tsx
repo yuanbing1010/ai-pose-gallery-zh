@@ -217,17 +217,21 @@ export function AdminOverviewTab({
   onQuickCreateUser,
 }: AdminOverviewTabProps) {
   const [overview, setOverview] = useState<AdminOverviewPayload | null>(null)
+  const [loadError, setLoadError] = useState('')
   const [r2Report, setR2Report] = useState<AdminR2CleanupReport | null>(null)
   const [loadingCleanup, setLoadingCleanup] = useState(false)
   const [runningCleanup, setRunningCleanup] = useState(false)
 
   const loadData = useCallback(async () => {
     onLoadingChange(true)
+    setLoadError('')
     try {
       const ov = await fetchAdminOverviewApi()
       setOverview(ov)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '加载总览数据失败')
+      const msg = err instanceof Error ? err.message : '加载总览数据失败'
+      setLoadError(msg)
+      toast.error(msg)
     } finally {
       onLoadingChange(false)
     }
@@ -260,6 +264,7 @@ export function AdminOverviewTab({
       toast.success(
         `已清理 ${res.deletedStylesCount} 张孤儿画风图与 ${res.deletedStitchedCount} 张过期拼图（释放 ${formatAdminBytes(res.freedBytes)}）`
       )
+      setR2Report(null)
       await loadData()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '清理失败')
@@ -325,6 +330,14 @@ export function AdminOverviewTab({
       />
 
       {/* 瑞士建筑格栅系统遥测状态带 */}
+      {!overview && loadError && (
+        <div className="flex items-center justify-between gap-3 border border-red-500/50 bg-red-500/5 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+          <span>加载总览数据失败：{loadError}</span>
+          <Button type="button" size="sm" variant="outline" className={ADMIN_BTN_CLS} onClick={() => void loadData()}>
+            重试加载
+          </Button>
+        </div>
+      )}
       {overview && (
         <div className="grid divide-y divide-zinc-200 border border-zinc-200 bg-zinc-50/70 text-xs sm:grid-cols-3 sm:divide-x sm:divide-y-0 dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900/40">
           <button
