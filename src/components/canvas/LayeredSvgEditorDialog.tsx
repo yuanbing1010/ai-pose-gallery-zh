@@ -641,8 +641,8 @@ export function LayeredSvgEditorDialog({
           </div>
 
           {/* 右侧：生成配置 + 活字属性面板 */}
-          <div className="flex min-h-0 flex-col border-t border-border bg-card md:border-t-0 md:border-l">
-            <div className="flex-1 space-y-4 overflow-y-auto p-4">
+          <div className="flex flex-col border-t border-border bg-card md:min-h-0 md:border-t-0 md:border-l">
+            <div className="space-y-4 p-4 md:min-h-0 md:flex-1 md:overflow-y-auto">
               {/* 生成区 */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
@@ -683,7 +683,7 @@ export function LayeredSvgEditorDialog({
                       ? '选填：留空直接提取原图文字为活字图层；也可填写改字或加标题要求（如：2026改成2027）…'
                       : '例如：时尚杂志封面，主标题「秋日私语」，副标题「2026 限定视觉特集」，暖纸金箔排版…'
                   }
-                  className="resize-none rounded-xl text-xs leading-relaxed"
+                  className="resize-none rounded-xl text-base leading-relaxed sm:text-xs"
                 />
                 {!activeSourceRef?.imageUrl && (
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -810,7 +810,7 @@ export function LayeredSvgEditorDialog({
                           id="svg-text-content"
                           value={activeEntry.text}
                           onChange={(e) => patchActiveText({ text: e.target.value })}
-                          className="h-8 rounded-lg bg-card text-xs"
+                          className="h-8 rounded-lg bg-card text-base sm:text-xs"
                         />
                       </div>
 

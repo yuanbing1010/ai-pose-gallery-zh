@@ -564,7 +564,7 @@ export function LocalInpaintDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-3xl">
-        <DialogHeader>
+        <DialogHeader className="pr-8">
           <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
             <Paintbrush2Icon className="size-4 text-[#D9381E]" />
             <span>{title.includes('局部重绘') ? title : `${title} · 局部重绘`}</span>

@@ -568,7 +568,7 @@ export function GalleryDetailDialog({
                   )}
                 </div>
 
-                <div className="flex min-h-0 flex-col border-t border-border bg-card md:border-t-0 md:border-l">
+                <div className="flex flex-col border-t border-border bg-card md:min-h-0 md:border-t-0 md:border-l">
                   <DialogHeader className="flex shrink-0 flex-row items-start justify-between gap-3 border-b border-border px-6 py-4 text-left">
                     <div className="min-w-0 space-y-2">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -729,7 +729,7 @@ export function GalleryDetailDialog({
                     </div>
                   </DialogHeader>
 
-                  <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+                  <div className="space-y-5 px-6 py-5 md:min-h-0 md:flex-1 md:overflow-y-auto">
                     {hasDetailRefs && (
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2 text-xs">

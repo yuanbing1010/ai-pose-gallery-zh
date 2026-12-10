@@ -560,7 +560,7 @@ export function ExtractLightTableConsole({
                     disabled={isAnyRunning}
                     maxLength={240}
                     placeholder="留空自动识别拆分；也可指定要拆出的层（例如：背景、沙发、橘色台灯、桌上的杯子）…"
-                    className="h-9 rounded-xl border-border/85 bg-background/80 text-xs"
+                    className="h-9 rounded-xl border-border/85 bg-background/80 text-base sm:text-xs"
                   />
                 </div>
               )}
@@ -572,7 +572,7 @@ export function ExtractLightTableConsole({
               </p>
               {onCutoutTargetChange && (
                 <div className="space-y-2 rounded-[18px] border border-border/85 bg-card/75 p-3.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <span className="text-xs font-semibold text-foreground">指定抠取对象或区域（选填）</span>
                     <span className="text-xs text-muted-foreground">留空默认抠取前景主体</span>
                   </div>
@@ -582,7 +582,7 @@ export function ExtractLightTableConsole({
                     disabled={isAnyRunning}
                     maxLength={200}
                     placeholder="例如：只抠左边的女生、只抠手里的黑色手提包、只抠桌上的咖啡杯…"
-                    className="h-9 rounded-xl border-border/85 bg-background/80 text-xs"
+                    className="h-9 rounded-xl border-border/85 bg-background/80 text-base sm:text-xs"
                   />
                 </div>
               )}

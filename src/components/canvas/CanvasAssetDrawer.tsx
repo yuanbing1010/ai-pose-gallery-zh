@@ -500,7 +500,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                     setTab(item.id)
                   }}
                   className={cn(
-                    'flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-xs font-semibold transition-colors duration-150',
+                    'flex min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-xs font-semibold whitespace-nowrap transition-colors duration-150',
                     active
                       ? 'bg-foreground text-background dark:bg-[#E5A918] dark:text-[#151412]'
                       : 'text-muted-foreground hover:bg-secondary hover:text-foreground'

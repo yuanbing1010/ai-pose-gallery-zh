@@ -17,6 +17,7 @@
     "changelog:sync:remote": "node scripts/sync-changelog.mjs sync --remote",
     "deploy": "node scripts/build-dist.mjs && wrangler deploy && node scripts/sync-changelog.mjs sync --remote",
     "lint": "oxlint",
+    "check:responsive": "node scripts/check-responsive.mjs",
     "impeccable": "impeccable detect src/",
     "qa:scroll": "node scripts/scrollshot.mjs",
     "preview": "vite preview"

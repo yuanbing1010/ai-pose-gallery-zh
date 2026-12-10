@@ -291,7 +291,7 @@ function CloudWorksDialogInner({
             )}
           </DialogTitle>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {autoSaveState.supported && (
               <Button
                 type="button"
@@ -389,7 +389,7 @@ function CloudWorksDialogInner({
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {brushOptions.length > 0 && (
                   <Select value={brushFilter} onValueChange={setBrushFilter}>
                     <SelectTrigger

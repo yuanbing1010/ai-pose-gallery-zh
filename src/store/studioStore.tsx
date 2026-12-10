@@ -1431,6 +1431,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     try {
       const prevUserId = useStudioStore.getState().user?.id ?? null
       const data = await fetchBootstrap()
+      if (!data || !data.platform || !Array.isArray(data.providers)) {
+        return
+      }
       const nextUserId = data.user?.id ?? null
       if (prevUserId && prevUserId !== nextUserId) {
         resetLocalSessionState({ clearDraft: true })

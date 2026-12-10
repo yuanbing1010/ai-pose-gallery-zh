@@ -28,7 +28,7 @@ export function AttributionDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
+        <DialogHeader className="pr-8">
           <DialogTitle className="text-base font-extrabold tracking-tight">
             使用规范与素材来源
           </DialogTitle>

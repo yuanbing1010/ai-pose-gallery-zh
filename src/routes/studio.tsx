@@ -2453,8 +2453,8 @@ function StudioPage() {
           if (!open && !deletingHistoryId) setPendingDeleteHistoryItem(null)
         }}
       >
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
+        <DialogContent className="w-[calc(100%-2rem)] max-w-sm sm:max-w-sm">
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-base">确认删除作品？</DialogTitle>
             <DialogDescription className="text-xs leading-relaxed">
               将从我的作品永久移除「{pendingDeleteHistoryItem?.recipeSummary || '未命名作品'}」，删除后不可恢复。
@@ -2506,7 +2506,7 @@ function StudioPage() {
       {/* 画风图鉴弹窗（移动端选风 + 桌面端放大浏览） */}
       <Dialog open={styleModalOpen} onOpenChange={setStyleModalOpen}>
         <DialogContent className="flex h-[86dvh] w-[96vw] max-w-4xl flex-col gap-3 overflow-hidden p-4 sm:max-w-4xl">
-          <DialogHeader className="shrink-0">
+          <DialogHeader className="shrink-0 pr-8">
             <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
               <LayersIcon className="size-4 text-[var(--skin-accent)]" />
               <span>画风图鉴</span>

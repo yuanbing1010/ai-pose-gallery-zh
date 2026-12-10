@@ -3044,7 +3044,7 @@ export function LocalInpaintWorkshop({
                       ? '选填：留空直接提取原图文字为活字图层；也可填写改字或加标题要求（如：2026改成2027）…'
                       : '描述海报或设定卡的主题与标题文案，例如：时尚杂志封面，主标题「秋日私语」，副标题「2026.12.19」…'
                   }
-                  className="resize-none rounded-xl border-border/85 bg-card/85 text-sm leading-relaxed"
+                  className="resize-none rounded-xl border-border/85 bg-card/85 text-base leading-relaxed sm:text-sm"
                 />
 
                 {!source && (
@@ -3251,7 +3251,7 @@ export function LocalInpaintWorkshop({
                   maxLength={400}
                   disabled={!source || anyBusy}
                   placeholder="选填：描述四周延展的场景细节（如：左右延展落地窗与夕阳海景），留空将自动按原图环境自然补全…"
-                  className="resize-none rounded-xl border-border/85 bg-card/85 text-sm leading-relaxed"
+                  className="resize-none rounded-xl border-border/85 bg-card/85 text-base leading-relaxed sm:text-sm"
                 />
               </div>
             ) : isUpscaleMode ? (

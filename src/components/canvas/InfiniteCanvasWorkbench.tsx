@@ -6104,7 +6104,7 @@ export function InfiniteCanvasWorkbench({
 
       <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
         <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle>重命名画布</DialogTitle>
           </DialogHeader>
           <Input

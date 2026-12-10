@@ -580,7 +580,7 @@ export function NotificationCenter({
 
       {/* 我的反馈 & 提交反馈弹窗 */}
       <Dialog open={feedbackOpen} onOpenChange={setFeedbackOpen}>
-        <DialogContent className="max-h-[88dvh] w-[95vw] max-w-lg overflow-y-auto rounded-2xl p-5">
+        <DialogContent className="max-h-[88dvh] w-[95vw] max-w-lg overflow-y-auto rounded-2xl p-5 sm:max-w-lg">
           <DialogHeader className="space-y-1 text-left">
             <div className="flex items-center justify-between gap-2 pr-10">
               <DialogTitle className="flex items-center gap-2 text-base font-extrabold">

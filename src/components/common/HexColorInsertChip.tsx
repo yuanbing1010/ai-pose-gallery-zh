@@ -256,7 +256,7 @@ export function HexColorInsertChip({
             maxLength={7}
             aria-label="输入十六进制色值"
             placeholder="#D9381E"
-            className="h-8 flex-1 rounded-lg font-mono text-xs uppercase"
+            className="h-8 flex-1 rounded-lg font-mono text-base uppercase sm:text-xs"
           />
           {supportsEyeDropper && (
             <button

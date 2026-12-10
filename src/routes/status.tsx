@@ -390,7 +390,7 @@ function PublicStatusPage() {
                   <span className="size-2 shrink-0 rounded-full bg-destructive" />
                   <span className="text-destructive">服务状态获取失败</span>
                 </span>
-              ) : data?.maintenance.active ? (
+              ) : data?.maintenance?.active ? (
                 <span className="inline-flex items-center gap-2 whitespace-nowrap">
                   <span className="size-2 shrink-0 rounded-full bg-[#E5A918]" />
                   <span className="text-[#855B00] dark:text-[#F5C443]">服务维护中</span>
@@ -448,7 +448,7 @@ function PublicStatusPage() {
           </div>
         </div>
 
-        {data?.maintenance.active && (
+        {data?.maintenance?.active && (
           <div className="flex items-start gap-2.5 rounded-2xl border border-[#E5A918]/45 bg-[#E5A918]/12 p-3.5 text-xs text-[#855B00] dark:text-[#F5C443]">
             <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
             <div className="space-y-0.5">
@@ -570,7 +570,7 @@ function PublicStatusPage() {
             <span>正在聚合服务趋势数据…</span>
           </div>
         ) : data ? (
-          <StatusTrendChart key={`${loadedRange}-${chartMode}`} trend={data.trend} mode={chartMode} />
+          <StatusTrendChart key={`${loadedRange}-${chartMode}`} trend={data.trend ?? []} mode={chartMode} />
         ) : (
           <div className="flex h-[200px] flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border text-xs text-muted-foreground">
             <span>趋势数据暂时无法加载</span>
@@ -597,7 +597,7 @@ function PublicStatusPage() {
               ? '公告暂不可用'
               : loading && !data
                 ? '加载中…'
-                : data?.notices.length
+                : data?.notices?.length
                   ? `共 ${data.notices.length} 条`
                   : '当前无异常通告'}
           </span>

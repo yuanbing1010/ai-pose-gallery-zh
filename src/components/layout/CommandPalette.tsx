@@ -471,7 +471,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
         showCloseButton={false}
         aria-describedby={undefined}
         overlayClassName="bg-black/45"
-        className="atelier-glass top-[13%] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-[22px] border border-border bg-popover p-0 text-popover-foreground shadow-2xl"
+        className="atelier-glass top-[13%] w-[calc(100%-1.5rem)] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-[22px] border border-border bg-popover p-0 text-popover-foreground shadow-2xl sm:max-w-[620px]"
       >
         <span
           aria-hidden="true"

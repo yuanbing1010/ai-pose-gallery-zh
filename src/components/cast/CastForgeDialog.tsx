@@ -673,7 +673,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                       </div>
                     )}
                   </button>
-                  <div className="flex flex-1 flex-col gap-2">
+                  <div className="flex min-w-0 flex-1 flex-col gap-2">
                     <button
                       type="button"
                       disabled={uploadingImage || isBusy}
@@ -724,7 +724,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                   <Button
                     type="submit"
                     disabled={isBusy || !cleanName || !protoUrl}
-                    className="skin-accent-btn h-10 flex-1 rounded-full border-0 text-xs font-semibold"
+                    className="skin-accent-btn h-10 w-full rounded-full border-0 text-xs font-semibold sm:w-auto sm:flex-1"
                   >
                     {creatingCard ? (
                       <>
@@ -749,7 +749,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                         goToSheet: true,
                       })
                     }
-                    className="h-10 rounded-full px-4 text-xs font-semibold"
+                    className="h-10 w-full rounded-full px-4 text-xs font-semibold sm:w-auto"
                   >
                     <UsersIcon className="size-3.5 text-[#19857B]" />
                     <span>创建并做设定图</span>
@@ -947,7 +947,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                       <Button
                         type="submit"
                         disabled={isBusy || !cleanName}
-                        className="skin-accent-btn h-10 flex-1 rounded-full border-0 text-xs font-semibold"
+                        className="skin-accent-btn h-10 w-full rounded-full border-0 text-xs font-semibold sm:w-auto sm:flex-1"
                       >
                         {creatingCard ? (
                           <>
@@ -973,7 +973,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                             goToSheet: true,
                           })
                         }
-                        className="h-10 rounded-full px-4 text-xs font-semibold"
+                        className="h-10 w-full rounded-full px-4 text-xs font-semibold sm:w-auto"
                       >
                         <UsersIcon className="size-3.5 text-[#19857B]" />
                         <span>创建并做设定图</span>
@@ -993,7 +993,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
           aria-describedby={undefined}
           className="flex h-[min(740px,88dvh)] max-h-[88dvh] w-[calc(100%-1.5rem)] max-w-4xl flex-col gap-0 overflow-hidden rounded-[24px] p-0 sm:max-w-4xl"
         >
-          <DialogHeader className="border-b border-border/80 px-5 py-3.5 text-left">
+          <DialogHeader className="border-b border-border/80 px-5 py-3.5 pr-12 text-left">
             <DialogTitle className="text-base font-bold">选择画风</DialogTitle>
           </DialogHeader>
           <div className="min-h-0 flex-1 overflow-y-auto p-5">

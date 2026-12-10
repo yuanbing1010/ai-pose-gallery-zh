@@ -1061,95 +1061,103 @@ function CastDeckPage() {
           )}
 
           {activeChar && (
-            <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[296px_minmax(0,1fr)] md:overflow-hidden">
-              {/* 左栏：封面 + 名称 + 快捷入口 */}
-              <aside className="flex flex-col gap-3.5 border-b border-border/80 bg-secondary/25 p-5 md:overflow-y-auto md:border-r md:border-b-0">
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:grid md:grid-cols-[296px_minmax(0,1fr)] md:overflow-hidden">
+              {/* 左栏：封面 + 名称 + 快捷入口（手机端顶部紧凑横排，桌面端左侧栏） */}
+              <aside className="flex shrink-0 flex-col gap-3 border-b border-border/80 bg-secondary/25 p-4 md:gap-3.5 md:overflow-y-auto md:border-r md:border-b-0 md:p-5">
                 <DialogHeader className="sr-only">
                   <DialogTitle>{activeChar.name}</DialogTitle>
                 </DialogHeader>
 
-                <button
-                  type="button"
-                  onClick={() => setZoomItem({ url: activeChar.coverUrl, title: activeChar.name })}
-                  className={cn(
-                    'group relative aspect-[3/4] w-full cursor-zoom-in overflow-hidden rounded-2xl border border-border/80 shadow-xs',
-                    activeCoverIsSheet ? 'bg-[#F8F6F1] p-2 dark:bg-[#1E1D1A]' : 'bg-muted'
-                  )}
-                >
-                  <img
-                    src={toPrivateThumbUrl(activeChar.coverUrl)}
-                    alt={activeChar.name}
+                <div className="flex items-center gap-3.5 pr-9 md:flex-col md:items-stretch md:gap-3.5 md:pr-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setZoomItem({ url: activeChar.coverUrl, title: activeChar.name })
+                    }
                     className={cn(
-                      'size-full',
-                      activeCoverIsSheet ? 'object-contain' : 'object-cover object-top'
+                      'group relative aspect-[3/4] w-20 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-border/80 shadow-xs md:w-full md:rounded-2xl',
+                      activeCoverIsSheet
+                        ? 'bg-[#F8F6F1] p-1.5 md:p-2 dark:bg-[#1E1D1A]'
+                        : 'bg-muted'
                     )}
-                  />
-                  <span className="absolute right-2.5 bottom-2.5 flex size-8 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity group-hover:opacity-100">
-                    <ZoomInIcon className="size-4" />
-                  </span>
-                </button>
-
-                {editingName ? (
-                  <form onSubmit={(e) => void handleSaveName(e)} className="space-y-2">
-                    <input
-                      type="text"
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      onFocus={(e) => e.currentTarget.select()}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                          e.preventDefault()
-                          e.stopPropagation()
-                          setEditingName(false)
-                        }
-                      }}
-                      maxLength={32}
-                      placeholder="角色名称"
-                      autoFocus
-                      className="h-9 w-full rounded-xl border border-border bg-card px-3 text-base text-foreground focus:border-[#E5A918] focus:outline-none sm:text-xs"
+                  >
+                    <img
+                      src={toPrivateThumbUrl(activeChar.coverUrl)}
+                      alt={activeChar.name}
+                      className={cn(
+                        'size-full',
+                        activeCoverIsSheet ? 'object-contain' : 'object-cover object-top'
+                      )}
                     />
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        type="submit"
-                        disabled={savingName || !sanitizeCharacterName(editName)}
-                        className="h-8 flex-1 rounded-full text-xs font-semibold"
-                      >
-                        {savingName ? (
-                          <LoaderCircleIcon className="size-3.5 animate-spin" />
-                        ) : (
-                          <CheckIcon className="size-3.5" />
-                        )}
-                        <span>保存</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setEditingName(false)}
-                        className="h-8 rounded-full px-3 text-xs"
-                      >
-                        取消
-                      </Button>
-                    </div>
-                  </form>
-                ) : (
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="ed-display-serif truncate text-2xl text-foreground">
-                      {activeChar.name}
-                    </h2>
-                    <button
-                      type="button"
-                      aria-label="修改角色名称"
-                      title="改名"
-                      onClick={() => {
-                        setEditName(activeChar.name)
-                        setEditingName(true)
-                      }}
-                      className="inline-flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground hover:text-foreground"
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </button>
+                    <span className="absolute right-1.5 bottom-1.5 flex size-6 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity group-hover:opacity-100 md:right-2.5 md:bottom-2.5 md:size-8">
+                      <ZoomInIcon className="size-3 md:size-4" />
+                    </span>
+                  </button>
+
+                  <div className="min-w-0 flex-1 md:flex-none">
+                    {editingName ? (
+                      <form onSubmit={(e) => void handleSaveName(e)} className="space-y-2">
+                        <input
+                          type="text"
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              setEditingName(false)
+                            }
+                          }}
+                          maxLength={32}
+                          placeholder="角色名称"
+                          autoFocus
+                          className="h-9 w-full rounded-xl border border-border bg-card px-3 text-base text-foreground focus:border-[#E5A918] focus:outline-none sm:text-xs"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="submit"
+                            disabled={savingName || !sanitizeCharacterName(editName)}
+                            className="h-8 flex-1 rounded-full text-xs font-semibold"
+                          >
+                            {savingName ? (
+                              <LoaderCircleIcon className="size-3.5 animate-spin" />
+                            ) : (
+                              <CheckIcon className="size-3.5" />
+                            )}
+                            <span>保存</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setEditingName(false)}
+                            className="h-8 rounded-full px-3 text-xs"
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="ed-display-serif truncate text-xl text-foreground md:text-2xl">
+                          {activeChar.name}
+                        </h2>
+                        <button
+                          type="button"
+                          aria-label="修改角色名称"
+                          title="改名"
+                          onClick={() => {
+                            setEditName(activeChar.name)
+                            setEditingName(true)
+                          }}
+                          className="inline-flex size-7.5 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground hover:text-foreground"
+                        >
+                          <PencilIcon className="size-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                )}
+                </div>
 
                 {/* 快捷动作（设定图入口保留右栏顶部一处，下方补齐表情包与多人合影直达） */}
                 <div className="space-y-2 border-t border-border/75 pt-3">
@@ -1187,7 +1195,7 @@ function CastDeckPage() {
                   </div>
                 </div>
 
-                <div className="mt-auto pt-2">
+                <div className="md:mt-auto md:pt-2">
                   <button
                     type="button"
                     onClick={() => setPendingDeleteChar(activeChar)}
@@ -1200,9 +1208,9 @@ function CastDeckPage() {
               </aside>
 
               {/* 右栏：默认设定图 + 图片列表 */}
-              <div className="flex min-h-0 flex-col bg-card">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-5 py-3.5 pr-12">
-                  <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+              <div className="flex flex-col bg-card md:min-h-0">
+                <div className="flex flex-col gap-2.5 border-b border-border/80 px-4 py-3 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-2 md:px-5 md:py-3.5 md:pr-12">
+                  <div className="no-scrollbar flex max-w-full min-w-0 items-center gap-1.5 overflow-x-auto">
                     <button
                       type="button"
                       onClick={() => setKindFilter('all')}
@@ -1265,10 +1273,10 @@ function CastDeckPage() {
                   </div>
                 </div>
 
-                <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+                <div className="space-y-4 p-4 md:min-h-0 md:flex-1 md:overflow-y-auto md:p-5">
                   {/* 默认设定图横幅（唯一设定图入口） */}
                   {activeChar.hasSheetAnchor ? (
-                    <div className="flex flex-wrap items-center gap-3.5 rounded-2xl border border-[#19857B]/35 bg-[#19857B]/[0.06] p-3">
+                    <div className="flex items-center gap-3 rounded-2xl border border-[#19857B]/35 bg-[#19857B]/[0.06] p-3 sm:gap-3.5">
                       <button
                         type="button"
                         onClick={() =>
@@ -1277,7 +1285,7 @@ function CastDeckPage() {
                             title: `${activeChar.name} · 设定图`,
                           })
                         }
-                        className="group relative aspect-video w-36 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-border/80 bg-white dark:bg-[#1E1D1A]"
+                        className="group relative aspect-video w-28 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-border/80 bg-white sm:w-36 dark:bg-[#1E1D1A]"
                       >
                         <img
                           src={toPrivateThumbUrl(activeChar.anchorUrl)}
@@ -1288,20 +1296,20 @@ function CastDeckPage() {
                           <ZoomInIcon className="size-3" />
                         </span>
                       </button>
-                      <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 flex-1 flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#19857B]/15 px-2.5 py-0.5 text-xs font-semibold text-[#116E65] dark:text-[#5EEAD4]">
                           <AnchorIcon className="size-3" />
                           <span>默认设定图</span>
                         </span>
+                        <Link
+                          to="/character-sheet"
+                          search={{ characterId: activeChar.id, source: activeChar.coverUrl }}
+                          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border/85 bg-card px-3 text-xs font-semibold text-foreground hover:border-[#19857B]/65 hover:text-[#116E65] dark:hover:text-[#5EEAD4]"
+                        >
+                          <UsersIcon className="size-3.5 text-[#19857B]" />
+                          <span>重做设定图</span>
+                        </Link>
                       </div>
-                      <Link
-                        to="/character-sheet"
-                        search={{ characterId: activeChar.id, source: activeChar.coverUrl }}
-                        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border/85 bg-card px-3 text-xs font-semibold text-foreground hover:border-[#19857B]/65 hover:text-[#116E65] dark:hover:text-[#5EEAD4]"
-                      >
-                        <UsersIcon className="size-3.5 text-[#19857B]" />
-                        <span>重做设定图</span>
-                      </Link>
                     </div>
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed border-[#E5A918]/55 bg-[#E5A918]/[0.06] px-4 py-3">
@@ -1421,7 +1429,7 @@ function CastDeckPage() {
                               </button>
                             </div>
 
-                            <div className="flex items-center justify-between gap-1 px-2.5 py-2">
+                            <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 py-2">
                               <button
                                 type="button"
                                 onClick={() => handleGoStudioWithCast(activeChar.id, item.id)}

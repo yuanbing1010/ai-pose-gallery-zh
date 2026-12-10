@@ -591,76 +591,77 @@ function WorkDetailDialogInner({
         <div className="relative grid md:h-[min(86dvh,760px)] md:grid-cols-[1.28fr_360px]">
           {/* 左侧：作品展示区 */}
           <div className="relative flex min-h-[300px] flex-col items-center justify-center overflow-hidden bg-secondary/55 p-4 pt-14 sm:min-h-[420px] sm:p-6 sm:pt-16 dark:bg-[#121110]/85">
-            {/* 左上角尺寸/比例徽章 */}
-            <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 sm:top-4 sm:left-4">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background/90 px-2.5 py-1 font-mono text-xs font-semibold text-foreground backdrop-blur-md">
-                <span>{dims.label}</span>
+            {/* 顶部尺寸徽章与快捷图片工具栏（单行 flex 防手机端左右悬浮重叠） */}
+            <div className="absolute inset-x-3 top-3 z-20 flex items-center justify-between gap-2 sm:inset-x-4 sm:top-4">
+              <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border bg-background/90 px-2.5 py-1 font-mono text-xs font-semibold text-foreground backdrop-blur-md">
+                <span className="truncate">{dims.label}</span>
                 {item.aspectRatio !== 'auto' && (
                   <>
-                    <span className="text-muted-foreground">·</span>
-                    <span>{formatAspectRatioLabel(item.aspectRatio)}</span>
+                    <span className="hidden text-muted-foreground sm:inline">·</span>
+                    <span className="hidden shrink-0 sm:inline">
+                      {formatAspectRatioLabel(item.aspectRatio)}
+                    </span>
                   </>
                 )}
                 {item.resolution && (
                   <>
                     <span className="text-muted-foreground">·</span>
-                    <span>{item.resolution}</span>
+                    <span className="shrink-0">{item.resolution}</span>
                   </>
                 )}
               </span>
-            </div>
 
-            {/* 右上角快捷图片工具栏 */}
-            <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5 sm:top-4 sm:right-4">
-              {item.status === 'succeeded' && item.imageUrl && (
-                <>
-                  {refs.length > 0 && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {item.status === 'succeeded' && item.imageUrl && (
+                  <>
+                    {refs.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onCompare(item)}
+                        className="h-8 rounded-full bg-background/90 px-2.5 text-xs backdrop-blur-md"
+                      >
+                        <EyeIcon className="size-3.5" />
+                        <span className="hidden sm:inline">对比参考</span>
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => onCompare(item)}
+                      onClick={() => onZoom(item.imageUrl)}
                       className="h-8 rounded-full bg-background/90 px-2.5 text-xs backdrop-blur-md"
                     >
-                      <EyeIcon className="size-3.5" />
-                      <span className="hidden sm:inline">对比参考</span>
+                      <ZoomInIcon className="size-3.5" />
+                      <span className="hidden sm:inline">大图</span>
                     </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onZoom(item.imageUrl)}
-                    className="h-8 rounded-full bg-background/90 px-2.5 text-xs backdrop-blur-md"
-                  >
-                    <ZoomInIcon className="size-3.5" />
-                    <span className="hidden sm:inline">大图</span>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    asChild
-                    className="h-8 rounded-full bg-background/90 px-2.5 text-xs backdrop-blur-md"
-                  >
-                    <a
-                      href={item.imageUrl}
-                      download={downloadFileName(`character-${item.id}`, item.imageUrl)}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      asChild
+                      className="h-8 rounded-full bg-background/90 px-2.5 text-xs backdrop-blur-md"
                     >
-                      <DownloadIcon className="size-3.5" />
-                      <span>下载</span>
-                    </a>
-                  </Button>
-                </>
-              )}
-              <DialogClose asChild>
-                <button
-                  type="button"
-                  aria-label="关闭作品详情"
-                  className="relative flex size-8 items-center justify-center rounded-full border border-border bg-background/90 text-muted-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1.5 before:content-[''] hover:bg-muted hover:text-foreground active:scale-[0.96] md:hidden"
-                >
-                  <XIcon className="size-4" />
-                </button>
-              </DialogClose>
+                      <a
+                        href={item.imageUrl}
+                        download={downloadFileName(`character-${item.id}`, item.imageUrl)}
+                      >
+                        <DownloadIcon className="size-3.5" />
+                        <span>下载</span>
+                      </a>
+                    </Button>
+                  </>
+                )}
+                <DialogClose asChild>
+                  <button
+                    type="button"
+                    aria-label="关闭作品详情"
+                    className="relative flex size-8 items-center justify-center rounded-full border border-border bg-background/90 text-muted-foreground backdrop-blur-md transition-[transform,scale,translate,background-color,color] duration-150 ease-[var(--ease-out)] before:absolute before:-inset-1.5 before:content-[''] hover:bg-muted hover:text-foreground active:scale-[0.96] md:hidden"
+                  >
+                    <XIcon className="size-4" />
+                  </button>
+                </DialogClose>
+              </div>
             </div>
 
             {/* 左右切换作品箭头 */}
@@ -807,7 +808,7 @@ function WorkDetailDialogInner({
           </div>
 
           {/* 右侧：结构化任务信息栏 */}
-          <div className="flex min-h-0 flex-col border-t border-border bg-card md:border-t-0 md:border-l">
+          <div className="flex flex-col border-t border-border bg-card md:min-h-0 md:border-t-0 md:border-l">
             {/* 头部 */}
             <DialogHeader className="flex shrink-0 flex-row items-center justify-between gap-2 border-b border-border px-5 py-4 text-left">
               <div className="flex items-center gap-2">
@@ -834,7 +835,7 @@ function WorkDetailDialogInner({
             </DialogHeader>
 
             {/* 可滚动元信息主体 */}
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+            <div className="space-y-4 px-5 py-4 md:min-h-0 md:flex-1 md:overflow-y-auto">
               {/* 配方摘要与补充细节 */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">

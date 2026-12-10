@@ -770,7 +770,7 @@ export function StudioCameraAndCustomStyleRow() {
             )}
           </DialogHeader>
 
-          <div className="min-h-[260px] flex-1 overflow-y-auto pr-1 pb-1">
+          <div className="min-h-0 flex-1 overflow-y-auto pr-1 pb-1">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {PUBLIC_CAMERA_PRESETS.map((preset) => {
                 const selected = activeCameraCard?.id === preset.id

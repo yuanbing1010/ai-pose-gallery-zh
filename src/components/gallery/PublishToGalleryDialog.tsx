@@ -284,8 +284,8 @@ export function PublishToGalleryDialog({
 
   return (
     <Dialog open={open && Boolean(job)} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90dvh] w-[94vw] max-w-[540px] overflow-y-auto rounded-[20px] border border-border bg-card p-5 text-foreground shadow-2xl">
-        <DialogHeader>
+      <DialogContent className="max-h-[90dvh] w-[94vw] max-w-[540px] overflow-y-auto rounded-[20px] border border-border bg-card p-5 text-foreground shadow-2xl sm:max-w-[540px]">
+        <DialogHeader className="pr-8">
           <DialogTitle className="flex items-center gap-2 text-base font-bold">
             <SparklesIcon className="size-4 text-[var(--skin-accent)]" />
             <span>投稿到画廊</span>

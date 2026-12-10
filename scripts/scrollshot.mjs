@@ -131,12 +131,40 @@ const MIME_TYPES = {
 
 function serveDir(root) {
   const base = resolve(root)
+  const repoRoot = resolve(process.cwd())
   const server = createServer((req, res) => {
     const reqPath = decodeURIComponent(new URL(req.url || '/', 'http://127.0.0.1').pathname)
+    // 静态 dist 巡检模式：/api/* 返回安全空 JSON 桩，避免被 SPA 回退成 index.html 触发解析异常
+    if (reqPath.startsWith('/api/')) {
+      const payload = JSON.stringify({
+        ok: true,
+        items: [],
+        total: 0,
+        hasMore: false,
+        characters: [],
+        assets: [],
+        jobs: [],
+        notifications: [],
+        unreadCount: 0,
+        providers: [],
+        maintenance: { active: false, message: '' },
+        trend: [],
+        notices: [],
+      })
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(payload) })
+      res.end(payload)
+      return
+    }
     let file = resolve(base, '.' + reqPath)
     if (file !== base && !file.startsWith(base + sep)) {
       res.writeHead(403).end()
       return
+    }
+    if (!existsSync(file) && /^\/(data|thumbs|img)\//.test(reqPath)) {
+      const repoFile = resolve(repoRoot, '.' + reqPath)
+      if (repoFile.startsWith(repoRoot + sep) && existsSync(repoFile)) {
+        file = repoFile
+      }
     }
     if (existsSync(file) && statSync(file).isDirectory()) {
       file = join(file, 'index.html')
@@ -418,6 +446,21 @@ const PROBE_PAGE_EXPR = `(() => {
     brokenImages: [...document.images]
       .filter((img) => img.complete && img.naturalWidth === 0 && (img.currentSrc || img.src))
       .map((img) => (img.currentSrc || img.src).slice(-120)),
+    squishedButtons: [...document.querySelectorAll('button, a[role="button"], [role="tab"]')]
+      .filter((el) => {
+        const s = getComputedStyle(el);
+        if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false;
+        const hasChrome =
+          (s.backgroundColor && s.backgroundColor !== 'rgba(0, 0, 0, 0)' && s.backgroundColor !== 'transparent') ||
+          parseFloat(s.borderTopWidth || '0') > 0;
+        if (!hasChrome) return false;
+        const h = el.offsetHeight;
+        const w = el.offsetWidth;
+        const text = (el.textContent || '').trim();
+        return text.length > 0 && w >= 48 && h > 0 && h < 22;
+      })
+      .slice(0, 5)
+      .map((el) => (el.textContent || '').trim().slice(0, 16) + ' (' + el.offsetWidth + 'x' + el.offsetHeight + 'px)'),
     reducedMotionRules: [...document.styleSheets].some((s) => {
       try {
         return [...s.cssRules].some((r) => r.media && /prefers-reduced-motion/.test(r.media.mediaText));
@@ -686,6 +729,9 @@ for (const [routePath, routeData] of Object.entries(report.routes)) {
     if (v.brokenImages.length) blocking.push(`${tag} ${v.brokenImages.length} 张裂图：${v.brokenImages[0]}`)
     if (v.sideways?.sideways) {
       blocking.push(`${tag} 出现横向溢出：${v.sideways.culprits.join('; ') || '未知元素'}`)
+    }
+    if (v.squishedButtons?.length) {
+      blocking.push(`${tag} 检测到高度被压扁的按钮（<24px）：${v.squishedButtons.join(', ')}`)
     }
     if (v.h1 && !v.h1.fontLoaded && v.h1.fontDeclared) {
       blocking.push(`${tag} <h1> 声明字体 "${v.h1.font}" 未成功加载`)
