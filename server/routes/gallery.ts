@@ -322,6 +322,7 @@ promptGalleryRoutes.get('/items', async (c) => {
   const aspectRatio = (c.req.query('aspectRatio') || '').trim()
   const q = (c.req.query('q') || '').trim()
   const rawSeed = Number(c.req.query('seed') || '0')
+  const homeSafe = c.req.query('homeSafe') === '1'
   const validSeed =
     Number.isFinite(rawSeed) && rawSeed > 0 ? Math.trunc(rawSeed) & 0x7fffffff : 0
   const limit = Math.min(80, Math.max(1, Number(c.req.query('limit') || '36') || 36))
@@ -329,7 +330,8 @@ promptGalleryRoutes.get('/items', async (c) => {
 
   const platformCfg = await getPlatformConfig(c.env.DB)
   const where: string[] = [`status = 'published'`, `asset_target = 'gallery'`]
-  if (shouldFilterSfwForUser(platformCfg, user)) {
+  // 首页公共展示窗（homeSafe=1）在全站 SFW 开启时始终强制只展示 SFW，不受单用户 allowNsfw 放行影响
+  if ((homeSafe && platformCfg.sfwMode !== false) || shouldFilterSfwForUser(platformCfg, user)) {
     where.push(`is_nsfw = 0`)
   }
   const binds: unknown[] = []
@@ -366,7 +368,7 @@ promptGalleryRoutes.get('/items', async (c) => {
 
   const whereSql = `WHERE ${where.join(' AND ')}`
   const fetchLimit = limit + 1
-  const useIndexedRingShuffle = sort === 'featured' && validSeed > 0 && !q
+  const useIndexedRingShuffle = !homeSafe && sort === 'featured' && validSeed > 0 && !q
 
   let listPromise: Promise<D1Result<GalleryItemRow>>
   if (useIndexedRingShuffle) {
@@ -414,7 +416,10 @@ promptGalleryRoutes.get('/items', async (c) => {
       .all<GalleryItemRow>()
   } else {
     let orderSql: string
-    if (sort === 'latest') {
+    if (homeSafe) {
+      // 首页展示池安全闸：优先精选作品，其次优先已通过视觉安全扫描的作品，再按热度与发布时间排序
+      orderSql = `ORDER BY is_featured DESC, CASE WHEN nsfw_scanned_at IS NOT NULL THEN 0 ELSE 1 END ASC, (like_count * 2 + bookmark_count * 2 + remix_count * 3) DESC, published_at DESC`
+    } else if (sort === 'latest') {
       orderSql = `ORDER BY published_at DESC, created_at DESC`
     } else if (sort === 'remixes') {
       orderSql = `ORDER BY remix_count DESC, is_featured DESC, published_at DESC`

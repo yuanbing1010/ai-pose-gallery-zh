@@ -9,8 +9,10 @@ import type {
   RawPostBundle,
 } from '../../shared/studio'
 import {
+  getGalleryNsfwScanStatus,
   inferPromptFromGalleryImage,
   parseRawPostWithVisionAi,
+  scanGalleryBatchForNsfw,
   syncStaticSiteGallerySource,
 } from '../galleryAiParser'
 import { bytesToBase64, detectImageFormat } from '../crypto'
@@ -220,6 +222,37 @@ adminGalleryRoutes.post('/collector-key/rotate', async (c) => {
   return c.json({ ok: true, key: info.key, source: info.source })
 })
 
+/** 查询画廊视觉 NSFW 扫描进度 */
+adminGalleryRoutes.get('/nsfw-scan/status', async (c) => {
+  const status = await getGalleryNsfwScanStatus(c.env.DB)
+  c.header('Cache-Control', 'no-store')
+  return c.json({ ok: true, status })
+})
+
+/** 执行一批视觉模型 NSFW 扫描（优先扫描精选与高互动热门作品，断点续扫） */
+adminGalleryRoutes.post('/nsfw-scan/run', async (c) => {
+  let body: Record<string, unknown> = {}
+  try {
+    body = await c.req.json()
+  } catch {
+    body = {}
+  }
+  const batchSize =
+    typeof body.batchSize === 'number' && Number.isFinite(body.batchSize)
+      ? Math.min(12, Math.max(1, Math.trunc(body.batchSize)))
+      : 8
+  try {
+    const result = await scanGalleryBatchForNsfw(c.env, { batchSize })
+    c.header('Cache-Control', 'no-store')
+    return c.json({ ok: true, result })
+  } catch (err) {
+    return c.json(
+      { error: { message: err instanceof Error ? err.message : '视觉 NSFW 扫描失败' } },
+      502
+    )
+  }
+})
+
 adminGalleryRoutes.patch('/:id', async (c) => {
   const admin = c.get('adminUser') || c.get('user')!
   const id = c.req.param('id')
@@ -280,6 +313,7 @@ adminGalleryRoutes.patch('/:id', async (c) => {
     typeof body.isFeatured === 'boolean' ? (body.isFeatured ? 1 : 0) : existing.is_featured
   const nextIsNsfw =
     typeof body.isNsfw === 'boolean' ? (body.isNsfw ? 1 : 0) : (existing.is_nsfw ?? 0)
+  const nsfwManuallyTouched = typeof body.isNsfw === 'boolean'
   const nextReviewNote =
     typeof body.reviewNote === 'string'
       ? body.reviewNote.trim().slice(0, 300)
@@ -339,6 +373,7 @@ adminGalleryRoutes.patch('/:id', async (c) => {
       profile_name = ?,
       is_featured = ?,
       is_nsfw = ?,
+      nsfw_scanned_at = CASE WHEN ? = 1 THEN ? ELSE nsfw_scanned_at END,
       review_note = ?,
       reviewed_by = ?,
       reviewed_at = ?,
@@ -360,6 +395,8 @@ adminGalleryRoutes.patch('/:id', async (c) => {
       nextProfileName,
       nextFeatured,
       nextIsNsfw,
+      nsfwManuallyTouched ? 1 : 0,
+      now,
       nextReviewNote,
       nextReviewedBy,
       nextReviewedAt,
@@ -645,8 +682,8 @@ adminGalleryRoutes.post('/batch', async (c) => {
       if (typeof patch.isNsfw !== 'boolean') {
         return c.json({ error: { message: '无效的 NSFW 标记状态' } }, 400)
       }
-      setClauses.push('is_nsfw = ?')
-      setBinds.push(patch.isNsfw ? 1 : 0)
+      setClauses.push('is_nsfw = ?', 'nsfw_scanned_at = ?')
+      setBinds.push(patch.isNsfw ? 1 : 0, now)
     }
 
     if (patch.reviewNote !== undefined) {
@@ -771,8 +808,8 @@ adminGalleryRoutes.post('/batch', async (c) => {
     }
     if (action === 'mark_nsfw' || action === 'unmark_nsfw') {
       return c.env.DB.prepare(
-        `UPDATE gallery_items SET is_nsfw = ?, updated_at = ? WHERE id IN (${placeholders})`
-      ).bind(action === 'mark_nsfw' ? 1 : 0, now, ...chunk)
+        `UPDATE gallery_items SET is_nsfw = ?, nsfw_scanned_at = ?, updated_at = ? WHERE id IN (${placeholders})`
+      ).bind(action === 'mark_nsfw' ? 1 : 0, now, now, ...chunk)
     }
     return c.env.DB.prepare(
       `UPDATE gallery_items SET is_featured = ?, updated_at = ? WHERE id IN (${placeholders})`

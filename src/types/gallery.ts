@@ -1,6 +1,9 @@
 export type {
   AiParsedGalleryWork,
   AiParsePostResult,
+  AdminGalleryNsfwScanBatchResult,
+  AdminGalleryNsfwScanItemResult,
+  AdminGalleryNsfwScanStatus,
   AdminGalleryStatsSummary,
   AdminJobsStatsSummary,
   AdminOverviewPayload,

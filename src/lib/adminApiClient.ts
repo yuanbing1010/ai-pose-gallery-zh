@@ -1,6 +1,8 @@
 import { requestJson } from '@/lib/apiClient'
 import type {
   AiParsePostResult,
+  AdminGalleryNsfwScanBatchResult,
+  AdminGalleryNsfwScanStatus,
   AdminGalleryStatsSummary,
   AdminJobsStatsSummary,
   AdminOverviewPayload,
@@ -1024,6 +1026,23 @@ export function rotateAdminCollectorKeyApi(): Promise<{
 }> {
   return requestJson('/api/admin/gallery/collector-key/rotate', {
     method: 'POST',
+  })
+}
+
+export function fetchAdminGalleryNsfwScanStatusApi(): Promise<{
+  ok: boolean
+  status: AdminGalleryNsfwScanStatus
+}> {
+  return requestJson('/api/admin/gallery/nsfw-scan/status')
+}
+
+export function runAdminGalleryNsfwScanBatchApi(batchSize = 8): Promise<{
+  ok: boolean
+  result: AdminGalleryNsfwScanBatchResult
+}> {
+  return requestJson('/api/admin/gallery/nsfw-scan/run', {
+    method: 'POST',
+    body: JSON.stringify({ batchSize }),
   })
 }
 

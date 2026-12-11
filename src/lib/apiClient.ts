@@ -549,6 +549,7 @@ export function fetchPublicGalleryItemsApi(params?: {
   aspectRatio?: string
   q?: string
   seed?: number
+  homeSafe?: boolean
   limit?: number
   offset?: number
 }): Promise<GalleryListResponse> {
@@ -560,6 +561,7 @@ export function fetchPublicGalleryItemsApi(params?: {
   if (params?.aspectRatio && params.aspectRatio !== 'all') sp.set('aspectRatio', params.aspectRatio)
   if (params?.q) sp.set('q', params.q)
   if (params?.seed) sp.set('seed', String(params.seed))
+  if (params?.homeSafe) sp.set('homeSafe', '1')
   if (params?.limit) sp.set('limit', String(params.limit))
   if (params?.offset) sp.set('offset', String(params.offset))
   const qs = sp.toString()

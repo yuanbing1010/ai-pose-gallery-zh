@@ -41,6 +41,8 @@ function cleanPlateTitle(raw: string | null | undefined, fallback = '精选灵�
 export function EditorialHome() {
   const navigate = useNavigate()
   const {
+    userId,
+    sfwMode,
     userPrompt,
     providers,
     selectedProvider,
@@ -49,6 +51,8 @@ export function EditorialHome() {
     hasCoreRecipe,
     hasExistingRecipe,
   } = useStudioShallow((s) => ({
+    userId: s.user?.id ?? 'anon',
+    sfwMode: s.platform.sfwMode !== false,
     userPrompt: s.userPrompt,
     providers: s.providers,
     selectedProvider: s.selectedProvider,
@@ -107,12 +111,12 @@ export function EditorialHome() {
   const [attributionOpen, setAttributionOpen] = useState(false)
 
   const publicGalleryRes = useQuery({
-    queryKey: ['gallery', 'home-showcase-popular-v2'],
-    staleTime: 5 * 60_000,
+    queryKey: ['gallery', 'home-showcase-safe-v3', userId, sfwMode],
+    staleTime: 60_000,
     retry: false,
     queryFn: async () => {
       try {
-        return await fetchPublicGalleryItemsApi({ sort: 'popular', limit: 20 })
+        return await fetchPublicGalleryItemsApi({ sort: 'popular', homeSafe: true, limit: 20 })
       } catch {
         return null
       }

@@ -4668,6 +4668,29 @@ export interface AdminGalleryStatsSummary {
   nsfw: number
 }
 
+export interface AdminGalleryNsfwScanStatus {
+  totalPublished: number
+  scannedCount: number
+  pendingCount: number
+  nsfwCount: number
+}
+
+export interface AdminGalleryNsfwScanItemResult {
+  id: string
+  title: string
+  isNsfw: boolean
+  reason?: string
+}
+
+export interface AdminGalleryNsfwScanBatchResult {
+  scanned: number
+  markedNsfw: number
+  remaining: number
+  visionModel?: string
+  items: AdminGalleryNsfwScanItemResult[]
+  status: AdminGalleryNsfwScanStatus
+}
+
 export type GallerySyncSourcePlatform = 'x' | 'linux_do' | 'static_site'
 
 export interface XSyncSourceDTO {

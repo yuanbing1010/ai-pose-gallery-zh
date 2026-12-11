@@ -172,7 +172,7 @@ export async function verifyGalleryIngestKey(env: Env, suppliedKey: string): Pro
 }
 
 const NSFW_TEXT_PATTERN =
-  /(?:\b(?:nsfw|lingerie|bikini|swimsuit|panties|erotic|boudoir|topless|hentai|bdsm|bondage|upskirt|ahegao|nipple|naked|bunny\s*girl|playboy\s*bunny|garter\s*belt)\b|情趣|全裸|裸体|露点|乳头|内衣|文胸|内裤|吊带袜|丁字裤|比基尼|泳装|泳衣|兔女郎|私房|束缚|调教|情色|色情|肉欲|色孽)/i
+  /(?:nsfw|\b(?:lingerie|bikini|swimsuit|panties|erotic|boudoir|topless|hentai|bdsm|bondage|upskirt|ahegao|nipple|naked|cleavage|sideboob|underboob|bunny\s*girl|playboy\s*bunny|garter\s*belt)\b|情趣|全裸|半裸|裸体|露点|乳头|露胸|露乳|乳沟|事业线|爆乳|巨乳|走光|浴巾|内衣|文胸|内裤|吊带袜|丁字裤|比基尼|泳装|泳衣|兔女郎|私房|束缚|调教|情色|色情|肉欲|色孽|性自由|バスタオル|水着|下着|ランジェリー|ビキニ|パンティ|ブラジャー|谷間)/i
 
 /** 基于标题、提示词与标签的明确 NSFW 关键词检测（供采集入库兜底，与历史迁移规则一致） */
 export function detectGalleryNsfwFromText(text: string | null | undefined): boolean {

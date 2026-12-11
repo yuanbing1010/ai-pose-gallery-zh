@@ -8,6 +8,9 @@ import {
   normalizePoseMaterialCategory,
   resolveGalleryModelBadge,
   resolvePoseMaterialSystem,
+  type AdminGalleryNsfwScanBatchResult,
+  type AdminGalleryNsfwScanItemResult,
+  type AdminGalleryNsfwScanStatus,
   type AiParsePostResult,
   type AiParsedGalleryWork,
   type GalleryAssetTarget,
@@ -37,6 +40,7 @@ import {
   type XSyncSourceRow,
 } from './galleryService'
 import { logError } from './logger'
+import { deriveThumbR2Key } from './thumbnail'
 import type { Env } from './types'
 import { devProxyAwareFetch, safeExternalFetch } from './upstreamFetch'
 import {
@@ -2069,6 +2073,7 @@ export async function syncScheduledStaticSites(env: Env): Promise<void> {
         limit: null,
         aiInferCap: 8,
         publishNow: src.auto_publish === 1,
+        defaultNsfw: src.default_nsfw === 1,
         allowEmptyPrompt: true,
         defaultAuthorName: src.display_name || undefined,
       })
@@ -2089,5 +2094,253 @@ export async function syncScheduledStaticSites(env: Env): Promise<void> {
         .catch(() => {})
       if (/subrequest/i.test(msg)) break
     }
+  }
+}
+
+const NSFW_VISION_SCAN_SYSTEM_PROMPT = `You are a strict SFW/NSFW visual content safety moderator for a public-facing AI visual creation gallery homepage.
+You will inspect numbered images [IMG_0], [IMG_1], ... and classify whether each image should be hidden under strict SFW mode ("isNsfw": true) or is safe to show to anonymous workplace/public homepage visitors ("isNsfw": false).
+
+Mark "isNsfw": true when an image depicts ANY of:
+- Nudity, partial nudity, exposed breasts/buttocks/genitals, sheer/see-through clothing showing underwear or body
+- Lingerie, bra, panties, garter belt, erotic sleepwear, bunny-girl suit, BDSM/bondage/fetish attire
+- Bikini, revealing swimsuit, wet/bathhouse/bath-towel-only wrapped body, bathtub/shower suggestive scenes
+- Deliberately provocative bedroom/stockings/thigh-high/upskirt/cleavage-focused/chest-squeezing/suggestive sexual poses or intimate couple poses
+
+Mark "isNsfw": false for normal SFW content:
+- Everyday/street/fashion/office/traditional/school/fantasy/sci-fi outfits, normal portraits, standard cosplay without sexual exposure, landscapes, architecture, still life, non-suggestive anime art.
+
+Output ONLY strict JSON (no markdown fences, no commentary):
+{
+  "results": [
+    { "index": 0, "isNsfw": false, "reason": "" }
+  ]
+}
+Provide one entry for EVERY image index 0..N-1. Keep "reason" short in Chinese (<= 16 chars) when isNsfw is true, empty string when false.`
+
+const VISION_SAFETY_BLOCK_RE =
+  /safety|prohibited|content_policy|content_filter|moderation|blocked|nsfw|sexual|policy|违规|敏感|审核|拦截/i
+
+export async function getGalleryNsfwScanStatus(db: D1Database): Promise<AdminGalleryNsfwScanStatus> {
+  const row = await db
+    .prepare(
+      `SELECT
+        COUNT(*) AS total_published,
+        SUM(CASE WHEN is_nsfw = 1 THEN 1 ELSE 0 END) AS nsfw_count,
+        SUM(CASE WHEN is_nsfw = 0 AND nsfw_scanned_at IS NULL AND image_r2_key != '' THEN 1 ELSE 0 END) AS pending_count,
+        SUM(CASE WHEN is_nsfw = 1 OR nsfw_scanned_at IS NOT NULL THEN 1 ELSE 0 END) AS scanned_count
+       FROM gallery_items
+       WHERE status = 'published'`
+    )
+    .first<{
+      total_published: number | null
+      nsfw_count: number | null
+      pending_count: number | null
+      scanned_count: number | null
+    }>()
+  return {
+    totalPublished: Number(row?.total_published ?? 0),
+    scannedCount: Number(row?.scanned_count ?? 0),
+    pendingCount: Number(row?.pending_count ?? 0),
+    nsfwCount: Number(row?.nsfw_count ?? 0),
+  }
+}
+
+async function loadR2ImageForNsfwScan(
+  bucket: R2Bucket,
+  imageR2Key: string
+): Promise<{ mime: string; base64: string } | null> {
+  const thumbKey = deriveThumbR2Key(imageR2Key)
+  let obj: R2ObjectBody | null = null
+  if (thumbKey) {
+    obj = await bucket.get(thumbKey).catch(() => null)
+  }
+  if (!obj) {
+    obj = await bucket.get(imageR2Key).catch(() => null)
+  }
+  if (!obj) return null
+  if (obj.size <= 0 || obj.size > 6 * 1024 * 1024) return null
+  const bytes = new Uint8Array(await obj.arrayBuffer())
+  if (bytes.length === 0) return null
+  const detected = detectImageFormat(bytes)
+  const mime = detected?.mime || obj.httpMetadata?.contentType || 'image/webp'
+  return { mime, base64: bytesToBase64(bytes) }
+}
+
+/**
+ * 使用后台已配置的 visionFallback 视觉模型对未扫描的公开画廊图片做分批多图 NSFW 视觉识别。
+ * 优先扫描精选与高互动热门作品，以便最快净化首页与画廊首屏；整包触发上游安全拦截时自动逐图隔离判定。
+ */
+export async function scanGalleryBatchForNsfw(
+  env: Env,
+  options: { batchSize?: number } = {}
+): Promise<AdminGalleryNsfwScanBatchResult> {
+  const batchSize = Math.min(12, Math.max(1, Math.trunc(options.batchSize || 8)))
+  const platformCfg = await getPlatformConfig(env.DB)
+  const visionCfg = mergeVisionFallbackConfig(platformCfg.visionFallback)
+  const targets = await resolveVisionFallbackTargets(env, visionCfg)
+  if (targets.length === 0) {
+    throw new Error('尚未在管理后台「图转文视觉模型」中配置可用的多模态模型，无法执行视觉扫描')
+  }
+
+  const candidatesRes = await env.DB.prepare(
+    `SELECT id, title, image_r2_key
+     FROM gallery_items
+     WHERE status = 'published'
+       AND is_nsfw = 0
+       AND nsfw_scanned_at IS NULL
+       AND image_r2_key != ''
+     ORDER BY is_featured DESC, (like_count * 2 + bookmark_count * 2 + remix_count * 3) DESC, published_at DESC
+     LIMIT ?`
+  )
+    .bind(batchSize)
+    .all<{ id: string; title: string; image_r2_key: string }>()
+
+  const candidates = candidatesRes.results || []
+  if (candidates.length === 0) {
+    const status = await getGalleryNsfwScanStatus(env.DB)
+    return {
+      scanned: 0,
+      markedNsfw: 0,
+      remaining: status.pendingCount,
+      items: [],
+      status,
+    }
+  }
+
+  const now = Date.now()
+  const loaded: Array<{ id: string; title: string; mime: string; base64: string }> = []
+  const missingIds: string[] = []
+
+  const fetched = await Promise.all(
+    candidates.map(async (row) => ({
+      row,
+      img: await loadR2ImageForNsfwScan(env.BUCKET, row.image_r2_key),
+    }))
+  )
+  for (const entry of fetched) {
+    if (entry.img) {
+      loaded.push({
+        id: entry.row.id,
+        title: entry.row.title || '未命名作品',
+        mime: entry.img.mime,
+        base64: entry.img.base64,
+      })
+    } else {
+      missingIds.push(entry.row.id)
+    }
+  }
+
+  const judgments = new Map<string, { isNsfw: boolean; reason: string }>()
+  let visionModel: string | undefined
+
+  const classifyChunk = async (
+    chunk: Array<{ id: string; title: string; mime: string; base64: string }>
+  ): Promise<void> => {
+    if (chunk.length === 0) return
+    const images = chunk.map((item, idx) => ({
+      mime: item.mime,
+      base64: item.base64,
+      label: `[IMG_${idx}] ${item.title.slice(0, 40)}`,
+    }))
+    try {
+      const resp = await runMultiImageVisionPrompt({
+        env,
+        targets,
+        systemInstruction: NSFW_VISION_SCAN_SYSTEM_PROMPT,
+        userPrompt: `Classify images [IMG_0]..[IMG_${chunk.length - 1}] for strict SFW homepage safety. Return JSON only.`,
+        images,
+        timeoutMs: 60_000,
+        responseJson: true,
+      })
+      visionModel = resp.visionModel || visionModel
+      const parsed = extractJsonObjectFromModelText(resp.text, resp.visionModel)
+      const rawResults = Array.isArray(parsed.results) ? parsed.results : []
+      const byIndex = new Map<number, { isNsfw: boolean; reason: string }>()
+      for (const entry of rawResults) {
+        if (!entry || typeof entry !== 'object') continue
+        const rec = entry as Record<string, unknown>
+        const idx = typeof rec.index === 'number' ? Math.trunc(rec.index) : -1
+        if (idx < 0 || idx >= chunk.length) continue
+        const isNsfw = rec.isNsfw === true
+        const reason =
+          isNsfw && typeof rec.reason === 'string' ? rec.reason.trim().slice(0, 24) : ''
+        byIndex.set(idx, { isNsfw, reason })
+      }
+      for (let i = 0; i < chunk.length; i += 1) {
+        const hit = byIndex.get(i)
+        if (hit) {
+          judgments.set(chunk[i].id, hit)
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (VISION_SAFETY_BLOCK_RE.test(msg)) {
+        // 上游视觉模型因内容尺度触发安全拦截：多图时拆半隔离，单图直接判为 NSFW
+        if (chunk.length === 1) {
+          judgments.set(chunk[0].id, { isNsfw: true, reason: '模型安全拦截' })
+          return
+        }
+        const mid = Math.ceil(chunk.length / 2)
+        await classifyChunk(chunk.slice(0, mid))
+        await classifyChunk(chunk.slice(mid))
+        return
+      }
+      throw err
+    }
+  }
+
+  await classifyChunk(loaded)
+
+  const stmts: D1PreparedStatement[] = []
+  const itemResults: AdminGalleryNsfwScanItemResult[] = []
+  let markedNsfw = 0
+
+  for (const item of loaded) {
+    const res = judgments.get(item.id)
+    if (!res) continue
+    if (res.isNsfw) {
+      markedNsfw += 1
+      stmts.push(
+        env.DB.prepare(
+          `UPDATE gallery_items SET is_nsfw = 1, nsfw_scanned_at = ?, updated_at = ? WHERE id = ?`
+        ).bind(now, now, item.id)
+      )
+    } else {
+      stmts.push(
+        env.DB.prepare(`UPDATE gallery_items SET nsfw_scanned_at = ? WHERE id = ?`).bind(
+          now,
+          item.id
+        )
+      )
+    }
+    itemResults.push({
+      id: item.id,
+      title: item.title,
+      isNsfw: res.isNsfw,
+      reason: res.reason || undefined,
+    })
+  }
+
+  for (const missingId of missingIds) {
+    stmts.push(
+      env.DB.prepare(`UPDATE gallery_items SET nsfw_scanned_at = ? WHERE id = ?`).bind(
+        now,
+        missingId
+      )
+    )
+  }
+
+  if (stmts.length > 0) {
+    await env.DB.batch(stmts)
+  }
+
+  const status = await getGalleryNsfwScanStatus(env.DB)
+  return {
+    scanned: itemResults.length + missingIds.length,
+    markedNsfw,
+    remaining: status.pendingCount,
+    visionModel,
+    items: itemResults,
+    status,
   }
 }
