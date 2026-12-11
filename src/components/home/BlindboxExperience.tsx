@@ -132,6 +132,7 @@ export function BlindboxExperience() {
         const pick = (pool.length > 0 ? pool : portraits)[Math.floor(Math.random() * (pool.length || portraits.length))]
         if (pick) {
           setPortrait(pick)
+          setDrawnPack((prev) => (prev ? { ...prev, portrait: pick } : prev))
           const label = resolvePortraitLabel(pick)
           setSlotTitleOverrides((prev) => ({ ...prev, portrait: label }))
           setAcceptedSlotIds((prev) => ({ ...prev, portrait: pick.id }))
@@ -142,6 +143,7 @@ export function BlindboxExperience() {
         const pick = (pool.length > 0 ? pool : costumes)[Math.floor(Math.random() * (pool.length || costumes.length))]
         if (pick) {
           setCostume(pick)
+          setDrawnPack((prev) => (prev ? { ...prev, costume: pick } : prev))
           setSlotTitleOverrides((prev) => ({ ...prev, costume: pick.服装名称 }))
           setAcceptedSlotIds((prev) => ({ ...prev, costume: pick.id }))
           toast.success(`已单换服装：${pick.服装名称}`)
@@ -150,10 +152,12 @@ export function BlindboxExperience() {
         const pool = eligiblePoses.filter((p) => p.id !== recipe.pose?.id)
         const pick = (pool.length > 0 ? pool : eligiblePoses)[Math.floor(Math.random() * (pool.length || eligiblePoses.length))]
         if (pick) {
-          setPose({
+          const nextPose = {
             ...pick,
             useDepth: hasPoseDepthMap(pick) ? poseDepthMode : false,
-          })
+          }
+          setPose(nextPose)
+          setDrawnPack((prev) => (prev ? { ...prev, pose: nextPose } : prev))
           setSlotTitleOverrides((prev) => ({ ...prev, pose: pick.姿势名称 }))
           setAcceptedSlotIds((prev) => ({ ...prev, pose: pick.id }))
           toast.success(`已单换姿势：${pick.姿势名称}`)

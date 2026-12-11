@@ -307,7 +307,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                       : 'border-border/85 bg-card text-foreground shadow-[0_1px_2px_rgba(15,13,10,0.04)] hover:border-foreground/35 hover:bg-secondary/60'
                   )}
                 >
-                  <UserRoundIcon className="size-4 text-[#855B00] dark:text-[#E5A918]" />
+                  <UserRoundIcon className="size-4 text-[#855B00] dark:text-[#F5C443]" />
                   <span>{portraitItem ? '换人像' : '选人像'}</span>
                   <ArrowUpRightIcon className="size-3 opacity-55" />
                 </Link>
@@ -324,7 +324,7 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
                   setSourcePickerOpen(true)
                 }}
               >
-                <ImagesIcon className="size-4 text-[#855B00] dark:text-[#E5A918]" />
+                <ImagesIcon className="size-4 text-[#855B00] dark:text-[#F5C443]" />
                 <span>选参考图</span>
               </DockButton>
 
@@ -342,28 +342,49 @@ export function StudioUnifiedAssetRail({ s }: { s: StudioLayoutProps }) {
             </div>
           </div>
 
-          {activeCount === 0 ? (
-            <span className="hidden text-xs font-medium text-muted-foreground lg:inline">
-              支持直接拖入或 {formatShortcut('V')} 粘贴参考图 · 建议不超过 6 张
-            </span>
-          ) : (
-            <span
-              className={cn(
-                'text-xs font-medium',
-                activeCount > 6 ? 'text-[#855B00] dark:text-[#F5C443]' : 'text-muted-foreground'
-              )}
-            >
-              {activeCount > 6 ? (
-                <>
-                  已选 <span className="font-mono tabular-nums">{activeCount}</span> 张（建议不超过 6 张，超出可能影响还原度）
-                </>
-              ) : (
-                <>
-                  参考图 <span className="font-mono tabular-nums">{activeCount}/6</span>
-                </>
-              )}
-            </span>
-          )}
+          {(() => {
+            const profileMaxRefs = s.activeProfile?.maxRefImages
+            const hasHardRefLimit = typeof profileMaxRefs === 'number' && profileMaxRefs > 0
+            const refLimit = hasHardRefLimit ? profileMaxRefs : 6
+            if (activeCount === 0) {
+              return (
+                <span className="hidden text-xs font-medium text-muted-foreground lg:inline">
+                  支持直接拖入或 {formatShortcut('V')} 粘贴参考图 ·{' '}
+                  {hasHardRefLimit ? `当前画笔上限 ${refLimit} 张` : '建议不超过 6 张'}
+                </span>
+              )
+            }
+            return (
+              <span
+                className={cn(
+                  'text-xs font-medium',
+                  activeCount > refLimit
+                    ? 'text-[#855B00] dark:text-[#F5C443]'
+                    : 'text-muted-foreground'
+                )}
+              >
+                {activeCount > refLimit ? (
+                  hasHardRefLimit ? (
+                    <>
+                      已选 <span className="font-mono tabular-nums">{activeCount}</span> 张（超出当前画笔上限{' '}
+                      <span className="font-mono tabular-nums">{refLimit}</span> 张）
+                    </>
+                  ) : (
+                    <>
+                      已选 <span className="font-mono tabular-nums">{activeCount}</span> 张（建议不超过 6 张，超出可能影响还原度）
+                    </>
+                  )
+                ) : (
+                  <>
+                    参考图{' '}
+                    <span className="font-mono tabular-nums">
+                      {activeCount}/{refLimit}
+                    </span>
+                  </>
+                )}
+              </span>
+            )
+          })()}
         </div>
 
         {/* 动态平权已选标本条（自适应等分网格，消除桌面端右侧大留白与标题截断） */}
@@ -748,7 +769,7 @@ export function StudioCameraAndCustomStyleRow() {
       <Dialog open={cameraModalOpen} onOpenChange={setCameraModalOpen}>
         <DialogContent
           aria-describedby={undefined}
-          className="flex max-h-[84vh] flex-col gap-4 overflow-hidden rounded-[24px] p-5 sm:max-w-3xl sm:p-6"
+          className="flex max-h-[84dvh] flex-col gap-4 overflow-hidden rounded-[24px] p-5 sm:max-w-3xl sm:p-6"
         >
           <DialogHeader className="flex flex-row items-center justify-between gap-2 space-y-0 border-b border-border/75 pb-3.5 pr-8">
             <DialogTitle className="flex items-center gap-2 text-base font-extrabold">

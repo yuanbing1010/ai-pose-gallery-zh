@@ -18,14 +18,13 @@ import {
   CheckIcon,
   CompassIcon,
   DownloadIcon,
-  FolderOpenIcon,
   Grid3X3Icon,
-  ImagePlusIcon,
+  ImagesIcon,
   LoaderCircleIcon,
+  LogInIcon,
   RotateCcwIcon,
   ShuffleIcon,
   SparklesIcon,
-  Trash2Icon,
   UploadIcon,
   XIcon,
 } from 'lucide-react'
@@ -37,6 +36,7 @@ import {
 } from '@/components/common/ReferenceSourcePickerDialog'
 import {
   EditorialTextEffect,
+  KineticRollText,
   ViewfinderButton,
 } from '@/components/motion/SignatureBlocks'
 import { BrushPickerDock } from '@/components/studio/BrushPickerDock'
@@ -46,6 +46,7 @@ import {
   cancelQueuedGenerationApi,
   createUserAssetApi,
   fetchGenerationByIdApi,
+  isRecoverableStreamDisconnect,
   startGenerationStreamApi,
   uploadReferenceFileApi,
 } from '@/lib/apiClient'
@@ -84,6 +85,7 @@ import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
   getEffectiveProfileCreditCost,
   getProfileModeCompatibility,
+  getUserEffectiveCreditCost,
   type ImageProviderId,
   type ProviderModelPublicInfo,
   type StudioAspectRatio,
@@ -324,6 +326,7 @@ export function PanoramaStudioWorkshop({
   const [seamBlend, setSeamBlend] = useState(true)
   const [loadingImage, setLoadingImage] = useState(false)
   const [viewerError, setViewerError] = useState<string | null>(null)
+  const [panoRetryKey, setPanoRetryKey] = useState(0)
   const [shutterFlash, setShutterFlash] = useState(false)
   const [capturing, setCapturing] = useState(false)
   const [shots, setShots] = useState<CapturedShot[]>(() => {
@@ -383,38 +386,60 @@ export function PanoramaStudioWorkshop({
     startPitch: number
   } | null>(null)
 
-  // 计算可用画笔与默认清晰度（全景片场优先 2K/4K，放行 8K 供管理员开启时选用）
-  const activeProviderId: ImageProviderId = useMemo(() => {
-    if (localProvider) return localProvider
-    const gemini = providers.find((p) => p.providerId === 'gemini' && p.enabled && p.configured)
-    if (gemini) return 'gemini'
-    const cur = providers.find((p) => p.providerId === selectedProvider && p.enabled && p.configured)
-    if (cur) return cur.providerId
-    const first = providers.find((p) => p.enabled && p.configured)
-    return first?.providerId ?? selectedProvider
-  }, [localProvider, providers, selectedProvider])
-
-  const activeProviderObj = useMemo(
-    () => providers.find((p) => p.providerId === activeProviderId) ?? null,
-    [providers, activeProviderId]
-  )
-
   const effectiveProfileByProvider = useMemo(
     () => ({ ...selectedProfileByProvider, ...localProfileByProvider }),
     [selectedProfileByProvider, localProfileByProvider]
   )
 
-  const activeProfile: ProviderModelPublicInfo | null = useMemo(() => {
-    if (!activeProviderObj) return null
-    const enabled = activeProviderObj.models.filter((m) => m.enabled)
-    if (enabled.length === 0) return null
-    const preferredId = effectiveProfileByProvider[activeProviderId]
-    if (preferredId) {
-      const hit = enabled.find((m) => m.profileId === preferredId)
-      if (hit) return hit
+  // 计算可用画笔与默认清晰度（有空间参考图时自动回退支持图生图且满足参考张数的兼容画笔）
+  const resolvedBrush = useMemo<{
+    providerId: ImageProviderId
+    profile: ProviderModelPublicInfo | null
+  }>(() => {
+    const isModelCompat = (m: ProviderModelPublicInfo) => {
+      if (!m.enabled || !m.configured) return false
+      if (sceneRef) {
+        return getProfileModeCompatibility(m, 'recipe', {
+          textFallbackEnabled: false,
+          refCount: 2,
+        }).compatible
+      }
+      return getProfileModeCompatibility(m, 'prompt', { textFallbackEnabled: true }).compatible
     }
-    return enabled.find((m) => m.isDefault) ?? enabled[0] ?? null
-  }, [activeProviderObj, effectiveProfileByProvider, activeProviderId])
+
+    const pickModelFromProvider = (provId: ImageProviderId) => {
+      const prov = providers.find((p) => p.providerId === provId && p.enabled && p.configured)
+      if (!prov) return null
+      const compatModels = prov.models.filter(isModelCompat)
+      if (compatModels.length === 0) return null
+      const preferredId = effectiveProfileByProvider[provId]
+      if (preferredId) {
+        const hit = compatModels.find((m) => m.profileId === preferredId)
+        if (hit) return { providerId: prov.providerId, profile: hit }
+      }
+      return {
+        providerId: prov.providerId,
+        profile: compatModels.find((m) => m.isDefault) ?? compatModels[0]!,
+      }
+    }
+
+    const order: ImageProviderId[] = []
+    if (localProvider) order.push(localProvider)
+    order.push('gemini')
+    if (selectedProvider) order.push(selectedProvider)
+    for (const p of providers) {
+      if (!order.includes(p.providerId)) order.push(p.providerId)
+    }
+
+    for (const pid of order) {
+      const picked = pickModelFromProvider(pid)
+      if (picked) return picked
+    }
+    return { providerId: localProvider ?? selectedProvider, profile: null }
+  }, [localProvider, providers, selectedProvider, effectiveProfileByProvider, sceneRef])
+
+  const activeProviderId: ImageProviderId = resolvedBrush.providerId
+  const activeProfile: ProviderModelPublicInfo | null = resolvedBrush.profile
 
   const resolutionOptions = useMemo(() => {
     if (!activeProfile) return []
@@ -441,8 +466,11 @@ export function PanoramaStudioWorkshop({
 
   const creditCost = useMemo(() => {
     if (!activeProfile) return 0
-    return getEffectiveProfileCreditCost(activeProfile, activeResolution)
-  }, [activeProfile, activeResolution])
+    return getUserEffectiveCreditCost(
+      getEffectiveProfileCreditCost(activeProfile, activeResolution),
+      user?.role
+    )
+  }, [activeProfile, activeResolution, user?.role])
 
   // 会话持久化
   const persistRef = useRef<PanoramaSessionSnapshot | null>(null)
@@ -470,6 +498,13 @@ export function PanoramaStudioWorkshop({
   }, [user?.id, prompt, lightingId, panorama, pendingJob])
 
   // 账号切换 / 退出登录隔离清理
+  const authPromptedSourceRef = useRef<string | null>(null)
+  const syncedInitialSourceRef = useRef<string | null>(
+    initialSourceUrl && (!initialSourceUrl.startsWith('/api/files/') || Boolean(user))
+      ? initialSourceUrl
+      : null
+  )
+
   useEffect(() => {
     const curUserId = user?.id ?? null
     const prevUserId = prevUserIdRef.current
@@ -492,6 +527,8 @@ export function PanoramaStudioWorkshop({
       }
       resumedJobIdRef.current = null
       cachedTemplateRef.current = null
+      authPromptedSourceRef.current = null
+      syncedInitialSourceRef.current = null
       const oldPanoUrl = blobUrlsRef.current.panoUrl
       const oldRefUrl = blobUrlsRef.current.sceneRefUrl
       if (oldPanoUrl) URL.revokeObjectURL(oldPanoUrl)
@@ -552,15 +589,133 @@ export function PanoramaStudioWorkshop({
     }
   }, [releaseLoadedSurface])
 
-  // 外部 ?source= 带入未登录拦截 + 页内路由切换/登录后同步
-  const syncedInitialSourceRef = useRef<string | null>(
-    initialSourceUrl && (!initialSourceUrl.startsWith('/api/files/') || Boolean(user))
-      ? initialSourceUrl
-      : null
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+    abortRef.current?.abort()
+    abortRef.current = null
+    resumedJobIdRef.current = null
+  }, [])
+
+  const startPollingJob = useCallback(
+    (jobId: string, sceneTitle: string, options?: { immediate?: boolean }) => {
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current)
+        pollTimerRef.current = null
+      }
+      resumedJobIdRef.current = jobId
+      setIsGenerating(true)
+      let round = 0
+      let consecutiveNetErrors = 0
+
+      const pollOnce = async () => {
+        if (!mountedRef.current || resumedJobIdRef.current !== jobId) return
+        round += 1
+        if (round > 120) {
+          stopPolling()
+          setPendingJob(null)
+          setIsGenerating(false)
+          setProgressText('')
+          toast.info('等待超时，可稍后到「我的作品」查看全景片场')
+          return
+        }
+        try {
+          const res = await fetchGenerationByIdApi(jobId)
+          consecutiveNetErrors = 0
+          if (!mountedRef.current || resumedJobIdRef.current !== jobId) return
+          const job = res.job
+          if (job.status === 'succeeded' && job.imageUrl) {
+            if (pollTimerRef.current !== null) {
+              window.clearTimeout(pollTimerRef.current)
+              pollTimerRef.current = null
+            }
+            resumedJobIdRef.current = null
+            setPendingJob(null)
+            setIsGenerating(false)
+            setGenerateError(null)
+            setPanorama({
+              url: job.imageUrl,
+              r2Key: job.imageUrl.startsWith('/api/files/')
+                ? job.imageUrl.slice('/api/files/'.length)
+                : undefined,
+              title: sceneTitle || '全景片场',
+            })
+            setCamera({ yaw: 0, pitch: 0, focalMm: 35 })
+            setShots([])
+            void refreshHistory()
+            void refreshBootstrap()
+            toast.success('360° 全景片场已搭建完成，可自由旋转取景')
+            return
+          }
+          if (job.status === 'failed' || job.status === 'cancelled') {
+            if (pollTimerRef.current !== null) {
+              window.clearTimeout(pollTimerRef.current)
+              pollTimerRef.current = null
+            }
+            resumedJobIdRef.current = null
+            setPendingJob(null)
+            setIsGenerating(false)
+            setGenerateError(
+              job.errorMessage || (job.status === 'cancelled' ? '任务已取消' : '搭建失败')
+            )
+            void refreshHistory()
+            void refreshBootstrap()
+            return
+          }
+          const ahead = job.queueInfo?.aheadCount ?? 0
+          const nextText =
+            job.status === 'queued'
+              ? ahead > 0
+                ? `排队中（前方 ${ahead} 项）…`
+                : '排队中，即将开始搭建…'
+              : job.liveProgress?.message || '正在搭建 360° 空间…'
+          setProgressText(nextText)
+          setPendingJob((prev) =>
+            prev && prev.jobId === jobId
+              ? { ...prev, isQueued: job.status === 'queued', progressText: nextText }
+              : prev
+          )
+          pollTimerRef.current = window.setTimeout(() => void pollOnce(), 2500)
+        } catch (err) {
+          if (!mountedRef.current || resumedJobIdRef.current !== jobId) return
+          if (
+            err instanceof ApiError &&
+            (err.status === 401 || err.status === 403 || err.status === 404)
+          ) {
+            stopPolling()
+            setPendingJob(null)
+            setIsGenerating(false)
+            return
+          }
+          consecutiveNetErrors += 1
+          if (consecutiveNetErrors >= 4) {
+            stopPolling()
+            setPendingJob(null)
+            setIsGenerating(false)
+            setGenerateError('网络波动导致轮询中断，请在「我的作品」查看生成结果')
+            return
+          }
+          pollTimerRef.current = window.setTimeout(() => void pollOnce(), 3500)
+        }
+      }
+
+      if (options?.immediate) {
+        void pollOnce()
+      } else {
+        pollTimerRef.current = window.setTimeout(() => void pollOnce(), 1200)
+      }
+    },
+    [refreshBootstrap, refreshHistory, stopPolling]
   )
+
+  // 外部 ?source= 带入未登录拦截（按 URL 去重）+ 页内路由切换/登录后同步
   useEffect(() => {
     if (!initialSourceUrl) return
     if (bootstrapLoaded && !user && initialSourceUrl.startsWith('/api/files/')) {
+      if (authPromptedSourceRef.current === initialSourceUrl) return
+      authPromptedSourceRef.current = initialSourceUrl
       toast.info('请先登录后打开站内全景图')
       openAuthModal('login')
       return
@@ -581,83 +736,8 @@ export function PanoramaStudioWorkshop({
     const jobId = pendingJob?.jobId
     if (!jobId || !user) return
     if (resumedJobIdRef.current === jobId) return
-    resumedJobIdRef.current = jobId
-    setIsGenerating(true)
-    let consecutiveNetErrors = 0
-
-    const pollOnce = async () => {
-      if (!mountedRef.current) return
-      try {
-        const res = await fetchGenerationByIdApi(jobId)
-        consecutiveNetErrors = 0
-        if (!mountedRef.current) return
-        const job = res.job
-        if (job.status === 'succeeded' && job.imageUrl) {
-          setPendingJob(null)
-          setIsGenerating(false)
-          setGenerateError(null)
-          setPanorama({
-            url: job.imageUrl,
-            r2Key: job.imageUrl.startsWith('/api/files/')
-              ? job.imageUrl.slice('/api/files/'.length)
-              : undefined,
-            title: pendingJob.sceneTitle || '全景片场',
-          })
-          setCamera({ yaw: 0, pitch: 0, focalMm: 35 })
-          setShots([])
-          void refreshHistory()
-          void refreshBootstrap()
-          toast.success('360° 全景片场已搭建完成，可自由旋转取景')
-          return
-        }
-        if (job.status === 'failed' || job.status === 'cancelled') {
-          setPendingJob(null)
-          setIsGenerating(false)
-          setGenerateError(job.errorMessage || (job.status === 'cancelled' ? '任务已取消' : '搭建失败'))
-          void refreshHistory()
-          void refreshBootstrap()
-          return
-        }
-        const ahead = job.queueInfo?.aheadCount ?? 0
-        const nextText =
-          job.status === 'queued'
-            ? ahead > 0
-              ? `排队中（前方 ${ahead} 项）…`
-              : '排队中，即将开始搭建…'
-            : '正在搭建 360° 空间…'
-        setProgressText(nextText)
-        setPendingJob((prev) =>
-          prev && prev.jobId === jobId
-            ? { ...prev, isQueued: job.status === 'queued', progressText: nextText }
-            : prev
-        )
-        pollTimerRef.current = window.setTimeout(() => void pollOnce(), 2500)
-      } catch (err) {
-        if (!mountedRef.current) return
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
-          setPendingJob(null)
-          setIsGenerating(false)
-          return
-        }
-        consecutiveNetErrors += 1
-        if (consecutiveNetErrors >= 4) {
-          setPendingJob(null)
-          setIsGenerating(false)
-          setGenerateError('网络波动导致轮询中断，请在「我的作品」查看生成结果')
-          return
-        }
-        pollTimerRef.current = window.setTimeout(() => void pollOnce(), 3500)
-      }
-    }
-
-    pollTimerRef.current = window.setTimeout(() => void pollOnce(), 1200)
-    return () => {
-      if (pollTimerRef.current !== null) {
-        window.clearTimeout(pollTimerRef.current)
-        pollTimerRef.current = null
-      }
-    }
-  }, [pendingJob?.jobId, pendingJob?.sceneTitle, user, refreshBootstrap, refreshHistory])
+    startPollingJob(jobId, pendingJob.sceneTitle, { immediate: true })
+  }, [pendingJob?.jobId, pendingJob?.sceneTitle, user, startPollingJob])
 
   // 监测取景器容器尺寸
   useEffect(() => {
@@ -759,7 +839,7 @@ export function PanoramaStudioWorkshop({
     return () => {
       cancelled = true
     }
-  }, [panorama?.url, renderViewfinderFrame, releaseLoadedSurface])
+  }, [panorama?.url, panoRetryKey, renderViewfinderFrame, releaseLoadedSurface])
 
   // 当相机、画幅、接缝开关或容器尺寸变化时即时重绘
   useEffect(() => {
@@ -1040,7 +1120,7 @@ export function PanoramaStudioWorkshop({
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = downloadFileName(`片场机位_${shot.compassDeg}deg_${shot.focalMm}mm`, 'png')
+    a.download = downloadFileName(`片场机位_${shot.compassDeg}deg_${shot.focalMm}mm`, '', 'png')
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -1065,7 +1145,7 @@ export function PanoramaStudioWorkshop({
       const url = URL.createObjectURL(zipBlob)
       const a = document.createElement('a')
       a.href = url
-      a.download = downloadFileName(`${(panorama?.title || '全景片场').slice(0, 18)}_多机位`, 'zip')
+      a.download = downloadFileName(`${(panorama?.title || '全景片场').slice(0, 18)}_多机位`, '', 'zip')
       document.body.appendChild(a)
       a.click()
       a.remove()
@@ -1087,7 +1167,7 @@ export function PanoramaStudioWorkshop({
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = downloadFileName(`${(panorama.title || '全景片场').slice(0, 20)}_360`, 'png')
+      a.download = downloadFileName(`${(panorama.title || '全景片场').slice(0, 20)}_360`, panorama.url, 'png')
       document.body.appendChild(a)
       a.click()
       a.remove()
@@ -1097,10 +1177,32 @@ export function PanoramaStudioWorkshop({
     }
   }
 
+  const clearPanorama = useCallback(() => {
+    if (isGenerating) {
+      toast.info('全景搭建进行中，请等待完成后再清空')
+      return
+    }
+    const prevPanoBlob = blobUrlsRef.current.panoUrl
+    if (prevPanoBlob) URL.revokeObjectURL(prevPanoBlob)
+    setPanorama(null)
+    setShots([])
+    setViewerError(null)
+    setCamera({ yaw: 0, pitch: 0, focalMm: 35 })
+    playBrassDialTick()
+  }, [isGenerating])
+
   // 加载本地全景图（直接进入取景器，0 积分）
   const loadLocalPanoramaFile = (file: File) => {
+    if (isGenerating) {
+      toast.info('全景搭建进行中，请等待完成后再更换')
+      return
+    }
     if (!file.type.startsWith('image/')) {
-      toast.error('请选择图片文件')
+      toast.error('请上传 PNG、JPG 或 WebP 图片文件')
+      return
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      toast.error('单张全景图请控制在 15 MB 以内')
       return
     }
     const prevPanoBlob = blobUrlsRef.current.panoUrl
@@ -1111,9 +1213,33 @@ export function PanoramaStudioWorkshop({
       title: file.name.replace(/\.[^.]+$/, '') || '本地全景图',
       isLocalObjectUrl: true,
     })
+    setViewerError(null)
     setCamera({ yaw: 0, pitch: 0, focalMm: 35 })
     setShots([])
     playMechanicalSwitch()
+  }
+
+  const applyLocalSceneRefFile = (file: File) => {
+    if (isGenerating) {
+      toast.info('全景搭建进行中，请等待完成后再更换')
+      return
+    }
+    if (!file.type.startsWith('image/')) {
+      toast.error('请上传 PNG、JPG 或 WebP 图片文件')
+      return
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      toast.error('单张参考图请控制在 15 MB 以内')
+      return
+    }
+    const prevRefBlob = blobUrlsRef.current.sceneRefUrl
+    if (prevRefBlob) URL.revokeObjectURL(prevRefBlob)
+    const previewUrl = URL.createObjectURL(file)
+    setSceneRef({
+      previewUrl,
+      file,
+      title: file.name.replace(/\.[^.]+$/, '') || '参考场景',
+    })
   }
 
   const handlePanoFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -1125,6 +1251,7 @@ export function PanoramaStudioWorkshop({
   const handleStageDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault()
     setStageDragOver(false)
+    if (isGenerating) return
     const file = e.dataTransfer.files?.[0]
     if (file) loadLocalPanoramaFile(file)
   }
@@ -1133,15 +1260,7 @@ export function PanoramaStudioWorkshop({
   const handleRefFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = ''
-    if (!file || !file.type.startsWith('image/')) return
-    const prevRefBlob = blobUrlsRef.current.sceneRefUrl
-    if (prevRefBlob) URL.revokeObjectURL(prevRefBlob)
-    const previewUrl = URL.createObjectURL(file)
-    setSceneRef({
-      previewUrl,
-      file,
-      title: file.name.replace(/\.[^.]+$/, '') || '参考场景',
-    })
+    if (file) applyLocalSceneRefFile(file)
   }
 
   // 搭建 360° 全景片场（调用后端 generation pipeline）
@@ -1161,12 +1280,13 @@ export function PanoramaStudioWorkshop({
       toast.error('当前暂无可用生图画笔，请稍后再试')
       return
     }
-    if (user.creditBalance < creditCost) {
+    if (user.role !== 'admin' && user.creditBalance < creditCost) {
       toast.error(`当前积分不足（需要 ${creditCost} 积分）`)
       openAccountModal('redeem')
       return
     }
 
+    stopPolling()
     setGenerateError(null)
     setIsGenerating(true)
     setProgressText('正在准备 2:1 全景画布…')
@@ -1175,6 +1295,8 @@ export function PanoramaStudioWorkshop({
     const ctrl = new AbortController()
     abortRef.current = ctrl
     let receivedJobId: string | null = null
+    let streamCompleted = false
+    const sceneTitle = (trimmedPrompt || sceneRef?.title || '全景片场').slice(0, 28)
 
     try {
       // 检查当前画笔是否支持带参考图（I2I），支持时自动注入 2048×1024 2:1 模板确保精确 2:1 等距柱状输出
@@ -1249,11 +1371,12 @@ export function PanoramaStudioWorkshop({
         })
       }
 
+      if (ctrl.signal.aborted) return
+
       const lightingMeta = lightingId
         ? LIGHTING_PRESETS.find((l) => l.id === lightingId)
         : null
       const composedSceneNote = [trimmedPrompt, lightingMeta?.cue].filter(Boolean).join('，')
-      const sceneTitle = (trimmedPrompt || sceneRef?.title || '全景片场').slice(0, 28)
 
       setProgressText('正在搭建 360° 全景空间…')
       const result = await startGenerationStreamApi(
@@ -1277,7 +1400,7 @@ export function PanoramaStudioWorkshop({
         {
           signal: ctrl.signal,
           onProgress: (p) => {
-            if (!mountedRef.current) return
+            if (!mountedRef.current || ctrl.signal.aborted) return
             if (p.message) setProgressText(p.message)
             if (p.jobId) {
               receivedJobId = p.jobId
@@ -1293,23 +1416,25 @@ export function PanoramaStudioWorkshop({
         }
       )
 
-      if (!mountedRef.current) return
+      streamCompleted = true
+      if (!mountedRef.current || ctrl.signal.aborted) return
       if (result.kind === 'queued') {
         const ahead = result.queueInfo.aheadCount ?? 0
         const qMsg = ahead > 0 ? `排队中（前方 ${ahead} 项）…` : '排队中，即将开始搭建…'
         setProgressText(qMsg)
-        resumedJobIdRef.current = null
         setPendingJob({
           jobId: result.job.id,
           sceneTitle,
           isQueued: true,
           progressText: qMsg,
         })
+        startPollingJob(result.job.id, sceneTitle)
         void refreshBootstrap()
         return
       }
 
       if (result.job.status === 'succeeded' && result.job.imageUrl) {
+        resumedJobIdRef.current = null
         setPendingJob(null)
         setIsGenerating(false)
         setPanorama({
@@ -1330,14 +1455,14 @@ export function PanoramaStudioWorkshop({
     } catch (err) {
       if (ctrl.signal.aborted) return
       if (!mountedRef.current) return
-      const isClientErr = err instanceof ApiError && err.status >= 400 && err.status < 500
-      if (receivedJobId && !isClientErr) {
-        // SSE 流在云端已扣费立项后断流：保留 pendingJob 并交给恢复轮询接管
-        resumedJobIdRef.current = null
+      if (receivedJobId && !streamCompleted && isRecoverableStreamDisconnect(err)) {
+        // SSE 流在云端已扣费立项后断流：直接切入轮询继续同步进度
         setProgressText('网络波动，已转入后台继续同步进度…')
         toast.info('网络波动，全景空间仍在云端搭建，正在恢复进度同步')
+        startPollingJob(receivedJobId, sceneTitle, { immediate: true })
         return
       }
+      resumedJobIdRef.current = null
       setPendingJob(null)
       setIsGenerating(false)
       const msg = err instanceof Error ? err.message : '全景片场搭建失败'
@@ -1349,14 +1474,24 @@ export function PanoramaStudioWorkshop({
     }
   }
 
+  const handleStopWaiting = () => {
+    stopPolling()
+    setPendingJob(null)
+    setIsGenerating(false)
+    setProgressText('')
+    toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
+  }
+
   const handleCancelQueued = async () => {
     if (!pendingJob?.jobId || cancellingQueue) return
     setCancellingQueue(true)
     try {
       await cancelQueuedGenerationApi(pendingJob.jobId)
+      stopPolling()
       setPendingJob(null)
       setIsGenerating(false)
       setGenerateError(null)
+      setProgressText('')
       toast.success('已取消排队，积分已退还')
       void refreshBootstrap()
       void refreshHistory()
@@ -1372,19 +1507,19 @@ export function PanoramaStudioWorkshop({
   const focalRounded = Math.round(camera.focalMm)
 
   return (
-    <div className="mx-auto flex w-full max-w-[1420px] flex-col gap-5 px-3 pt-3 pb-12 sm:px-5 lg:px-7">
+    <div className="flex w-full flex-1 flex-col gap-5">
       {/* 隐藏文件输入：载入已有全景图 / 上传参考场景图 */}
       <input
         ref={panoFileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/png,image/jpeg,image/webp,image/avif"
         className="hidden"
         onChange={handlePanoFileChange}
       />
       <input
         ref={refFileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/png,image/jpeg,image/webp,image/avif"
         className="hidden"
         onChange={handleRefFileChange}
       />
@@ -1405,8 +1540,11 @@ export function PanoramaStudioWorkshop({
             ) : (
               panorama?.width &&
               panorama?.height && (
-                <span className="ed-oval-stamp bg-card/85 font-mono text-muted-foreground tabular-nums">
-                  {panorama.width} × {panorama.height}
+                <span className="ed-oval-stamp bg-card/85 font-mono text-foreground tabular-nums">
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-[#19857B]" />
+                  <span>
+                    {panorama.width}×{panorama.height}
+                  </span>
                 </span>
               )
             )}
@@ -1469,7 +1607,7 @@ export function PanoramaStudioWorkshop({
                           : 'border-border/80 bg-card text-muted-foreground hover:text-foreground'
                       )}
                     >
-                      <span>无缝接缝</span>
+                      <span>边缘融合</span>
                     </button>
                     <button
                       type="button"
@@ -1485,13 +1623,14 @@ export function PanoramaStudioWorkshop({
                     </button>
                     <button
                       type="button"
+                      disabled={isGenerating}
                       onClick={() => {
                         setPickerTarget('panorama')
                         setPickerTab(user ? 'works' : 'gallery')
                       }}
-                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      <FolderOpenIcon className="size-3.5" />
+                      <ImagesIcon className="size-3.5" />
                       <span>换全景图</span>
                     </button>
                     <button
@@ -1502,6 +1641,16 @@ export function PanoramaStudioWorkshop({
                       className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-card text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
                     >
                       <DownloadIcon className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={clearPanorama}
+                      title={isGenerating ? '搭建进行中暂不可清空' : '清空全景图'}
+                      aria-label="清空全景图"
+                      className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-card text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <XIcon className="size-3.5" />
                     </button>
                   </>
                 )}
@@ -1514,17 +1663,21 @@ export function PanoramaStudioWorkshop({
               tabIndex={panorama ? 0 : -1}
               onKeyDown={handleStageKeyDown}
               onDragOver={(e) => {
+                if (isGenerating) return
                 e.preventDefault()
                 setStageDragOver(true)
               }}
-              onDragLeave={() => setStageDragOver(false)}
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+                setStageDragOver(false)
+              }}
               onDrop={handleStageDrop}
               className={cn(
                 'relative h-[clamp(300px,50vh,480px)] w-full overflow-hidden rounded-[16px] border outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 panorama
                   ? 'border-border/90 bg-[#121110]'
                   : 'ed-mat border-border/80',
-                stageDragOver && 'ring-2 ring-[#E5A918]'
+                stageDragOver && !isGenerating && 'ring-2 ring-[#855B00] dark:ring-[#E5A918]'
               )}
             >
               {panorama ? (
@@ -1598,15 +1751,29 @@ export function PanoramaStudioWorkshop({
                     </div>
                   )}
                   {viewerError && (
-                    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/75 p-4 text-center text-xs text-white">
+                    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/75 p-4 text-center text-xs text-white">
                       <p>{viewerError}</p>
-                      <button
-                        type="button"
-                        onClick={() => setPanorama(null)}
-                        className="rounded-full bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
-                      >
-                        重新载入
-                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewerError(null)
+                            setPanoRetryKey((k) => k + 1)
+                          }}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-xs font-medium text-white hover:bg-white/25"
+                        >
+                          <RotateCcwIcon className="size-3.5" />
+                          <span>重试加载</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={clearPanorama}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-transparent px-3.5 text-xs font-medium text-white/90 hover:bg-white/10"
+                        >
+                          <XIcon className="size-3.5" />
+                          <span>清空</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </>
@@ -1620,25 +1787,27 @@ export function PanoramaStudioWorkshop({
                       拖拽 360° 空间自由找机位，连拍绝对一致的多角度空景
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      在右侧描述场景搭建新片场，或直接载入已有的 360° 全景图开始取景
+                      描述场景搭建新片场，或直接载入已有的 360° 全景图开始取景
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
+                      disabled={isGenerating}
                       onClick={() => {
                         setPickerTarget('panorama')
                         setPickerTab(user ? 'works' : 'gallery')
                       }}
-                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-card px-4 text-xs font-semibold text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-card px-4 text-xs font-semibold text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      <FolderOpenIcon className="size-3.5" />
+                      <ImagesIcon className="size-3.5" />
                       <span>从站内载入全景图</span>
                     </button>
                     <button
                       type="button"
+                      disabled={isGenerating}
                       onClick={() => panoFileInputRef.current?.click()}
-                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-card px-4 text-xs font-semibold text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border/85 bg-card px-4 text-xs font-semibold text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <UploadIcon className="size-3.5" />
                       <span>上传本地全景图</span>
@@ -1654,11 +1823,12 @@ export function PanoramaStudioWorkshop({
             {/* 取景器底部机位控制栏：焦段 + 构图比例 + 拍下当前机位 */}
             {panorama && (
               <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                   {/* 焦段快捷档位 */}
-                  <div className="ks-recess inline-flex items-center gap-0.5 rounded-full p-0.5">
+                  <div className="ks-recess inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-0.5 no-scrollbar">
                     {PANORAMA_FOCAL_PRESETS.map((preset) => {
                       const active = Math.abs(focalRounded - preset.mm) <= 3
+                      const [mmText, descText] = preset.label.split(' ')
                       return (
                         <button
                           key={preset.mm}
@@ -1668,13 +1838,14 @@ export function PanoramaStudioWorkshop({
                             setCamera((p) => ({ ...p, focalMm: preset.mm }))
                           }}
                           className={cn(
-                            'h-7.5 cursor-pointer rounded-full px-2.5 text-xs font-medium transition-colors',
+                            'h-7.5 shrink-0 cursor-pointer rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors',
                             active
                               ? 'bg-card font-semibold text-foreground shadow-xs'
                               : 'text-muted-foreground hover:text-foreground'
                           )}
                         >
-                          {preset.label}
+                          <span className="font-mono">{mmText}</span>
+                          {descText && <span className="hidden sm:inline"> {descText}</span>}
                         </button>
                       )
                     })}
@@ -1695,7 +1866,7 @@ export function PanoramaStudioWorkshop({
                   />
 
                   {/* 构图比例 */}
-                  <div className="ks-recess inline-flex items-center gap-0.5 rounded-full p-0.5">
+                  <div className="ks-recess inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-0.5 no-scrollbar">
                     {PANORAMA_SHOT_RATIOS.map((opt) => {
                       const active = shotRatio === opt.id
                       return (
@@ -1707,7 +1878,7 @@ export function PanoramaStudioWorkshop({
                             setShotRatio(opt.id)
                           }}
                           className={cn(
-                            'h-7.5 cursor-pointer rounded-full px-2.5 font-mono text-xs transition-colors',
+                            'h-7.5 shrink-0 cursor-pointer rounded-full px-2.5 font-mono text-xs whitespace-nowrap transition-colors',
                             active
                               ? 'bg-card font-semibold text-foreground shadow-xs'
                               : 'text-muted-foreground hover:text-foreground'
@@ -1776,7 +1947,7 @@ export function PanoramaStudioWorkshop({
                     }}
                     className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
                   >
-                    <Trash2Icon className="size-3" />
+                    <XIcon className="size-3" />
                     <span>清空</span>
                   </button>
                 </div>
@@ -1789,22 +1960,28 @@ export function PanoramaStudioWorkshop({
                     className={cn(
                       'group flex flex-col overflow-hidden rounded-[16px] border bg-card transition-colors',
                       idx === 0
-                        ? 'border-[#E5A918]/75 ring-1 ring-[#E5A918]/25'
+                        ? 'border-[#855B00]/55 ring-1 ring-[#855B00]/20 dark:border-[#E5A918]/75 dark:ring-[#E5A918]/25'
                         : 'border-border/80 hover:border-foreground/25'
                     )}
                   >
                     <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-secondary/60">
-                      <img
-                        src={shot.dataUrl}
-                        alt={`片场机位 ${shot.compassDeg}° ${shot.focalMm}mm`}
+                      <button
+                        type="button"
+                        aria-label={`放大查看机位 ${String(shot.compassDeg).padStart(3, '0')}° ${shot.focalMm}mm`}
                         onClick={() =>
                           setZoomImage({
                             url: shot.dataUrl,
                             title: `机位 ${String(shot.compassDeg).padStart(3, '0')}° · ${shot.focalMm}mm · ${shot.aspectRatio}`,
                           })
                         }
-                        className="max-h-full max-w-full cursor-zoom-in object-contain transition-transform duration-200 group-hover:scale-[1.02]"
-                      />
+                        className="flex size-full cursor-zoom-in items-center justify-center focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <img
+                          src={shot.dataUrl}
+                          alt={`片场机位 ${shot.compassDeg}° ${shot.focalMm}mm`}
+                          className="max-h-full max-w-full object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                        />
+                      </button>
                       <span className="pointer-events-none absolute top-2 left-2 rounded-full bg-black/60 px-2 py-0.5 font-mono text-xs text-white backdrop-blur-xs">
                         {shot.focalMm}mm · {String(shot.compassDeg).padStart(3, '0')}° ·{' '}
                         {shot.aspectRatio}
@@ -1824,7 +2001,7 @@ export function PanoramaStudioWorkshop({
                         type="button"
                         disabled={Boolean(shot.busyAction)}
                         onClick={() => void handleSendShotToStudio(shot)}
-                        className="inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-foreground px-2.5 text-xs font-semibold text-background transition-opacity hover:opacity-90 disabled:opacity-50"
+                        className="inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1 rounded-full bg-foreground px-2.5 text-xs font-semibold text-background transition-opacity hover:opacity-90 disabled:opacity-50"
                       >
                         {shot.busyAction === 'studio' ? (
                           <LoaderCircleIcon className="size-3.5 animate-spin" />
@@ -1835,13 +2012,13 @@ export function PanoramaStudioWorkshop({
                       </button>
                       <button
                         type="button"
-                        disabled={Boolean(shot.busyAction)}
+                        disabled={Boolean(shot.busyAction) || Boolean(shot.savedAssetId)}
                         onClick={() => void handleSaveShotToVault(shot)}
                         className={cn(
-                          'inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition-colors disabled:opacity-50',
+                          'inline-flex h-8 items-center justify-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors',
                           shot.savedAssetId
-                            ? 'border-[#19857B]/40 bg-[#19857B]/10 text-[#116E65] dark:text-[#4FD1C5]'
-                            : 'border-border/80 bg-card text-foreground hover:bg-secondary'
+                            ? 'cursor-default border-[#19857B]/40 bg-[#19857B]/10 text-[#116E65] dark:text-[#4FD1C5]'
+                            : 'cursor-pointer border-border/80 bg-card text-foreground hover:bg-secondary disabled:opacity-50'
                         )}
                       >
                         {shot.busyAction === 'vault' ? (
@@ -1851,14 +2028,14 @@ export function PanoramaStudioWorkshop({
                         ) : (
                           <BookmarkPlusIcon className="size-3.5" />
                         )}
-                        <span>{shot.savedAssetId ? '已存' : '存为素材'}</span>
+                        <span>{shot.savedAssetId ? '已存素材' : '存为素材'}</span>
                       </button>
                       <button
                         type="button"
-                        aria-label="下载 PNG"
-                        title="下载 PNG"
+                        aria-label="下载原图"
+                        title="下载原图"
                         onClick={() => void handleDownloadShot(shot)}
-                        className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-border/80 bg-card text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+                        className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-card text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
                       >
                         <DownloadIcon className="size-3.5" />
                       </button>
@@ -1877,13 +2054,14 @@ export function PanoramaStudioWorkshop({
             <h2 className="text-sm font-semibold text-foreground">搭建片场</h2>
             <button
               type="button"
+              disabled={isGenerating}
               onClick={() => {
                 playBrassDialTick()
                 const next = SAMPLE_PROMPTS[sampleIdxRef.current % SAMPLE_PROMPTS.length]!
                 sampleIdxRef.current += 1
                 setPrompt(next)
               }}
-              className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+              className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
             >
               <ShuffleIcon className="size-3" />
               <span>随机灵感</span>
@@ -1898,6 +2076,7 @@ export function PanoramaStudioWorkshop({
             <Textarea
               id="panorama-scene-prompt"
               rows={4}
+              disabled={isGenerating}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder="描述你想进入的 360° 空间，例如：午后阳光洒进的法式复古咖啡馆，木质吧台、弧形落地窗外是梧桐街景…"
@@ -1912,8 +2091,9 @@ export function PanoramaStudioWorkshop({
               {lightingId && (
                 <button
                   type="button"
+                  disabled={isGenerating}
                   onClick={() => setLightingId(null)}
-                  className="cursor-pointer text-xs text-muted-foreground hover:text-foreground"
+                  className="cursor-pointer text-xs text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   重置
                 </button>
@@ -1926,12 +2106,13 @@ export function PanoramaStudioWorkshop({
                   <button
                     key={preset.id}
                     type="button"
+                    disabled={isGenerating}
                     onClick={() => {
                       playBrassDialTick()
                       setLightingId(active ? null : preset.id)
                     }}
                     className={cn(
-                      'inline-flex h-8 cursor-pointer items-center rounded-full border px-3 text-xs font-medium transition-colors',
+                      'inline-flex h-8 cursor-pointer items-center rounded-full border px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
                       active
                         ? 'border-foreground bg-foreground text-background'
                         : 'border-border/80 bg-card text-foreground/85 hover:border-foreground/30 hover:bg-secondary'
@@ -1966,6 +2147,7 @@ export function PanoramaStudioWorkshop({
                 </div>
                 <button
                   type="button"
+                  disabled={isGenerating}
                   aria-label="移除参考场景图"
                   onClick={() => {
                     if (sceneRef.previewUrl.startsWith('blob:')) {
@@ -1973,7 +2155,7 @@ export function PanoramaStudioWorkshop({
                     }
                     setSceneRef(null)
                   }}
-                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <XIcon className="size-3.5" />
                 </button>
@@ -1982,21 +2164,23 @@ export function PanoramaStudioWorkshop({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  disabled={isGenerating}
                   onClick={() => refFileInputRef.current?.click()}
-                  className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border/80 bg-card text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                  className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/80 bg-card text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <UploadIcon className="size-3.5" />
                   <span>本地上传</span>
                 </button>
                 <button
                   type="button"
+                  disabled={isGenerating}
                   onClick={() => {
                     setPickerTarget('sceneRef')
                     setPickerTab(user ? 'works' : 'gallery')
                   }}
-                  className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border/80 bg-card text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                  className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/80 bg-card text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  <ImagePlusIcon className="size-3.5" />
+                  <ImagesIcon className="size-3.5" />
                   <span>站内选图</span>
                 </button>
               </div>
@@ -2047,38 +2231,32 @@ export function PanoramaStudioWorkshop({
                     type="button"
                     disabled={cancellingQueue}
                     onClick={() => void handleCancelQueued()}
-                    className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-4 text-xs font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                    className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-5 text-xs font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-50 @[500px]/dock:w-auto @[500px]/dock:shrink-0"
                   >
                     {cancellingQueue ? (
-                      <LoaderCircleIcon className="size-3.5 animate-spin" />
+                      <LoaderCircleIcon className="size-4 animate-spin" />
                     ) : (
-                      <XIcon className="size-3.5" />
+                      <XIcon className="size-4" />
                     )}
                     <span>取消排队</span>
                   </button>
                 ) : isGenerating ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      abortRef.current?.abort()
-                      abortRef.current = null
-                      setPendingJob(null)
-                      setIsGenerating(false)
-                      setProgressText('')
-                      toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
-                    }}
-                    className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-4 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
+                    onClick={handleStopWaiting}
+                    className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-5 text-xs font-semibold text-foreground transition-colors hover:bg-muted @[500px]/dock:w-auto @[500px]/dock:shrink-0"
                   >
-                    <XIcon className="size-3.5" />
+                    <XIcon className="size-4" />
                     <span>停止等待</span>
                   </button>
                 ) : (
                   <ViewfinderButton
                     type="button"
                     tone="vermilion"
+                    size="lg"
+                    foley="none"
                     disabled={
-                      isGenerating ||
-                      (Boolean(user) && (!activeProfile || (!prompt.trim() && !sceneRef)))
+                      Boolean(user) && (!activeProfile || (!prompt.trim() && !sceneRef))
                     }
                     onClick={() => {
                       if (!user) {
@@ -2087,24 +2265,23 @@ export function PanoramaStudioWorkshop({
                       }
                       void handleGeneratePanorama()
                     }}
-                    className="h-10 shrink-0 px-4 text-xs font-semibold whitespace-nowrap"
+                    className="h-11 w-full px-6 @[500px]/dock:w-auto @[500px]/dock:shrink-0"
                   >
-                    {isGenerating ? (
+                    {!user ? (
                       <>
-                        <LoaderCircleIcon className="size-3.5 animate-spin" />
-                        <span>搭建中…</span>
-                      </>
-                    ) : !user ? (
-                      <>
-                        <SparklesIcon className="size-3.5" />
+                        <LogInIcon className="size-4 shrink-0" />
                         <span>登录后生成</span>
                       </>
                     ) : !activeProfile ? (
                       <span>{providersLoaded ? '暂无可用画笔' : '加载画笔中…'}</span>
+                    ) : !prompt.trim() && !sceneRef ? (
+                      <span>请输入描述或选参考图</span>
                     ) : (
                       <>
-                        <SparklesIcon className="size-3.5" />
-                        <span>{creditCost > 0 ? `搭建片场 · ${creditCost} 积分` : '搭建片场'}</span>
+                        <SparklesIcon className="size-4 shrink-0" />
+                        <KineticRollText
+                          text={creditCost > 0 ? `搭建片场 · ${creditCost} 积分` : '搭建片场'}
+                        />
                       </>
                     )}
                   </ViewfinderButton>
@@ -2138,14 +2315,7 @@ export function PanoramaStudioWorkshop({
           if (pickerTarget === 'panorama') {
             loadLocalPanoramaFile(file)
           } else if (pickerTarget === 'sceneRef') {
-            const prevRefBlob = blobUrlsRef.current.sceneRefUrl
-            if (prevRefBlob) URL.revokeObjectURL(prevRefBlob)
-            const previewUrl = URL.createObjectURL(file)
-            setSceneRef({
-              previewUrl,
-              file,
-              title: file.name.replace(/\.[^.]+$/, '') || '参考场景',
-            })
+            applyLocalSceneRefFile(file)
           }
           setPickerTarget(null)
         }}

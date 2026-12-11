@@ -89,13 +89,13 @@ export const Route = createFileRoute('/costumes')({
           <Skeleton className="h-6 w-20 rounded-full" />
         </div>
         <div className="flex items-center gap-2.5">
-          <Skeleton className="h-10 w-64 rounded-full" />
-          <Skeleton className="h-10 w-24 rounded-full" />
-          <Skeleton className="h-10 w-40 rounded-full" />
+          <Skeleton className="h-9 w-40 rounded-full" />
+          <Skeleton className="h-9 w-24 rounded-full" />
+          <Skeleton className="h-9 w-64 rounded-full" />
         </div>
       </div>
       <div className="flex items-center justify-between gap-3">
-        <Skeleton className="h-10 w-96 rounded-full" />
+        <Skeleton className="h-9 w-96 rounded-full" />
         <Skeleton className="hidden h-9 w-64 rounded-full lg:block" />
       </div>
       <Skeleton className="h-9 w-full rounded-xl" />
@@ -111,7 +111,8 @@ export const Route = createFileRoute('/costumes')({
 
 function CostumesPage() {
   const { data: costumes } = useSuspenseQuery(costumesQuery)
-  const { recipeCostume, extraImages } = useStudioShallow((s) => ({
+  const { user, recipeCostume, extraImages } = useStudioShallow((s) => ({
+    user: s.user,
     recipeCostume: s.recipe.costume,
     extraImages: s.recipe.extraImages,
   }))
@@ -548,6 +549,7 @@ function CostumesPage() {
         filteredCount={filtered.length}
         onResetFilters={resetFilters}
         hideFilterControls={libraryScope === 'private'}
+        hideSearch={libraryScope === 'private' && !user}
         extraControls={
           <>
             <LibraryScopeToggle value={libraryScope} onChange={setLibraryScope} />
@@ -930,6 +932,7 @@ function CostumesPage() {
         tagOptions={tagOptions}
         colorOptions={colorOptions}
         resultCount={filtered.length}
+        hasSearchQuery={Boolean(query.trim())}
         onReset={resetFilters}
       />
 
@@ -966,6 +969,20 @@ function CostumesPage() {
           onGoStudio={() => {
             setViewerOpen(false)
             void navigate({ to: '/studio', search: { mode: 'recipe' } })
+          }}
+          onRedrawInStudio={() => {
+            const baseLabel = currentItem.服装名称 || currentItem.分类 || '服装参考'
+            const viewEntry = currentItem.selectedView
+              ? currentItem.views?.find((v) => v.id === currentItem.selectedView)
+              : undefined
+            applyLibraryRedrawSwap({
+              kind: 'costume',
+              itemId: redrawCostumeSwapSuffix(currentItem),
+              label: viewEntry ? `${baseLabel}·${viewEntry.label}` : baseLabel,
+              url: referenceImageUrl(currentItem.原图 || currentItem.缩略图),
+            })
+            setViewerOpen(false)
+            void navigate({ to: '/studio', search: { mode: 'edit' } })
           }}
           currentIndex={viewerIndex}
           totalCount={filtered.length}

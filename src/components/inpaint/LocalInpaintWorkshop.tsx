@@ -62,6 +62,7 @@ import {
   createUserAssetApi,
   fetchGenerationByIdApi,
   generateLayeredSvgApi,
+  isRecoverableStreamDisconnect,
   startGenerationStreamApi,
   uploadReferenceFileApi,
 } from '@/lib/apiClient'
@@ -94,6 +95,7 @@ import {
   filterProvidersByCapability,
   getEffectiveProfileCreditCost,
   getProfileModeCompatibility,
+  getUserEffectiveCreditCost,
   type ImageProviderId,
   type ImageTranslateTargetLang,
   type ProviderModelPublicInfo,
@@ -320,15 +322,17 @@ export function LocalInpaintWorkshop({
   const objectUrlRef = useRef<string | null>(null)
   const pinInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
   const abortRef = useRef<AbortController | null>(null)
+  const svgAbortRef = useRef<AbortController | null>(null)
   const pollTimerRef = useRef<number | null>(null)
   const svgPollTimerRef = useRef<number | null>(null)
   const mountedRef = useRef(true)
   const resumedJobIdRef = useRef<string | null>(null)
   const resumedSvgJobIdRef = useRef<string | null>(null)
+  const [svgPollNonce, setSvgPollNonce] = useState(0)
 
   const initialPendingJob = shouldRestoreSession ? initialSession?.pendingJob ?? null : null
   const initialPendingSvgJob = shouldRestoreSession ? initialSession?.pendingSvgJob ?? null : null
-  const [boundInitialSource, setBoundInitialSource] = useState<string | undefined>(() =>
+  const boundInitialSourceRef = useRef<string | undefined>(
     initialSourceUrl && (!initialSourceUrl.startsWith('/api/files/') || Boolean(user))
       ? initialSourceUrl
       : undefined
@@ -344,6 +348,10 @@ export function LocalInpaintWorkshop({
     }
     return shouldRestoreSession ? initialSession?.source ?? null : null
   })
+  const sourceRef = useRef<InpaintSource | null>(source)
+  useEffect(() => {
+    sourceRef.current = source
+  }, [source])
   const [dragOver, setDragOver] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerTab, setPickerTab] = useState<SourcePickerTab>('works')
@@ -459,59 +467,6 @@ export function LocalInpaintWorkshop({
     user?.id,
   ])
 
-  // 切换账号或登出时清空当前局部改图会话，防止跨账号残留私有图
-  useEffect(() => {
-    const currentId = user?.id ?? null
-    const restoredMismatch =
-      restoredUserIdRef.current !== null &&
-      currentId !== null &&
-      restoredUserIdRef.current !== currentId
-    const switchedOrLoggedOut =
-      (prevUserIdRef.current !== null && prevUserIdRef.current !== currentId) ||
-      (bootstrapLoaded && currentId === null && restoredUserIdRef.current !== null)
-    if (restoredMismatch || switchedOrLoggedOut) {
-      restoredUserIdRef.current = null
-      resumedJobIdRef.current = null
-      resumedSvgJobIdRef.current = null
-      abortRef.current?.abort()
-      abortRef.current = null
-      if (pollTimerRef.current !== null) {
-        window.clearTimeout(pollTimerRef.current)
-        pollTimerRef.current = null
-      }
-      if (svgPollTimerRef.current !== null) {
-        window.clearTimeout(svgPollTimerRef.current)
-        svgPollTimerRef.current = null
-      }
-      if (objectUrlRef.current) {
-        URL.revokeObjectURL(objectUrlRef.current)
-        objectUrlRef.current = null
-      }
-      setSource(null)
-      setEditSteps([])
-      setActiveStepId(null)
-      setStageMode('edit')
-      setPendingJob(null)
-      setPendingSvgJob(null)
-      setSavedSvgUrl(null)
-      setSvgPrompt('')
-      setSvgGenerating(false)
-      setIsRunning(false)
-      setSvgSource('')
-      setSvgError(null)
-      setSvgTextEntries([])
-      setIsQueued(false)
-      setActiveJobId(null)
-      setProgressText('')
-      try {
-        window.sessionStorage.removeItem(INPAINT_SESSION_KEY)
-      } catch {
-        // ignore
-      }
-    }
-    prevUserIdRef.current = currentId
-  }, [bootstrapLoaded, user?.id])
-
   const authPromptedSourceRef = useRef<string | null>(null)
   useEffect(() => {
     if (!bootstrapLoaded || user || !initialSourceUrl?.startsWith('/api/files/')) return
@@ -539,41 +494,19 @@ export function LocalInpaintWorkshop({
     }
   }, [initialMode])
 
-  // 响应路由 ?source= 参数变化（含登录后补载私密图，并同步清理旧步骤与 SVG 状态防串图）
-  const shouldSyncRouteSource =
-    Boolean(initialSourceUrl) &&
-    initialSourceUrl !== boundInitialSource &&
-    (!initialSourceUrl!.startsWith('/api/files/') || Boolean(user))
-  if (shouldSyncRouteSource) {
-    setBoundInitialSource(initialSourceUrl)
-    if (
-      source?.previewUrl !== initialSourceUrl &&
-      source?.uploadedUrl !== initialSourceUrl
-    ) {
-      setSource({
-        id: makeId('src'),
-        previewUrl: initialSourceUrl!,
-        title: '参考图',
-        uploadedUrl: initialSourceUrl!.startsWith('/api/files/') ? initialSourceUrl : undefined,
-      })
-      setEditSteps([])
-      setStageMode('edit')
-      setActiveStepId(null)
-      setSvgSource('')
-      setSvgTextEntries([])
-      setSvgError(null)
-      setSavedSvgUrl(null)
-      setPendingJob(null)
-      setPendingSvgJob(null)
-      setIsRunning(false)
-      setSvgGenerating(false)
-    }
-  }
-
   const inpaint = useStudioInlineInpaint(
     Boolean(source) && stageMode === 'edit',
     source?.previewUrl ?? null
   )
+  const resetInpaint = inpaint.reset
+  const inpaintTool = inpaint.tool
+  const setInpaintTool = inpaint.setTool
+
+  useEffect(() => {
+    if (inpaintTranslateLang && inpaintTool === 'arrow') {
+      setInpaintTool('brush')
+    }
+  }, [inpaintTranslateLang, inpaintTool, setInpaintTool])
 
   const activeStep = useMemo(
     () =>
@@ -623,12 +556,12 @@ export function LocalInpaintWorkshop({
           providerId: prov.providerId,
           profile: { ...prof, resolutions: non8kResolutions },
           resolution: resValid,
-          cost: getEffectiveProfileCreditCost(prof, resValid),
+          cost: getUserEffectiveCreditCost(getEffectiveProfileCreditCost(prof, resValid), user?.role),
         })
       }
     }
     return out
-  }, [providers, requiredRefCount, selectedResolutionByProfile])
+  }, [providers, requiredRefCount, selectedResolutionByProfile, user?.role])
 
   const activeBrush = useMemo<BrushChoice | null>(() => {
     if (availableBrushes.length === 0) return null
@@ -655,6 +588,105 @@ export function LocalInpaintWorkshop({
       svgPollTimerRef.current = null
     }
   }, [])
+
+  // 切换账号或登出时清空当前局部改图会话，防止跨账号残留私有图
+  useEffect(() => {
+    const currentId = user?.id ?? null
+    const restoredMismatch =
+      restoredUserIdRef.current !== null &&
+      currentId !== null &&
+      restoredUserIdRef.current !== currentId
+    const switchedOrLoggedOut =
+      (prevUserIdRef.current !== null && prevUserIdRef.current !== currentId) ||
+      (bootstrapLoaded && currentId === null && restoredUserIdRef.current !== null)
+    if (restoredMismatch || switchedOrLoggedOut) {
+      restoredUserIdRef.current = null
+      resumedJobIdRef.current = null
+      resumedSvgJobIdRef.current = null
+      boundInitialSourceRef.current = undefined
+      abortRef.current?.abort()
+      abortRef.current = null
+      svgAbortRef.current?.abort()
+      svgAbortRef.current = null
+      stopPolling()
+      stopSvgPolling()
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current)
+        objectUrlRef.current = null
+      }
+      setSource(null)
+      setEditSteps([])
+      setActiveStepId(null)
+      setStageMode('edit')
+      setPendingJob(null)
+      setPendingSvgJob(null)
+      setSavedSvgUrl(null)
+      setSavedResultVaultUrl(null)
+      setSvgPrompt('')
+      setSvgGenerating(false)
+      setIsRunning(false)
+      setSvgSource('')
+      setSvgError(null)
+      setSvgTextEntries([])
+      setIsQueued(false)
+      setActiveJobId(null)
+      setProgressText('')
+      resetInpaint()
+      try {
+        window.sessionStorage.removeItem(INPAINT_SESSION_KEY)
+      } catch {
+        // ignore
+      }
+    }
+    prevUserIdRef.current = currentId
+  }, [bootstrapLoaded, resetInpaint, stopPolling, stopSvgPolling, user?.id])
+
+  // 响应路由 ?source= 参数变化（含登录后补载私密图，切图前完整停止旧轮询与活跃请求防串图）
+  useEffect(() => {
+    if (!initialSourceUrl || initialSourceUrl === boundInitialSourceRef.current) return
+    if (initialSourceUrl.startsWith('/api/files/') && !user) return
+    boundInitialSourceRef.current = initialSourceUrl
+    if (
+      sourceRef.current?.previewUrl === initialSourceUrl ||
+      sourceRef.current?.uploadedUrl === initialSourceUrl
+    ) {
+      return
+    }
+    abortRef.current?.abort()
+    abortRef.current = null
+    svgAbortRef.current?.abort()
+    svgAbortRef.current = null
+    stopPolling()
+    stopSvgPolling()
+    resumedJobIdRef.current = null
+    resumedSvgJobIdRef.current = null
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current)
+      objectUrlRef.current = null
+    }
+    setSource({
+      id: makeId('src'),
+      previewUrl: initialSourceUrl,
+      title: '参考图',
+      uploadedUrl: initialSourceUrl.startsWith('/api/files/') ? initialSourceUrl : undefined,
+    })
+    setEditSteps([])
+    setStageMode('edit')
+    setActiveStepId(null)
+    setSvgSource('')
+    setSvgTextEntries([])
+    setSvgError(null)
+    setSavedSvgUrl(null)
+    setSavedResultVaultUrl(null)
+    setPendingJob(null)
+    setPendingSvgJob(null)
+    setIsRunning(false)
+    setIsQueued(false)
+    setActiveJobId(null)
+    setProgressText('')
+    setSvgGenerating(false)
+    resetInpaint()
+  }, [initialSourceUrl, resetInpaint, stopPolling, stopSvgPolling, user])
 
   useEffect(() => {
     mountedRef.current = true
@@ -704,11 +736,13 @@ export function LocalInpaintWorkshop({
         setSvgTextEntries([])
         setSvgError(null)
       }
+      setSavedResultVaultUrl(null)
+      resetInpaint()
       setStageMode('edit')
       setActiveStepId(null)
       playCameraShutter()
     },
-    [isRunning, svgGenerating]
+    [isRunning, resetInpaint, svgGenerating]
   )
 
   const clearSource = useCallback(() => {
@@ -723,13 +757,15 @@ export function LocalInpaintWorkshop({
     setSource(null)
     setEditSteps([])
     setSavedSvgUrl(null)
+    setSavedResultVaultUrl(null)
     setSvgSource('')
     setSvgTextEntries([])
     setSvgError(null)
     setStageMode('edit')
     setActiveStepId(null)
+    resetInpaint()
     playBrassDialTick()
-  }, [isRunning, svgGenerating])
+  }, [isRunning, resetInpaint, svgGenerating])
 
   const loadSourceFromFile = useCallback(
     (file: File) => {
@@ -758,14 +794,16 @@ export function LocalInpaintWorkshop({
       })
       setEditSteps([])
       setSavedSvgUrl(null)
+      setSavedResultVaultUrl(null)
       setSvgSource('')
       setSvgTextEntries([])
       setSvgError(null)
+      resetInpaint()
       setStageMode('edit')
       setActiveStepId(null)
       playCameraShutter()
     },
-    [isRunning, svgGenerating]
+    [isRunning, resetInpaint, svgGenerating]
   )
 
   // 全局粘贴图片与 Ctrl+Z 撤销标注（拆出原始字段依赖避免每次渲染重复绑解 window 事件）
@@ -888,6 +926,7 @@ export function LocalInpaintWorkshop({
   const finishJobSuccess = useCallback(
     (job: { id: string; imageUrl?: string | null }, originUrl: string, summary: string) => {
       stopPolling()
+      resumedJobIdRef.current = null
       const step: EditHistoryStep | null = job.imageUrl
         ? {
             id: makeId('step'),
@@ -947,13 +986,15 @@ export function LocalInpaintWorkshop({
       options?: { immediate?: boolean }
     ) => {
       stopPolling()
+      resumedJobIdRef.current = jobId
       let round = 0
       let consecutiveErrors = 0
       const poll = async () => {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || resumedJobIdRef.current !== jobId) return
         round += 1
         if (round > 90) {
           stopPolling()
+          resumedJobIdRef.current = null
           patchInpaintSession((prev) => ({ ...prev, pendingJob: null }))
           setPendingJob(null)
           setIsRunning(false)
@@ -965,13 +1006,14 @@ export function LocalInpaintWorkshop({
         }
         try {
           const { job } = await fetchGenerationByIdApi(jobId)
-          if (!mountedRef.current) return
+          if (!mountedRef.current || resumedJobIdRef.current !== jobId) return
           if (job.status === 'succeeded') {
             finishJobSuccess(job, originUrl, summary)
             return
           }
           if (job.status === 'failed' || job.status === 'cancelled') {
             stopPolling()
+            resumedJobIdRef.current = null
             patchInpaintSession((prev) => ({ ...prev, pendingJob: null }))
             setPendingJob(null)
             setIsRunning(false)
@@ -1003,13 +1045,14 @@ export function LocalInpaintWorkshop({
           )
           pollTimerRef.current = window.setTimeout(() => void poll(), 2500)
         } catch (err) {
-          if (!mountedRef.current) return
+          if (!mountedRef.current || resumedJobIdRef.current !== jobId) return
           const isFatal =
             err instanceof ApiError &&
             (err.status === 401 || err.status === 403 || err.status === 404)
           consecutiveErrors += 1
           if (isFatal || consecutiveErrors >= 3) {
             stopPolling()
+            resumedJobIdRef.current = null
             patchInpaintSession((prev) => ({ ...prev, pendingJob: null }))
             setPendingJob(null)
             setIsRunning(false)
@@ -1047,10 +1090,10 @@ export function LocalInpaintWorkshop({
 
   const loadSvgFromUrl = useCallback(async (svgUrl: string): Promise<string> => {
     const res = await fetch(svgUrl, { credentials: 'include' })
-    if (!res.ok) throw new Error(`读取活字 SVG 失败 (HTTP ${res.status})`)
+    if (!res.ok) throw new Error('读取活字排版失败，请稍后重试')
     const raw = await res.text()
     const safe = sanitizeLayeredSvg(raw)
-    if (!safe) throw new Error('未能解析有效的活字 SVG 内容')
+    if (!safe) throw new Error('未能解析有效的活字排版内容')
     return safe
   }, [])
 
@@ -1062,24 +1105,27 @@ export function LocalInpaintWorkshop({
     resumedSvgJobIdRef.current = targetJobId
     stopSvgPolling()
 
+    let cancelled = false
     let round = 0
     let consecutiveErrors = 0
     const pollSvg = async () => {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || cancelled || resumedSvgJobIdRef.current !== targetJobId) return
       round += 1
       if (round > 120) {
         stopSvgPolling()
+        resumedSvgJobIdRef.current = null
         patchInpaintSession((prev) => ({ ...prev, pendingSvgJob: null }))
         setPendingSvgJob(null)
         setSvgGenerating(false)
-        toast.info('等待超时，可稍后到「我的作品」打开活字 SVG')
+        toast.info('等待超时，可稍后到「我的作品」打开活字排版')
         return
       }
       try {
         const { job } = await fetchGenerationByIdApi(targetJobId)
-        if (!mountedRef.current) return
+        if (!mountedRef.current || cancelled || resumedSvgJobIdRef.current !== targetJobId) return
         if (job.status === 'succeeded') {
           stopSvgPolling()
+          resumedSvgJobIdRef.current = null
           const resolvedSvgUrl =
             job.snapshot?.svgUrl ||
             (job.imageUrl
@@ -1088,7 +1134,7 @@ export function LocalInpaintWorkshop({
           if (resolvedSvgUrl) {
             try {
               const safeSvg = await loadSvgFromUrl(resolvedSvgUrl)
-              if (!mountedRef.current) return
+              if (!mountedRef.current || cancelled) return
               setSvgSource(safeSvg)
               setSvgTextEntries(parseEditableSvgTextSnapshots(safeSvg))
               setActiveSvgTextIndex(0)
@@ -1099,9 +1145,9 @@ export function LocalInpaintWorkshop({
                 pendingSvgJob: null,
                 svgUrl: resolvedSvgUrl,
               }))
-              toast.success('活字 SVG 已就绪，点击画面文字即可实时修改')
+              toast.success('活字排版已就绪，点击画面文字即可实时修改')
             } catch (loadErr) {
-              const msg = loadErr instanceof Error ? loadErr.message : '读取活字 SVG 失败'
+              const msg = loadErr instanceof Error ? loadErr.message : '读取活字排版失败'
               setSvgError(msg)
               toast.error(msg)
               patchInpaintSession((prev) => ({ ...prev, pendingSvgJob: null }))
@@ -1118,6 +1164,7 @@ export function LocalInpaintWorkshop({
         }
         if (job.status === 'failed' || job.status === 'cancelled') {
           stopSvgPolling()
+          resumedSvgJobIdRef.current = null
           patchInpaintSession((prev) => ({ ...prev, pendingSvgJob: null }))
           setPendingSvgJob(null)
           setSvgGenerating(false)
@@ -1133,13 +1180,14 @@ export function LocalInpaintWorkshop({
         consecutiveErrors = 0
         svgPollTimerRef.current = window.setTimeout(() => void pollSvg(), 2500)
       } catch (err) {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || cancelled || resumedSvgJobIdRef.current !== targetJobId) return
         const isFatal =
           err instanceof ApiError &&
           (err.status === 401 || err.status === 403 || err.status === 404)
         consecutiveErrors += 1
         if (isFatal || consecutiveErrors >= 3) {
           stopSvgPolling()
+          resumedSvgJobIdRef.current = null
           patchInpaintSession((prev) => ({ ...prev, pendingSvgJob: null }))
           setPendingSvgJob(null)
           setSvgGenerating(false)
@@ -1154,12 +1202,17 @@ export function LocalInpaintWorkshop({
       }
     }
     void pollSvg()
+    return () => {
+      cancelled = true
+      stopSvgPolling()
+    }
   }, [
     loadSvgFromUrl,
     pendingSvgJob?.jobId,
     refreshBootstrap,
     refreshHistory,
     stopSvgPolling,
+    svgPollNonce,
     user?.id,
   ])
 
@@ -1220,7 +1273,7 @@ export function LocalInpaintWorkshop({
       tier: activeTier,
       has4k: Boolean(r4k),
       has8k: Boolean(r8k),
-      creditCost: chosenTierEntry.creditCost,
+      creditCost: getUserEffectiveCreditCost(chosenTierEntry.creditCost, user?.role),
     }
   })()
 
@@ -1257,7 +1310,7 @@ export function LocalInpaintWorkshop({
       providerId: preferredProv.providerId as 'gemini' | 'gpt',
       profileId: model.profileId,
       displayName: model.displayName,
-      creditCost: user?.role === 'admin' ? 0 : model.creditCost,
+      creditCost: getUserEffectiveCreditCost(model.creditCost, user?.role),
     }
   })()
 
@@ -1364,13 +1417,20 @@ export function LocalInpaintWorkshop({
       return
     }
     if (user.role !== 'admin' && user.creditBalance < svgEngineTarget.creditCost) {
-      toast.error(`积分不足：活字排版需 ${svgEngineTarget.creditCost} 积分`)
+      toast.error(
+        `积分不足（需 ${svgEngineTarget.creditCost} 积分，当前剩余 ${user.creditBalance} 积分）`
+      )
       openAccountModal('redeem')
       return
     }
     const submitUid = user.id
     let startedJobId: string | null = null
+    let streamCompleted = false
+    let handedOffToRecovery = false
     stopSvgPolling()
+    svgAbortRef.current?.abort()
+    const controller = new AbortController()
+    svgAbortRef.current = controller
     playCameraShutter()
     setSvgError(null)
     setSvgGenerating(true)
@@ -1379,6 +1439,7 @@ export function LocalInpaintWorkshop({
       let r2Key: string | undefined
       if (source) {
         imageUrl = await ensureSourceReadyForServer()
+        if (controller.signal.aborted) return
         if (imageUrl.startsWith('/api/files/')) {
           r2Key = imageUrl.slice('/api/files/'.length).split('?')[0]
         }
@@ -1403,7 +1464,9 @@ export function LocalInpaintWorkshop({
           profileId: svgEngineTarget.profileId,
         },
         {
+          signal: controller.signal,
           onStarted: ({ jobId }) => {
+            if (controller.signal.aborted) return
             startedJobId = jobId
             resumedSvgJobIdRef.current = jobId
             const nextPending: PendingSvgJob = { jobId, prompt: cleanPrompt }
@@ -1411,7 +1474,7 @@ export function LocalInpaintWorkshop({
               ...prev,
               userId: submitUid,
               toolMode: 'svg',
-              source: prev.source ?? persistedSourceSnapshot,
+              source: persistedSourceSnapshot ?? prev.source,
               pendingSvgJob: nextPending,
               svgUrl: null,
               svgPrompt: cleanPrompt,
@@ -1423,7 +1486,10 @@ export function LocalInpaintWorkshop({
           },
         }
       )
+      streamCompleted = true
+      if (controller.signal.aborted) return
       const safeSvg = sanitizeLayeredSvg(res.svgText)
+      resumedSvgJobIdRef.current = null
       patchInpaintSession((prev) => ({
         ...prev,
         userId: submitUid,
@@ -1438,15 +1504,32 @@ export function LocalInpaintWorkshop({
         setSvgSource(safeSvg)
         setSvgTextEntries(parseEditableSvgTextSnapshots(safeSvg))
         setActiveSvgTextIndex(0)
-        toast.success('活字 SVG 已就绪，点击画面文字即可实时修改')
+        toast.success('活字排版已就绪，点击画面文字即可实时修改')
       }
       void refreshBootstrap()
       void refreshHistory()
     } catch (err) {
-      // 若已切走页面导致前端 SSE 断开但云端已建单，保留 pendingSvgJob 供返回时自动轮询恢复
-      if (!mountedRef.current && startedJobId) {
-        return
+      if (controller.signal.aborted) return
+      if (startedJobId && !streamCompleted && isRecoverableStreamDisconnect(err)) {
+        // 若已切走页面或挂载态真实网络断流且云端已建单，保留 pendingSvgJob 并交由轮询恢复
+        if (!mountedRef.current) return
+        if (prevUserIdRef.current === submitUid) {
+          handedOffToRecovery = true
+          resumedSvgJobIdRef.current = null
+          const nextPending: PendingSvgJob = { jobId: startedJobId, prompt: cleanPrompt }
+          patchInpaintSession((prev) => ({
+            ...prev,
+            userId: submitUid,
+            toolMode: 'svg',
+            pendingSvgJob: nextPending,
+          }))
+          setPendingSvgJob(nextPending)
+          setSvgPollNonce((n) => n + 1)
+          toast.info('网络波动，活字排版仍在云端生成，正在恢复进度同步')
+          return
+        }
       }
+      resumedSvgJobIdRef.current = null
       patchInpaintSession((prev) => ({ ...prev, pendingSvgJob: null }))
       if (mountedRef.current && prevUserIdRef.current === submitUid) {
         setPendingSvgJob(null)
@@ -1454,8 +1537,14 @@ export function LocalInpaintWorkshop({
         setSvgError(msg)
         toast.error(msg)
       }
+      void refreshBootstrap()
     } finally {
-      if (mountedRef.current && prevUserIdRef.current === submitUid) {
+      if (
+        !controller.signal.aborted &&
+        !handedOffToRecovery &&
+        mountedRef.current &&
+        prevUserIdRef.current === submitUid
+      ) {
         setSvgGenerating(false)
       }
     }
@@ -1496,12 +1585,16 @@ export function LocalInpaintWorkshop({
       toast.error('请先上传、粘贴或选取一张需要扩图的图片')
       return
     }
+    if (stageMode !== 'edit') {
+      toast.info('请先点击「以此图继续改」或「返回原图」')
+      return
+    }
     if (!activeBrush) {
       toast.error('当前暂无可用画笔，请稍后再试')
       return
     }
-    if (user.creditBalance < activeBrush.cost) {
-      toast.error(`积分不足：智能扩图需要 ${activeBrush.cost} 积分`)
+    if (user.role !== 'admin' && user.creditBalance < activeBrush.cost) {
+      toast.error(`积分不足（需 ${activeBrush.cost} 积分，当前剩余 ${user.creditBalance} 积分）`)
       openAccountModal('redeem')
       return
     }
@@ -1516,11 +1609,12 @@ export function LocalInpaintWorkshop({
     setIsQueued(false)
     setProgressText('正在准备原图…')
     let receivedJobId: string | null = null
+    let streamCompleted = false
     let pendingOriginUrl = ''
     let pendingSummary = ''
     try {
       const originPermanentUrl = await ensureSourceReadyForServer()
-      if (!mountedRef.current || prevUserIdRef.current !== submitUid) return
+      if (controller.signal.aborted || !mountedRef.current || prevUserIdRef.current !== submitUid) return
       const r2Key = originPermanentUrl.startsWith('/api/files/')
         ? originPermanentUrl.slice('/api/files/'.length).split('?')[0]
         : undefined
@@ -1579,7 +1673,7 @@ export function LocalInpaintWorkshop({
               }
               patchInpaintSession((prev) => ({
                 ...prev,
-                source: prev.source ?? persistedSourceSnapshot,
+                source: persistedSourceSnapshot ?? prev.source,
                 pendingJob: nextPending,
               }))
               if (mountedRef.current) {
@@ -1591,6 +1685,7 @@ export function LocalInpaintWorkshop({
           },
         }
       )
+      streamCompleted = true
 
       if (result.kind === 'done') {
         finishJobSuccess(result.job, originPermanentUrl, cleanSummary)
@@ -1611,7 +1706,7 @@ export function LocalInpaintWorkshop({
       }
       patchInpaintSession((prev) => ({
         ...prev,
-        source: prev.source ?? persistedSourceSnapshot,
+        source: persistedSourceSnapshot ?? prev.source,
         pendingJob: queuedPending,
       }))
       if (mountedRef.current) {
@@ -1622,14 +1717,15 @@ export function LocalInpaintWorkshop({
         startPollingQueuedJob(result.job.id, originPermanentUrl, cleanSummary)
       }
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') return
-      const isClientErr = err instanceof ApiError && err.status >= 400 && err.status < 500
-      if (receivedJobId && !isClientErr && mountedRef.current) {
+      if (controller.signal.aborted || (err as Error)?.name === 'AbortError') return
+      if (receivedJobId && !streamCompleted && isRecoverableStreamDisconnect(err)) {
+        if (!mountedRef.current) return
         setProgressText('网络波动，已转入后台继续同步进度…')
         toast.info('网络波动，云端任务仍在继续处理，正在恢复进度同步')
         startPollingQueuedJob(receivedJobId, pendingOriginUrl, pendingSummary)
         return
       }
+      resumedJobIdRef.current = null
       patchInpaintSession((prev) => ({ ...prev, pendingJob: null }))
       if (mountedRef.current) {
         setPendingJob(null)
@@ -1645,6 +1741,7 @@ export function LocalInpaintWorkshop({
               : '智能扩图失败，积分已退还'
         )
       }
+      void refreshBootstrap()
     }
   }
 
@@ -1662,8 +1759,8 @@ export function LocalInpaintWorkshop({
       toast.error('当前暂无可用画笔，请稍后再试')
       return
     }
-    if (user.creditBalance < activeBrush.cost) {
-      toast.error(`积分不足：图内翻译需要 ${activeBrush.cost} 积分`)
+    if (user.role !== 'admin' && user.creditBalance < activeBrush.cost) {
+      toast.error(`积分不足（需 ${activeBrush.cost} 积分，当前剩余 ${user.creditBalance} 积分）`)
       openAccountModal('redeem')
       return
     }
@@ -1680,11 +1777,12 @@ export function LocalInpaintWorkshop({
     setIsQueued(false)
     setProgressText('正在准备原图…')
     let receivedJobId: string | null = null
+    let streamCompleted = false
     let pendingOriginUrl = ''
     let pendingSummary = ''
     try {
       const originPermanentUrl = await ensureSourceReadyForServer()
-      if (!mountedRef.current || prevUserIdRef.current !== submitUid) return
+      if (controller.signal.aborted || !mountedRef.current || prevUserIdRef.current !== submitUid) return
       const r2Key = originPermanentUrl.startsWith('/api/files/')
         ? originPermanentUrl.slice('/api/files/'.length).split('?')[0]
         : undefined
@@ -1743,7 +1841,7 @@ export function LocalInpaintWorkshop({
               }
               patchInpaintSession((prev) => ({
                 ...prev,
-                source: prev.source ?? persistedSourceSnapshot,
+                source: persistedSourceSnapshot ?? prev.source,
                 pendingJob: nextPending,
               }))
               if (mountedRef.current) {
@@ -1755,6 +1853,7 @@ export function LocalInpaintWorkshop({
           },
         }
       )
+      streamCompleted = true
 
       if (result.kind === 'done') {
         finishJobSuccess(result.job, originPermanentUrl, cleanSummary)
@@ -1775,7 +1874,7 @@ export function LocalInpaintWorkshop({
       }
       patchInpaintSession((prev) => ({
         ...prev,
-        source: prev.source ?? persistedSourceSnapshot,
+        source: persistedSourceSnapshot ?? prev.source,
         pendingJob: queuedPending,
       }))
       if (mountedRef.current) {
@@ -1786,14 +1885,15 @@ export function LocalInpaintWorkshop({
         startPollingQueuedJob(result.job.id, originPermanentUrl, cleanSummary)
       }
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') return
-      const isClientErr = err instanceof ApiError && err.status >= 400 && err.status < 500
-      if (receivedJobId && !isClientErr && mountedRef.current) {
+      if (controller.signal.aborted || (err as Error)?.name === 'AbortError') return
+      if (receivedJobId && !streamCompleted && isRecoverableStreamDisconnect(err)) {
+        if (!mountedRef.current) return
         setProgressText('网络波动，已转入后台继续同步进度…')
         toast.info('网络波动，云端任务仍在继续处理，正在恢复进度同步')
         startPollingQueuedJob(receivedJobId, pendingOriginUrl, pendingSummary)
         return
       }
+      resumedJobIdRef.current = null
       patchInpaintSession((prev) => ({ ...prev, pendingJob: null }))
       if (mountedRef.current) {
         setPendingJob(null)
@@ -1809,6 +1909,7 @@ export function LocalInpaintWorkshop({
               : '图内翻译失败，积分已退还'
         toast.error(msg)
       }
+      void refreshBootstrap()
     }
   }
 
@@ -1822,13 +1923,19 @@ export function LocalInpaintWorkshop({
       toast.error('请先上传或选取一张需要超分的图片')
       return
     }
+    if (stageMode !== 'edit') {
+      toast.info('请先点击「以此图继续改」或「返回原图」')
+      return
+    }
     if (!upscale4kTarget) {
       toast.error('当前暂无已启用高清超分档位的画笔')
       return
     }
     const targetTier = upscale4kTarget.tier
-    if (user.creditBalance < upscale4kTarget.creditCost) {
-      toast.error(`积分不足：${targetTier} 超分需要 ${upscale4kTarget.creditCost} 积分`)
+    if (user.role !== 'admin' && user.creditBalance < upscale4kTarget.creditCost) {
+      toast.error(
+        `积分不足（需 ${upscale4kTarget.creditCost} 积分，当前剩余 ${user.creditBalance} 积分）`
+      )
       openAccountModal('redeem')
       return
     }
@@ -1843,11 +1950,12 @@ export function LocalInpaintWorkshop({
     setIsQueued(false)
     setProgressText('正在准备原图…')
     let receivedJobId: string | null = null
+    let streamCompleted = false
     let pendingOriginUrl = ''
     let pendingSummary = ''
     try {
       const originPermanentUrl = await ensureSourceReadyForServer()
-      if (!mountedRef.current || prevUserIdRef.current !== submitUid) return
+      if (controller.signal.aborted || !mountedRef.current || prevUserIdRef.current !== submitUid) return
       const r2Key = originPermanentUrl.startsWith('/api/files/')
         ? originPermanentUrl.slice('/api/files/'.length).split('?')[0]
         : undefined
@@ -1905,7 +2013,7 @@ export function LocalInpaintWorkshop({
               }
               patchInpaintSession((prev) => ({
                 ...prev,
-                source: prev.source ?? persistedSourceSnapshot,
+                source: persistedSourceSnapshot ?? prev.source,
                 pendingJob: nextPending,
               }))
               if (mountedRef.current) {
@@ -1917,6 +2025,7 @@ export function LocalInpaintWorkshop({
           },
         }
       )
+      streamCompleted = true
 
       if (result.kind === 'done') {
         finishJobSuccess(result.job, originPermanentUrl, cleanSummary)
@@ -1937,7 +2046,7 @@ export function LocalInpaintWorkshop({
       }
       patchInpaintSession((prev) => ({
         ...prev,
-        source: prev.source ?? persistedSourceSnapshot,
+        source: persistedSourceSnapshot ?? prev.source,
         pendingJob: queuedPending,
       }))
       if (mountedRef.current) {
@@ -1948,14 +2057,15 @@ export function LocalInpaintWorkshop({
         startPollingQueuedJob(result.job.id, originPermanentUrl, cleanSummary)
       }
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') return
-      const isClientErr = err instanceof ApiError && err.status >= 400 && err.status < 500
-      if (receivedJobId && !isClientErr && mountedRef.current) {
+      if (controller.signal.aborted || (err as Error)?.name === 'AbortError') return
+      if (receivedJobId && !streamCompleted && isRecoverableStreamDisconnect(err)) {
+        if (!mountedRef.current) return
         setProgressText('网络波动，已转入后台继续同步进度…')
         toast.info('网络波动，云端任务仍在继续处理，正在恢复进度同步')
         startPollingQueuedJob(receivedJobId, pendingOriginUrl, pendingSummary)
         return
       }
+      resumedJobIdRef.current = null
       patchInpaintSession((prev) => ({ ...prev, pendingJob: null }))
       if (mountedRef.current) {
         setPendingJob(null)
@@ -1971,6 +2081,7 @@ export function LocalInpaintWorkshop({
               : '高清超分失败，积分已退还'
         toast.error(msg)
       }
+      void refreshBootstrap()
     }
   }
 
@@ -2017,9 +2128,9 @@ export function LocalInpaintWorkshop({
       isAuthenticated: Boolean(user),
       onRequireAuth: () => openAuthModal('login'),
       onBeforeUpload: () => {
-        if (user && user.creditBalance < activeBrush.cost) {
+        if (user && user.role !== 'admin' && user.creditBalance < activeBrush.cost) {
           toast.error(
-            `积分不足，本次${translateMeta ? '局部翻译' : '局部重绘'}需要 ${activeBrush.cost} 积分`
+            `积分不足（需 ${activeBrush.cost} 积分，当前剩余 ${user.creditBalance} 积分）`
           )
           openAccountModal('redeem')
           return false
@@ -2029,6 +2140,7 @@ export function LocalInpaintWorkshop({
       resolveSourceUrl: ensureSourceReadyForServer,
       ...(translateMeta
         ? {
+            ignoreArrows: true,
             instructionOverride: translateInstruction,
             pinDefaultNote: `将此处文字自然翻译为${translateMeta.label}`,
           }
@@ -2060,6 +2172,7 @@ export function LocalInpaintWorkshop({
     setIsQueued(false)
     setProgressText('正在提交局部重绘任务…')
     let receivedJobId: string | null = null
+    let streamCompleted = false
     const pendingOriginUrl = originPermanentUrl
     const pendingSummary = cleanSummary
 
@@ -2093,7 +2206,7 @@ export function LocalInpaintWorkshop({
               }
               patchInpaintSession((prev) => ({
                 ...prev,
-                source: prev.source ?? persistedSourceSnapshot,
+                source: persistedSourceSnapshot ?? prev.source,
                 pendingJob: nextPending,
               }))
               if (mountedRef.current) {
@@ -2105,6 +2218,7 @@ export function LocalInpaintWorkshop({
           },
         }
       )
+      streamCompleted = true
 
       if (result.kind === 'done') {
         finishJobSuccess(result.job, originPermanentUrl, cleanSummary)
@@ -2126,7 +2240,7 @@ export function LocalInpaintWorkshop({
       }
       patchInpaintSession((prev) => ({
         ...prev,
-        source: prev.source ?? persistedSourceSnapshot,
+        source: persistedSourceSnapshot ?? prev.source,
         pendingJob: queuedPending,
       }))
       if (mountedRef.current) {
@@ -2137,14 +2251,15 @@ export function LocalInpaintWorkshop({
         startPollingQueuedJob(result.job.id, originPermanentUrl, cleanSummary)
       }
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') return
-      const isClientErr = err instanceof ApiError && err.status >= 400 && err.status < 500
-      if (receivedJobId && !isClientErr && mountedRef.current) {
+      if (controller.signal.aborted || (err as Error)?.name === 'AbortError') return
+      if (receivedJobId && !streamCompleted && isRecoverableStreamDisconnect(err)) {
+        if (!mountedRef.current) return
         setProgressText('网络波动，已转入后台继续同步进度…')
         toast.info('网络波动，云端任务仍在继续处理，正在恢复进度同步')
         startPollingQueuedJob(receivedJobId, pendingOriginUrl, pendingSummary)
         return
       }
+      resumedJobIdRef.current = null
       patchInpaintSession((prev) => ({ ...prev, pendingJob: null }))
       if (mountedRef.current) {
         setPendingJob(null)
@@ -2170,6 +2285,7 @@ export function LocalInpaintWorkshop({
     try {
       await cancelQueuedGenerationApi(activeJobId)
       stopPolling()
+      resumedJobIdRef.current = null
       patchInpaintSession((prev) => ({ ...prev, pendingJob: null }))
       setPendingJob(null)
       setIsRunning(false)
@@ -2191,12 +2307,25 @@ export function LocalInpaintWorkshop({
     abortRef.current?.abort()
     abortRef.current = null
     stopPolling()
+    resumedJobIdRef.current = null
     patchInpaintSession((prev) => ({ ...prev, pendingJob: null }))
     setPendingJob(null)
     setIsRunning(false)
     setIsQueued(false)
     setActiveJobId(null)
     setProgressText('')
+    toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
+  }
+
+  const handleStopSvgWaiting = () => {
+    if (!svgGenerating) return
+    svgAbortRef.current?.abort()
+    svgAbortRef.current = null
+    stopSvgPolling()
+    resumedSvgJobIdRef.current = null
+    patchInpaintSession((prev) => ({ ...prev, pendingSvgJob: null }))
+    setPendingSvgJob(null)
+    setSvgGenerating(false)
     toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
   }
 
@@ -2228,16 +2357,18 @@ export function LocalInpaintWorkshop({
     ? IMAGE_TRANSLATE_LANGUAGES.find((l) => l.id === inpaintTranslateLang) ?? null
     : null
   const anyBusy = isRunning || svgGenerating
+  const isResultLockedInpaint = !isSvgMode && Boolean(source) && stageMode !== 'edit'
   const canSubmit = isSvgMode
     ? Boolean(svgEngineTarget && !anyBusy && (Boolean(source) || Boolean(svgPrompt.trim())))
     : isUpscaleMode
-      ? Boolean(source && !inpaint.imgLoadError && upscale4kTarget && !anyBusy)
+      ? Boolean(source && !inpaint.imgLoadError && stageMode === 'edit' && upscale4kTarget && !anyBusy)
       : isExpandMode
-        ? Boolean(source && !inpaint.imgLoadError && activeBrush && !anyBusy)
+        ? Boolean(source && !inpaint.imgLoadError && stageMode === 'edit' && activeBrush && !anyBusy)
         : Boolean(
             source &&
               !inpaint.imgLoadError &&
-              (stageMode !== 'edit' || activeBrush) &&
+              stageMode === 'edit' &&
+              activeBrush &&
               !anyBusy &&
               !inpaint.submitting
           )
@@ -2280,24 +2411,24 @@ export function LocalInpaintWorkshop({
           ? '请先放入参考图'
           : inpaint.imgLoadError
             ? '原图加载失败'
-            : isUpscaleMode
-              ? !upscale4kTarget
-                ? providersLoaded
-                  ? '暂无超分画笔'
-                  : '加载画笔中…'
-                : upscale4kTarget.creditCost > 0
-                  ? `超分到 ${upscale4kTarget.tier} · ${upscale4kTarget.creditCost} 积分`
-                  : `超分到 ${upscale4kTarget.tier}`
-              : isExpandMode
-                ? !activeBrush
+            : stageMode !== 'edit'
+              ? '请先点击「以此图继续改」或「返回原图」'
+              : isUpscaleMode
+                ? !upscale4kTarget
                   ? providersLoaded
-                    ? '暂无可用画笔'
+                    ? '暂无超分画笔'
                     : '加载画笔中…'
-                  : activeBrush.cost > 0
-                    ? `扩图至 ${expandRatio} · ${activeBrush.cost} 积分`
-                    : `扩图至 ${expandRatio}`
-                : stageMode !== 'edit'
-                  ? '切回标注态继续编辑'
+                  : upscale4kTarget.creditCost > 0
+                    ? `超分到 ${upscale4kTarget.tier} · ${upscale4kTarget.creditCost} 积分`
+                    : `超分到 ${upscale4kTarget.tier}`
+                : isExpandMode
+                  ? !activeBrush
+                    ? providersLoaded
+                      ? '暂无可用画笔'
+                      : '加载画笔中…'
+                    : activeBrush.cost > 0
+                      ? `扩图至 ${expandRatio} · ${activeBrush.cost} 积分`
+                      : `扩图至 ${expandRatio}`
                   : activeTranslateMeta
                     ? !activeBrush
                       ? providersLoaded
@@ -2368,8 +2499,8 @@ export function LocalInpaintWorkshop({
           }}
           onDrop={handleDrop}
           className={cn(
-            'atelier-glass relative flex h-[420px] flex-col overflow-hidden rounded-[22px] transition-[border-color,box-shadow] sm:h-[540px] lg:col-span-8 lg:h-[calc(100svh-13.5rem)] lg:min-h-[540px] lg:max-h-[780px]',
-            dragOver && 'ring-2 ring-[#E5A918]'
+            'atelier-glass relative flex min-h-[420px] flex-col overflow-hidden rounded-[22px] transition-[border-color,box-shadow] sm:min-h-[540px] lg:col-span-8 lg:h-[calc(100svh-13.5rem)] lg:min-h-[540px] lg:max-h-[780px]',
+            dragOver && 'ring-2 ring-[#855B00] dark:ring-[#E5A918]'
           )}
         >
           <span
@@ -2385,12 +2516,7 @@ export function LocalInpaintWorkshop({
               setPickerTab(user ? 'works' : 'gallery')
               setPickerOpen(true)
             }}
-            onClearSource={() => {
-              clearSource()
-              setSvgSource('')
-              setSvgError(null)
-              setSvgTextEntries([])
-            }}
+            onClearSource={clearSource}
           />
           {isSvgMode ? (
             /* 活字排版实时 SVG 编辑舞台 */
@@ -2414,7 +2540,7 @@ export function LocalInpaintWorkshop({
                       }}
                       className="h-8 rounded-full px-3 text-xs font-semibold"
                     >
-                      <RotateCcwIcon className="size-3.5" />
+                      <XIcon className="size-3.5" />
                       <span>清空结果</span>
                     </Button>
                     <Button
@@ -2441,7 +2567,7 @@ export function LocalInpaintWorkshop({
                   </div>
                 </div>
               )}
-              <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[#EAE5DA]/60 p-4 dark:bg-[#161513]/85">
+              <div className="relative flex min-h-[320px] flex-1 items-center justify-center overflow-hidden bg-[#EAE5DA]/60 p-4 sm:min-h-[420px] lg:min-h-0 dark:bg-[#161513]/85">
                 {svgError && !svgGenerating ? (
                   <div className="flex max-w-md flex-col items-center gap-3 rounded-2xl border border-destructive/35 bg-card p-6 text-center shadow-xs">
                     <CircleAlertIcon className="size-7 text-destructive" />
@@ -2469,29 +2595,34 @@ export function LocalInpaintWorkshop({
                 ) : source ? (
                   <div className="flex max-h-full max-w-full flex-col items-center gap-2.5 text-center">
                     <div className="relative inline-flex max-h-[calc(100%-2rem)] max-w-full overflow-hidden rounded-2xl border border-border shadow-sm">
-                      <img
-                        src={source.previewUrl}
-                        alt={source.title || '待拆分原图'}
+                      <button
+                        type="button"
+                        disabled={svgGenerating}
+                        aria-label="点击放大查看待拆分原图"
                         onClick={() => {
-                          if (!svgGenerating) {
-                            setViewerImage({
-                              url: source.previewUrl,
-                              title: source.title || '待拆分原图',
-                            })
-                          }
+                          setViewerImage({
+                            url: source.previewUrl,
+                            title: source.title || '待拆分原图',
+                          })
                         }}
-                        className="block max-h-[420px] max-w-full cursor-zoom-in object-contain"
-                      />
+                        className="block cursor-zoom-in focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-default"
+                      >
+                        <img
+                          src={source.previewUrl}
+                          alt={source.title || '待拆分原图'}
+                          className="block max-h-[420px] max-w-full object-contain"
+                        />
+                      </button>
                       <OpticalScanOverlay active={svgGenerating} className="rounded-2xl" />
                     </div>
                     <span className="text-xs text-muted-foreground">
                       {svgGenerating
                         ? '正在扫描识别原图文字并拆分活字图层…'
-                        : '可直接点击右下角提取原图文字为活字层，或在右侧补充改字要求'}
+                        : '可直接点击生成按钮提取原图文字为活字层，或补充改字要求'}
                     </span>
                   </div>
                 ) : svgGenerating ? (
-                  <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden rounded-2xl border border-border/80 bg-card/75 text-center">
+                  <div className="relative flex h-full min-h-[260px] w-full flex-col items-center justify-center gap-3 overflow-hidden rounded-2xl border border-border/80 bg-card/75 text-center">
                     <OpticalScanOverlay active className="rounded-2xl" />
                     <span className="relative z-10 text-sm font-semibold text-foreground">
                       正在生成可编辑活字…
@@ -2499,7 +2630,7 @@ export function LocalInpaintWorkshop({
                   </div>
                 ) : (
                   <ReferenceEmptyDropzone
-                    title="放入含字图片直接拆活字，或在右侧纯文字生成"
+                    title="放入含字图片直接拆活字，或直接输入文案生成"
                     icon={TypeIcon}
                     disabled={anyBusy}
                     onPickLocal={() => fileInputRef.current?.click()}
@@ -2520,13 +2651,19 @@ export function LocalInpaintWorkshop({
                   'radial-gradient(66% 56% at 50% 42%, rgba(229,169,24,0.08) 0%, transparent 74%)',
               }}
             >
-              <span aria-hidden="true" className="pointer-events-none absolute top-4 left-4 size-3 border-t-2 border-l-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
-              <span aria-hidden="true" className="pointer-events-none absolute top-4 right-4 size-3 border-t-2 border-r-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
-              <span aria-hidden="true" className="pointer-events-none absolute bottom-4 left-4 size-3 border-b-2 border-l-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
-              <span aria-hidden="true" className="pointer-events-none absolute right-4 bottom-4 size-3 border-r-2 border-b-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
+              <span aria-hidden="true" className="pointer-events-none absolute top-4 left-4 size-3 border-t-2 border-l-2 border-[#855B00]/40 dark:border-[#E5A918]/40" />
+              <span aria-hidden="true" className="pointer-events-none absolute top-4 right-4 size-3 border-t-2 border-r-2 border-[#855B00]/40 dark:border-[#E5A918]/40" />
+              <span aria-hidden="true" className="pointer-events-none absolute bottom-4 left-4 size-3 border-b-2 border-l-2 border-[#855B00]/40 dark:border-[#E5A918]/40" />
+              <span aria-hidden="true" className="pointer-events-none absolute right-4 bottom-4 size-3 border-r-2 border-b-2 border-[#855B00]/40 dark:border-[#E5A918]/40" />
               <ReferenceEmptyDropzone
-                title="放入参考图开始局部修改"
-                icon={Paintbrush2Icon}
+                title={
+                  isExpandMode
+                    ? '放入参考图开始智能扩图'
+                    : isUpscaleMode
+                      ? '放入参考图开始高清超分'
+                      : '放入参考图开始局部修改'
+                }
+                icon={isExpandMode ? ExpandIcon : isUpscaleMode ? Maximize2Icon : Paintbrush2Icon}
                 disabled={isRunning}
                 onPickLocal={() => fileInputRef.current?.click()}
                 onOpenPicker={() => {
@@ -2546,11 +2683,16 @@ export function LocalInpaintWorkshop({
                   </span>
                 ) : isExpandMode ? (
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                    <ExpandIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                    <ExpandIcon className="size-3.5 text-[#116E65] dark:text-[#4FD1C5]" />
                     <span>待扩图原图 · 目标 {expandRatio}</span>
                   </span>
                 ) : (
-                  <StudioInlineInpaintToolbar inpaint={inpaint} embedded />
+                  <StudioInlineInpaintToolbar
+                    inpaint={inpaint}
+                    embedded
+                    disableArrowTool={Boolean(inpaintTranslateLang)}
+                    disableArrowHint="图内翻译仅识别涂抹与图钉，暂不支持移位箭头"
+                  />
                 )}
 
                 {activeStep && (
@@ -2568,33 +2710,62 @@ export function LocalInpaintWorkshop({
                 )}
               </div>
 
-              <div className="relative flex min-h-0 flex-1 items-center justify-center p-3 sm:p-4">
+              <div className="relative flex min-h-[320px] flex-1 items-center justify-center p-3 sm:min-h-[420px] sm:p-4 lg:min-h-0">
                 {isUpscaleMode || isExpandMode ? (
                   inpaint.imgLoadError ? (
-                    <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-border bg-card/85 px-6 py-8 text-center text-xs text-muted-foreground">
+                    <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-border bg-card/85 px-6 py-8 text-center text-xs text-muted-foreground">
+                      <CircleAlertIcon className="size-6 text-destructive" />
                       <span>原图加载失败，请检查网络或重新选图</span>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            inpaint.setImgLoadError(false)
+                            inpaint.setImgRetryKey((k) => k + 1)
+                          }}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary"
+                        >
+                          <RotateCcwIcon className="size-3.5" />
+                          <span>重新加载</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={clearSource}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+                        >
+                          <XIcon className="size-3.5" />
+                          <span>清空</span>
+                        </button>
+                      </div>
                     </div>
                   ) : (
-                    <img
-                      ref={inpaint.imageRef}
-                      src={source.previewUrl}
-                      alt={source.title || '待处理原图'}
-                      onLoad={(e) => {
-                        const el = e.currentTarget
-                        if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                          inpaint.setImgSize({ w: el.naturalWidth, h: el.naturalHeight })
-                          inpaint.setImgLoadError(false)
-                        }
-                      }}
-                      onError={() => inpaint.setImgLoadError(true)}
+                    <button
+                      type="button"
+                      aria-label="点击放大查看待处理原图"
                       onClick={() =>
                         setViewerImage({
                           url: source.previewUrl,
                           title: source.title || '待处理原图',
                         })
                       }
-                      className="max-h-full max-w-full cursor-zoom-in rounded-2xl object-contain shadow-sm"
-                    />
+                      className="flex max-h-full max-w-full cursor-zoom-in items-center justify-center rounded-2xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      <img
+                        key={`${source.previewUrl}-${inpaint.imgRetryKey}`}
+                        ref={inpaint.imageRef}
+                        src={source.previewUrl}
+                        alt={source.title || '待处理原图'}
+                        onLoad={(e) => {
+                          const el = e.currentTarget
+                          if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                            inpaint.setImgSize({ w: el.naturalWidth, h: el.naturalHeight })
+                            inpaint.setImgLoadError(false)
+                          }
+                        }}
+                        onError={() => inpaint.setImgLoadError(true)}
+                        className="max-h-[420px] max-w-full rounded-2xl object-contain shadow-sm lg:max-h-full"
+                      />
+                    </button>
                   )
                 ) : (
                   <StudioInlineInpaintCanvas
@@ -2669,7 +2840,7 @@ export function LocalInpaintWorkshop({
                     className="h-8.5 rounded-full px-3 text-xs font-semibold"
                   >
                     <RotateCcwIcon className="size-3.5" />
-                    <span>回到标注</span>
+                    <span>{toolMode === 'inpaint' ? '回到标注' : '返回原图'}</span>
                   </Button>
 
                   <Button
@@ -2718,9 +2889,17 @@ export function LocalInpaintWorkshop({
                           ? activeStep.resultUrl.slice('/api/files/'.length)
                           : undefined
                         await createUserAssetApi({
-                          dimension: 'portrait',
+                          dimension: 'scene',
                           assetFormat: 'image',
-                          subType: 'inpaint-result',
+                          subType: activeStep.summary.startsWith('智能扩图')
+                            ? 'expand-result'
+                            : activeStep.summary.startsWith('图内翻译')
+                              ? 'translate-result'
+                              : activeStep.summary.includes('超分') ||
+                                  activeStep.summary.includes('4K') ||
+                                  activeStep.summary.includes('8K')
+                                ? 'upscale-result'
+                                : 'inpaint-result',
                           title: (activeStep.summary || '图片精修成片').slice(0, 36),
                           r2Key,
                           imageUrl: activeStep.resultUrl,
@@ -2740,7 +2919,7 @@ export function LocalInpaintWorkshop({
                     {savingResultVault ? (
                       <LoaderCircleIcon className="size-3.5 animate-spin" />
                     ) : savedResultVaultUrl === activeStep.resultUrl ? (
-                      <CheckIcon className="size-3.5 text-[#19857B]" />
+                      <CheckIcon className="size-3.5 text-[#116E65] dark:text-[#4FD1C5]" />
                     ) : (
                       <BookmarkPlusIcon className="size-3.5 text-muted-foreground" />
                     )}
@@ -2778,7 +2957,7 @@ export function LocalInpaintWorkshop({
                 </div>
               </div>
 
-              <div className="relative flex min-h-0 flex-1 items-center justify-center p-3 sm:p-4">
+              <div className="relative flex min-h-[320px] flex-1 items-center justify-center p-3 sm:min-h-[420px] sm:p-4 lg:min-h-0">
                 {stageMode === 'compare' ? (
                   <OpticalSplitCurtain
                     leftSrc={activeStep.sourceUrl}
@@ -2789,25 +2968,31 @@ export function LocalInpaintWorkshop({
                     hideHeader
                     imageFit="contain"
                     ariaLabel="拖动滑块对比原图与修改结果"
-                    viewportClassName="h-full min-h-[220px] w-full max-h-[660px] sm:min-h-[360px]"
+                    viewportClassName="h-[320px] w-full sm:h-[420px] lg:h-full lg:min-h-[360px] lg:max-h-[660px]"
                     className="h-full w-full"
                   />
                 ) : (
-                  <motion.img
-                    key={activeStep.id}
-                    src={activeStep.resultUrl}
-                    alt={activeStep.summary}
-                    initial={prefersReduced ? false : { opacity: 0, scale: 0.985 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ duration: 0.22, ease: MOTION_EASE_OUT }}
+                  <button
+                    type="button"
+                    aria-label="点击放大查看修改成片"
                     onClick={() =>
                       setViewerImage({
                         url: activeStep.resultUrl,
                         title: activeStep.summary || '局部重绘',
                       })
                     }
-                    className="max-h-full max-w-full cursor-zoom-in rounded-2xl object-contain shadow-sm"
-                  />
+                    className="flex max-h-full max-w-full cursor-zoom-in items-center justify-center rounded-2xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <motion.img
+                      key={activeStep.id}
+                      src={activeStep.resultUrl}
+                      alt={activeStep.summary}
+                      initial={prefersReduced ? false : { opacity: 0, scale: 0.985 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ duration: 0.22, ease: MOTION_EASE_OUT }}
+                      className="max-h-[420px] max-w-full rounded-2xl object-contain shadow-sm lg:max-h-full"
+                    />
+                  </button>
                 )}
               </div>
             </div>
@@ -2815,9 +3000,9 @@ export function LocalInpaintWorkshop({
 
           {/* 生成进行中的统一光学扫描线 + 底部轻量状态条（保留原图清晰可见） */}
           <AnimatePresence>
-            {isRunning && (
+            {(isRunning || svgGenerating) && (
               <>
-                <OpticalScanOverlay active className="z-30 rounded-[22px]" />
+                {isRunning && <OpticalScanOverlay active className="z-30 rounded-[22px]" />}
                 <motion.div
                   initial={prefersReduced ? false : { opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -2831,9 +3016,17 @@ export function LocalInpaintWorkshop({
                       className="size-2 animate-pulse rounded-full bg-[#E5A918] motion-reduce:animate-none"
                     />
                     <span className="text-xs font-semibold text-foreground">
-                      {progressText || '正在处理图片…'}
+                      {svgGenerating ? '正在生成可编辑活字…' : progressText || '正在处理图片…'}
                     </span>
-                    {isQueued && activeJobId ? (
+                    {svgGenerating ? (
+                      <button
+                        type="button"
+                        onClick={handleStopSvgWaiting}
+                        className="cursor-pointer rounded-full border border-border/80 bg-secondary/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        停止等待
+                      </button>
+                    ) : isQueued && activeJobId ? (
                       <button
                         type="button"
                         disabled={cancelling}
@@ -2981,7 +3174,11 @@ export function LocalInpaintWorkshop({
                     disabled={!source || anyBusy}
                     onClick={() => {
                       playMechanicalSwitch(inpaintTranslateLang ? 0.94 : 1.06)
-                      setInpaintTranslateLang((prev) => (prev ? null : 'en'))
+                      const nextLang = inpaintTranslateLang ? null : 'en'
+                      setInpaintTranslateLang(nextLang)
+                      if (nextLang && inpaint.arrows.length > 0) {
+                        toast.info('图内翻译支持涂抹或图钉标选局部，移位箭头不生效')
+                      }
                     }}
                     className={cn(
                       'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors disabled:opacity-45',
@@ -3030,7 +3227,7 @@ export function LocalInpaintWorkshop({
           </div>
 
           {/* 中部内容区：撑开高度，让底部画笔与主按钮自然沉底 */}
-          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5">
+          <div className="flex min-h-0 flex-1 flex-col gap-4 pr-0.5 lg:overflow-y-auto">
             {isSvgMode ? (
               <div className="space-y-3.5">
                 <Textarea
@@ -3118,7 +3315,7 @@ export function LocalInpaintWorkshop({
                           aria-label="当前文字内容"
                           value={activeSvgEntry.text}
                           onChange={(e) => patchActiveSvgText({ text: e.target.value })}
-                          className="h-8 rounded-lg text-xs"
+                          className="h-8 rounded-lg text-base sm:text-xs"
                         />
                         <div className="flex flex-wrap items-center gap-1.5">
                           <input
@@ -3178,7 +3375,7 @@ export function LocalInpaintWorkshop({
                               onChange={(e) =>
                                 patchActiveSvgText({ fontSizeScale: Number(e.target.value) })
                               }
-                              className="w-full accent-[#E5A918]"
+                              className="w-full accent-[#855B00] dark:accent-[#E5A918]"
                             />
                           </label>
                           <label className="space-y-1">
@@ -3193,7 +3390,7 @@ export function LocalInpaintWorkshop({
                               step={4}
                               value={activeSvgEntry.dx}
                               onChange={(e) => patchActiveSvgText({ dx: Number(e.target.value) })}
-                              className="w-full accent-[#E5A918]"
+                              className="w-full accent-[#855B00] dark:accent-[#E5A918]"
                             />
                           </label>
                           <label className="space-y-1">
@@ -3208,7 +3405,7 @@ export function LocalInpaintWorkshop({
                               step={4}
                               value={activeSvgEntry.dy}
                               onChange={(e) => patchActiveSvgText({ dy: Number(e.target.value) })}
-                              className="w-full accent-[#E5A918]"
+                              className="w-full accent-[#855B00] dark:accent-[#E5A918]"
                             />
                           </label>
                         </div>
@@ -3351,7 +3548,7 @@ export function LocalInpaintWorkshop({
                   <span>图钉修改点</span>
                   <span className="font-mono tabular-nums">{inpaint.pins.length} / 6</span>
                 </div>
-                <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
+                  <div className="space-y-1.5 pr-0.5 lg:max-h-52 lg:overflow-y-auto">
                   {inpaint.pins.map((pin, idx) => {
                     const num = idx + 1
                     const active = inpaint.activePinId === pin.id
@@ -3420,12 +3617,12 @@ export function LocalInpaintWorkshop({
                   inpaintTranslateLang
                     ? hasInpaintMarks
                       ? '选填：补充局部翻译要求（如：保留品牌名不翻、口语化表达…），留空将直接翻译标记区域'
-                      : '选填：补充翻译风格要求，留空将自动翻译整张图；也可先在左侧涂抹或打图钉只翻局部'
+                      : '选填：补充翻译风格要求，留空将自动翻译整张图；也可先在画布涂抹或打图钉只翻局部'
                     : inpaint.pins.length > 0
                       ? '补充整体光影、材质或细节要求（可选）'
                       : '描述涂抹区域想改成什么，例如：换成黑色皮夹克、去掉背景路人、把发色改为银白…'
                 }
-                className="min-h-[120px] flex-1 resize-none rounded-xl border-border/85 bg-card/85 text-base leading-relaxed focus:border-[#E5A918]/70 sm:text-sm"
+                className="min-h-[120px] flex-1 resize-none rounded-xl border-border/85 bg-card/85 text-base leading-relaxed focus:border-[#855B00]/65 sm:text-sm dark:focus:border-[#E5A918]/70"
               />
             </div>
               </>
@@ -3543,7 +3740,7 @@ export function LocalInpaintWorkshop({
               action={
                 <ViewfinderButton
                   type="button"
-                  tone="vermilion"
+                  tone={isResultLockedInpaint ? 'paper' : 'vermilion'}
                   size="lg"
                   foley="none"
                   disabled={Boolean(user) && !canSubmit}
@@ -3594,7 +3791,15 @@ export function LocalInpaintWorkshop({
         isLoggedIn={Boolean(user)}
         recentWorks={recentSucceededWorks}
         title="选择参考图"
-        worksLoginHint="登录后可从我的作品直接选图进行局部修改"
+        worksLoginHint={
+          isSvgMode
+            ? '登录后可从我的作品选图提取活字图层'
+            : isExpandMode
+              ? '登录后可从我的作品选图进行智能扩图'
+              : isUpscaleMode
+                ? '登录后可从我的作品选图进行高清超分'
+                : '登录后可从我的作品直接选图进行局部修改'
+        }
         currentImageUrl={source?.previewUrl ?? null}
         onSelectLocalFile={(file) => {
           setPickerOpen(false)

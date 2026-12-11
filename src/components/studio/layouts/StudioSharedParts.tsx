@@ -70,6 +70,7 @@ export function StudioGeneratePrimaryButton({
   const effectiveBatch = s.inpaintMode ? 1 : s.batchCount
   const totalCost = s.activeCost * effectiveBatch
   const batchTag = effectiveBatch > 1 ? `（${effectiveBatch} 张）` : ''
+  const costSep = batchTag ? '· ' : ' · '
 
   const glintPauseRef = useOffscreenPauseRef<HTMLDivElement>()
 
@@ -117,7 +118,7 @@ export function StudioGeneratePrimaryButton({
               <LogInIcon className="size-4 shrink-0" />
               <span className="truncate">
                 {s.providersLoaded && s.activeProviderReady
-                  ? `登录后${actionVerb}${batchTag} · ${totalCost} 积分`
+                  ? `登录后${actionVerb}${batchTag}${costSep}${totalCost} 积分`
                   : `登录后${actionVerb}${batchTag}`}
               </span>
             </>
@@ -126,7 +127,7 @@ export function StudioGeneratePrimaryButton({
               <CircleAlertIcon className="size-4 shrink-0" />
               <span className="truncate">
                 {compact
-                  ? '画笔暂休'
+                  ? '画笔暂不可用'
                   : `${s.activeProfile?.displayName?.trim() || getProviderModelShortName(s.selectedProvider)} 暂不可用，请更换画笔`}
               </span>
             </>
@@ -144,19 +145,19 @@ export function StudioGeneratePrimaryButton({
               <CoinsIcon className="size-4 shrink-0" />
               <span className="truncate">
                 {compact
-                  ? `积分不足（需 ${totalCost}）`
+                  ? `积分不足（需 ${totalCost} 积分）`
                   : `积分不足（需 ${totalCost} / 剩 ${s.user.creditBalance}）· 兑换积分`}
               </span>
             </>
           ) : s.studioMode === 'recipe' && s.effectiveTextToImageMode ? (
             <>
               <FileTextIcon className="size-4 shrink-0" />
-              <span className="truncate">{`文字描述还原${batchTag} · ${totalCost} 积分`}</span>
+              <span className="truncate">{`文字描述还原${batchTag}${costSep}${totalCost} 积分`}</span>
             </>
           ) : (
             <>
               <SparklesIcon className="size-4 shrink-0" />
-              <span className="truncate">{`${actionVerb}${batchTag} · ${totalCost} 积分`}</span>
+              <span className="truncate">{`${actionVerb}${batchTag}${costSep}${totalCost} 积分`}</span>
             </>
           )}
         </span>
@@ -333,7 +334,7 @@ export function StudioGeneratingAndFailedOverlay({
         <Suspense
           fallback={
             <div className="flex h-36 items-center justify-center">
-              <LoaderCircleIcon className="size-6 animate-spin text-[#E5A918]" />
+              <LoaderCircleIcon className="size-6 animate-spin text-[#855B00] dark:text-[#F5C443]" />
             </div>
           }
         >
@@ -390,7 +391,7 @@ export function StudioGeneratingAndFailedOverlay({
           )}
         >
           <div className="flex items-center justify-center gap-1.5 text-sm font-extrabold text-foreground">
-            <ClockIcon className="size-4 text-[#855B00] dark:text-[#E5A918]" />
+            <ClockIcon className="size-4 text-[#855B00] dark:text-[#F5C443]" />
             <span>排队等待中 · 第 {s.foregroundJob.queueInfo?.position ?? 1} 位</span>
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">
@@ -523,18 +524,27 @@ export function StudioGeneratingAndFailedOverlay({
               type="button"
               size="sm"
               disabled={
-                !s.hydrated ||
-                s.showGeneratingState ||
-                s.uploadingSlot !== null ||
-                (Boolean(s.user) && !s.userQueueFull && (!s.activeProviderReady || !s.activeProfileModeCompatible))
+                s.lastFailedWasLocalEdit && s.previewUrl
+                  ? s.showGeneratingState
+                  : !s.hydrated ||
+                    s.showGeneratingState ||
+                    s.uploadingSlot !== null ||
+                    (Boolean(s.user) && !s.userQueueFull && (!s.activeProviderReady || !s.activeProfileModeCompatible))
               }
               className="rounded-full bg-foreground text-xs font-bold text-background hover:opacity-90"
-              onClick={() => s.handleGenerate()}
+              onClick={() => {
+                if (s.lastFailedWasLocalEdit && s.previewUrl) {
+                  s.retryFailedLocalEdit()
+                } else {
+                  s.handleGenerate()
+                }
+              }}
             >
               <RotateCcwIcon className="size-3.5" />
-              重试生成
+              {s.lastFailedWasLocalEdit && s.previewUrl ? '返回标注重试' : '重试生成'}
             </Button>
-            {s.studioMode === 'recipe' &&
+            {!(s.lastFailedWasLocalEdit && s.previewUrl) &&
+              s.studioMode === 'recipe' &&
               s.textFallbackFeatureEnabled &&
               s.activeProfileSupportsTextFallback &&
               !s.effectiveTextToImageMode && (
@@ -553,7 +563,7 @@ export function StudioGeneratingAndFailedOverlay({
                     s.handleGenerate({ textToImage: true })
                   }}
                 >
-                  <FileTextIcon className="size-3.5 text-[#855B00] dark:text-[#E5A918]" />
+                  <FileTextIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
                   改用文字描述还原
                 </Button>
               )}

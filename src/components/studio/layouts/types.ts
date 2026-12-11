@@ -198,6 +198,8 @@ export interface StudioLayoutProps {
   handleUseImageAsExtraRef: (item: GenerationHistoryItem) => void
   openGalleryModal: () => void
   inpaintMode: boolean
+  lastFailedWasLocalEdit: boolean
+  retryFailedLocalEdit: () => void
   openLocalInpaintModal: () => void
   closeLocalInpaint: () => void
   checkLocalEditReady: () => boolean

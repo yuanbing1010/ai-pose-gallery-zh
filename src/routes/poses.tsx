@@ -4,12 +4,15 @@ import { createFileRoute } from '@tanstack/react-router'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   ArrowUpRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   Columns2Icon,
   ImageIcon,
   ImageOffIcon,
   RotateCwIcon,
+  SparklesIcon,
   XIcon,
   ZoomInIcon,
 } from 'lucide-react'
@@ -36,9 +39,16 @@ import {
 import { OpticalSplitCurtain } from '@/components/motion/SkeuomorphicInstruments'
 import { GalleryHoloCard } from '@/components/cards/GalleryHoloCard'
 import { PoseFilterModal, type PoseSourceFilter } from '@/components/poses/PoseFilterModal'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getPoseAccent } from '@/lib/cardAccents'
 import { type GalleryDesktopCols, galleryGridClassName, useGalleryDesktopCols } from '@/lib/galleryDensity'
+import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { getPoseFrameBounds, POSE_THUMB_HEIGHT, POSE_THUMB_WIDTH } from '@/lib/poseBounds'
 import {
   aggregateMaterialSources,
@@ -47,6 +57,7 @@ import {
   resolvePoseSource,
 } from '@/lib/costumeSources'
 import { hasPoseDepthMap, poseImagePath, poseThumbPath, referenceImageUrl, downloadFileName } from '@/lib/recipeImages'
+import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import type { PoseGroup, PoseItem } from '@/types/gallery'
@@ -187,20 +198,20 @@ export const Route = createFileRoute('/poses')({
   loader: ({ context, preload }) =>
     preload ? undefined : context.queryClient.ensureQueryData(posesQuery),
   pendingComponent: () => (
-    <div className="space-y-5">
-      <div className="flex flex-col justify-between gap-4 border-b border-border/80 pb-5 lg:flex-row lg:items-end">
+    <div className="space-y-4">
+      <div className="flex flex-col justify-between gap-3 border-b border-border/80 pb-4 lg:flex-row lg:items-center">
         <div className="flex items-center gap-3">
           <Skeleton className="h-9 w-28 rounded-xl" />
           <Skeleton className="h-6 w-16 rounded-full" />
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <Skeleton className="h-10 w-60 rounded-full" />
-          <Skeleton className="h-10 w-24 rounded-full" />
-          <Skeleton className="h-10 w-36 rounded-full" />
+          <Skeleton className="h-9 w-40 rounded-full" />
+          <Skeleton className="h-9 w-24 rounded-full" />
+          <Skeleton className="h-9 w-64 rounded-full" />
         </div>
       </div>
       <div className="flex items-center justify-between gap-3">
-        <Skeleton className="h-10 w-80 rounded-full" />
+        <Skeleton className="h-9 w-80 rounded-full" />
         <Skeleton className="hidden h-9 w-48 rounded-full lg:block" />
       </div>
       <Skeleton className="h-9 w-full rounded-xl" />
@@ -294,7 +305,8 @@ function useMasonryColumns(desktopCols: GalleryDesktopCols) {
 function PosesPage() {
   const prefersReduced = useReducedMotion()
   const { data } = useSuspenseQuery(posesQuery)
-  const { recipePose, poseDepthMode, extraImages } = useStudioShallow((s) => ({
+  const { user, recipePose, poseDepthMode, extraImages } = useStudioShallow((s) => ({
+    user: s.user,
     recipePose: s.recipe.pose,
     poseDepthMode: s.poseDepthMode,
     extraImages: s.recipe.extraImages,
@@ -746,6 +758,7 @@ function PosesPage() {
         filteredCount={filteredGroups.length}
         onResetFilters={resetFilters}
         hideFilterControls={libraryScope === 'private'}
+        hideSearch={libraryScope === 'private' && !user}
         extraControls={
           <>
             <LibraryScopeToggle value={libraryScope} onChange={setLibraryScope} />
@@ -756,50 +769,60 @@ function PosesPage() {
           libraryScope === 'public' ? (
             <div className="flex flex-wrap items-center gap-2 lg:flex-nowrap">
               {visibleAngles.length > 1 && (
-                <div
-                  role="group"
-                  aria-label="拍摄视角"
-                  className="no-scrollbar inline-flex h-9 max-w-full shrink-0 items-center gap-0.5 overflow-x-auto rounded-full border border-border/80 bg-card/90 p-1"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={angle === ''}
-                    onClick={() => {
-                      setAngle('')
-                      setShown(60)
-                    }}
-                    className={cn(
-                      'h-7 shrink-0 cursor-pointer rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors',
-                      angle === ''
-                        ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    全部
-                  </button>
-                  {visibleAngles.map((a) => {
-                    const isActive = angle === a
-                    return (
-                      <button
-                        key={a}
-                        type="button"
-                        aria-pressed={isActive}
-                        onClick={() => {
-                          setAngle(isActive ? '' : a)
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="按拍摄视角筛选"
+                      className={cn(
+                        'inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors',
+                        angle !== ''
+                          ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
+                          : 'border-border/85 bg-card/85 text-foreground hover:border-foreground/30 hover:bg-secondary/60'
+                      )}
+                    >
+                      <span>{angle ? `视角：${angle}` : '全部视角'}</span>
+                      <ChevronDownIcon className="size-3.5 opacity-70" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" collisionPadding={12} className="w-40 rounded-xl p-1">
+                    <DropdownMenuItem
+                      onClick={() => {
+                        if (angle !== '') {
+                          playBrassDialTick()
+                          setAngle('')
                           setShown(60)
-                        }}
-                        className={cn(
-                          'h-7 shrink-0 cursor-pointer rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors',
-                          isActive
-                            ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
-                            : 'text-muted-foreground hover:text-foreground'
-                        )}
-                      >
-                        {a}
-                      </button>
-                    )
-                  })}
-                </div>
+                        }
+                      }}
+                      className="cursor-pointer justify-between rounded-lg text-xs font-medium"
+                    >
+                      <span>全部视角</span>
+                      {angle === '' && <CheckIcon className="size-3.5 text-[#D9381E] dark:text-[#F5C443]" />}
+                    </DropdownMenuItem>
+                    {visibleAngles.map((a) => {
+                      const isActive = angle === a
+                      return (
+                        <DropdownMenuItem
+                          key={a}
+                          onClick={() => {
+                            playBrassDialTick()
+                            setAngle(isActive ? '' : a)
+                            setShown(60)
+                          }}
+                          className="cursor-pointer justify-between rounded-lg text-xs font-medium"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <span>{a}</span>
+                            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                              {(angleCounts[a] || 0).toLocaleString('zh-CN')}
+                            </span>
+                          </span>
+                          {isActive && <CheckIcon className="size-3.5 text-[#D9381E] dark:text-[#F5C443]" />}
+                        </DropdownMenuItem>
+                      )
+                    })}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               )}
 
               <div
@@ -819,7 +842,7 @@ function PosesPage() {
                   {!poseDepthMode && (
                     <motion.span
                       layoutId="pose-depth-mode-pill"
-                      transition={prefersReduced ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 36 }}
+                      transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
                       className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
                     />
                   )}
@@ -837,7 +860,7 @@ function PosesPage() {
                   {poseDepthMode && (
                     <motion.span
                       layoutId="pose-depth-mode-pill"
-                      transition={prefersReduced ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 36 }}
+                      transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
                       className="absolute inset-0 rounded-full bg-foreground dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
                     />
                   )}
@@ -1072,7 +1095,7 @@ function PosesPage() {
                     leftLabel="深度图"
                     rightLabel="原图"
                     title={`${it.姿势名称} · ${it.角度 || '标准'}`}
-                    hintText="左右拖动滑块或按方向键对比细节"
+                    hintText="左右拖动滑块或按方向键，实时对照原图与深度图"
                     countLabel="深度图 ⇄ 原图"
                     hideHeader
                     className="border-0 bg-transparent p-0 shadow-none dark:shadow-none"
@@ -1121,15 +1144,34 @@ function PosesPage() {
             }
             stageFooter={
               effectiveStageMode === 'frame' ? (
-                <p className="text-xs text-muted-foreground">
-                  <span>点击画框放大</span>
-                  {keyboardHints && (
-                    <span className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline">
-                      {' · '}
-                      {keyboardHints}
-                    </span>
+                <>
+                  {(hasMultiAngles || canSwitchGroup) && (
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {hasMultiAngles && (
+                        <span className="rounded-full border border-border bg-background/85 px-3 py-1 text-xs text-muted-foreground backdrop-blur-md">
+                          {it.角度}{' '}
+                          <span className="font-mono tabular-nums">
+                            {activeAngleIdx + 1}/{stackItems.length}
+                          </span>
+                        </span>
+                      )}
+                      {canSwitchGroup && (
+                        <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono text-xs font-medium tabular-nums text-foreground backdrop-blur-md">
+                          {(resolvedGroupIdx + 1).toLocaleString('zh-CN')} / {filteredGroups.length.toLocaleString('zh-CN')}
+                        </span>
+                      )}
+                    </div>
                   )}
-                </p>
+                  <p className="text-xs text-muted-foreground">
+                    <span>点击画框放大</span>
+                    {keyboardHints && (
+                      <span className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline">
+                        {' · '}
+                        {keyboardHints}
+                      </span>
+                    )}
+                  </p>
+                </>
               ) : null
             }
             sidebarBody={
@@ -1256,7 +1298,7 @@ function PosesPage() {
                       </span>
                     )}
                   </div>
-                  <dl className="grid grid-cols-[68px_1fr] gap-y-2 rounded-2xl border border-border bg-muted/45 p-3.5 text-xs">
+                  <dl className="grid grid-cols-[68px_1fr] gap-y-1.5 rounded-xl border border-border/80 bg-muted/40 px-3.5 py-3 text-xs">
                     <dt className="text-muted-foreground">编号</dt>
                     <dd className="font-mono text-foreground">{it.姿势编号 || it.id}</dd>
                     <dt className="text-muted-foreground">姿势体系</dt>
@@ -1270,6 +1312,31 @@ function PosesPage() {
                     </dd>
                   </dl>
                 </div>
+
+                {!isRedrawPick && (
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-medium tracking-wide text-muted-foreground">
+                      直接用于创作
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        applyLibraryRedrawSwap({
+                          kind: 'pose',
+                          itemId: `${it.id}${viewerDepth ? '_depth' : ''}`,
+                          label: it.姿势名称 || it.分类 || '姿势参考',
+                          url: activeImgUrl,
+                        })
+                        setViewerOpen(false)
+                        void navigate({ to: '/studio', search: { mode: 'edit' } })
+                      }}
+                      className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
+                    >
+                      <SparklesIcon className="size-3.5 text-muted-foreground" />
+                      <span>创作台转绘</span>
+                    </button>
+                  </div>
+                )}
               </div>
             }
           />
@@ -1328,6 +1395,7 @@ function PosesPage() {
         categoryOptions={categoryOptions}
         angleCounts={angleCounts}
         resultCount={totalCount}
+        hasSearchQuery={Boolean(q.trim())}
         onReset={resetFilters}
       />
       </>

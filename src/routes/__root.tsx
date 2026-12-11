@@ -33,7 +33,7 @@ function RootNotFound() {
     <div className="flex min-h-[62dvh] w-full flex-1 items-center justify-center px-4 py-12">
       <div className="atelier-glass relative flex w-full max-w-lg flex-col items-center gap-4 overflow-hidden rounded-[24px] border border-border bg-card p-8 text-center shadow-sm">
         <span aria-hidden="true" className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1px]" />
-        <h1 className="ed-display-serif text-3xl text-foreground sm:text-4xl">
+        <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
           页面不存在
         </h1>
         <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
@@ -71,7 +71,7 @@ function RootError({ error, reset }: ErrorComponentProps) {
     <div className="flex min-h-[62dvh] w-full flex-1 items-center justify-center bg-background px-4 py-12 text-foreground">
       <div className="atelier-glass relative flex w-full max-w-lg flex-col items-center gap-4 overflow-hidden rounded-[24px] border border-border bg-card p-8 text-center shadow-sm">
         <span aria-hidden="true" className="ks-foil-hairline pointer-events-none absolute inset-x-0 top-0 h-[1px]" />
-        <h1 className="ed-display-serif text-3xl text-foreground sm:text-4xl">
+        <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
           页面加载出现异常
         </h1>
         <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">{detail}</p>

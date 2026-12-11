@@ -34,6 +34,7 @@ import {
   BookmarkPlusIcon,
   CircleAlertIcon,
   Columns2Icon,
+  ContactRoundIcon,
   DownloadIcon,
   GripVerticalIcon,
   ImagesIcon,
@@ -51,6 +52,8 @@ import {
   ZoomInIcon,
 } from 'lucide-react'
 import { ImageViewer } from '@/components/common/ImageViewer'
+import { OpticalScanOverlay } from '@/components/common/OpticalScanOverlay'
+import { SaveToCharacterDialog } from '@/components/common/SaveToCharacterDialog'
 import {
   ReferenceSourcePickerDialog,
   type SourcePickerTab,
@@ -69,6 +72,7 @@ import {
   ApiError,
   fetchCharactersApi,
   fetchGenerationByIdApi,
+  isRecoverableStreamDisconnect,
   startGenerationStreamApi,
   uploadReferenceFileApi,
 } from '@/lib/apiClient'
@@ -88,9 +92,11 @@ import type { KitGenerationPayload } from '../../../shared/characterKit'
 import {
   getEffectiveProfileCreditCost,
   getProfileModeCompatibility,
+  getUserEffectiveCreditCost,
   type GenerationHistoryItem,
   type ImageProviderId,
   type ProviderModelPublicInfo,
+  type ProviderPublicInfo,
   type StudioResolution,
 } from '../../../shared/studio'
 import {
@@ -124,6 +130,32 @@ interface BrushChoice {
   profile: ProviderModelPublicInfo
   resolution: StudioResolution | null
   cost: number
+}
+
+function getTwoShotProfileRefPolicy(
+  profile: Pick<
+    ProviderModelPublicInfo,
+    'maxRefImages' | 'needsStitchedSheet' | 'stitchedAboveRefCount'
+  >,
+  providerId: ImageProviderId,
+  refCount: number,
+  sendStitchedSheet?: boolean
+) {
+  const stitchedThreshold = profile.stitchedAboveRefCount ?? null
+  const autoStitchSupported = Boolean(
+    sendStitchedSheet || profile.needsStitchedSheet || typeof stitchedThreshold === 'number'
+  )
+  const maxRefs =
+    profile.maxRefImages ?? (providerId === 'grok' ? 5 : providerId === 'seedream' ? 6 : 10)
+  const exceedsCap = !autoStitchSupported && refCount > maxRefs
+  const willAutoStitch =
+    refCount >= 2 &&
+    Boolean(
+      sendStitchedSheet ||
+        profile.needsStitchedSheet ||
+        (typeof stitchedThreshold === 'number' && refCount > stitchedThreshold)
+    )
+  return { autoStitchSupported, maxRefs, exceedsCap, willAutoStitch }
 }
 
 interface SessionShot {
@@ -450,13 +482,13 @@ function SortableSeatCard({
                 className="size-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.03]"
               />
               {draft.sourceBadge && (
-                <span className="absolute top-1.5 left-1.5 rounded-full bg-black/70 px-2 py-0.5 text-xs text-white">
+                <span className="absolute top-1.5 left-1.5 rounded-full bg-[#161513]/75 px-2 py-0.5 text-xs text-white">
                   {draft.sourceBadge}
                 </span>
               )}
               <span
                 aria-hidden="true"
-                className="absolute right-1.5 bottom-1.5 flex size-6 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                className="absolute right-1.5 bottom-1.5 flex size-6 items-center justify-center rounded-full bg-[#161513]/75 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100"
               >
                 <ZoomInIcon className="size-3.5" />
               </span>
@@ -467,19 +499,19 @@ function SortableSeatCard({
               type="button"
               disabled={running}
               onClick={onTriggerUpload}
-              className="group inline-flex h-7.5 cursor-pointer items-center justify-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:pointer-events-none disabled:opacity-45"
+              className="group inline-flex h-7.5 cursor-pointer items-center justify-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-1.5 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:pointer-events-none disabled:opacity-45"
             >
               <UploadIcon className="hidden size-3 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground sm:inline-block" />
-              <span>本地</span>
+              <span>本地上传</span>
             </button>
             <button
               type="button"
               disabled={running}
               onClick={onOpenPicker}
-              className="group inline-flex h-7.5 cursor-pointer items-center justify-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-2 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:pointer-events-none disabled:opacity-45"
+              className="group inline-flex h-7.5 cursor-pointer items-center justify-center gap-1 rounded-full border border-border/85 bg-secondary/55 px-1.5 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary disabled:pointer-events-none disabled:opacity-45"
             >
               <ImagesIcon className="hidden size-3 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground sm:inline-block" />
-              <span>选图</span>
+              <span>站内选图</span>
             </button>
           </div>
         </div>
@@ -517,11 +549,13 @@ function SortableSeatCard({
 export function TwoShotWorkshop({
   initialSourceUrl,
   initialCharacterId,
+  initialCharacterIds,
   initialCompRefUrl,
   initialCompRefLabel,
 }: {
   initialSourceUrl?: string
   initialCharacterId?: string
+  initialCharacterIds?: string
   initialCompRefUrl?: string
   initialCompRefLabel?: string
 }) {
@@ -679,6 +713,12 @@ export function TwoShotWorkshop({
   const pollTimerRef = useRef<number | null>(null)
   const mountedRef = useRef(true)
   const resumedJobIdRef = useRef<string | null>(null)
+  const flushDraftRef = useRef<(() => void) | null>(null)
+  const draftDirtyRef = useRef(false)
+  const latestPendingJobRef = useRef<PendingTwoShotJob | null>(pendingJob)
+  useEffect(() => {
+    latestPendingJobRef.current = pendingJob
+  }, [pendingJob])
   const aspectRatioRef = useRef(aspectRatio)
   aspectRatioRef.current = aspectRatio
   const syncedInitialSourceRef = useRef<string | undefined>(
@@ -692,6 +732,7 @@ export function TwoShotWorkshop({
       : undefined
   )
   const syncedInitialCharIdRef = useRef<string | undefined>(undefined)
+  const syncedInitialCharIdsRef = useRef<string | undefined>(undefined)
 
   const activeSeats = useMemo(() => CAST_SEAT_ORDER.slice(0, castCount), [castCount])
 
@@ -712,6 +753,8 @@ export function TwoShotWorkshop({
     const alreadySeat = activeSeats.find((s) => castBySeat[s]?.previewUrl === targetUrl)
     if (alreadySeat) {
       playBrassDialTick()
+      setActiveShotId(null)
+      setCompareRefsOpen(false)
       setCastBySeat((prev) => {
         const next = { ...prev }
         delete next[alreadySeat]
@@ -731,6 +774,8 @@ export function TwoShotWorkshop({
       targetSeat = lastFocusedSeatRef.current ?? 'A'
     }
     playBrassDialTick()
+    setActiveShotId(null)
+    setCompareRefsOpen(false)
     setCastBySeat((prev) => ({
       ...prev,
       [targetSeat]: makeDraftFromUrl(
@@ -763,18 +808,68 @@ export function TwoShotWorkshop({
   const authPromptedRef = useRef<string | null>(null)
   useEffect(() => {
     if (!bootstrapLoaded || user) return
-    const privateKey = initialCharacterId
-      ? `char:${initialCharacterId}`
-      : initialSourceUrl?.startsWith('/api/files/')
-        ? initialSourceUrl
-        : initialCompRefUrl?.startsWith('/api/files/')
-          ? initialCompRefUrl
-          : null
+    const privateKey = initialCharacterIds
+      ? `chars:${initialCharacterIds}`
+      : initialCharacterId
+        ? `char:${initialCharacterId}`
+        : initialSourceUrl?.startsWith('/api/files/')
+          ? initialSourceUrl
+          : initialCompRefUrl?.startsWith('/api/files/')
+            ? initialCompRefUrl
+            : null
     if (!privateKey || authPromptedRef.current === privateKey) return
     authPromptedRef.current = privateKey
     toast.info('请先登录后继续加载带入参考图')
     openAuthModal('login')
-  }, [bootstrapLoaded, user, initialCharacterId, initialSourceUrl, initialCompRefUrl, openAuthModal])
+  }, [
+    bootstrapLoaded,
+    user,
+    initialCharacterId,
+    initialCharacterIds,
+    initialSourceUrl,
+    initialCompRefUrl,
+    openAuthModal,
+  ])
+
+  // 支持 /group-shot?characterIds=a,b,c 批量将 2～4 位演员按序入座 A/B/C/D 席位
+  useEffect(() => {
+    if (!initialCharacterIds || !user || userCharacters.length === 0) return
+    if (syncedInitialCharIdsRef.current === initialCharacterIds) return
+    const ids = Array.from(
+      new Set(
+        initialCharacterIds
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 4)
+    const matchedChars = ids
+      .map((id) => userCharacters.find((c) => c.id === id))
+      .filter((c): c is (typeof userCharacters)[number] => Boolean(c && (c.anchorUrl || c.coverUrl)))
+    if (matchedChars.length === 0) return
+    syncedInitialCharIdsRef.current = initialCharacterIds
+    const targetCount = Math.max(2, Math.min(4, matchedChars.length))
+    window.queueMicrotask(() => {
+      setCastCount(targetCount)
+      setActiveShotId(null)
+      setCompareRefsOpen(false)
+      setErrorMessage('')
+      setCastBySeat(() => {
+        const next: Record<CastSeatId, RoleDraft | null> = { A: null, B: null, C: null, D: null }
+        matchedChars.forEach((char, idx) => {
+          const seat = CAST_SEAT_ORDER[idx]
+          if (!seat) return
+          const targetUrl = char.anchorUrl || char.coverUrl
+          next[seat] = makeDraftFromUrl(
+            targetUrl,
+            char.name.slice(0, 18),
+            char.hasSheetAnchor ? '设定图' : '演员卡'
+          )
+        })
+        return next
+      })
+    })
+  }, [initialCharacterIds, user, userCharacters])
 
   // 支持 /group-shot?characterId=<id> 自动将对应演员卡装入空座位（含名称与设定图）
   useEffect(() => {
@@ -785,6 +880,9 @@ export function TwoShotWorkshop({
     const targetUrl = matched.anchorUrl || matched.coverUrl
     if (!targetUrl) return
     syncedInitialCharIdRef.current = initialCharacterId
+    setActiveShotId(null)
+    setCompareRefsOpen(false)
+    setErrorMessage('')
     setCastBySeat((prev) => {
       const seats = CAST_SEAT_ORDER.slice(0, castCount)
       const existingSeat = seats.find((s) => prev[s]?.previewUrl === targetUrl)
@@ -816,6 +914,7 @@ export function TwoShotWorkshop({
     if (initialSourceUrl.startsWith('/api/files/') && !user) return
     syncedInitialSourceRef.current = initialSourceUrl
     setActiveShotId(null)
+    setCompareRefsOpen(false)
     setErrorMessage('')
     setCastBySeat((prev) => {
       const seats = CAST_SEAT_ORDER.slice(0, castCount)
@@ -834,6 +933,7 @@ export function TwoShotWorkshop({
     if (initialCompRefUrl !== syncedInitialCompRef.current) {
       syncedInitialCompRef.current = initialCompRefUrl
       setActiveShotId(null)
+      setCompareRefsOpen(false)
       setErrorMessage('')
       setCompRef(
         makeDraftFromUrl(
@@ -860,6 +960,14 @@ export function TwoShotWorkshop({
       (bootstrapLoaded && curUserId === null && restoredUserIdRef.current !== null)
     if (switchedAccount) {
       restoredUserIdRef.current = curUserId
+      draftDirtyRef.current = false
+      flushDraftRef.current = null
+      latestPendingJobRef.current = null
+      resumedJobIdRef.current = null
+      syncedInitialSourceRef.current = undefined
+      syncedInitialCompRef.current = undefined
+      syncedInitialCharIdRef.current = undefined
+      syncedInitialCharIdsRef.current = undefined
       try {
         window.sessionStorage.removeItem(TWO_SHOT_DRAFT_KEY)
       } catch {
@@ -920,6 +1028,10 @@ export function TwoShotWorkshop({
     const urls = createdObjectUrlsRef.current
     return () => {
       mountedRef.current = false
+      if (draftDirtyRef.current) {
+        draftDirtyRef.current = false
+        flushDraftRef.current?.()
+      }
       if (pollTimerRef.current !== null) {
         window.clearTimeout(pollTimerRef.current)
         pollTimerRef.current = null
@@ -932,7 +1044,7 @@ export function TwoShotWorkshop({
 
   // 草稿与当前预览 ID 防抖同步 sessionStorage
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    const writeDraft = () => {
       try {
         const payload: PersistedDraft = {
           userId: user?.id ?? restoredUserIdRef.current,
@@ -951,12 +1063,18 @@ export function TwoShotWorkshop({
           styleMode,
           storyPrompt,
           sessionShots: sessionShots.slice(0, 8),
-          pendingJob,
+          pendingJob: latestPendingJobRef.current,
         }
         window.sessionStorage.setItem(TWO_SHOT_DRAFT_KEY, JSON.stringify(payload))
       } catch {
         // 存储受限时忽略
       }
+    }
+    flushDraftRef.current = writeDraft
+    draftDirtyRef.current = true
+    const timer = window.setTimeout(() => {
+      draftDirtyRef.current = false
+      writeDraft()
     }, 280)
     return () => window.clearTimeout(timer)
   }, [
@@ -1095,16 +1213,29 @@ export function TwoShotWorkshop({
     }
   }, [])
 
+  const loadedCastCount = activeSeats.filter((seat) => Boolean(castBySeat[seat])).length
+  const totalRefCount =
+    loadedCastCount +
+    (layout === 'single' && compRef ? 1 : 0) +
+    (layout !== 'photobooth' && sceneRef ? 1 : 0)
+  const effectiveRefCount = Math.max(castCount, totalRefCount)
+
   const brushChoices = useMemo<BrushChoice[]>(() => {
     const out: BrushChoice[] = []
     for (const prov of providers) {
       if (!prov.enabled || !prov.configured) continue
       for (const prof of prov.models) {
         if (!prof.enabled || !prof.configured) continue
+        const refPolicy = getTwoShotProfileRefPolicy(
+          prof,
+          prov.providerId,
+          effectiveRefCount,
+          platform.sendStitchedSheet
+        )
         const compat = getProfileModeCompatibility(prof, 'recipe', {
           textFallbackEnabled: false,
-          refCount: 2,
-          autoStitchSupported: true,
+          refCount: effectiveRefCount,
+          autoStitchSupported: refPolicy.autoStitchSupported,
         })
         if (!compat.compatible) continue
         const non8kResolutions = prof.resolutions.filter((r) => r.resolution !== '8K')
@@ -1130,7 +1261,21 @@ export function TwoShotWorkshop({
       }
     }
     return out
-  }, [providers, selectedResolutionByProfile])
+  }, [providers, selectedResolutionByProfile, effectiveRefCount, platform.sendStitchedSheet])
+
+  const dockProviders = useMemo<ProviderPublicInfo[]>(() => {
+    const allowedKeys = new Set(brushChoices.map((b) => b.key))
+    return providers
+      .map((prov) => {
+        if (!prov.enabled || !prov.configured) return null
+        const models = prov.models.filter((m) =>
+          allowedKeys.has(`${prov.providerId}:${m.profileId}`)
+        )
+        if (models.length === 0) return null
+        return { ...prov, models }
+      })
+      .filter((p): p is ProviderPublicInfo => p !== null)
+  }, [providers, brushChoices])
 
   const activeBrush = useMemo<BrushChoice | null>(() => {
     const prefId = selectedProfileByProvider[selectedProvider]
@@ -1196,45 +1341,33 @@ export function TwoShotWorkshop({
     setResultImgBroken(false)
   }, [resultJob?.id, resultJob?.imageUrl])
 
+  const [saveCharOpen, setSaveCharOpen] = useState(false)
   const supportsCustomRatio = layout === 'single' || layout === 'split'
   const effectiveRatio: TwoShotAspectRatioId = supportsCustomRatio ? aspectRatio : '3:4'
   const activeLayoutSpec = TWO_SHOT_LAYOUTS.find((l) => l.id === layout) ?? TWO_SHOT_LAYOUTS[0]!
   const activeLayoutLabel = activeLayoutSpec.label
-  const creditCost = activeBrush?.cost ?? 0
-  const loadedCastCount = activeSeats.filter((seat) => Boolean(castBySeat[seat])).length
-  const totalRefCount =
-    loadedCastCount +
-    (layout === 'single' && compRef ? 1 : 0) +
-    (layout !== 'photobooth' && sceneRef ? 1 : 0)
-  const stitchedThreshold = activeBrush?.profile.stitchedAboveRefCount ?? null
-  const autoStitchSupported = Boolean(
-    activeBrush?.profile.needsStitchedSheet || typeof stitchedThreshold === 'number'
-  )
-  const providerMaxRefs =
-    activeBrush?.profile.maxRefImages ??
-    (activeBrush?.providerId === 'grok'
-      ? 5
-      : activeBrush?.providerId === 'seedream'
-        ? 6
-        : 10)
-  const exceedsBrushRefCap = Boolean(
-    activeBrush && !autoStitchSupported && totalRefCount > providerMaxRefs
-  )
-  const willAutoStitch = Boolean(
-    activeBrush &&
-      totalRefCount >= 2 &&
-      (platform.sendStitchedSheet ||
-        activeBrush.profile.needsStitchedSheet ||
-        (typeof stitchedThreshold === 'number' && totalRefCount > stitchedThreshold))
-  )
+  const creditCost = getUserEffectiveCreditCost(activeBrush?.cost ?? 0, user?.role)
+  const activeBrushPolicy = activeBrush
+    ? getTwoShotProfileRefPolicy(
+        activeBrush.profile,
+        activeBrush.providerId,
+        effectiveRefCount,
+        platform.sendStitchedSheet
+      )
+    : null
+  const providerMaxRefs = activeBrushPolicy?.maxRefs ?? 10
+  const exceedsBrushRefCap = Boolean(activeBrushPolicy?.exceedsCap)
+  const willAutoStitch = Boolean(activeBrushPolicy?.willAutoStitch)
   const refLimitNotice =
     activeBrush && exceedsBrushRefCap
-      ? `当前画笔最多接收 ${providerMaxRefs} 张参考图，已装入 ${totalRefCount} 张，请移除多余参考或切换画笔`
+      ? `当前画笔最多接收 ${providerMaxRefs} 张参考图，已装入 ${effectiveRefCount} 张，请移除多余参考或切换画笔`
       : willAutoStitch
         ? '当前画笔将合并参考图生成，细节还原度可能略降，可切换多图画笔'
         : ''
 
   const setDraftForSlot = useCallback((slot: SlotTarget, draft: RoleDraft | null) => {
+    setActiveShotId(null)
+    setCompareRefsOpen(false)
     setBrokenSlotUrls((prev) => {
       if (!(slot in prev)) return prev
       const next = { ...prev }
@@ -1385,6 +1518,8 @@ export function TwoShotWorkshop({
       const newIdx = activeSeats.indexOf(over.id as CastSeatId)
       if (oldIdx < 0 || newIdx < 0 || oldIdx === newIdx) return
       playMechanicalSwitch(1.04)
+      setActiveShotId(null)
+      setCompareRefsOpen(false)
       setCastBySeat((prev) => {
         const reordered = arrayMove(
           activeSeats.map((s) => prev[s]),
@@ -1404,6 +1539,8 @@ export function TwoShotWorkshop({
   const handleSwapPair = () => {
     if (running || castCount !== 2 || !activeSeats.some((s) => castBySeat[s])) return
     playMechanicalSwitch(1.04)
+    setActiveShotId(null)
+    setCompareRefsOpen(false)
     setCastBySeat((prev) => ({
       ...prev,
       A: normalizeDefaultSeatLabel(prev.B, 'A'),
@@ -1414,6 +1551,8 @@ export function TwoShotWorkshop({
   const handleAddSeat = () => {
     if (running || castCount >= 4) return
     playMechanicalSwitch(1.08)
+    setActiveShotId(null)
+    setCompareRefsOpen(false)
     const nextCount = castCount + 1
     setCastCount(nextCount)
     if (nextCount >= 3 && !compRef && (aspectRatio === '3:4' || aspectRatio === '9:16')) {
@@ -1424,6 +1563,8 @@ export function TwoShotWorkshop({
   const handleRemoveSeat = (seat: CastSeatId) => {
     if (running || castCount <= 2) return
     playMechanicalSwitch(0.95)
+    setActiveShotId(null)
+    setCompareRefsOpen(false)
     const nextCount = castCount - 1
     const nextActiveSeats = CAST_SEAT_ORDER.slice(0, nextCount)
     const removedIdx = activeSeats.indexOf(seat)
@@ -1557,6 +1698,8 @@ export function TwoShotWorkshop({
       window.clearTimeout(pollTimerRef.current)
       pollTimerRef.current = null
     }
+    resumedJobIdRef.current = null
+    latestPendingJobRef.current = null
     if (pendingJob?.jobId) {
       void cancelQueuedGenerationApi(pendingJob.jobId)
         .then(() => {
@@ -1592,7 +1735,7 @@ export function TwoShotWorkshop({
       setBrushDrawerOpen(true)
       return
     }
-    if (creditCost > user.creditBalance) {
+    if (creditCost > 0 && creditCost > user.creditBalance) {
       toast.error(`积分不足：本次需要 ${creditCost} 积分，当前剩余 ${user.creditBalance} 积分`)
       openAccountModal('redeem')
       return
@@ -1625,6 +1768,9 @@ export function TwoShotWorkshop({
 
     let receivedJobId: string | null = null
     let enteredQueuedPoll = false
+    let streamCompleted = false
+    let handedOffToRecovery = false
+    let pendingJobMeta: Omit<PendingTwoShotJob, 'jobId' | 'progressMsg'> | null = null
     try {
       const castUploaded = await Promise.all(
         activeSeats.map((seat) => ensureUploadedRef(seat, castBySeat[seat]!, 'portrait'))
@@ -1695,6 +1841,12 @@ export function TwoShotWorkshop({
         seat,
         url: castUploaded[idx]!.url,
       }))
+      pendingJobMeta = {
+        summary,
+        layoutLabel,
+        aspectRatio: chosenRatio,
+        castPreviews,
+      }
 
       const recipeForGeneration = { portrait: null, costume: null, pose: null, extraImages }
       let stitchedR2Key: string | undefined
@@ -1747,6 +1899,7 @@ export function TwoShotWorkshop({
                 castPreviews,
                 progressMsg: nextMsg,
               }
+              latestPendingJobRef.current = nextPending
               patchTwoShotDraft((prev) => ({ ...prev, pendingJob: nextPending }))
               if (mountedRef.current) setPendingJob(nextPending)
             }
@@ -1754,6 +1907,7 @@ export function TwoShotWorkshop({
           },
         }
       )
+      streamCompleted = true
 
       let finalJob: GenerationHistoryItem | null = res.kind === 'done' ? res.job : null
       if (res.kind === 'queued') {
@@ -1834,6 +1988,7 @@ export function TwoShotWorkshop({
         aspectRatio: chosenRatio,
         castPreviews,
       }
+      latestPendingJobRef.current = null
       patchTwoShotDraft((prev) => ({
         ...prev,
         pendingJob: null,
@@ -1854,16 +2009,36 @@ export function TwoShotWorkshop({
       void refreshBootstrap()
     } catch (err) {
       if (controller.signal.aborted) return
-      const isClientErr = err instanceof ApiError && err.status >= 400 && err.status < 500
-      if (receivedJobId && !enteredQueuedPoll && !isClientErr) {
+      if (receivedJobId && !enteredQueuedPoll && !streamCompleted && isRecoverableStreamDisconnect(err)) {
         // SSE 流在云端已扣费立项后断流：保留 pendingJob 并交给恢复轮询接管
+        handedOffToRecovery = true
         resumedJobIdRef.current = null
+        const recoveryMsg = '网络波动，已转入后台继续同步进度…'
+        const fallbackPending: PendingTwoShotJob = {
+          jobId: receivedJobId,
+          summary: pendingJobMeta?.summary ?? '多人合影',
+          layoutLabel: pendingJobMeta?.layoutLabel ?? '单张合影',
+          aspectRatio: pendingJobMeta?.aspectRatio ?? chosenRatio,
+          castPreviews: pendingJobMeta?.castPreviews ?? [],
+          progressMsg: recoveryMsg,
+        }
+        latestPendingJobRef.current = fallbackPending
+        patchTwoShotDraft((prev) => ({
+          ...prev,
+          pendingJob: prev.pendingJob
+            ? { ...prev.pendingJob, progressMsg: recoveryMsg }
+            : fallbackPending,
+        }))
         if (mountedRef.current) {
-          setProgressMsg('网络波动，已转入后台继续同步进度…')
+          setProgressMsg(recoveryMsg)
+          setPendingJob((prev) =>
+            prev ? { ...prev, progressMsg: recoveryMsg } : fallbackPending
+          )
           toast.info('网络波动，云端任务仍在继续绘制，正在恢复进度同步')
         }
         return
       }
+      latestPendingJobRef.current = null
       patchTwoShotDraft((prev) => ({ ...prev, pendingJob: null }))
       if (mountedRef.current) {
         setPendingJob(null)
@@ -1875,7 +2050,7 @@ export function TwoShotWorkshop({
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null
-        if (mountedRef.current) {
+        if (mountedRef.current && !handedOffToRecovery) {
           setRunning(false)
           setProgressMsg('')
         }
@@ -2089,16 +2264,10 @@ export function TwoShotWorkshop({
         <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
           <EditorialTextEffect text="多人合影" stagger={0.04} />
         </h1>
-        {(running || resultJob) && (
+        {!running && resultJob && (
           <span className="ed-oval-stamp bg-card/85 text-foreground">
-            <span
-              aria-hidden="true"
-              className={cn(
-                'size-1.5 rounded-full',
-                running ? 'animate-pulse bg-[#E5A918] motion-reduce:animate-none' : 'bg-[#19857B]'
-              )}
-            />
-            <span>{running ? '生成中…' : '已完成'}</span>
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-[#19857B]" />
+            <span>已完成</span>
           </span>
         )}
       </header>
@@ -2169,7 +2338,7 @@ export function TwoShotWorkshop({
                       )}
                     >
                       <img
-                        src={char.coverUrl}
+                        src={toPrivateThumbUrl(char.coverUrl)}
                         alt={char.name}
                         loading="lazy"
                         decoding="async"
@@ -2488,11 +2657,11 @@ export function TwoShotWorkshop({
               </div>
             )}
             <BrushPickerDock
-              providers={providers}
+              providers={dockProviders}
               providersLoaded={providersLoaded}
               hideUnsupported
-              refCount={Math.max(castCount, totalRefCount)}
-              autoStitchSupported={Boolean(platform.sendStitchedSheet)}
+              refCount={effectiveRefCount}
+              autoStitchSupported={true}
               activeProviderId={activeBrush?.providerId ?? selectedProvider}
               activeProfileId={activeBrush?.profile.profileId ?? null}
               selectedProfileByProvider={selectedProfileByProvider}
@@ -2649,23 +2818,7 @@ export function TwoShotWorkshop({
             )}
 
             <div className="ed-mat relative flex flex-1 flex-col items-center justify-center overflow-hidden rounded-2xl p-4 sm:p-6">
-              {running ? (
-                <div className="flex flex-col items-center gap-3.5 py-16 text-center">
-                  <LoaderCircleIcon className="size-8 animate-spin text-[#D9381E] dark:text-[#F5C443]" />
-                  <div className="text-sm font-semibold text-foreground">
-                    {progressMsg || '正在生成多人合影…'}
-                  </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={handleCancelGenerate}
-                  className="mt-1 h-8 rounded-full px-3.5 text-xs"
-                >
-                  停止等待
-                </Button>
-              </div>
-            ) : resultJob?.imageUrl ? (
+              {!running && resultJob?.imageUrl ? (
               <div className="flex w-full flex-col items-center gap-3">
                 {resultImgBroken ? (
                   <div className="flex w-full max-w-md flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-destructive/40 bg-secondary/45 px-6 py-12 text-center">
@@ -2705,7 +2858,7 @@ export function TwoShotWorkshop({
                     />
                     <span
                       aria-hidden="true"
-                      className="absolute right-2.5 bottom-2.5 flex size-8 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                      className="absolute right-2.5 bottom-2.5 flex size-8 items-center justify-center rounded-full bg-[#161513]/75 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100"
                     >
                       <ZoomInIcon className="size-4" />
                     </span>
@@ -2740,11 +2893,11 @@ export function TwoShotWorkshop({
                 )}
               </div>
             ) : (
-              /* 安静的实时取景预览框 */
-              <div className="flex w-full flex-col items-center justify-center py-3">
+              /* 安静的实时取景预览框（生成时叠加光学扫描光带保留布局可见） */
+              <div className="flex w-full flex-col items-center justify-center gap-3 py-3">
                 <div
                   className={cn(
-                    'relative flex w-full items-center justify-center overflow-hidden rounded-2xl border border-foreground/15 bg-card/55 transition-[max-width] duration-200 dark:border-white/12 dark:bg-black/25',
+                    'relative flex w-full items-center justify-center overflow-hidden rounded-2xl border border-foreground/15 bg-card/55 transition-[max-width] duration-200 dark:border-white/12 dark:bg-[#121110]/60',
                     VIEWFINDER_ASPECT[effectiveRatio]
                   )}
                 >
@@ -2758,7 +2911,7 @@ export function TwoShotWorkshop({
                       />
                       <span
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 bg-background/45 dark:bg-black/50"
+                        className="pointer-events-none absolute inset-0 bg-background/45 dark:bg-[#121110]/60"
                       />
                     </>
                   )}
@@ -2955,7 +3108,31 @@ export function TwoShotWorkshop({
                       {sceneRef.label}
                     </span>
                   )}
+                  <OpticalScanOverlay active={running} className="z-30 rounded-2xl" />
                 </div>
+
+                {running && (
+                  <div className="flex w-full max-w-md flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-border/80 bg-card/90 px-3.5 py-2.5 backdrop-blur-xs">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className="size-2 shrink-0 animate-pulse rounded-full bg-[#E5A918] motion-reduce:animate-none"
+                      />
+                      <span className="truncate text-xs font-medium text-foreground">
+                        {progressMsg || '正在生成多人合影…'}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleCancelGenerate}
+                      className="h-7.5 shrink-0 rounded-full px-3 text-xs"
+                    >
+                      停止等待
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -3035,6 +3212,19 @@ export function TwoShotWorkshop({
                   type="button"
                   size="sm"
                   variant="outline"
+                  onClick={() => {
+                    playBrassDialTick()
+                    setSaveCharOpen(true)
+                  }}
+                  className="h-8.5 rounded-full px-3 text-xs font-medium"
+                >
+                  <ContactRoundIcon className="size-3.5 text-muted-foreground" />
+                  <span>存为演员卡</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
                   onClick={() => setPublishJob(resultJob)}
                   className="h-8.5 rounded-full px-3 text-xs font-medium"
                 >
@@ -3100,6 +3290,15 @@ export function TwoShotWorkshop({
         }}
         onSelectImage={handleSelectPickerImage}
         onRequestLogin={() => openAuthModal('login')}
+      />
+
+      <SaveToCharacterDialog
+        open={saveCharOpen && Boolean(resultJob?.imageUrl)}
+        onOpenChange={setSaveCharOpen}
+        imageUrl={resultJob?.imageUrl ?? ''}
+        defaultTitle={activeShot?.summary || resultJob?.recipeSummary || '多人合影'}
+        defaultKind="work"
+        sourceJobId={resultJob?.id ?? null}
       />
 
       <PublishToGalleryDialog

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react'
 import { ImageViewer } from '@/components/common/ImageViewer'
 import type { SourcePickerTab } from '@/components/common/ReferenceSourcePickerDialog'
+import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 import { compressReferenceBlob } from '@/services/aiGenerator'
 
 const ReferenceSourcePickerDialog = lazy(() =>
@@ -66,6 +67,7 @@ import {
   getEffectiveProfileCreditCost,
   getEffectiveStyleCatalog,
   getProfileModeCompatibility,
+  getUserEffectiveCreditCost,
   sanitizeCharacterName,
   type ImageProviderId,
   type ProviderModelPublicInfo,
@@ -202,7 +204,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
         : null)
   )
 
-  // 方式二：文字生成（固定标准流程：先出 3:4 全身角色图挑选 → 创建后可直转角色设定页）
+  // 方式二：文字生成（固定标准流程：先出 3:4 全身演员图挑选 → 创建后可直转角色设定页）
   const [textBrief, setTextBrief] = useState('')
   const [stylePreset, setStylePreset] = useState<string>('none')
   const [styleModalOpen, setStyleModalOpen] = useState(false)
@@ -221,6 +223,8 @@ export const CastForgeDialog = memo(function CastForgeDialog({
   const [zoomImage, setZoomImage] = useState<{ url: string; title: string } | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const candidatesSectionRef = useRef<HTMLDivElement | null>(null)
+  const lastScrolledCandIdRef = useRef<string | null>(null)
 
   const styleCatalog = useMemo(() => getEffectiveStyleCatalog(platform), [platform])
   const activeStyleItem = useMemo(
@@ -263,10 +267,27 @@ export const CastForgeDialog = memo(function CastForgeDialog({
   }
 
   useEffect(() => {
+    if (!open) {
+      abortRef.current?.abort()
+      abortRef.current = null
+      return
+    }
     return () => {
       abortRef.current?.abort()
+      abortRef.current = null
     }
-  }, [])
+  }, [open, user?.id])
+
+  const latestCandidateId = candidates[0]?.id ?? null
+  useEffect(() => {
+    if (!latestCandidateId) {
+      lastScrolledCandIdRef.current = null
+      return
+    }
+    if (lastScrolledCandIdRef.current === latestCandidateId) return
+    lastScrolledCandIdRef.current = latestCandidateId
+    candidatesSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }, [latestCandidateId])
 
   const availableBrushes = useMemo<BrushOption[]>(() => {
     const out: BrushOption[] = []
@@ -281,12 +302,12 @@ export const CastForgeDialog = memo(function CastForgeDialog({
           providerId: p.providerId,
           profile: m,
           resolution,
-          cost: getEffectiveProfileCreditCost(m, resolution),
+          cost: getUserEffectiveCreditCost(getEffectiveProfileCreditCost(m, resolution), user?.role),
         })
       }
     }
     return out
-  }, [providers, selectedResolutionByProfile])
+  }, [providers, selectedResolutionByProfile, user?.role])
 
   const activeBrush = useMemo(() => {
     const preferredProfileId = selectedProfileByProvider[selectedProvider]
@@ -379,11 +400,11 @@ export const CastForgeDialog = memo(function CastForgeDialog({
       return
     }
     if (!cleanName) {
-      toast.info('请输入角色名称')
+      toast.info('请输入演员名')
       return
     }
     if (!params.imageUrl) {
-      toast.info('请先选择角色图片')
+      toast.info('请先选择演员图')
       return
     }
 
@@ -431,14 +452,14 @@ export const CastForgeDialog = memo(function CastForgeDialog({
     }
     const brief = textBrief.trim()
     if (brief.length < 4) {
-      toast.info('请先描述角色的外貌、发型或穿搭（至少 4 个字）')
+      toast.info('请先描述演员的外貌、发型或穿搭（至少 4 个字）')
       return
     }
     if (!activeBrush) {
       toast.error('当前暂无支持文生图的画笔')
       return
     }
-    if (user.creditBalance < activeBrush.cost) {
+    if (activeBrush.cost > 0 && user.creditBalance < activeBrush.cost) {
       toast.error(`积分不足（需要 ${activeBrush.cost} 积分，当前 ${user.creditBalance} 积分）`)
       openAccountModal('redeem')
       return
@@ -447,7 +468,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
     setBrushPickerOpen(false)
     const controller = new AbortController()
     abortRef.current = controller
-    setGeneratingLabel('正在绘制角色图…')
+    setGeneratingLabel('正在绘制演员图…')
 
     try {
       const streamRes = await startGenerationStreamApi(
@@ -582,41 +603,21 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                 <span>新建演员卡</span>
               </DialogTitle>
 
-              <div className="ks-recess inline-flex items-center rounded-full p-0.5">
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => {
-                    playBrassDialTick()
-                    setBrushPickerOpen(false)
-                    setMode('image')
-                  }}
-                  className={cn(
-                    'h-7 cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
-                    mode === 'image'
-                      ? 'bg-card text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  从图片创建
-                </button>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => {
-                    playBrassDialTick()
-                    setMode('text')
-                  }}
-                  className={cn(
-                    'h-7 cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
-                    mode === 'text'
-                      ? 'bg-card text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  文字生成
-                </button>
-              </div>
+              <SegmentedTabs
+                items={[
+                  { id: 'image' as const, label: '从图片创建' },
+                  { id: 'text' as const, label: '文字生成' },
+                ]}
+                value={mode}
+                onChange={(next) => {
+                  if (isBusy) return
+                  if (next === 'image') setBrushPickerOpen(false)
+                  setMode(next)
+                }}
+                layoutId="cast-forge-mode-tabs"
+                ariaLabel="创建方式"
+                className={cn(isBusy && 'pointer-events-none opacity-60')}
+              />
             </div>
           </DialogHeader>
 
@@ -642,10 +643,10 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                   <button
                     type="button"
                     disabled={uploadingImage || isBusy}
-                    aria-label={protoUrl ? '查看大图' : '点击上传角色图片'}
+                    aria-label={protoUrl ? '查看大图' : '点击上传演员图'}
                     onClick={() => {
                       if (protoUrl) {
-                        setZoomImage({ url: protoUrl, title: cleanName || '角色图片' })
+                        setZoomImage({ url: protoUrl, title: cleanName || '演员图' })
                       } else {
                         fileInputRef.current?.click()
                       }
@@ -659,7 +660,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                       <>
                         <img
                           src={toPrivateThumbUrl(protoUrl)}
-                          alt="角色图片"
+                          alt="演员图"
                           className="size-full object-cover object-top"
                         />
                         <span className="absolute right-1.5 bottom-1.5 flex size-6 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity group-hover:opacity-100">
@@ -709,7 +710,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                     disabled={isBusy}
                     onChange={(e) => setName(e.target.value)}
                     maxLength={32}
-                    placeholder="角色名称，如：林雾"
+                    placeholder="演员名，如：林雾"
                     autoFocus
                     className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
                   />
@@ -766,7 +767,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                     autoFocus={candidates.length === 0}
                     onChange={(e) => setTextBrief(e.target.value)}
                     maxLength={400}
-                    placeholder="描述角色的外貌、发型、五官与穿搭…"
+                    placeholder="描述演员的外貌、发型、五官与穿搭…"
                     className="w-full resize-none rounded-2xl border border-border bg-card px-3.5 py-2.5 text-base leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-[#E5A918] focus:outline-none sm:text-xs"
                   />
 
@@ -856,8 +857,8 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                               <WandSparklesIcon className="size-4" />
                               <span>
                                 {activeBrush && activeBrush.cost > 0
-                                  ? `生成角色图 · ${activeBrush.cost} 积分`
-                                  : '生成角色图'}
+                                  ? `生成演员图 · ${activeBrush.cost} 积分`
+                                  : '生成演员图'}
                               </span>
                             </>
                           )}
@@ -867,12 +868,15 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                   />
                 </div>
 
-                {/* 生成结果挑选区（固定标准流程：3:4 角色图，最多保留 3 张对比） */}
+                {/* 生成结果挑选区（固定标准流程：3:4 演员图，最多保留 3 张对比） */}
                 {candidates.length > 0 && (
-                  <div className="space-y-3 border-t border-border/75 pt-3.5">
+                  <div
+                    ref={candidatesSectionRef}
+                    className="space-y-3 border-t border-border/75 pt-3.5"
+                  >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-foreground">
-                        选择满意的角色图（{candidates.length}/3）
+                        选择满意的演员图（{candidates.length}/3）
                       </span>
                     </div>
                     <div className="grid grid-cols-3 gap-2.5">
@@ -898,7 +902,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                             >
                               <img
                                 src={toPrivateThumbUrl(cand.imageUrl)}
-                                alt="生成的角色图"
+                                alt="生成的演员图"
                                 className="size-full object-cover object-top"
                               />
                             </button>
@@ -914,7 +918,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                                 e.stopPropagation()
                                 setZoomImage({
                                   url: cand.imageUrl,
-                                  title: cleanName || '生成的角色图',
+                                  title: cleanName || '生成的演员图',
                                 })
                               }}
                               className="absolute right-1.5 bottom-1.5 flex size-6 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white opacity-100 transition-opacity hover:bg-black/85 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
@@ -933,7 +937,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
                         disabled={isBusy}
                         onChange={(e) => setName(e.target.value)}
                         maxLength={32}
-                        placeholder="给这位角色起个名字，如：林雾"
+                        placeholder="给这位演员起个名字，如：林雾"
                         className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
                       />
                       {cleanName && (
@@ -1013,7 +1017,7 @@ export const CastForgeDialog = memo(function CastForgeDialog({
             open={pickerOpen}
             activeTab={pickerTab}
             isLoggedIn={Boolean(user)}
-            title="选择角色图片"
+            title="选择演员图"
             onSelectLocalFile={(file) => {
               void handleUploadLocalFile(file)
             }}

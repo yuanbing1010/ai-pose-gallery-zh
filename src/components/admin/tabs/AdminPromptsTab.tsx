@@ -604,7 +604,7 @@ export function AdminPromptsTab({
             <div>
               <div className="text-xs font-bold">跨画风面部自适应专属规则（当用户开启「跟随画风」时生效）</div>
               <p className="mt-0.5 text-xs text-zinc-500">
-                当工作台开启「跟随画风」且目标画风生效时，以下条款将自动替代对应的常规人物与服装规则。
+                当创作台开启「跟随画风」且目标画风生效时，以下条款将自动替代对应的常规人物与服装规则。
               </p>
             </div>
             {renderFieldGrid(adaptiveFields)}
@@ -614,7 +614,7 @@ export function AdminPromptsTab({
             <div>
               <div className="text-xs font-bold">姿势与机位随画风适配规则（当开启「姿势适配」时生效）</div>
               <p className="mt-0.5 text-xs text-zinc-500">
-                选中自拍、对镜自拍、第一人称POV、监控摄像头等强机位/手持互动画风（或用户在工作台手动开启「姿势适配」）时，以下条款将自动接管姿势与构图规则。
+                选中自拍、对镜自拍、第一人称POV、监控摄像头等强机位/手持互动画风（或用户在创作台手动开启「姿势适配」）时，以下条款将自动接管姿势与构图规则。
               </p>
             </div>
             {renderFieldGrid(adaptivePoseFields)}
@@ -1275,7 +1275,7 @@ export function AdminPromptsTab({
                                 },
                               })
                             }}
-                            className="size-8 rounded-none text-zinc-500 hover:text-destructive"
+                            className="size-8 rounded-none text-zinc-500 hover:text-red-600 dark:hover:text-red-400"
                           >
                             <Trash2Icon className="size-3.5" />
                           </Button>

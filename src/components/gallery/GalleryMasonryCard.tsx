@@ -267,7 +267,7 @@ export const GalleryMasonryCard = memo(function GalleryMasonryCard({
                   {!hasPublicRecipeSlots(item) && item.imageUrl && (
                     <button
                       type="button"
-                      title="以此成品图作为底图继续转绘"
+                      title="以此成品图作为参考图继续转绘"
                       onClick={() => onRemix(item, { useArtworkAsReference: true })}
                       className="group hidden h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/22 bg-[#121110]/82 pr-2 pl-2.5 text-xs font-semibold whitespace-nowrap text-[#f7f4ec] shadow-sm transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#121110]/94 active:scale-[0.96] @[210px]/card:inline-flex"
                     >

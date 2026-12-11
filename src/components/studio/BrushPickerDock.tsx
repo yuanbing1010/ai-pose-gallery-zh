@@ -408,7 +408,7 @@ export function BrushPickerDock({
                 <Suspense
                   fallback={
                     <div className="flex h-44 items-center justify-center gap-2 text-xs text-muted-foreground">
-                      <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                      <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#F5C443]" />
                       <span>加载画笔面板…</span>
                     </div>
                   }

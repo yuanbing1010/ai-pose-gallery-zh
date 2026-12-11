@@ -373,7 +373,7 @@ export function AdminQueueTab({
                 <tr>
                   <th className="px-3.5 py-2.5">队位</th>
                   <th className="px-3.5 py-2.5">用户 / 入队时间</th>
-                  <th className="px-3.5 py-2.5">画师 / 画笔档位</th>
+                  <th className="px-3.5 py-2.5">模型 / 画笔档位</th>
                   <th className="px-3.5 py-2.5">等待原因</th>
                   <th className="px-3.5 py-2.5">已等待</th>
                   <th className="px-3.5 py-2.5">积分</th>
@@ -465,7 +465,7 @@ export function AdminQueueTab({
               <thead className="border-b border-zinc-200 bg-zinc-50 text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
                 <tr>
                   <th className="px-3.5 py-2.5">用户 / 启动时间</th>
-                  <th className="px-3.5 py-2.5">画师 / 画笔档位</th>
+                  <th className="px-3.5 py-2.5">模型 / 画笔档位</th>
                   <th className="px-3.5 py-2.5">当前执行阶段</th>
                   <th className="px-3.5 py-2.5">执行耗时</th>
                   <th className="px-3.5 py-2.5">积分</th>
@@ -709,7 +709,7 @@ export function AdminQueueTab({
                 <table className="w-full text-left font-mono text-xs">
                   <thead className="border-b border-zinc-200 bg-zinc-50 text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
                     <tr>
-                      <th className="px-3.5 py-2">画师</th>
+                      <th className="px-3.5 py-2">模型</th>
                       <th className="px-3.5 py-2">画笔档位</th>
                       <th className="px-3.5 py-2">执行中 / 排队</th>
                       <th className="px-3.5 py-2">当前生效上限</th>

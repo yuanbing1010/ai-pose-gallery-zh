@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
-import { motion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import {
   ActivityIcon,
   CalendarCheck2Icon,
@@ -29,7 +29,7 @@ import {
   fetchDailyCheckinStatusApi,
   fetchLedgerApi,
 } from '@/lib/apiClient'
-import { MOTION_SPRING_CRISP, prefersReducedMotionNow } from '@/lib/motionTokens'
+import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import {
   clearAutoSaveDirectory,
   getAutoSaveState,
@@ -67,6 +67,7 @@ function formatTime(ts: number): string {
 }
 
 export function AccountModal() {
+  const prefersReduced = useReducedMotion()
   const { user, wechatLogin, platform, accountModalOpen, accountModalTab, totalSucceededCount } =
     useStudioShallow((s) => ({
       user: s.user,
@@ -357,7 +358,7 @@ export function AccountModal() {
         }
       }}
     >
-      <DialogContent className="max-h-[90dvh] w-[95vw] max-w-xl overflow-y-auto rounded-2xl p-4 sm:max-w-xl sm:p-5">
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-xl overflow-y-auto rounded-2xl p-4 sm:max-w-xl sm:p-5">
         {user ? (
         <>
         <DialogHeader className="space-y-1">
@@ -386,7 +387,7 @@ export function AccountModal() {
                 </span>
               )}
             </DialogTitle>
-            <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#E5A918]/40 bg-[#E5A918]/12 px-3 py-1 font-mono text-xs font-bold text-[#855B00] dark:text-[#E5A918]">
+            <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#E5A918]/40 bg-[#E5A918]/12 px-3 py-1 font-mono text-xs font-bold text-[#855B00] dark:text-[#F5C443]">
               <CoinsIcon className="size-3.5" />
               <span>{user.creditBalance.toLocaleString('zh-CN')} 积分</span>
             </div>
@@ -415,14 +416,14 @@ export function AccountModal() {
                   openAccountModal(t.id)
                 }}
                 className={cn(
-                  'relative flex h-9 items-center justify-center gap-1 rounded-lg px-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:h-8 sm:px-2',
+                  'relative flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg px-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:h-8 sm:px-2',
                   active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
                 )}
               >
                 {active && (
                   <motion.span
                     layoutId="account-modal-tab-pill"
-                    transition={prefersReducedMotionNow() ? { duration: 0 } : MOTION_SPRING_CRISP}
+                    transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
                     className="ks-paper-keycap pointer-events-none absolute inset-0 rounded-lg bg-card dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/35"
                   />
                 )}
@@ -474,7 +475,7 @@ export function AccountModal() {
                 <button
                   type="button"
                   onClick={() => openAccountModal('redeem')}
-                  className="mt-2 text-xs font-semibold text-[#B82914] hover:underline dark:text-[#FF7A59]"
+                  className="mt-2 cursor-pointer text-xs font-semibold text-[#C42F16] hover:underline dark:text-[#FF7A63]"
                 >
                   使用兑换码充值 →
                 </button>
@@ -502,7 +503,7 @@ export function AccountModal() {
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-foreground">
-                    <CalendarCheck2Icon className="size-4 text-[#E5A918]" />
+                    <CalendarCheck2Icon className="size-4 text-[#855B00] dark:text-[#F5C443]" />
                     <span>每日签到</span>
                     {checkinStatus && checkinStatus.streakDays > 0 && (
                       <span className="rounded-full bg-[#E5A918]/15 px-2 py-0.5 font-mono text-xs font-semibold text-[#855B00] dark:text-[#F5C443]">
@@ -587,7 +588,7 @@ export function AccountModal() {
                             isDone
                               ? 'border-[#E5A918]/45 bg-[#E5A918]/12 text-[#855B00] dark:border-[#E5A918]/40 dark:bg-[#E5A918]/15 dark:text-[#F5C443]'
                               : isTodayPending
-                                ? 'border-[#B82914]/50 bg-[#B82914]/[0.07] text-foreground dark:border-[#FF7A59]/50 dark:bg-[#FF7A59]/10'
+                                ? 'border-[#C42F16]/50 bg-[#C42F16]/[0.07] text-foreground dark:border-[#FF7A63]/50 dark:bg-[#FF7A63]/10'
                                 : 'border-border/70 bg-card/70 text-muted-foreground'
                           )}
                         >
@@ -712,7 +713,7 @@ export function AccountModal() {
                 <button
                   type="button"
                   onClick={() => openAccountModal('security')}
-                  className="shrink-0 font-semibold text-[#059449] hover:underline dark:text-[#34D399]"
+                  className="shrink-0 cursor-pointer font-semibold text-[#059449] hover:underline dark:text-[#34D399]"
                 >
                   {user.wechatBound ? '设置密码 →' : '立即绑定 →'}
                 </button>
@@ -776,7 +777,14 @@ export function AccountModal() {
                   disabled={redeeming}
                   className="skin-accent-btn h-10 shrink-0 rounded-xl border-0 px-5 text-xs font-bold text-white"
                 >
-                  {redeeming ? <LoaderCircleIcon className="size-4 animate-spin" /> : '立即兑换'}
+                  {redeeming ? (
+                    <>
+                      <LoaderCircleIcon className="size-4 animate-spin" />
+                      <span>兑换中…</span>
+                    </>
+                  ) : (
+                    '立即兑换'
+                  )}
                 </Button>
               </div>
             </div>
@@ -870,7 +878,7 @@ export function AccountModal() {
             ) : ledger.length === 0 ? (
               <div className="py-8 text-center text-xs text-muted-foreground">暂无积分变动记录</div>
             ) : (
-              <div className="max-h-72 divide-y divide-border overflow-y-auto rounded-xl border border-border">
+              <div className="divide-y divide-border rounded-xl border border-border sm:max-h-72 sm:overflow-y-auto">
                 {ledger.map((item) => (
                   <div key={item.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
                     <div className="min-w-0">
@@ -891,7 +899,7 @@ export function AccountModal() {
                         'shrink-0 font-mono text-sm font-bold tabular-nums',
                         item.delta >= 0
                           ? 'text-[#116E65] dark:text-[#4FD1C5]'
-                          : 'text-[#B82914] dark:text-[#FF7A59]'
+                          : 'text-[#C42F16] dark:text-[#FF7A63]'
                       )}
                     >
                       {item.delta >= 0

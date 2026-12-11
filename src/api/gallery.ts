@@ -63,7 +63,20 @@ export function buildPoseGroups(items: PoseItem[]): { items: PoseItem[]; groups:
   return { items, groups, lines }
 }
 
-const GALLERY_DATA_VERSION = '20261123'
+const GALLERY_DATA_VERSION = '20261211-sfw'
+
+let gallerySfwMode = true
+
+export function getGallerySfwMode(): boolean {
+  return gallerySfwMode
+}
+
+/** 同步全局 SFW 过滤开关；返回是否发生了实际状态变化 */
+export function setGallerySfwMode(enabled: boolean): boolean {
+  if (gallerySfwMode === enabled) return false
+  gallerySfwMode = enabled
+  return true
+}
 
 interface CachedOverlayLoader<T extends { synced?: boolean }> {
   fetch: () => Promise<T | null>
@@ -141,6 +154,20 @@ export const homePreviewQuery = queryOptions({
   },
 })
 
+/** 完整未过滤的姿势库（仅后台内容脱敏审计使用） */
+export const allPosesQuery = queryOptions({
+  queryKey: ['gallery', 'poses-all', GALLERY_DATA_VERSION],
+  staleTime: Infinity,
+  queryFn: async () => {
+    const [giaPoses, materialCards] = await Promise.all([
+      fetchStaticJson<PoseItem[]>('/data/pose-zh.json'),
+      materialCardsOverlay.fetch(),
+    ])
+    const communityPoses = Array.isArray(materialCards?.poses) ? materialCards.poses : []
+    return buildPoseGroups([...giaPoses, ...communityPoses])
+  },
+})
+
 export const posesQuery = queryOptions({
   queryKey: ['gallery', 'poses', GALLERY_DATA_VERSION],
   staleTime: Infinity,
@@ -150,7 +177,9 @@ export const posesQuery = queryOptions({
       materialCardsOverlay.fetch(),
     ])
     const communityPoses = Array.isArray(materialCards?.poses) ? materialCards.poses : []
-    return buildPoseGroups([...giaPoses, ...communityPoses])
+    const combined = [...giaPoses, ...communityPoses]
+    const visible = gallerySfwMode ? combined.filter((item) => !item.nsfw) : combined
+    return buildPoseGroups(visible)
   },
 })
 
@@ -166,7 +195,8 @@ export const costumesQuery = queryOptions({
       materialCardsOverlay.fetch(),
     ])
     const communityCostumes = Array.isArray(materialCards?.costumes) ? materialCards.costumes : []
-    return [...giaReal, ...charadb, ...giaAnime, ...shisei, ...communityCostumes]
+    const combined = [...giaReal, ...charadb, ...giaAnime, ...shisei, ...communityCostumes]
+    return gallerySfwMode ? combined.filter((item) => !item.nsfw) : combined
   },
 })
 

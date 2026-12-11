@@ -82,6 +82,7 @@ ssh -o ConnectTimeout=8 -o BatchMode=yes gcp-tokyo "hostname && sudo docker ps"
 | 部署目录 | `/opt/dreamina-bridge` |
 | Docker 容器 | `dreamina-bridge`（监听 `127.0.0.1:8790->8790/tcp`） |
 | 反向代理与域名 | `/etc/nginx/sites-available/dreamina.geminirun.com`（`https://dreamina.geminirun.com`） |
+| 能力与持久化 | 生图走 Chromium CDP（`/data/profile`）；生视频（`/v1/videos/generations`、`/v1/videos/download`）走容器内置官方 `dreamina-canvas` CLI（OAuth 凭据持久化在 `/data/cli-home`） |
 
 ### 与本站 (`ai-pose-gallery-zh`) 的对接位置
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
   CheckIcon,
+  ExternalLinkIcon,
   LoaderCircleIcon,
   MegaphoneIcon,
   MessageSquareIcon,
@@ -229,34 +230,42 @@ export function AdminCommunityTab({
         title="公告与用户反馈"
         description="发布前台系统更新与服务公告（服务公告将同步展示于 /status），并集中回复用户提交的建议与问题反馈。"
         actions={
-          <div className="flex items-center gap-1 border border-zinc-300 p-0.5 dark:border-zinc-700">
-            <button
-              type="button"
-              onClick={() => setSubTab('announcements')}
-              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors ${
-                subTab === 'announcements'
-                  ? 'bg-zinc-950 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                  : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100'
-              }`}
-            >
-              <MegaphoneIcon className="size-3.5" />
-              <span>公告管理 ({announcements.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('feedback')}
-              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors ${
-                subTab === 'feedback'
-                  ? 'bg-zinc-950 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                  : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100'
-              }`}
-            >
-              <MessageSquareIcon className="size-3.5" />
-              <span>
-                用户反馈 ({feedbackList.length}
-                {openFeedbackCount > 0 ? ` · ${openFeedbackCount} 待处理` : ''})
-              </span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
+              <button
+                type="button"
+                onClick={() => setSubTab('announcements')}
+                className={`inline-flex h-8 cursor-pointer items-center gap-1.5 border-r border-zinc-200 px-3 text-xs transition-colors dark:border-zinc-800 ${
+                  subTab === 'announcements'
+                    ? 'bg-zinc-950 font-bold text-white dark:bg-zinc-100 dark:text-zinc-950'
+                    : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100'
+                }`}
+              >
+                <MegaphoneIcon className="size-3.5" />
+                <span>公告管理 ({announcements.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('feedback')}
+                className={`inline-flex h-8 cursor-pointer items-center gap-1.5 px-3 text-xs transition-colors ${
+                  subTab === 'feedback'
+                    ? 'bg-zinc-950 font-bold text-white dark:bg-zinc-100 dark:text-zinc-950'
+                    : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100'
+                }`}
+              >
+                <MessageSquareIcon className="size-3.5" />
+                <span>
+                  用户反馈 ({feedbackList.length}
+                  {openFeedbackCount > 0 ? ` · ${openFeedbackCount} 待处理` : ''})
+                </span>
+              </button>
+            </div>
+            <Button type="button" variant="outline" size="sm" asChild className={ADMIN_BTN_CLS}>
+              <a href="/status" target="_blank" rel="noreferrer">
+                <ExternalLinkIcon className="size-3.5" />
+                <span>查看服务状态</span>
+              </a>
+            </Button>
           </div>
         }
       />
@@ -266,6 +275,17 @@ export function AdminCommunityTab({
           <AdminPanel
             title="发布新公告"
             subtitle="「系统更新」展示在通知中心；「服务公告」会同时出现在通知中心和公开 /status 页面。"
+            headerRight={
+              <a
+                href="/status"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-zinc-600 underline underline-offset-2 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100"
+              >
+                <span>查看服务状态</span>
+                <ExternalLinkIcon className="size-3" />
+              </a>
+            }
           >
             <form onSubmit={handleCreateAnnouncement} className="space-y-4">
               <div className="grid gap-4 sm:grid-cols-3">

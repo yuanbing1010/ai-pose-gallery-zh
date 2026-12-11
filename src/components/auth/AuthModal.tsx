@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { motion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import { EyeIcon, EyeOffIcon, KeyRoundIcon, LoaderCircleIcon, SparklesIcon, UserPlusIcon } from 'lucide-react'
 import { BrandMark } from '@/components/common/BrandMark'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { MOTION_SPRING_CRISP, prefersReducedMotionNow } from '@/lib/motionTokens'
+import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { toast } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
@@ -24,6 +24,7 @@ export function AuthModal() {
     })
   )
   const { openAuthModal, closeAuthModal, login, register } = useStudioActions()
+  const prefersReduced = useReducedMotion()
 
   const [account, setAccount] = useState('')
   const [username, setUsername] = useState('')
@@ -157,7 +158,7 @@ export function AuthModal() {
 
   return (
     <Dialog open={authModalOpen} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-h-[90dvh] w-[95vw] max-w-md overflow-y-auto rounded-2xl p-5 sm:p-6">
+      <DialogContent className="max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-md overflow-y-auto rounded-2xl p-5 sm:max-w-md sm:p-6">
         <DialogHeader className="space-y-1.5 pr-8">
           <div className="flex items-center gap-2.5">
             <BrandMark />
@@ -179,7 +180,7 @@ export function AuthModal() {
               aria-selected={effectiveTab === 'login'}
               onClick={() => switchTab('login')}
               className={cn(
-                'relative flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors sm:h-8',
+                'relative flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors sm:h-8',
                 effectiveTab === 'login'
                   ? 'text-foreground'
                   : 'text-muted-foreground hover:text-foreground'
@@ -188,7 +189,7 @@ export function AuthModal() {
               {effectiveTab === 'login' && (
                 <motion.span
                   layoutId="auth-modal-tab-pill"
-                  transition={prefersReducedMotionNow() ? { duration: 0 } : MOTION_SPRING_CRISP}
+                  transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
                   className="ks-paper-keycap pointer-events-none absolute inset-0 rounded-lg bg-card dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/35"
                 />
               )}
@@ -201,7 +202,7 @@ export function AuthModal() {
               aria-selected={effectiveTab === 'register'}
               onClick={() => switchTab('register')}
               className={cn(
-                'relative flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors sm:h-8',
+                'relative flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors sm:h-8',
                 effectiveTab === 'register'
                   ? 'text-foreground'
                   : 'text-muted-foreground hover:text-foreground'
@@ -210,7 +211,7 @@ export function AuthModal() {
               {effectiveTab === 'register' && (
                 <motion.span
                   layoutId="auth-modal-tab-pill"
-                  transition={prefersReducedMotionNow() ? { duration: 0 } : MOTION_SPRING_CRISP}
+                  transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
                   className="ks-paper-keycap pointer-events-none absolute inset-0 rounded-lg bg-card dark:bg-[#2A2722] dark:ring-1 dark:ring-[#E5A918]/35"
                 />
               )}
@@ -305,7 +306,7 @@ export function AuthModal() {
                     type="button"
                     aria-label={showPassword ? '隐藏密码' : '显示密码'}
                     onClick={() => setShowPassword((v) => !v)}
-                    className="absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground"
+                    className="absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground"
                   >
                     {showPassword ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
                   </button>
@@ -481,7 +482,7 @@ export function AuthModal() {
                       type="button"
                       aria-label={showPassword ? '隐藏密码' : '显示密码'}
                       onClick={() => setShowPassword((v) => !v)}
-                      className="absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground"
+                      className="absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground"
                     >
                       {showPassword ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
                     </button>
@@ -509,7 +510,7 @@ export function AuthModal() {
                       type="button"
                       aria-label={showConfirmPassword ? '隐藏确认密码' : '显示确认密码'}
                       onClick={() => setShowConfirmPassword((v) => !v)}
-                      className="absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground"
+                      className="absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:text-foreground"
                     >
                       {showConfirmPassword ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
                     </button>

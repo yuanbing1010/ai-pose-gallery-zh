@@ -160,6 +160,7 @@ export function AdminAccessTab({
         firstCastRewardCredits: platformCfg.firstCastRewardCredits ?? 50,
         maintenanceMode: Boolean(platformCfg.maintenanceMode),
         maintenanceMessage: platformCfg.maintenanceMessage ?? '',
+        sfwMode: platformCfg.sfwMode !== false,
       })
       setPlatformCfg(res.platform)
       setSavedPlatformJson(JSON.stringify(res.platform))
@@ -288,6 +289,23 @@ export function AdminAccessTab({
                 checked={Boolean(platformCfg.maintenanceMode)}
                 onCheckedChange={(v) =>
                   setPlatformCfg({ ...platformCfg, maintenanceMode: v })
+                }
+              />
+            </div>
+          </AdminField>
+
+          <AdminField label="全站安全模式（SFW，默认隐藏 NSFW 内容且不对前端开放开关）">
+            <div className="flex h-8 items-center justify-between border border-zinc-200 px-3 dark:border-zinc-800">
+              <span className="text-xs text-zinc-600 dark:text-zinc-400">
+                {platformCfg.sfwMode !== false
+                  ? '已开启（画廊 / 姿势库 / 服装库隐藏 NSFW 标记图）'
+                  : '已关闭（前台展示含 NSFW 完整图库）'}
+              </span>
+              <Switch
+                className="rounded-none"
+                checked={platformCfg.sfwMode !== false}
+                onCheckedChange={(v) =>
+                  setPlatformCfg({ ...platformCfg, sfwMode: v })
                 }
               />
             </div>

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { ANGLES } from '@/api/gallery'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { cn } from '@/lib/utils'
 
 export type PoseSourceFilter = string
@@ -34,6 +35,7 @@ export interface PoseFilterModalProps {
   categoryOptions: Array<{ label: string; count: number }>
   angleCounts: Record<string, number>
   resultCount: number
+  hasSearchQuery?: boolean
   onReset: () => void
 }
 
@@ -62,6 +64,7 @@ export function PoseFilterModal({
   categoryOptions,
   angleCounts,
   resultCount,
+  hasSearchQuery = false,
   onReset,
 }: PoseFilterModalProps) {
   const prefersReduced = useReducedMotion()
@@ -97,7 +100,7 @@ export function PoseFilterModal({
   const showAngle = (section === 'all' || section === 'angle') && filteredAngles.length > 0
 
   const hasActiveFilters = Boolean(
-    line || sourceFilter !== 'all' || category !== 'all' || angle
+    line || sourceFilter !== 'all' || category !== 'all' || angle || hasSearchQuery
   )
   const activeBySection: Partial<Record<SectionKey, boolean>> = {
     line: Boolean(line),
@@ -107,11 +110,20 @@ export function PoseFilterModal({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) setFilterSearch(''); onOpenChange(next) }}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          setFilterSearch('')
+          setSection('all')
+        }
+        onOpenChange(next)
+      }}
+    >
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
-        className="w-[94vw] max-w-[680px] gap-0 overflow-hidden rounded-[22px] border border-border bg-popover p-0 text-popover-foreground shadow-[0_24px_70px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.7)] sm:max-w-[680px]"
+        className="w-[calc(100%-1.5rem)] max-w-[680px] gap-0 overflow-hidden rounded-[22px] border border-border bg-popover p-0 text-popover-foreground shadow-[0_24px_70px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.7)] sm:max-w-[680px]"
       >
         <DialogTitle className="sr-only">筛选姿势库</DialogTitle>
 
@@ -165,7 +177,7 @@ export function PoseFilterModal({
                   {active && (
                     <motion.span
                       layoutId="pose-filter-rail"
-                      transition={prefersReduced ? { duration: 0 } : { type: 'spring', stiffness: 460, damping: 34 }}
+                      transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
                       className="absolute inset-0 rounded-[10px] bg-muted"
                     />
                   )}
@@ -213,7 +225,7 @@ export function PoseFilterModal({
                         </span>
                       </span>
                       <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                        {totalCount}
+                        {totalCount.toLocaleString('zh-CN')}
                       </span>
                     </button>
                   )}
@@ -244,7 +256,7 @@ export function PoseFilterModal({
                           </span>
                         </span>
                         <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                          {l.count}
+                          {l.count.toLocaleString('zh-CN')}
                         </span>
                       </button>
                     )
@@ -286,7 +298,7 @@ export function PoseFilterModal({
                           </span>
                         </span>
                         <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                          {s.count}
+                          {s.count.toLocaleString('zh-CN')}
                         </span>
                       </button>
                     )
@@ -353,7 +365,7 @@ export function PoseFilterModal({
                           </span>
                         </span>
                         <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                          {c.count}
+                          {c.count.toLocaleString('zh-CN')}
                         </span>
                       </button>
                     )
@@ -420,7 +432,7 @@ export function PoseFilterModal({
                           </span>
                         </span>
                         <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                          {angleCounts[a] || 0}
+                          {(angleCounts[a] || 0).toLocaleString('zh-CN')}
                         </span>
                       </button>
                     )
@@ -451,7 +463,6 @@ export function PoseFilterModal({
           </button>
           <button
             type="button"
-            aria-label="关闭筛选弹窗"
             onClick={() => onOpenChange(false)}
             className="h-9 cursor-pointer rounded-full bg-primary px-5 text-xs font-semibold text-primary-foreground transition-[transform,scale,translate,opacity] duration-150 hover:opacity-90 active:scale-[0.97]"
           >

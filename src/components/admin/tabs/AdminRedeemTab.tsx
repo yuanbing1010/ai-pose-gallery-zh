@@ -67,7 +67,7 @@ export function AdminRedeemTab({
   const [newCodeCredits, setNewCodeCredits] = useState('50')
   const [newCodeMaxUses, setNewCodeMaxUses] = useState('1')
   const [newCodeDays, setNewCodeDays] = useState('30')
-  const [newCodePrefix, setNewCodePrefix] = useState('POSE')
+  const [newCodePrefix, setNewCodePrefix] = useState('CAST')
   const [newCodeNote, setNewCodeNote] = useState('')
   const [creatingCodes, setCreatingCodes] = useState(false)
   const [renderedAt, setRenderedAt] = useState(() => Date.now())
@@ -144,7 +144,7 @@ export function AdminRedeemTab({
         credits,
         maxUses,
         expiresDays,
-        prefix: newCodePrefix.trim() || 'POSE',
+        prefix: newCodePrefix.trim() || 'CAST',
         note: newCodeNote.trim(),
       })
       setNewCodeNote('')

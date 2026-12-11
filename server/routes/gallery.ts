@@ -17,10 +17,12 @@ import {
   type GalleryItemSourceType,
   type GallerySortOrder,
   type GenerationSnapshot,
+  type PlatformConfig,
   type PoseItem,
+  type PublicUser,
   type RawPostBundle,
 } from '../../shared/studio'
-import type { JobRow } from '../db'
+import { getPlatformConfig, type JobRow } from '../db'
 import { lookupCreatorParserRule, parseRawPostWithVisionAi } from '../galleryAiParser'
 import {
   buildGalleryCategoryFilterSql,
@@ -28,6 +30,7 @@ import {
   buildSanitizedPublicRecipe,
   cleanTweetTextToPrompt,
   deleteGalleryReferenceImagesFromR2,
+  detectGalleryNsfwFromText,
   fetchXTweetPreview,
   findGalleryItemByImageSha256,
   inferAspectRatioFromDims,
@@ -56,126 +59,6 @@ import type { AppEnv } from '../types'
  * 无需会话查询的公共只读画廊资源路由（挂载于 withSession 之前，便于边缘缓存）
  */
 export const galleryRoutes = new Hono<AppEnv>()
-
-/** 公共社区/创作者同步的姿势卡与服装卡（路由分流至 /poses 与 /costumes，附来源创作者与原帖链接） */
-galleryRoutes.get('/material-cards', async (c) => {
-  const res = await c.env.DB.prepare(
-    `SELECT * FROM gallery_items
-     WHERE status = 'published'
-       AND asset_target IN ('pose', 'costume')
-       AND image_r2_key != ''
-     ORDER BY published_at DESC, created_at DESC
-     LIMIT 1000`
-  ).all<GalleryItemRow>()
-
-  const poses: PoseItem[] = []
-  const costumes: CostumeItem[] = []
-
-  for (const row of res.results || []) {
-    const mediaUrl = toGalleryMediaUrl(row.image_r2_key)
-    const thumbUrl = toGalleryThumbUrl(row.image_r2_key)
-    if (!mediaUrl) continue
-    const handle = (row.x_author_handle || '').replace(/^@+/, '').trim()
-    const displayName = (row.x_author_name || row.author_name || '').trim()
-    const authorLabel =
-      row.source_platform === 'linux_do'
-        ? `Linux.do · ${displayName || handle || '创作者'}`
-        : row.source_platform === 'x' || (!row.source_platform && handle)
-          ? handle
-            ? `X · @${handle}`
-            : `X · ${displayName || '创作者'}`
-          : displayName || handle || '公开作品站'
-    const postUrl = row.external_url || row.x_tweet_url || undefined
-    const sourceHomeUrl =
-      row.source_platform === 'x' && handle ? `https://x.com/${handle}` : postUrl
-    const title = (row.title || '').trim()
-
-    if (row.asset_target === 'pose') {
-      const poseName = title || '姿势参考卡'
-      let rawTags: string[] = []
-      try {
-        const parsedTags = JSON.parse(row.tags_json || '[]')
-        if (Array.isArray(parsedTags)) {
-          rawTags = parsedTags.filter((t): t is string => typeof t === 'string')
-        }
-      } catch {
-        rawTags = []
-      }
-      const cat = normalizePoseMaterialCategory(row.category, `${poseName} ${row.prompt_text || ''}`)
-      const explicitSystem = rawTags
-        .find((t) => t.startsWith('system:'))
-        ?.slice('system:'.length)
-      const system = resolvePoseMaterialSystem(
-        cat,
-        explicitSystem,
-        `${poseName} ${row.prompt_text || ''}`
-      )
-      poses.push({
-        id: `xpose_${row.id}`,
-        source: 'x-community',
-        体系: system,
-        姿势编号: row.id.slice(0, 8),
-        分类: cat,
-        姿势名称: poseName,
-        角度: '正面',
-        缩略图: thumbUrl,
-        原图: mediaUrl,
-        来源: authorLabel,
-        来源地址: sourceHomeUrl,
-        原帖地址: postUrl,
-        描述:
-          row.prompt_source === 'ai_inferred' ? undefined : (row.prompt_text || '').trim() || undefined,
-        检索: `${poseName} ${cat} ${system} ${authorLabel} ${row.prompt_text || ''}`.toLowerCase(),
-      })
-    } else if (row.asset_target === 'costume') {
-      const costumeName = title || '服装参考卡'
-      const cat = normalizeCostumeMaterialCategory(row.category, `${costumeName} ${row.prompt_text || ''}`)
-      let rawTags: string[] = []
-      try {
-        const parsedTags = JSON.parse(row.tags_json || '[]')
-        if (Array.isArray(parsedTags)) {
-          rawTags = parsedTags.filter((t): t is string => typeof t === 'string')
-        }
-      } catch {
-        rawTags = []
-      }
-      const isAnime = rawTags.includes('style:anime')
-        ? true
-        : rawTags.includes('style:realistic')
-          ? false
-          : /(?:二次元插画|动漫插画|动漫立绘|角色立绘|角色设计参考卡|漫画风|赛璐璐|手绘插画|anime\s*(?:style|art|illustration|character\s*sheet)|cel[- ]?shaded|2d\s*illustration)/i.test(
-              `${costumeName} ${row.prompt_text || ''}`
-            )
-      const publicTags = [
-        cat,
-        authorLabel,
-        ...rawTags.filter((t) => !/^(?:style|grid):/i.test(t)),
-      ].filter(Boolean)
-      costumes.push({
-        id: `xcostume_${row.id}`,
-        source: 'x-community',
-        一级分类: isAnime ? '二次元' : '现实',
-        分类: cat,
-        服装名称: costumeName,
-        标签: [...new Set(publicTags)],
-        关键词: `${costumeName} ${cat} ${authorLabel}`,
-        缩略图: thumbUrl,
-        预览图: thumbUrl,
-        原图: mediaUrl,
-        来源: authorLabel,
-        来源地址: sourceHomeUrl,
-        原帖地址: postUrl,
-        描述:
-          row.prompt_source === 'ai_inferred' ? undefined : (row.prompt_text || '').trim() || undefined,
-        检索: `${costumeName} ${cat} ${authorLabel} ${row.prompt_text || ''}`.toLowerCase(),
-      })
-    }
-  }
-
-  c.header('Cache-Control', 'public, max-age=120')
-  c.header('X-Content-Type-Options', 'nosniff')
-  return c.json({ synced: true, poses, costumes })
-})
 
 galleryRoutes.get('/media/:filename', async (c) => {
   const filename = c.req.param('filename') || ''
@@ -255,6 +138,136 @@ galleryRoutes.get('/thumb/:filename', async (c) => {
  */
 export const promptGalleryRoutes = new Hono<AppEnv>()
 
+function shouldFilterSfwForUser(platform: PlatformConfig, user?: PublicUser | null): boolean {
+  return platform.sfwMode !== false && !user?.allowNsfw
+}
+
+/** 公共社区/创作者同步的姿势卡与服装卡（路由分流至 /poses 与 /costumes，按站点与用户 NSFW 权限过滤） */
+promptGalleryRoutes.get('/material-cards', async (c) => {
+  const user = c.get('user')
+  const platform = await getPlatformConfig(c.env.DB)
+  const sfwOnly = shouldFilterSfwForUser(platform, user)
+  const res = await c.env.DB.prepare(
+    `SELECT * FROM gallery_items
+     WHERE status = 'published'
+       AND asset_target IN ('pose', 'costume')
+       AND image_r2_key != ''
+       ${sfwOnly ? 'AND is_nsfw = 0' : ''}
+     ORDER BY published_at DESC, created_at DESC
+     LIMIT 1000`
+  ).all<GalleryItemRow>()
+
+  const poses: PoseItem[] = []
+  const costumes: CostumeItem[] = []
+
+  for (const row of res.results || []) {
+    const mediaUrl = toGalleryMediaUrl(row.image_r2_key)
+    const thumbUrl = toGalleryThumbUrl(row.image_r2_key)
+    if (!mediaUrl) continue
+    const handle = (row.x_author_handle || '').replace(/^@+/, '').trim()
+    const displayName = (row.x_author_name || row.author_name || '').trim()
+    const authorLabel =
+      row.source_platform === 'linux_do'
+        ? `Linux.do · ${displayName || handle || '创作者'}`
+        : row.source_platform === 'x' || (!row.source_platform && handle)
+          ? handle
+            ? `X · @${handle}`
+            : `X · ${displayName || '创作者'}`
+          : displayName || handle || '公开作品站'
+    const postUrl = row.external_url || row.x_tweet_url || undefined
+    const sourceHomeUrl =
+      row.source_platform === 'x' && handle ? `https://x.com/${handle}` : postUrl
+    const title = (row.title || '').trim()
+
+    if (row.asset_target === 'pose') {
+      const poseName = title || '姿势参考卡'
+      let rawTags: string[] = []
+      try {
+        const parsedTags = JSON.parse(row.tags_json || '[]')
+        if (Array.isArray(parsedTags)) {
+          rawTags = parsedTags.filter((t): t is string => typeof t === 'string')
+        }
+      } catch {
+        rawTags = []
+      }
+      const cat = normalizePoseMaterialCategory(row.category, `${poseName} ${row.prompt_text || ''}`)
+      const explicitSystem = rawTags
+        .find((t) => t.startsWith('system:'))
+        ?.slice('system:'.length)
+      const system = resolvePoseMaterialSystem(
+        cat,
+        explicitSystem,
+        `${poseName} ${row.prompt_text || ''}`
+      )
+      poses.push({
+        id: `xpose_${row.id}`,
+        source: 'x-community',
+        nsfw: row.is_nsfw === 1 ? true : undefined,
+        体系: system,
+        姿势编号: row.id.slice(0, 8),
+        分类: cat,
+        姿势名称: poseName,
+        角度: '正面',
+        缩略图: thumbUrl,
+        原图: mediaUrl,
+        来源: authorLabel,
+        来源地址: sourceHomeUrl,
+        原帖地址: postUrl,
+        描述:
+          row.prompt_source === 'ai_inferred' ? undefined : (row.prompt_text || '').trim() || undefined,
+        检索: `${poseName} ${cat} ${system} ${authorLabel} ${row.prompt_text || ''}`.toLowerCase(),
+      })
+    } else if (row.asset_target === 'costume') {
+      const costumeName = title || '服装参考卡'
+      const cat = normalizeCostumeMaterialCategory(row.category, `${costumeName} ${row.prompt_text || ''}`)
+      let rawTags: string[] = []
+      try {
+        const parsedTags = JSON.parse(row.tags_json || '[]')
+        if (Array.isArray(parsedTags)) {
+          rawTags = parsedTags.filter((t): t is string => typeof t === 'string')
+        }
+      } catch {
+        rawTags = []
+      }
+      const isAnime = rawTags.includes('style:anime')
+        ? true
+        : rawTags.includes('style:realistic')
+          ? false
+          : /(?:二次元插画|动漫插画|动漫立绘|角色立绘|角色设计参考卡|漫画风|赛璐璐|手绘插画|anime\s*(?:style|art|illustration|character\s*sheet)|cel[- ]?shaded|2d\s*illustration)/i.test(
+              `${costumeName} ${row.prompt_text || ''}`
+            )
+      const publicTags = [
+        cat,
+        authorLabel,
+        ...rawTags.filter((t) => !/^(?:style|grid):/i.test(t)),
+      ].filter(Boolean)
+      costumes.push({
+        id: `xcostume_${row.id}`,
+        source: 'x-community',
+        nsfw: row.is_nsfw === 1 ? true : undefined,
+        一级分类: isAnime ? '二次元' : '现实',
+        分类: cat,
+        服装名称: costumeName,
+        标签: [...new Set(publicTags)],
+        关键词: `${costumeName} ${cat} ${authorLabel}`,
+        缩略图: thumbUrl,
+        预览图: thumbUrl,
+        原图: mediaUrl,
+        来源: authorLabel,
+        来源地址: sourceHomeUrl,
+        原帖地址: postUrl,
+        描述:
+          row.prompt_source === 'ai_inferred' ? undefined : (row.prompt_text || '').trim() || undefined,
+        检索: `${costumeName} ${cat} ${authorLabel} ${row.prompt_text || ''}`.toLowerCase(),
+      })
+    }
+  }
+
+  c.header('Cache-Control', 'no-store')
+  c.header('X-Content-Type-Options', 'nosniff')
+  return c.json({ synced: true, poses, costumes })
+})
+
 async function attachViewerInteractions(
   db: D1Database,
   items: GalleryItemDTO[],
@@ -314,7 +327,11 @@ promptGalleryRoutes.get('/items', async (c) => {
   const limit = Math.min(80, Math.max(1, Number(c.req.query('limit') || '36') || 36))
   const offset = Math.max(0, Number(c.req.query('offset') || '0') || 0)
 
+  const platformCfg = await getPlatformConfig(c.env.DB)
   const where: string[] = [`status = 'published'`, `asset_target = 'gallery'`]
+  if (shouldFilterSfwForUser(platformCfg, user)) {
+    where.push(`is_nsfw = 0`)
+  }
   const binds: unknown[] = []
 
   if (source === 'linux_do') {
@@ -458,6 +475,12 @@ promptGalleryRoutes.get('/items/:id', async (c) => {
   if (row.status !== 'published' && !isOwner && !isAdmin) {
     return c.json({ error: { message: '该作品暂未公开展示' } }, 404)
   }
+  if (row.is_nsfw === 1 && !isOwner && !isAdmin) {
+    const platformCfg = await getPlatformConfig(c.env.DB)
+    if (shouldFilterSfwForUser(platformCfg, user)) {
+      return c.json({ error: { message: '画廊作品不存在' } }, 404)
+    }
+  }
 
   const [enriched] = await attachViewerInteractions(
     c.env.DB,
@@ -592,13 +615,15 @@ promptGalleryRoutes.get('/bookmarks', requireAuth, async (c) => {
   const user = c.get('user')!
   const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || '60') || 60))
   const offset = Math.max(0, Number(c.req.query('offset') || '0') || 0)
+  const platformCfg = await getPlatformConfig(c.env.DB)
+  const sfwClause = shouldFilterSfwForUser(platformCfg, user) ? 'AND gi.is_nsfw = 0' : ''
 
   const [listRes, countRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT gi.*
        FROM gallery_bookmarks gb
        JOIN gallery_items gi ON gi.id = gb.item_id
-       WHERE gb.user_id = ? AND gi.status = 'published'
+       WHERE gb.user_id = ? AND gi.status = 'published' ${sfwClause}
        ORDER BY gb.created_at DESC
        LIMIT ? OFFSET ?`
     )
@@ -608,7 +633,7 @@ promptGalleryRoutes.get('/bookmarks', requireAuth, async (c) => {
       `SELECT COUNT(*) AS total
        FROM gallery_bookmarks gb
        JOIN gallery_items gi ON gi.id = gb.item_id
-       WHERE gb.user_id = ? AND gi.status = 'published'`
+       WHERE gb.user_id = ? AND gi.status = 'published' ${sfwClause}`
     )
       .bind(user.id)
       .first<{ total: number }>(),
@@ -1215,6 +1240,7 @@ promptGalleryRoutes.post('/publish', requireAuth, async (c) => {
         image_bytes = ?,
         tags_json = ?,
         category = ?,
+        is_nsfw = ?,
         review_note = '',
         reviewed_by = NULL,
         reviewed_at = NULL,
@@ -1238,6 +1264,7 @@ promptGalleryRoutes.post('/publish', requireAuth, async (c) => {
         imageBytes,
         '[]',
         category,
+        detectGalleryNsfwFromText(`${title} ${promptText} ${promptZh}`) ? 1 : 0,
         now,
         itemId
       )
@@ -1249,8 +1276,8 @@ promptGalleryRoutes.post('/publish', requireAuth, async (c) => {
         title, prompt_text, prompt_zh, prompt_public, recipe_public_json,
         aspect_ratio, profile_name, style_preset,
         image_r2_key, thumb_r2_key, image_mime, image_bytes,
-        tags_json, category, created_at, updated_at, shuffle_key
-      ) VALUES (?, ?, ?, 'community', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
+        tags_json, category, is_nsfw, created_at, updated_at, shuffle_key
+      ) VALUES (?, ?, ?, 'community', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
     )
       .bind(
         itemId,
@@ -1273,6 +1300,7 @@ promptGalleryRoutes.post('/publish', requireAuth, async (c) => {
         imageBytes,
         '[]',
         category,
+        detectGalleryNsfwFromText(`${title} ${promptText} ${promptZh}`) ? 1 : 0,
         now,
         now
       )
@@ -1627,14 +1655,16 @@ promptGalleryRoutes.post('/ingest', async (c) => {
           : inferAspectRatioFromDims(width ?? undefined, height ?? undefined)
 
       let sourceAutoPublish = false
-      if (platform === 'x' && authorHandle) {
+      let sourceDefaultNsfw = false
+      if (authorHandle && (platform === 'x' || platform === 'linux_do')) {
         const sourceRow = await c.env.DB.prepare(
-          `SELECT * FROM x_sync_sources WHERE LOWER(handle) = LOWER(?) LIMIT 1`
+          `SELECT * FROM x_sync_sources WHERE LOWER(handle) = LOWER(?) AND platform = ? LIMIT 1`
         )
-          .bind(authorHandle)
+          .bind(authorHandle, platform)
           .first<XSyncSourceRow>()
-        if (sourceRow && sourceRow.enabled === 1 && sourceRow.auto_publish === 1) {
-          sourceAutoPublish = true
+        if (sourceRow && sourceRow.enabled === 1) {
+          if (sourceRow.auto_publish === 1) sourceAutoPublish = true
+          if (sourceRow.default_nsfw === 1) sourceDefaultNsfw = true
         }
       }
 
@@ -1652,6 +1682,10 @@ promptGalleryRoutes.post('/ingest', async (c) => {
       const profileName = rawProfileName
         ? resolveGalleryModelBadge(rawProfileName)?.familyName || rawProfileName
         : null
+      const itemIsNsfw =
+        rec.isNsfw === true ||
+        sourceDefaultNsfw ||
+        detectGalleryNsfwFromText(`${title} ${promptText} ${promptZh} ${authorHandle} ${authorName}`)
 
       await c.env.DB.prepare(
         `INSERT INTO gallery_items (
@@ -1661,8 +1695,8 @@ promptGalleryRoutes.post('/ingest', async (c) => {
           title, prompt_text, prompt_zh, prompt_public,
           aspect_ratio, width, height, profile_name,
           image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
-          tags_json, category, is_featured, created_at, updated_at, published_at, shuffle_key
-        ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
+          tags_json, category, is_featured, is_nsfw, created_at, updated_at, published_at, shuffle_key
+        ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
       )
         .bind(
           itemId,
@@ -1693,6 +1727,7 @@ promptGalleryRoutes.post('/ingest', async (c) => {
           '[]',
           category,
           rec.isFeatured === true ? 1 : 0,
+          itemIsNsfw ? 1 : 0,
           now,
           now,
           shouldPublish ? now : null
@@ -2098,10 +2133,8 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
     })
   }
 
-  // 采集器入库默认直接上架免审核（仅当调用方显式传 autoPublish: false 时才回查来源配置，避免重复读 x_sync_sources）
-  const shouldPublish =
-    body.autoPublish !== false ||
-    (await lookupCreatorParserRule(c.env.DB, parserPlatform, authorHandle)).autoPublish
+  const creatorRuleMeta = await lookupCreatorParserRule(c.env.DB, parserPlatform, authorHandle)
+  const shouldPublish = body.autoPublish !== false || creatorRuleMeta.autoPublish
   const itemStatus = shouldPublish ? 'published' : 'pending'
   const createdItems: GalleryItemDTO[] = []
   const now = Date.now()
@@ -2211,6 +2244,11 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
         }
         const aspectRatio =
           work.aspectRatio || inferAspectRatioFromDims(resultInput?.width, resultInput?.height)
+        const workIsNsfw =
+          body.isNsfw === true ||
+          creatorRuleMeta.defaultNsfw ||
+          work.isNsfw === true ||
+          detectGalleryNsfwFromText(`${work.title} ${work.promptOriginal} ${work.promptZh} ${authorHandle} ${authorName}`)
 
         await c.env.DB.prepare(
           `INSERT INTO gallery_items (
@@ -2220,8 +2258,8 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
             title, prompt_text, prompt_zh, prompt_public, prompt_source,
             aspect_ratio, width, height, profile_name,
             image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
-            tags_json, category, is_featured, created_at, updated_at, published_at, shuffle_key
-          ) VALUES (?, ?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
+            tags_json, category, is_featured, is_nsfw, created_at, updated_at, published_at, shuffle_key
+          ) VALUES (?, ?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
         )
           .bind(
             itemId,
@@ -2256,6 +2294,7 @@ promptGalleryRoutes.post('/ingest-raw', async (c) => {
             JSON.stringify(internalTags),
             effectiveCategory,
             body.isFeatured === true ? 1 : 0,
+            workIsNsfw ? 1 : 0,
             now,
             now,
             shouldPublish ? now : null

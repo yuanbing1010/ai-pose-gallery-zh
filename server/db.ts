@@ -116,6 +116,7 @@ export interface UserRow {
   role: UserRole
   credit_balance: number
   status: UserStatus
+  allow_nsfw?: number | null
   created_at: number
   updated_at: number
   last_login_at: number | null
@@ -278,6 +279,7 @@ export function mapUserRow(row: UserRow): PublicUser {
     role: row.role,
     creditBalance: row.credit_balance,
     status: row.status,
+    allowNsfw: row.allow_nsfw === 1,
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at,
   }
@@ -849,6 +851,10 @@ export async function getPlatformConfig(db: D1Database): Promise<PlatformConfig>
         typeof parsed.maintenanceMessage === 'string'
           ? parsed.maintenanceMessage.trim().slice(0, 500)
           : DEFAULT_PLATFORM_CONFIG.maintenanceMessage,
+      sfwMode:
+        typeof parsed.sfwMode === 'boolean'
+          ? parsed.sfwMode
+          : DEFAULT_PLATFORM_CONFIG.sfwMode,
       allowRegistration:
         typeof parsed.allowRegistration === 'boolean'
           ? parsed.allowRegistration
@@ -1774,6 +1780,7 @@ export async function createUserWithBonus(
     adminNote?: string
     passwordHash: string
     role: UserRole
+    allowNsfw?: boolean
     initialCredits: number
     bonusNote?: string
     operatorId?: string | null
@@ -1788,8 +1795,8 @@ export async function createUserWithBonus(
       .prepare(
         `INSERT INTO users (
           id, username, username_lower, email, email_lower, display_name,
-          admin_note, password_hash, role, credit_balance, status, created_at, updated_at, last_login_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
+          admin_note, password_hash, role, credit_balance, status, allow_nsfw, created_at, updated_at, last_login_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
       )
       .bind(
         params.id,
@@ -1802,6 +1809,7 @@ export async function createUserWithBonus(
         params.passwordHash,
         params.role,
         credits,
+        params.allowNsfw ? 1 : 0,
         now,
         now,
         now
@@ -1866,6 +1874,7 @@ export async function createUserWithBonus(
     role: params.role,
     creditBalance: credits,
     status: 'active',
+    allowNsfw: Boolean(params.allowNsfw),
     createdAt: now,
     lastLoginAt: now,
   }

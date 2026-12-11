@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { fetchCharacterDetailApi } from '@/lib/apiClient'
 import type { ActiveCastMention } from '@/lib/castMentions'
+import { toPrivateThumbUrl } from '@/lib/recipeImages'
 import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import type { CharacterItemKind, UserCharacterItemDTO } from '@/types/gallery'
@@ -105,7 +106,7 @@ export function CastMentionBar({
               )}
             >
               <img
-                src={m.imageUrl}
+                src={toPrivateThumbUrl(m.imageUrl)}
                 alt={char.name}
                 className={cn('size-full', activeIsSheet ? 'object-contain' : 'object-cover object-top')}
               />
@@ -158,7 +159,7 @@ export function CastMentionBar({
                     )}
                   >
                     <img
-                      src={defaultAnchorUrl}
+                      src={toPrivateThumbUrl(defaultAnchorUrl)}
                       alt={char.name}
                       className={cn(
                         'size-full',
@@ -197,7 +198,7 @@ export function CastMentionBar({
                               )}
                             >
                               <img
-                                src={item.imageUrl}
+                                src={toPrivateThumbUrl(item.imageUrl)}
                                 alt={item.title || char.name}
                                 className={cn(
                                   'size-full',

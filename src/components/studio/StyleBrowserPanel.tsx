@@ -281,7 +281,7 @@ export function StyleBrowserPanel({
               transition={prefersReduced ? { duration: 0 } : { duration: 0.26, ease: MOTION_EASE_OUT }}
               className="inline-flex items-center"
             >
-              <DicesIcon className="size-3.5 text-[#E5A918]" />
+              <DicesIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
             </motion.span>
             <span>{hasActiveFilter ? '筛选内盲选' : '盲选'}</span>
           </button>
@@ -315,7 +315,7 @@ export function StyleBrowserPanel({
                   setSubcategoryFilter('all')
                 }}
                 className={cn(
-                  'inline-flex h-6.5 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors',
+                  'inline-flex h-7.5 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors',
                   effectiveCategoryId === 'all'
                     ? 'border-foreground bg-foreground text-background'
                     : 'border-border/80 bg-secondary/55 text-muted-foreground hover:border-foreground/40 hover:text-foreground dark:bg-muted/35'
@@ -338,7 +338,7 @@ export function StyleBrowserPanel({
                       setSubcategoryFilter('all')
                     }}
                     className={cn(
-                      'inline-flex h-6.5 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors',
+                      'inline-flex h-7.5 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors',
                       active
                         ? 'border-foreground bg-foreground text-background'
                         : 'border-border/80 bg-secondary/55 text-muted-foreground hover:border-foreground/40 hover:text-foreground dark:bg-muted/35'
@@ -366,7 +366,7 @@ export function StyleBrowserPanel({
                   aria-selected={effectiveSubcategoryId === 'all'}
                   onClick={() => setSubcategoryFilter('all')}
                   className={cn(
-                    'inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors',
+                    'inline-flex h-7.5 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors',
                     effectiveSubcategoryId === 'all'
                       ? 'border-[#D9381E] bg-[var(--skin-accent)]/12 font-semibold text-[#C23018] dark:text-[#FF7A59]'
                       : 'border-border/70 bg-card text-muted-foreground hover:border-foreground/40 hover:text-foreground'
@@ -393,7 +393,7 @@ export function StyleBrowserPanel({
                         setSubcategoryFilter(sub.id)
                       }}
                       className={cn(
-                        'inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors',
+                        'inline-flex h-7.5 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors',
                         active
                           ? 'border-[#D9381E] bg-[var(--skin-accent)]/12 font-semibold text-[#C23018] dark:text-[#FF7A59]'
                           : sub.count === 0

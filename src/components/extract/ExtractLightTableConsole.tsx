@@ -50,6 +50,7 @@ export interface ExtractChannelSpec {
   en: string
   hint: string
   ledHex: string
+  iconClass: string
   icon: typeof PersonStandingIcon
   presets: readonly ExtractPresetOption[]
 }
@@ -63,6 +64,7 @@ export const EXTRACT_CHANNEL_SPECS: readonly ExtractChannelSpec[] = [
     en: 'POSE',
     hint: '去掉衣着与背景，只留动作',
     ledHex: '#D9381E',
+    iconClass: 'text-[#D9381E]',
     icon: PersonStandingIcon,
     presets: [
       { id: 'pose-mannequin', label: '3D 白模', hint: '哑光雕塑人偶，通用立体控姿' },
@@ -76,6 +78,7 @@ export const EXTRACT_CHANNEL_SPECS: readonly ExtractChannelSpec[] = [
     en: 'COSTUME',
     hint: '去掉人物，保留整套穿搭',
     ledHex: '#19857B',
+    iconClass: 'text-[#116E65] dark:text-[#4FD1C5]',
     icon: ShirtIcon,
     presets: [
       { id: 'costume-mannequin', label: '人台立裁', hint: '按原图视角与画风立体还原' },
@@ -88,7 +91,8 @@ export const EXTRACT_CHANNEL_SPECS: readonly ExtractChannelSpec[] = [
     label: '人像',
     en: 'PORTRAIT',
     hint: '去衣物与杂光，保留长相与发型',
-    ledHex: '#E5A918',
+    ledHex: '#855B00',
+    iconClass: 'text-[#855B00] dark:text-[#F5C443]',
     icon: UserRoundIcon,
     presets: [
       { id: 'portrait-clean', label: '标准正脸', hint: '纯白底正视锁骨以上，去衣物杂光' },
@@ -102,6 +106,7 @@ export const EXTRACT_CHANNEL_SPECS: readonly ExtractChannelSpec[] = [
     en: 'SCENE',
     hint: '抹除人物，还原空景',
     ledHex: '#C87D20',
+    iconClass: 'text-[#855B00] dark:text-[#F5C443]',
     icon: MountainIcon,
     presets: [
       { id: 'scene-clean', label: '纯净空景', hint: '原机位抹除人物，自然补全背景' },
@@ -285,29 +290,25 @@ export function ExtractLightTableConsole({
               ? '暂无可用画笔'
               : '加载画笔中…'
             : layerCreditCost > 0
-              ? `开始拆分图层 · ${layerCreditCost} 积分`
-              : '开始拆分图层'
+              ? `拆分图层 · ${layerCreditCost} 积分`
+              : '拆分图层'
           : isCutoutMode
             ? !hasCutoutBrush
               ? providersLoaded
                 ? '暂无可用抠图画笔'
                 : '加载画笔中…'
               : cutoutCreditCost > 0
-                ? `一键透明抠图 · ${cutoutCreditCost} 积分`
-                : '一键透明抠图'
+                ? `透明抠图 · ${cutoutCreditCost} 积分`
+                : '透明抠图'
             : selectedCount === 0
               ? '请先选择拆解维度'
               : !hasAvailableBrush
                 ? providersLoaded
                   ? '暂无可用画笔'
                   : '加载画笔中…'
-                : selectedCount > 1
-                  ? totalCost > 0
-                    ? `开始拆图（${selectedCount} 项）· ${totalCost} 积分`
-                    : `开始拆图（${selectedCount} 项）`
-                  : totalCost > 0
-                    ? `开始拆图 · ${totalCost} 积分`
-                    : '开始拆图'
+                : totalCost > 0
+                  ? `拆图（${selectedCount} 项）· ${totalCost} 积分`
+                  : `拆图（${selectedCount} 项）`
 
   return (
     <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12 lg:gap-6">
@@ -326,7 +327,7 @@ export function ExtractLightTableConsole({
         onDrop={onDropFile}
         className={cn(
           'atelier-glass relative flex flex-col overflow-hidden rounded-[22px] transition-shadow lg:col-span-5',
-          dragOver && !isAnyRunning && 'ring-2 ring-[#E5A918]'
+          dragOver && !isAnyRunning && 'ring-2 ring-[#855B00] dark:ring-[#E5A918]'
         )}
       >
         <span
@@ -352,10 +353,10 @@ export function ExtractLightTableConsole({
               'radial-gradient(66% 56% at 50% 42%, rgba(229,169,24,0.08) 0%, transparent 74%)',
           }}
         >
-          <span aria-hidden="true" className="pointer-events-none absolute top-4 left-4 size-3 border-t-2 border-l-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
-          <span aria-hidden="true" className="pointer-events-none absolute top-4 right-4 size-3 border-t-2 border-r-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
-          <span aria-hidden="true" className="pointer-events-none absolute bottom-4 left-4 size-3 border-b-2 border-l-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
-          <span aria-hidden="true" className="pointer-events-none absolute right-4 bottom-4 size-3 border-r-2 border-b-2 border-[#B88300]/40 dark:border-[#E5A918]/40" />
+          <span aria-hidden="true" className="pointer-events-none absolute top-4 left-4 size-3 border-t-2 border-l-2 border-[#855B00]/40 dark:border-[#E5A918]/40" />
+          <span aria-hidden="true" className="pointer-events-none absolute top-4 right-4 size-3 border-t-2 border-r-2 border-[#855B00]/40 dark:border-[#E5A918]/40" />
+          <span aria-hidden="true" className="pointer-events-none absolute bottom-4 left-4 size-3 border-b-2 border-l-2 border-[#855B00]/40 dark:border-[#E5A918]/40" />
+          <span aria-hidden="true" className="pointer-events-none absolute right-4 bottom-4 size-3 border-r-2 border-b-2 border-[#855B00]/40 dark:border-[#E5A918]/40" />
 
           {sourcePreviewUrl ? (
             sourceLoadFailed ? (
@@ -525,12 +526,12 @@ export function ExtractLightTableConsole({
           </div>
 
           {isLayerMode ? (
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               <p className="text-xs leading-relaxed text-muted-foreground">
-                将画面拆分为空镜背景与独立透明前景图层，可一键打包下载 ZIP 导入 PS / Figma / 剪映，或把单层发往创作台换背景、二次组合。
+                将画面拆分为空景背景与独立透明前景图层，可一键打包下载 ZIP 导入 PS / Figma / 剪映，或把单层发往创作台换背景、二次组合。
               </p>
               {onLayerSpecChange && (
-                <div className="space-y-2.5 rounded-[18px] border border-border/85 bg-card/75 p-3.5">
+                <div className="space-y-2.5 pt-1">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-foreground">指定拆分清单（选填）</span>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -566,12 +567,12 @@ export function ExtractLightTableConsole({
               )}
             </div>
           ) : isCutoutMode ? (
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               <p className="text-xs leading-relaxed text-muted-foreground">
                 精准保留发丝、衣物纹理与半透明边缘，去除杂乱背景，直接输出透明底 PNG。
               </p>
               {onCutoutTargetChange && (
-                <div className="space-y-2 rounded-[18px] border border-border/85 bg-card/75 p-3.5">
+                <div className="space-y-2 pt-1">
                   <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <span className="text-xs font-semibold text-foreground">指定抠取对象或区域（选填）</span>
                     <span className="text-xs text-muted-foreground">留空默认抠取前景主体</span>
@@ -630,8 +631,7 @@ export function ExtractLightTableConsole({
                         )}
                       >
                         <Icon
-                          className="size-4.5"
-                          style={{ color: active ? ch.ledHex : undefined }}
+                          className={cn('size-4.5', active && ch.iconClass)}
                         />
                       </span>
                       <div className="min-w-0">
@@ -740,10 +740,10 @@ export function ExtractLightTableConsole({
                     <LoaderCircleIcon className="size-4 shrink-0 animate-spin" />
                     <span>
                       {isLayerMode
-                        ? '分层拆解中…'
+                        ? '拆分图层中…'
                         : isCutoutMode
-                          ? '正在透明抠图…'
-                          : '生成中…'}
+                          ? '透明抠图中…'
+                          : '拆图中…'}
                     </span>
                   </>
                 ) : !isLoggedIn ? (

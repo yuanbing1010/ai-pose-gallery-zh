@@ -24,6 +24,7 @@ import {
   ClipboardPasteIcon,
   CloudIcon,
   CloudOffIcon,
+  CombineIcon,
   CopyIcon,
   DownloadIcon,
   FolderPlusIcon,
@@ -42,6 +43,7 @@ import {
   MapIcon,
   Maximize2Icon,
   MinusIcon,
+  MoreHorizontalIcon,
   MousePointer2Icon,
   NetworkIcon,
   PencilIcon,
@@ -66,6 +68,11 @@ const ImageViewer = lazy(() =>
 const PublishToGalleryDialog = lazy(() =>
   import('@/components/gallery/PublishToGalleryDialog').then((m) => ({
     default: m.PublishToGalleryDialog,
+  }))
+)
+const SaveToCharacterDialog = lazy(() =>
+  import('@/components/common/SaveToCharacterDialog').then((m) => ({
+    default: m.SaveToCharacterDialog,
   }))
 )
 const CanvasAssetDrawer = lazy(() =>
@@ -136,7 +143,11 @@ import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
   getEffectiveProfileCreditCost,
   getEffectiveStyleCatalog,
+  getLayerDecomposeCreditCost,
   getProfileModeCompatibility,
+  getUserEffectiveCreditCost,
+  type ProviderModelPublicInfo,
+  type StudioResolution,
 } from '../../../shared/studio'
 import type { CostumeItem, GenerationHistoryItem, PortraitItem, PoseItem } from '@/types/gallery'
 import type {
@@ -2238,7 +2249,7 @@ export function InfiniteCanvasWorkbench({
     const world = screenToWorld(e.clientX, e.clientY)
     setContextMenu({
       screenX: Math.min(rect.width - 216, Math.max(12, e.clientX - rect.left)),
-      screenY: Math.min(rect.height - 370, Math.max(12, e.clientY - rect.top)),
+      screenY: Math.min(rect.height - 420, Math.max(12, e.clientY - rect.top)),
       worldX: Math.round(world.x),
       worldY: Math.round(world.y),
     })
@@ -2256,7 +2267,7 @@ export function InfiniteCanvasWorkbench({
     const world = screenToWorld(e.clientX, e.clientY)
     setContextMenu({
       screenX: Math.min(rect.width - 216, Math.max(12, e.clientX - rect.left)),
-      screenY: Math.min(rect.height - 370, Math.max(12, e.clientY - rect.top)),
+      screenY: Math.min(rect.height - 420, Math.max(12, e.clientY - rect.top)),
       worldX: Math.round(world.x),
       worldY: Math.round(world.y),
       targetNodeId: node.id,
@@ -2479,6 +2490,61 @@ export function InfiniteCanvasWorkbench({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '存入我的素材失败，请稍后重试')
     }
+  }
+
+  const handleSaveImageToVault = async (node: CanvasImageNode) => {
+    if (!node.resultUrl) return
+    if (!user) {
+      openAuthModal('login')
+      toast.info('登录后可将画布成图存入我的素材')
+      return
+    }
+    try {
+      const ownedKey =
+        node.resultR2Key ||
+        (node.resultUrl.startsWith('/api/files/')
+          ? node.resultUrl.slice('/api/files/'.length)
+          : undefined)
+      let finalR2Key = ownedKey
+      let finalUrl = node.resultUrl
+      if (!finalR2Key) {
+        const res = await fetch(node.resultUrl, { credentials: 'include' })
+        const blob = await res.blob()
+        const uploaded = await uploadReferenceFileApi({
+          file: blob,
+          filename: `canvas-${Date.now()}.png`,
+          purpose: 'extra',
+        })
+        finalR2Key = uploaded.r2Key
+        finalUrl = uploaded.url
+      }
+      await createUserAssetApi({
+        dimension: 'scene',
+        assetFormat: 'image',
+        subType: 'canvas-render',
+        title: (node.title.trim() || '画布作品').slice(0, 48),
+        r2Key: finalR2Key,
+        imageUrl: finalUrl,
+        sourceJobId: node.resultJob?.id ?? null,
+      })
+      playInkStamp()
+      void qc.invalidateQueries({ queryKey: ['user-assets'] })
+      void qc.invalidateQueries({ queryKey: ['ref-source-vault-assets'] })
+      void qc.invalidateQueries({ queryKey: ['canvas-drawer-vault'] })
+      toast.success('已存入我的素材')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '存入我的素材失败，请稍后重试')
+    }
+  }
+
+  const handleSaveImageToCast = (node: CanvasImageNode) => {
+    if (!node.resultUrl) return
+    if (!user) {
+      openAuthModal('login')
+      toast.info('登录后可将画布成图存为演员卡')
+      return
+    }
+    setSaveCastNode(node)
   }
 
   const handleFillSelectedPrompt = (text: string) => {
@@ -3002,15 +3068,34 @@ export function InfiniteCanvasWorkbench({
     toast.success('已展开 3 路待运行衍生分支，点任意分支即可按需生成')
   }
 
+  const pickNon8kResolution = (
+    profile: ProviderModelPublicInfo | undefined,
+    preferred?: StudioResolution
+  ): StudioResolution | undefined => {
+    if (!profile) return undefined
+    const pool = profile.resolutions.filter((r) => r.resolution !== '8K')
+    if (preferred && pool.some((r) => r.resolution === preferred)) return preferred
+    if (profile.defaultResolution && pool.some((r) => r.resolution === profile.defaultResolution)) {
+      return profile.defaultResolution
+    }
+    return pool[0]?.resolution
+  }
+
   const decomposeLayerTarget = (() => {
-    const prov = providers.find((p) => p.providerId === 'gemini' && p.enabled && p.configured)
-    if (!prov) return null
-    const chosen =
-      prov.models.find((m) => m.enabled && m.configured && m.isDefault) ??
-      prov.models.find((m) => m.enabled && m.configured) ??
-      null
+    const eligible = providers
+      .filter((p) => p.enabled && p.configured)
+      .flatMap((p) =>
+        p.models.filter(
+          (m) =>
+            m.enabled &&
+            m.configured &&
+            m.supportsLayerDecompose === true &&
+            m.supportsImageToImage !== false
+        )
+      )
+    const chosen = eligible.find((m) => m.isDefault) ?? eligible[0] ?? null
     if (!chosen) return null
-    const cost = user?.role === 'admin' ? 0 : Math.max(1, chosen.creditCost * 2)
+    const cost = getLayerDecomposeCreditCost(chosen.creditCost, user?.role)
     return {
       profileId: chosen.profileId,
       profileName: chosen.displayName,
@@ -3043,7 +3128,7 @@ export function InfiniteCanvasWorkbench({
 
   const handleConfirmDecomposeLayers = async () => {
     if (!pendingDecompose || !decomposeLayerTarget || decomposingLayers) return
-    if (user && user.role !== 'admin' && user.creditBalance < decomposeLayerTarget.creditCost) {
+    if (user && decomposeLayerTarget.creditCost > 0 && user.creditBalance < decomposeLayerTarget.creditCost) {
       toast.error(`积分不足：拆分图层需 ${decomposeLayerTarget.creditCost} 积分`)
       openAccountModal('redeem')
       return
@@ -3053,7 +3138,7 @@ export function InfiniteCanvasWorkbench({
     const dims = getNodeDimensions(sourceNode, measuredHeights)
     setPendingDecompose(null)
     setDecomposingLayers(true)
-    const toastId = toast.loading('正在拆解背景与前景透明图层…')
+    const toastId = toast.loading('正在拆分背景与前景透明图层…')
     try {
       const res = await decomposeCanvasLayersApi({
         idempotencyKey: crypto.randomUUID(),
@@ -3592,13 +3677,13 @@ export function InfiniteCanvasWorkbench({
       return
     }
 
-    const activeResolution =
-      brush.profile.resolutions.find((r) => r.resolution === node.resolution)?.resolution ??
-      brush.profile.defaultResolution ??
-      brush.profile.resolutions[0]?.resolution
+    const activeResolution = pickNon8kResolution(brush.profile, node.resolution)
 
-    const requiredCredits = getEffectiveProfileCreditCost(brush.profile, activeResolution)
-    if (user.role !== 'admin' && requiredCredits > 0 && user.creditBalance < requiredCredits) {
+    const requiredCredits = getUserEffectiveCreditCost(
+      getEffectiveProfileCreditCost(brush.profile, activeResolution),
+      user.role
+    )
+    if (requiredCredits > 0 && user.creditBalance < requiredCredits) {
       toast.error(`当前积分不足（需要 ${requiredCredits} 积分，余额 ${user.creditBalance} 积分）`)
       openAccountModal('redeem')
       return
@@ -3896,12 +3981,7 @@ export function InfiniteCanvasWorkbench({
       localPrompt: instruction,
       providerId: inpaintBrush?.providerId ?? sourceNode.providerId,
       profileId: inpaintBrush?.profile.profileId ?? sourceNode.profileId,
-      resolution:
-        (inpaintBrush?.profile.resolutions.some((r) => r.resolution === sourceNode.resolution)
-          ? sourceNode.resolution
-          : undefined) ??
-        inpaintBrush?.profile.defaultResolution ??
-        inpaintBrush?.profile.resolutions[0]?.resolution,
+      resolution: pickNon8kResolution(inpaintBrush?.profile, sourceNode.resolution),
       aspectRatio: sourceNode.aspectRatio,
       stylePreset: sourceNode.stylePreset,
       pendingLocalEdit: localEdit,
@@ -3988,7 +4068,7 @@ export function InfiniteCanvasWorkbench({
       true
     )
     setSelectedIds(firstImage ? new Set([firstImage.id]) : new Set())
-    toast.success('已载入引导示范流程，点击「生成」即可体验')
+    toast.success('已载入引导示范流程，点击「生成图片」即可体验')
   }
 
   const openDrawerOnTab = (tab: CanvasDrawerTab) => {
@@ -4463,6 +4543,10 @@ export function InfiniteCanvasWorkbench({
   if (inpaintNode !== null && !inpaintMounted) setInpaintMounted(true)
   const [svgMounted, setSvgMounted] = useState(false)
   if (svgDialog.open && !svgMounted) setSvgMounted(true)
+  const [saveCastNode, setSaveCastNode] = useState<CanvasImageNode | null>(null)
+  const [saveCastMounted, setSaveCastMounted] = useState(false)
+  if (saveCastNode !== null && !saveCastMounted) setSaveCastMounted(true)
+  const [helpDialogOpen, setHelpDialogOpen] = useState(false)
 
   const handleCutEdge = useCallback(
     (edgeId: string) => {
@@ -4504,6 +4588,8 @@ export function InfiniteCanvasWorkbench({
     onDeleteNode: handleDeleteNode,
     onDuplicateNode: handleDuplicateNode,
     onSavePromptToVault: handleSavePromptToVault,
+    onSaveImageToVault: handleSaveImageToVault,
+    onSaveImageToCast: handleSaveImageToCast,
     onCycleTextPreset: handleCycleTextPreset,
     onSpawnImageFromNode: handleSpawnImageFromNode,
     onSpawnBranchesFromNode: handleSpawnBranchesFromNode,
@@ -4526,6 +4612,8 @@ export function InfiniteCanvasWorkbench({
       onDeleteNode: handleDeleteNode,
       onDuplicateNode: handleDuplicateNode,
       onSavePromptToVault: handleSavePromptToVault,
+      onSaveImageToVault: handleSaveImageToVault,
+      onSaveImageToCast: handleSaveImageToCast,
       onCycleTextPreset: handleCycleTextPreset,
       onSpawnImageFromNode: handleSpawnImageFromNode,
       onSpawnBranchesFromNode: handleSpawnBranchesFromNode,
@@ -4589,6 +4677,12 @@ export function InfiniteCanvasWorkbench({
   )
   const stableSavePromptToVault = useCallback((node: CanvasTextNode) => {
     void nodeCardHandlersRef.current.onSavePromptToVault(node)
+  }, [])
+  const stableSaveImageToVault = useCallback((node: CanvasImageNode) => {
+    void nodeCardHandlersRef.current.onSaveImageToVault(node)
+  }, [])
+  const stableSaveImageToCast = useCallback((node: CanvasImageNode) => {
+    nodeCardHandlersRef.current.onSaveImageToCast(node)
   }, [])
   const stableCycleTextPreset = useCallback(
     (node: CanvasTextNode) => nodeCardHandlersRef.current.onCycleTextPreset(node),
@@ -4692,7 +4786,7 @@ export function InfiniteCanvasWorkbench({
         : undefined
 
   return (
-    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#F3F0EA] dark:bg-[#121110]">
+    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#F7F6F2] dark:bg-[#121110]">
       {/* 隐藏文件上传与 JSON 导入输入框 */}
       <input
         ref={fileUploadInputRef}
@@ -4908,7 +5002,7 @@ export function InfiniteCanvasWorkbench({
               title="将选中的 2 张图连线合成为新生图节点"
               className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#19857B]/50 bg-[#19857B]/16 px-2.5 text-xs font-bold whitespace-nowrap text-[#116E65] hover:bg-[#19857B]/25 dark:text-[#5EEAD4]"
             >
-              <NetworkIcon className="size-3.5" />
+              <CombineIcon className="size-3.5" />
               <span>双图融合</span>
             </button>
           )}
@@ -5109,14 +5203,14 @@ export function InfiniteCanvasWorkbench({
               exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.98 }}
               transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
               className={cn(
-                'pointer-events-none absolute inset-0 z-15 flex items-center justify-center p-4 pb-20 transition-[right] duration-200',
+                'pointer-events-none absolute inset-0 z-15 flex items-center justify-center p-3 pb-16 transition-[right] duration-200 sm:p-4 sm:pb-20',
                 drawerOpen && 'md:right-[352px]'
               )}
             >
               <div
                 data-canvas-interactive="true"
                 onPointerDown={(e) => e.stopPropagation()}
-                className="atelier-glass pointer-events-auto w-full max-w-[520px] rounded-3xl border border-border/90 bg-card/94 p-5 shadow-[0_20px_52px_rgba(20,18,14,0.12)] dark:shadow-[0_20px_52px_rgba(0,0,0,0.48)]"
+                className="atelier-glass pointer-events-auto max-h-[calc(100%-7.5rem)] w-full max-w-[520px] overflow-y-auto rounded-3xl border border-border/90 bg-card/94 p-4 shadow-[0_20px_52px_rgba(20,18,14,0.12)] sm:p-5 dark:shadow-[0_20px_52px_rgba(0,0,0,0.48)]"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-sm font-bold text-foreground">从这里开始画布创作</div>
@@ -5158,7 +5252,7 @@ export function InfiniteCanvasWorkbench({
                       <ImagePlusIcon className="size-4" />
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-xs font-bold text-foreground">上传参考图转绘</span>
+                      <span className="block text-xs font-bold text-foreground">本地上传</span>
                       <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
                         选图后自动连好生图节点，马上就能生成
                       </span>
@@ -5174,7 +5268,7 @@ export function InfiniteCanvasWorkbench({
                       <TypeIcon className="size-4" />
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-xs font-bold text-foreground">活字排版 海报 / 角色卡</span>
+                      <span className="block text-xs font-bold text-foreground">活字排版 · 海报 / 人物卡</span>
                       <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
                         生成带可编辑文字层的海报或档案卡，点击文字即可免费改字、换色并导出 PNG / SVG
                       </span>
@@ -5307,6 +5401,8 @@ export function InfiniteCanvasWorkbench({
                 userCharacters={userCharacters}
                 isAuthenticated={Boolean(user)}
                 isAdmin={user?.role === 'admin'}
+                sendStitchedSheet={Boolean(platform.sendStitchedSheet)}
+                textFallbackEnabled={platform.textFallbackEnabled !== false}
                 userCredits={user?.creditBalance ?? 0}
                 providersLoaded={providersLoaded}
                 isCancelling={cancellingNodeIds.has(node.id)}
@@ -5324,10 +5420,14 @@ export function InfiniteCanvasWorkbench({
                 onDeleteNode={stableDeleteNode}
                 onDuplicateNode={stableDuplicateNode}
                 onSavePromptToVault={stableSavePromptToVault}
+                onSaveImageToVault={stableSaveImageToVault}
+                onSaveImageToCast={stableSaveImageToCast}
                 onCycleTextPreset={stableCycleTextPreset}
                 onSpawnImageFromNode={stableSpawnImageFromNode}
                 onSpawnBranchesFromNode={stableSpawnBranchesFromNode}
-                onDecomposeLayersFromNode={stableDecomposeLayersFromNode}
+                onDecomposeLayersFromNode={
+                  decomposeLayerTarget ? stableDecomposeLayersFromNode : undefined
+                }
                 onOpenLayeredSvgFromNode={stableOpenLayeredSvgFromNode}
                 onRunImageNode={stableRunImageNode}
                 onCancelImageNode={stableCancelImageNode}
@@ -5396,17 +5496,19 @@ export function InfiniteCanvasWorkbench({
                   {((contextTargetNode.kind === 'image' && contextTargetNode.resultUrl) ||
                     contextTargetNode.kind === 'asset') && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleDecomposeLayersFromNode(contextTargetNode)
-                          setContextMenu(null)
-                        }}
-                        className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
-                      >
-                        <span>拆分图层</span>
-                        <LayersIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                      </button>
+                      {decomposeLayerTarget && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleDecomposeLayersFromNode(contextTargetNode)
+                            setContextMenu(null)
+                          }}
+                          className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
+                        >
+                          <span>拆分图层</span>
+                          <LayersIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -5429,7 +5531,7 @@ export function InfiniteCanvasWorkbench({
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
                     >
-                      <span>存入我的素材</span>
+                      <span>存为素材</span>
                       <BookmarkPlusIcon className="size-3.5 text-[#E5A918]" />
                     </button>
                   )}
@@ -5460,7 +5562,7 @@ export function InfiniteCanvasWorkbench({
                       }}
                       className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-secondary"
                     >
-                      <span>拆组</span>
+                      <span>解散编组</span>
                       <UngroupIcon className="size-3.5 text-muted-foreground" />
                     </button>
                   )}
@@ -5723,7 +5825,7 @@ export function InfiniteCanvasWorkbench({
                       { key: `${formatShortcut('Z')} / ${formatShortcut('Z', { shift: true })}`, label: '撤销 / 重做操作' },
                       { key: `${formatShortcut('C')} / ${formatShortcut('V')}`, label: '复制粘贴节点、截图或文字' },
                       { key: `${formatShortcut('D')} / ${formatShortcut('A')}`, label: '快速复制 / 全选节点' },
-                      { key: `${formatShortcut('G')} / ${formatShortcut('G', { shift: true })}`, label: '编组 / 拆组' },
+                      { key: `${formatShortcut('G')} / ${formatShortcut('G', { shift: true })}`, label: '编组 / 解散编组' },
                       { key: 'Delete / Backspace', label: '删除选中节点' },
                       { key: '0 / 1 / Esc', label: '居中适配 / 100% / 取消选择' },
                     ].map((item) => (
@@ -5799,22 +5901,22 @@ export function InfiniteCanvasWorkbench({
 
             <button
               type="button"
-              aria-label="上传本地参考图"
+              aria-label="本地上传参考图"
               onClick={() => {
                 autoConnectNextUploadRef.current = false
                 fileUploadInputRef.current?.click()
               }}
-              title="上传本地参考图，连线后即可参与转绘"
+              title="本地上传参考图，连线后即可参与转绘"
               className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary"
             >
               <ImagePlusIcon className="size-3.5 text-[#19857B]" />
-              <span className="hidden sm:inline">本地图</span>
+              <span className="hidden sm:inline">本地上传</span>
             </button>
 
             <button
               type="button"
               onClick={() => spawnNonOverlappingCenterNode('prompt')}
-              title="新建画面描述卡，连线到生图节点可复用提示词"
+              title="新建画面描述卡，连线到生图节点可复用画面描述"
               className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-secondary"
             >
               <PlusIcon className="size-3.5 text-[#D9381E]" />
@@ -5854,12 +5956,70 @@ export function InfiniteCanvasWorkbench({
             <button
               type="button"
               onClick={() => setSvgDialog({ open: true, sourceRef: null })}
-              title="打开活字排版 排版台：生成可编辑文字层的海报或角色卡"
+              title="打开活字排版：生成可编辑文字层的海报或人物卡"
               className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
               <TypeIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
               <span className="hidden sm:inline">活字排版</span>
             </button>
+
+            {/* 窄屏 / 平板兜底更多菜单：承接折叠的氛围词卡、编组、切换底纹与 3 步上手 */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="更多画布工具"
+                  title="更多画布工具"
+                  className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground xl:hidden"
+                >
+                  <MoreHorizontalIcon className="size-4" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                side="top"
+                align="end"
+                sideOffset={10}
+                data-canvas-interactive="true"
+                className="w-44 rounded-2xl border border-border bg-popover p-1.5 shadow-2xl"
+              >
+                <DropdownMenuItem
+                  onClick={() => spawnNonOverlappingCenterNode('atmos')}
+                  className="cursor-pointer rounded-xl text-xs md:hidden"
+                >
+                  <SunIcon className="mr-2 size-3.5 text-[#19857B]" />
+                  <span>氛围词卡</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => spawnNonOverlappingCenterNode('group')}
+                  className="cursor-pointer rounded-xl text-xs"
+                >
+                  <GroupIcon className="mr-2 size-3.5 text-[#855B00] dark:text-[#E5A918]" />
+                  <span>新建编组</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator className="lg:hidden" />
+                <DropdownMenuItem
+                  onClick={() => {
+                    playBrassDialTick()
+                    const currIdx = BG_CYCLE.findIndex((b) => b.id === activeProject.bgPattern)
+                    const next = BG_CYCLE[(currIdx + 1) % BG_CYCLE.length]
+                    updateActiveProject((p) => ({ ...p, bgPattern: next.id }))
+                  }}
+                  className="cursor-pointer rounded-xl text-xs lg:hidden"
+                >
+                  <GridIcon className="mr-2 size-3.5 text-muted-foreground" />
+                  <span>
+                    切换底纹（{BG_CYCLE.find((b) => b.id === activeProject.bgPattern)?.label ?? '点阵'}）
+                  </span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setHelpDialogOpen(true)}
+                  className="cursor-pointer rounded-xl text-xs lg:hidden"
+                >
+                  <HelpCircleIcon className="mr-2 size-3.5 text-muted-foreground" />
+                  <span>3 步上手</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
 
             {/* 选中节点时上下文删除按钮 */}
             {selectedIds.size > 0 && (
@@ -5949,12 +6109,11 @@ export function InfiniteCanvasWorkbench({
                       availableBrushes.find(isBrushCompat) ??
                       null
                     if (!b) return 0
-                    const res =
-                      b.profile.resolutions.find((r) => r.resolution === inpaintNode.resolution)
-                        ?.resolution ??
-                      b.profile.defaultResolution ??
-                      b.profile.resolutions[0]?.resolution
-                    return getEffectiveProfileCreditCost(b.profile, res)
+                    const res = pickNon8kResolution(b.profile, inpaintNode.resolution)
+                    return getUserEffectiveCreditCost(
+                      getEffectiveProfileCreditCost(b.profile, res),
+                      user?.role
+                    )
                   })()
             }
             onBeforeUpload={(autoRun) => {
@@ -5978,13 +6137,12 @@ export function InfiniteCanvasWorkbench({
                 return false
               }
               if (autoRun && user) {
-                const res =
-                  b.profile.resolutions.find((r) => r.resolution === inpaintNode.resolution)
-                    ?.resolution ??
-                  b.profile.defaultResolution ??
-                  b.profile.resolutions[0]?.resolution
-                const cost = getEffectiveProfileCreditCost(b.profile, res)
-                if (user.role !== 'admin' && cost > 0 && user.creditBalance < cost) {
+                const res = pickNon8kResolution(b.profile, inpaintNode.resolution)
+                const cost = getUserEffectiveCreditCost(
+                  getEffectiveProfileCreditCost(b.profile, res),
+                  user.role
+                )
+                if (cost > 0 && user.creditBalance < cost) {
                   toast.error(`当前积分不足（需要 ${cost} 积分，余额 ${user.creditBalance} 积分）`)
                   openAccountModal('redeem')
                   return false
@@ -6042,6 +6200,51 @@ export function InfiniteCanvasWorkbench({
         </Suspense>
       )}
 
+      {saveCastMounted && (
+        <Suspense fallback={null}>
+          <SaveToCharacterDialog
+            open={Boolean(saveCastNode?.resultUrl)}
+            onOpenChange={(open) => {
+              if (!open) setSaveCastNode(null)
+            }}
+            imageUrl={saveCastNode?.resultUrl ?? ''}
+            defaultTitle={saveCastNode?.title || '画布作品'}
+            defaultKind="work"
+            r2Key={saveCastNode?.resultR2Key ?? null}
+            sourceJobId={saveCastNode?.resultJob?.id ?? null}
+          />
+        </Suspense>
+      )}
+
+      <Dialog open={helpDialogOpen} onOpenChange={setHelpDialogOpen}>
+        <DialogContent className="w-[calc(100%-2rem)] max-w-md sm:max-w-md">
+          <DialogHeader className="pr-8">
+            <DialogTitle>3 步上手</DialogTitle>
+          </DialogHeader>
+          <ol className="space-y-1.5 rounded-xl border border-border/70 bg-secondary/45 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+            <li>1. 放参考图、拖入素材，或新建「画面描述」</li>
+            <li>2. 拖节点右侧圆点到「生图节点」（或点「连参考」）</li>
+            <li>3. 在生图节点选画笔并点击生成；拖线松手空白处可直接建节点</li>
+          </ol>
+          <dl className="space-y-1.5 text-xs">
+            {[
+              { key: 'V / H', label: '切换选择框选 / 抓手平移' },
+              { key: '按住 Space', label: '临时平移画布' },
+              { key: `${formatShortcut('Z')} / ${formatShortcut('Z', { shift: true })}`, label: '撤销 / 重做操作' },
+              { key: `${formatShortcut('G')} / ${formatShortcut('G', { shift: true })}`, label: '编组 / 解散编组' },
+              { key: '0 / 1 / Esc', label: '居中适配 / 100% / 取消选择' },
+            ].map((item) => (
+              <div key={item.key} className="flex items-center justify-between gap-3">
+                <dt className="shrink-0 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-xs text-foreground">
+                  {item.key}
+                </dt>
+                <dd className="text-right text-muted-foreground">{item.label}</dd>
+              </div>
+            ))}
+          </dl>
+        </DialogContent>
+      </Dialog>
+
       <AlertDialog
         open={Boolean(pendingDecompose)}
         onOpenChange={(open) => {
@@ -6050,13 +6253,9 @@ export function InfiniteCanvasWorkbench({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认拆解为独立图层？</AlertDialogTitle>
+            <AlertDialogTitle>确认拆分图层？</AlertDialogTitle>
             <AlertDialogDescription className="text-xs leading-relaxed">
-              将自动分离出补全后的纯净背景层与透明前景主体/元素层，并作为独立节点连线至当前画布右侧
-              {decomposeLayerTarget && decomposeLayerTarget.creditCost > 0
-                ? `；本次预计消耗 ${decomposeLayerTarget.creditCost} 积分`
-                : ''}
-              （失败自动全额退还积分）。
+              将自动分离出补全后的纯净背景层与透明前景主体/元素层，并作为独立节点连线至当前画布右侧（失败自动全额退还积分）。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

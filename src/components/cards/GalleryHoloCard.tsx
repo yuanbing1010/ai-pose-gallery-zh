@@ -47,9 +47,9 @@ export const GalleryHoloCard = memo(function GalleryHoloCard({
         className={cn(
           'relative flex flex-col overflow-hidden rounded-[14px] border bg-card transition-[border-color,box-shadow] duration-200 group-hover:shadow-[0_14px_30px_rgba(10,10,10,0.09)] dark:group-hover:shadow-[0_16px_36px_rgba(0,0,0,0.65)]',
           picked
-            ? 'border-[#C42F16] ring-2 ring-[#C42F16]/25'
+            ? 'border-[#D9381E] ring-2 ring-[#D9381E]/35'
             : secondaryPickedLabel
-              ? 'border-[#C42F16]/45 group-hover:border-[#C42F16]/70'
+              ? 'border-[#D9381E]/45 group-hover:border-[#D9381E]/70'
               : 'border-border/85 group-hover:border-foreground/25'
         )}
       >

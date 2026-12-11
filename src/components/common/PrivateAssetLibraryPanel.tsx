@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  ArrowUpRightIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -20,6 +21,7 @@ import {
   ZoomInIcon,
 } from 'lucide-react'
 import { EmptyState } from '@/components/common/EmptyState'
+import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 import { ShowcaseArtworkFrame, ShowcaseDialog, ShowcaseStageTabs } from '@/components/common/ShowcaseDialog'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
 import {
@@ -47,7 +49,7 @@ import { toPrivateThumbUrl } from '@/lib/recipeImages'
 import { invalidateUserAssetsQueries } from '@/lib/studioPromptChips'
 import { compressReferenceBlob } from '@/services/aiGenerator'
 import { downloadFileName, uploadedReferences } from '@/lib/recipeImages'
-import { playBrassDialTick, playInkStamp } from '@/lib/tactileFoley'
+import { playInkStamp } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import type { UserAssetDTO } from '../../../shared/studio'
@@ -160,50 +162,17 @@ export function LibraryScopeToggle({
   onChange: (next: LibraryScope) => void
 }) {
   return (
-    <div
-      role="group"
-      aria-label="图库范围"
-      className="inline-flex h-9 shrink-0 items-center rounded-full border border-border bg-card p-0.5"
-    >
-      <button
-        type="button"
-        aria-pressed={value === 'public'}
-        onClick={() => {
-          playBrassDialTick()
-          onChange('public')
-        }}
-        className={cn(
-          'h-full cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
-          value === 'public'
-            ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
-            : 'text-muted-foreground hover:text-foreground'
-        )}
-      >
-        公共图鉴
-      </button>
-      <button
-        type="button"
-        aria-pressed={value === 'private'}
-        onClick={() => {
-          playBrassDialTick()
-          onChange('private')
-        }}
-        className={cn(
-          'inline-flex h-full cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition-colors',
-          value === 'private'
-            ? 'bg-foreground text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
-            : 'text-muted-foreground hover:text-foreground'
-        )}
-      >
-        <FolderHeartIcon
-          className={cn(
-            'size-3.5',
-            value === 'private' ? 'text-current' : 'text-[#D9381E]'
-          )}
-        />
-        <span>我的素材</span>
-      </button>
-    </div>
+    <SegmentedTabs
+      items={[
+        { id: 'public' as const, label: '公共图鉴' },
+        { id: 'private' as const, label: '我的素材' },
+      ]}
+      value={value}
+      onChange={onChange}
+      layoutId="library-scope-tabs"
+      ariaLabel="素材库范围"
+      foley="dial"
+    />
   )
 }
 
@@ -403,7 +372,7 @@ export function PrivateAssetLibraryPanel({
       if (dimension === 'pose') setPose(null)
       else if (dimension === 'costume') setCostume(null)
       else setPortrait(null)
-      toast.info(`已从配方移除「${asset.title}」`)
+      toast.info(`已从参考组合移除「${asset.title}」`)
       return
     }
     const dims =
@@ -647,7 +616,7 @@ export function PrivateAssetLibraryPanel({
                     >
                       <span
                         className={cn(
-                          'flex size-7 items-center justify-center rounded-full shadow-sm transition-colors sm:size-7.5',
+                          'flex size-8 items-center justify-center rounded-full shadow-sm transition-colors sm:size-7.5',
                           active
                             ? 'bg-[#C42F16] text-white ring-2 ring-background'
                             : 'bg-[#121110]/82 text-[#f7f4ec] ring-1 ring-white/18 hover:bg-[#C42F16]'
@@ -683,7 +652,9 @@ export function PrivateAssetLibraryPanel({
                             }
                           }}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') void handleConfirmRename(asset)
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                              void handleConfirmRename(asset)
+                            }
                             if (e.key === 'Escape' && !renamingSaving) setRenamingId(null)
                           }}
                           className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-base text-foreground outline-none disabled:opacity-60 sm:h-7 sm:text-xs"
@@ -854,25 +825,42 @@ export function PrivateAssetLibraryPanel({
               )
             }
             stageFooter={
-              viewerStageMode !== 'zoom' && visibleAssets.length > 1 ? (
-                <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono text-xs font-medium tabular-nums text-foreground backdrop-blur-md">
-                  {viewerIndex + 1} / {visibleAssets.length}
-                </span>
+              viewerStageMode !== 'zoom' ? (
+                <>
+                  {visibleAssets.length > 1 && (
+                    <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono text-xs font-medium tabular-nums text-foreground backdrop-blur-md">
+                      {(viewerIndex + 1).toLocaleString('zh-CN')} / {visibleAssets.length.toLocaleString('zh-CN')}
+                    </span>
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    <span>点击画框放大</span>
+                    {visibleAssets.length > 1 && (
+                      <span className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline">
+                        {' · ←/→ 切换'}
+                      </span>
+                    )}
+                  </p>
+                </>
               ) : null
             }
             sidebarBody={
               !isRedrawPick ? (
                 <div className="space-y-3">
                   {picked && (
-                    <Link
-                      to="/studio"
-                      search={{ mode: 'recipe' }}
-                      onClick={() => setViewerOpen(false)}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-[#19857B]/35 bg-[#19857B]/10 px-3 py-2 text-xs font-semibold text-[#116E65] transition-colors hover:bg-[#19857B]/16 dark:text-[#4FD1C5]"
-                    >
-                      <span>已加入当前参考组合 · 去创作台</span>
-                      <SparklesIcon className="size-3.5 shrink-0" />
-                    </Link>
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[#19857B]/35 bg-[#19857B]/10 px-3 py-2 text-xs">
+                      <span className="font-medium text-[#116E65] dark:text-[#4FD1C5]">
+                        已加入当前参考组合
+                      </span>
+                      <Link
+                        to="/studio"
+                        search={{ mode: 'recipe' }}
+                        onClick={() => setViewerOpen(false)}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-foreground px-2.5 py-1 text-xs font-semibold text-background transition-opacity hover:opacity-90"
+                      >
+                        <span>去创作台</span>
+                        <ArrowUpRightIcon className="size-3.5" />
+                      </Link>
+                    </div>
                   )}
                   <div className="space-y-2.5">
                     <div className="text-xs font-medium tracking-wide text-muted-foreground">

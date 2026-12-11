@@ -10,6 +10,7 @@ import {
   MOTION_EASE_OUT,
   MOTION_SPRING_CRISP,
 } from '@/lib/motionTokens'
+import { toast } from '@/lib/notifications'
 import {
   playBrassDialTick,
   playCameraShutter,
@@ -33,12 +34,12 @@ export function KineticRollText({
 }) {
   return (
     <span className={cn('relative inline-flex overflow-hidden align-middle leading-[1.2]', className)}>
-      <span className="inline-block transition-transform duration-220 ease-[var(--ease-out)] group-hover:-translate-y-[115%] motion-reduce:transition-none motion-reduce:group-hover:translate-y-0">
+      <span className="inline-block transition-transform duration-220 ease-[var(--ease-out)] [@media(hover:hover)]:group-hover:-translate-y-[115%] motion-reduce:transition-none motion-reduce:[@media(hover:hover)]:group-hover:translate-y-0">
         {text}
       </span>
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 inline-block translate-y-[115%] transition-transform duration-220 ease-[var(--ease-out)] group-hover:translate-y-0 motion-reduce:hidden"
+        className="pointer-events-none absolute inset-0 inline-block translate-y-[115%] transition-transform duration-220 ease-[var(--ease-out)] [@media(hover:hover)]:group-hover:translate-y-0 motion-reduce:hidden"
       >
         {text}
       </span>
@@ -74,16 +75,20 @@ export function TactileHoldButton({
   const timerRef = useRef<number | null>(null)
   const confirmedRef = useRef(false)
 
-  const cancelHold = useCallback(() => {
+  const cancelHold = useCallback((notifyShortPress = false) => {
+    const wasPending = timerRef.current !== null && !confirmedRef.current
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current)
       timerRef.current = null
     }
     setHolding(false)
     confirmedRef.current = false
+    if (wasPending && notifyShortPress) {
+      toast.info('请长按以确认清空')
+    }
   }, [])
 
-  useEffect(() => () => cancelHold(), [cancelHold])
+  useEffect(() => () => cancelHold(false), [cancelHold])
 
   const startHold = () => {
     if (disabled) return
@@ -112,10 +117,11 @@ export function TactileHoldButton({
         e.currentTarget.setPointerCapture?.(e.pointerId)
         startHold()
       }}
-      onPointerUp={cancelHold}
-      onPointerCancel={cancelHold}
+      onPointerUp={() => cancelHold(true)}
+      onPointerCancel={() => cancelHold(false)}
+      onLostPointerCapture={() => cancelHold(false)}
       onPointerLeave={() => {
-        if (holding) cancelHold()
+        if (holding) cancelHold(false)
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -128,32 +134,40 @@ export function TactileHoldButton({
       onKeyUp={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
-          cancelHold()
+          cancelHold(true)
         }
       }}
-      onBlur={cancelHold}
+      onBlur={() => cancelHold(false)}
       animate={prefersReduced ? undefined : { scale: holding ? 0.96 : 1 }}
       transition={{ duration: holding ? 0.16 : 0.14, ease: MOTION_EASE_OUT }}
       className={cn(
-        'relative inline-flex h-7 cursor-pointer select-none items-center gap-1 overflow-hidden rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-destructive/45 hover:text-destructive disabled:pointer-events-none disabled:opacity-45',
-        holding && 'border-destructive text-white',
+        'relative inline-flex h-8 cursor-pointer select-none items-center justify-center gap-1 overflow-hidden rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-destructive/45 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45 sm:h-7',
+        holding && 'border-destructive bg-destructive/10 text-destructive dark:text-[#FF7A63]',
         className
       )}
     >
-      {/* 纯合成层 scaleX 横扫液面（按住线性推进，中途松手 140ms 非对称快弹收回；减动模式下保留线性进度指示以传达剩余按住时长） */}
+      <span
+        className={cn(
+          'relative z-10 inline-flex items-center gap-1',
+          holding && 'text-destructive dark:text-[#FF7A63]'
+        )}
+      >
+        {icon}
+        <span>{holding ? holdingLabel : label}</span>
+      </span>
+      {/* clip-path 同步反色液面层：0ms–550ms 全程清晰对比（未覆盖区深红字，已覆盖区白字红底） */}
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 origin-left bg-destructive"
+        className="pointer-events-none absolute inset-0 z-20 inline-flex items-center justify-center gap-1 bg-destructive px-2.5 text-white"
         style={{
-          transform: holding ? 'scaleX(1)' : 'scaleX(0)',
+          clipPath: holding ? 'inset(0 0% 0 0)' : 'inset(0 100% 0 0)',
           transition: holding
-            ? `transform ${holdDurationMs}ms linear`
+            ? `clip-path ${holdDurationMs}ms linear`
             : prefersReduced
               ? 'none'
-              : 'transform 140ms var(--ease-out)',
+              : 'clip-path 140ms var(--ease-out)',
         }}
-      />
-      <span className={cn('relative z-10 inline-flex items-center gap-1', holding && 'text-white')}>
+      >
         {icon}
         <span>{holding ? holdingLabel : label}</span>
       </span>
@@ -313,92 +327,6 @@ export function ViewfinderButton({
 }
 
 /* ============================================================================
- * 6. EditorialInkAnnotation (Magic UI Highlighter × Fancy TextHighlighter)
- * 编辑部手绘校样批注：为段落与标题关键词注入「暖金箔马克笔扫光」「朱砂/松石手绘波浪底线」
- * 或「朱砂手绘圈选」，让文字拥有艺术总监亲笔批注的温度与想象力。
- * ============================================================================ */
-
-export function EditorialInkAnnotation({
-  children,
-  variant = 'kinpaku-mark',
-  className,
-}: {
-  children: ReactNode
-  variant?: 'kinpaku-mark' | 'vermilion-underline' | 'jade-underline' | 'vermilion-circle'
-  className?: string
-}) {
-  const prefersReduced = useReducedMotion()
-
-  if (variant === 'kinpaku-mark') {
-    return (
-      <span className={cn('relative inline-block px-1 text-foreground', className)}>
-        <motion.span
-          aria-hidden="true"
-          initial={prefersReduced ? { scaleX: 1 } : { scaleX: 0 }}
-          whileInView={{ scaleX: 1 }}
-          viewport={{ once: true, amount: 0.6 }}
-          transition={{ duration: 0.6, ease: MOTION_EASE_OUT }}
-          style={{ originX: 0 }}
-          className="pointer-events-none absolute inset-x-0 bottom-[0.08em] -z-10 h-[0.62em] -rotate-[0.8deg] rounded-[3px] bg-[#e5a918]/28 dark:bg-[#f5c443]/24"
-        />
-        {children}
-      </span>
-    )
-  }
-
-  if (variant === 'vermilion-circle') {
-    return (
-      <span className={cn('relative inline-block px-1.5 text-foreground', className)}>
-        <span>{children}</span>
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 120 56"
-          preserveAspectRatio="none"
-          className="pointer-events-none absolute -inset-x-2 -inset-y-1.5 h-[calc(100%+12px)] w-[calc(100%+16px)] overflow-visible"
-        >
-          <motion.path
-            d="M 18 10 C 48 2, 106 3, 114 26 C 120 46, 74 54, 30 51 C 4 49, 2 22, 24 12 C 42 5, 76 6, 98 11"
-            fill="none"
-            stroke="#d9381e"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-            initial={prefersReduced ? { pathLength: 1 } : { pathLength: 0 }}
-            whileInView={{ pathLength: 1 }}
-            viewport={{ once: true, amount: 0.6 }}
-            transition={{ duration: 0.78, ease: MOTION_EASE_OUT }}
-          />
-        </svg>
-      </span>
-    )
-  }
-
-  const strokeColor = variant === 'jade-underline' ? '#19857b' : '#d9381e'
-  return (
-    <span className={cn('relative inline-block text-foreground', className)}>
-      <span>{children}</span>
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 120 14"
-        preserveAspectRatio="none"
-        className="pointer-events-none absolute -bottom-1.5 left-0 h-3 w-full overflow-visible"
-      >
-        <motion.path
-          d="M 2 9 Q 36 2.5, 64 7.5 T 118 5.2"
-          fill="none"
-          stroke={strokeColor}
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          initial={prefersReduced ? { pathLength: 1 } : { pathLength: 0 }}
-          whileInView={{ pathLength: 1 }}
-          viewport={{ once: true, amount: 0.6 }}
-          transition={{ duration: 0.62, ease: MOTION_EASE_OUT }}
-        />
-      </svg>
-    </span>
-  )
-}
-
-/* ============================================================================
  * 7. InkRevealParagraph (SmoothUI ScrollRevealParagraph × Inspora David Whyte)
  * 诗意水墨显影段落：将说明段落拆为自然短句，入场时从淡墨水印渐次润泽为清晰浓墨。
  * ============================================================================ */
@@ -411,25 +339,44 @@ export function InkRevealParagraph({
   className?: string
 }) {
   const prefersReduced = useReducedMotion()
+  if (prefersReduced) {
+    return (
+      <p className={cn('ed-editorial-prose', className)}>
+        {segments.map((seg, i) => (
+          <span key={i} className="inline">
+            {seg}
+          </span>
+        ))}
+      </p>
+    )
+  }
   return (
-    <p className={cn('ed-editorial-prose', className)}>
+    <motion.p
+      initial="hidden"
+      whileInView="visible"
+      viewport={{ once: true, amount: 0.25 }}
+      variants={{
+        hidden: {},
+        visible: { transition: { staggerChildren: 0.05 } },
+      }}
+      className={cn('ed-editorial-prose', className)}
+    >
       {segments.map((seg, i) => (
         <motion.span
           key={i}
-          initial={prefersReduced ? false : { opacity: 0.35 }}
-          whileInView={{ opacity: 1 }}
-          viewport={{ once: true, amount: 0.4 }}
-          transition={{
-            duration: 0.28,
-            delay: prefersReduced ? 0 : i * 0.05,
-            ease: MOTION_EASE_OUT,
+          variants={{
+            hidden: { opacity: 0.35 },
+            visible: {
+              opacity: 1,
+              transition: { duration: 0.28, ease: MOTION_EASE_OUT },
+            },
           }}
           className="inline"
         >
           {seg}
         </motion.span>
       ))}
-    </p>
+    </motion.p>
   )
 }
 

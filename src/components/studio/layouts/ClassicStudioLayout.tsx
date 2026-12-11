@@ -107,6 +107,8 @@ import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn, formatShortcut } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import { useTheme } from '@/components/theme/ThemeProvider'
+import { getProfileModeCompatibility } from '../../../../shared/studio'
+import type { ProviderPublicInfo } from '@/types/gallery'
 import {
   StudioAspectResolutionControls,
   StudioGeneratePrimaryButton,
@@ -401,7 +403,6 @@ export function ClassicStudioLayout({
     })
     if (!payload) return
     setOpenTray(null)
-    inpaint.reset()
     s.handleLocalEditSubmit(payload)
   }
 
@@ -558,6 +559,25 @@ export function ClassicStudioLayout({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [hasMultipleRecent])
+
+  // 全局 Cmd/Ctrl + Enter 快捷键发起生成（无弹窗且非局部重绘态时生效，兑现底部快捷提示）
+  const handleGlobalGenerateShortcut = useEffectEvent((e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.isComposing) return
+    if (!(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return
+    if (s.inpaintMode || inspirationDrawerOpen || savePreviewCharOpen) return
+    if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+    if (!s.hydrated || s.showGeneratingState || s.uploadingSlot !== null) return
+    e.preventDefault()
+    if (localPrompt !== lastSyncedStorePrompt) {
+      flushPromptNow(localPrompt)
+    }
+    s.handleGenerate({ promptOverride: localPrompt })
+  })
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => handleGlobalGenerateShortcut(e)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const toggleTray = (key: Exclude<StudioTrayKey, null>) => {
     playMechanicalSwitch(openTray === key ? 0.92 : 1.05)
@@ -734,7 +754,7 @@ export function ClassicStudioLayout({
           </>
         ) : (
           <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
-            <WandSparklesIcon className="size-5 text-[#E5A918]" />
+            <WandSparklesIcon className="size-5 text-[#855B00] dark:text-[#F5C443]" />
             <span className="line-clamp-2 text-xs font-bold text-foreground">
               {activeCustomStyleCard.title}
             </span>
@@ -755,12 +775,12 @@ export function ClassicStudioLayout({
         </>
       ) : s.stylePreset !== 'none' ? (
         <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
-          <WandSparklesIcon className="size-5 text-[#E5A918]" />
+          <WandSparklesIcon className="size-5 text-[#855B00] dark:text-[#F5C443]" />
           <span className="text-xs font-bold text-foreground">{s.styleVisual.shortLabel}</span>
         </div>
       ) : (
         <div className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center">
-          <LayersIcon className="size-5 text-muted-foreground transition-colors group-hover:text-[#E5A918]" />
+          <LayersIcon className="size-5 text-muted-foreground transition-colors group-hover:text-[#855B00] dark:group-hover:text-[#F5C443]" />
           <span className="text-xs font-semibold text-foreground">无预设画风</span>
           <span className="text-xs text-muted-foreground">点此挑选</span>
         </div>
@@ -826,9 +846,9 @@ export function ClassicStudioLayout({
                 )}
               >
                 {backgroundActiveJobsCount > 0 ? (
-                  <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
+                  <LoaderCircleIcon className="size-3.5 animate-spin text-[#855B00] dark:text-[#F5C443]" />
                 ) : (
-                  <ImageIcon className="size-3.5 text-[#E5A918]" />
+                  <ImageIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
                 )}
                 <span className="hidden sm:inline">我的作品</span>
                 <span className="font-mono text-xs text-muted-foreground tabular-nums">
@@ -919,7 +939,7 @@ export function ClassicStudioLayout({
                       <button
                         type="button"
                         aria-label="更多图片精修功能"
-                        title="更多图片精修（图内翻译 / 4K 超分 / 活字排版）"
+                        title="更多图片精修"
                         className="inline-flex h-7 w-6 cursor-pointer items-center justify-center rounded-r-full text-[#D9381E] transition-colors hover:bg-[#D9381E]/14 dark:text-[#FF7A63]"
                       >
                         <ChevronDownIcon className="size-3" />
@@ -1033,9 +1053,12 @@ export function ClassicStudioLayout({
                 </button>
                 <a
                   href={s.previewUrl}
-                  download={downloadFileName('character', s.previewUrl)}
-                  aria-label="下载原图"
-                  title="下载原图"
+                  download={downloadFileName(
+                    (s.previewResult?.recipeSummary || '').trim() || 'castdeck-work',
+                    s.previewUrl
+                  )}
+                  aria-label="下载成品"
+                  title="下载成品"
                   className="inline-flex size-7 items-center justify-center rounded-full text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/10 hover:text-foreground"
                 >
                   <DownloadIcon className="size-3.5" />
@@ -1142,7 +1165,7 @@ export function ClassicStudioLayout({
 
             <button
               type="button"
-              aria-label={s.studioMuted ? '开启工作台交互音效' : '静音工作台交互音效'}
+              aria-label={s.studioMuted ? '开启创作台交互音效' : '静音创作台交互音效'}
               title={s.studioMuted ? '开启音效' : '静音'}
               onClick={s.toggleStudioMute}
               className="atelier-glass flex size-8 cursor-pointer items-center justify-center rounded-full text-foreground transition-colors hover:border-foreground/30 dark:border-white/20 dark:bg-white/[0.08] dark:text-foreground/90 dark:hover:border-white/35 dark:hover:text-white"
@@ -1200,7 +1223,7 @@ export function ClassicStudioLayout({
                       className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium text-foreground/90 transition-colors hover:bg-foreground/10 hover:text-foreground disabled:opacity-50"
                     >
                       {quickSavingCast ? (
-                        <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
+                        <LoaderCircleIcon className="size-3.5 animate-spin text-[#855B00] dark:text-[#F5C443]" />
                       ) : (
                         <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
                       )}
@@ -1210,6 +1233,11 @@ export function ClassicStudioLayout({
                     <button
                       type="button"
                       onClick={() => {
+                        if (!s.user) {
+                          toast.info('请先登录后再存为演员卡')
+                          s.openAuthModal('login')
+                          return
+                        }
                         playBrassDialTick()
                         setSavePreviewCharOpen(true)
                       }}
@@ -1251,6 +1279,7 @@ export function ClassicStudioLayout({
                           key={dim.id}
                           onSelect={async () => {
                             if (!s.user) {
+                              toast.info('请先登录后再存为素材')
                               openAuthModal('login')
                               return
                             }
@@ -1417,7 +1446,7 @@ export function ClassicStudioLayout({
 
                   <div aria-hidden="true" className="relative hidden w-10 shrink-0 items-center justify-center sm:flex">
                     <div className="h-[1px] w-full border-t border-dashed border-[#855B00]/35 dark:border-[#E5A918]/45" />
-                    <ArrowRightIcon className="relative z-10 size-3.5 rounded-full bg-[#F3F0EA] text-[#855B00] dark:bg-[#121110] dark:text-[#E5A918]" />
+                    <ArrowRightIcon className="relative z-10 size-3.5 rounded-full bg-[#F3F0EA] text-[#855B00] dark:bg-[#121110] dark:text-[#F5C443]" />
                   </div>
 
                   {renderCanvasStyleCard('h-[116px] w-[86px] sm:h-[142px] sm:w-[106px]')}
@@ -1572,43 +1601,73 @@ export function ClassicStudioLayout({
                   </div>
                 )}
 
-                {effectiveTray === 'brush' && (
-                  <Suspense
-                    fallback={
-                      <div className="flex h-44 items-center justify-center gap-2 text-xs text-muted-foreground">
-                        <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
-                        <span>加载画笔面板…</span>
-                      </div>
-                    }
-                  >
-                    <ArtistStageSelector
-                      artists={STUDIO_ARTISTS}
-                      providers={s.providers}
-                      providersLoaded={s.providersLoaded}
-                      selectedProvider={s.selectedProvider}
-                      selectedProfileId={s.activeProfile?.profileId ?? null}
-                      selectedProfileByProvider={s.selectedProfileByProvider}
-                      studioMode={s.inpaintMode || s.hasAnyRef ? 'recipe' : 'prompt'}
-                      refCount={s.inpaintMode ? 2 : s.totalRefCount}
-                      textFallbackEnabled={
-                        s.inpaintMode ||
-                        (s.studioMode === 'prompt' && (s.extraImages.length > 0 || s.mentionedCast.length > 0))
-                          ? false
-                          : s.textFallbackFeatureEnabled
+                {effectiveTray === 'brush' && (() => {
+                  const inpaintProviders = s.inpaintMode
+                    ? s.providers
+                        .map((p) => {
+                          if (!p.enabled || !p.configured) return null
+                          const compatModels = p.models.filter(
+                            (m) =>
+                              m.enabled &&
+                              m.configured &&
+                              getProfileModeCompatibility(m, 'recipe', {
+                                textFallbackEnabled: false,
+                                refCount: 2,
+                              }).compatible
+                          )
+                          if (compatModels.length === 0) return null
+                          return { ...p, models: compatModels }
+                        })
+                        .filter((p): p is ProviderPublicInfo => p !== null)
+                    : s.providers
+                  const visibleBrushProviders =
+                    inpaintProviders.length > 0 ? inpaintProviders : s.providers
+                  const visibleBrushArtists = s.inpaintMode
+                    ? (() => {
+                        const matched = STUDIO_ARTISTS.filter((artist) =>
+                          visibleBrushProviders.some((p) => p.providerId === artist.id)
+                        )
+                        return matched.length > 0 ? matched : STUDIO_ARTISTS
+                      })()
+                    : STUDIO_ARTISTS
+                  return (
+                    <Suspense
+                      fallback={
+                        <div className="flex h-44 items-center justify-center gap-2 text-xs text-muted-foreground">
+                          <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#F5C443]" />
+                          <span>加载画笔面板…</span>
+                        </div>
                       }
-                      activeBrushColorHex={s.activeBrushPalette?.hex}
-                      activeBrushGlowHex={s.activeBrushPalette?.glowHex}
-                      brushReactionTick={s.artistReturnTick}
-                      generatingProviderId={s.showGeneratingState ? s.runningArtistId : null}
-                      awayProviderIds={s.awayProviderIds}
-                      frustratedAwayProviderId={s.frustratedAwayProviderId}
-                      onSelectProvider={(providerId) => s.setSelectedProvider(providerId)}
-                      onSelectProfile={(providerId, profileId) =>
-                        s.setSelectedProfileForProvider(providerId, profileId)
-                      }
-                    />
-                  </Suspense>
-                )}
+                    >
+                      <ArtistStageSelector
+                        artists={visibleBrushArtists}
+                        providers={visibleBrushProviders}
+                        providersLoaded={s.providersLoaded}
+                        selectedProvider={s.selectedProvider}
+                        selectedProfileId={s.activeProfile?.profileId ?? null}
+                        selectedProfileByProvider={s.selectedProfileByProvider}
+                        studioMode={s.inpaintMode || s.hasAnyRef ? 'recipe' : 'prompt'}
+                        refCount={s.inpaintMode ? 2 : s.totalRefCount}
+                        textFallbackEnabled={
+                          s.inpaintMode ||
+                          (s.studioMode === 'prompt' && (s.extraImages.length > 0 || s.mentionedCast.length > 0))
+                            ? false
+                            : s.textFallbackFeatureEnabled
+                        }
+                        activeBrushColorHex={s.activeBrushPalette?.hex}
+                        activeBrushGlowHex={s.activeBrushPalette?.glowHex}
+                        brushReactionTick={s.artistReturnTick}
+                        generatingProviderId={s.showGeneratingState ? s.runningArtistId : null}
+                        awayProviderIds={s.awayProviderIds}
+                        frustratedAwayProviderId={s.frustratedAwayProviderId}
+                        onSelectProvider={(providerId) => s.setSelectedProvider(providerId)}
+                        onSelectProfile={(providerId, profileId) =>
+                          s.setSelectedProfileForProvider(providerId, profileId)
+                        }
+                      />
+                    </Suspense>
+                  )
+                })()}
 
                 {effectiveTray === 'style' && (
                   <div className="space-y-3">
@@ -2169,7 +2228,7 @@ export function ClassicStudioLayout({
                       }}
                       className="cursor-pointer rounded-xl text-xs font-medium"
                     >
-                      <ImagesIcon className="size-3.5 text-[#855B00] dark:text-[#E5A918]" />
+                      <ImagesIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
                       <span>画廊同款</span>
                     </DropdownMenuItem>
                     {hasClearableContent && (
@@ -2200,7 +2259,7 @@ export function ClassicStudioLayout({
                 )}
                 <button
                   type="button"
-                  title="浏览社区画廊并一键同款（将载入对应提示词与参考）"
+                  title="浏览社区画廊并一键同款（将载入对应画面描述与参考）"
                   onClick={() => {
                     playBrassDialTick()
                     setOpenTray(null)
@@ -2208,7 +2267,7 @@ export function ClassicStudioLayout({
                   }}
                   className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-secondary/50 px-3 text-xs font-medium whitespace-nowrap text-foreground/85 transition-colors hover:border-[#E5A918]/55 hover:text-foreground"
                 >
-                  <ImagesIcon className="size-3.5 text-[#855B00] dark:text-[#E5A918]" />
+                  <ImagesIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
                   <span>画廊同款</span>
                 </button>
               </div>

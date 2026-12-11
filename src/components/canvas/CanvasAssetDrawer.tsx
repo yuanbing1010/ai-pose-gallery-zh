@@ -41,7 +41,6 @@ import { MOTION_EASE_DRAWER } from '@/lib/motionTokens'
 import { isContainCostumeSource } from '@/lib/costumeSources'
 import { toast } from '@/lib/notifications'
 import {
-  hasPoseDepthMap,
   poseImagePath,
   poseThumbPath,
   referenceImageUrl,
@@ -148,7 +147,7 @@ const GALLERY_KIND_FILTERS: Array<{
   { id: 't2i', label: '文生图' },
   { id: 'i2i_redraw', label: '转绘' },
   { id: 'visual_ref', label: '纯图参考' },
-  { id: 'recipe', label: '配方' },
+  { id: 'recipe', label: '参考组合' },
 ]
 
 const VAULT_DIM_LABELS: Record<UserAssetDimension, string> = {
@@ -201,7 +200,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
 }) {
   const { user } = useStudioShallow((s) => ({ user: s.user }))
   const { openAuthModal, refreshHistory } = useStudioActions()
-  const [tab, setTab] = useState<DrawerTab>('pose')
+  const [tab, setTab] = useState<DrawerTab>('cast')
   const lastAppliedTabSeqRef = useRef<number>(0)
   useEffect(() => {
     if (!requestedTab || requestedTab.seq === lastAppliedTabSeqRef.current) return
@@ -210,7 +209,6 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
   }, [requestedTab])
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [poseDepthDefault, setPoseDepthDefault] = useState(false)
   const [galleryKind, setGalleryKind] = useState<'all' | GalleryCreationKind | 'bookmarks'>('all')
   const [galleryItems, setGalleryItems] = useState<GalleryItemDTO[]>([])
   const [galleryTotal, setGalleryTotal] = useState(0)
@@ -353,16 +351,13 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
   }>(() => {
     if (!open || tab !== 'pose') return { filteredPoses: [], totalMatchingPoses: 0 }
     const list = posesRes.data?.items ?? []
-    const scoped = poseDepthDefault
-      ? list.filter((p) => !p.source && hasPoseDepthMap(p))
-      : list
     const matched = !q
-      ? scoped
-      : scoped.filter((p) =>
+      ? list
+      : list.filter((p) =>
           `${p.姿势名称} ${p.分类} ${p.角度} ${p.体系} ${p.检索 || ''}`.toLowerCase().includes(q)
         )
     return { filteredPoses: matched.slice(0, 48), totalMatchingPoses: matched.length }
-  }, [open, tab, posesRes.data?.items, poseDepthDefault, q])
+  }, [open, tab, posesRes.data?.items, q])
 
   const { filteredCostumes, totalMatchingCostumes } = useMemo<{
     filteredCostumes: CostumeItem[]
@@ -467,13 +462,13 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
               />
               <button
                 type="button"
-                aria-label="上传本地参考图"
+                aria-label="本地上传参考图"
                 onClick={() => fileInputRef.current?.click()}
-                title="上传本地参考图"
+                title="本地上传参考图"
                 className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border border-[#E5A918]/45 bg-[#E5A918]/15 px-2.5 text-xs font-semibold text-[#855B00] transition-[transform,scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-[#E5A918]/25 active:scale-[0.96] dark:text-[#F5C443]"
               >
                 <UploadIcon className="size-3.5" />
-                <span>上传</span>
+                <span>本地上传</span>
               </button>
               <button
                 type="button"
@@ -486,8 +481,8 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
             </div>
           </div>
 
-          {/* 7 路资产源切换 */}
-          <div className="grid grid-cols-7 gap-0.5 border-b border-border/80 bg-secondary/45 p-1.5">
+          {/* 7 路资产源切换（横滑防窄抽屉挤压） */}
+          <div className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-border/80 bg-secondary/45 p-1.5">
             {DRAWER_TABS.map((item) => {
               const Icon = item.icon
               const active = tab === item.id
@@ -495,12 +490,13 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                 <button
                   key={item.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     playMechanicalSwitch(1.02)
                     setTab(item.id)
                   }}
                   className={cn(
-                    'flex min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-xs font-semibold whitespace-nowrap transition-colors duration-150',
+                    'flex min-w-[44px] shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors duration-150',
                     active
                       ? 'bg-foreground text-background dark:bg-[#E5A918] dark:text-[#151412]'
                       : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
@@ -513,7 +509,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
             })}
           </div>
 
-          {/* 搜索框 + 姿势深度过滤 */}
+          {/* 搜索框与二级筛选 */}
           <div className="space-y-2 border-b border-border/80 px-3 py-2.5">
             <div className="relative flex items-center">
               <SearchIcon className="pointer-events-none absolute left-3 size-3.5 text-muted-foreground" />
@@ -526,33 +522,6 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                 className="h-9 w-full rounded-full border border-border bg-background pr-3 pl-8.5 text-base text-foreground placeholder:text-muted-foreground focus:border-[#E5A918]/65 focus:outline-none sm:h-8.5 sm:text-xs"
               />
             </div>
-
-            {tab === 'pose' && (
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-muted-foreground">参考类型</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    playMechanicalSwitch(poseDepthDefault ? 0.94 : 1.08)
-                    setPoseDepthDefault((v) => !v)
-                  }}
-                  className={cn(
-                    'inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold transition-colors duration-150',
-                    poseDepthDefault
-                      ? 'border-[#E5A918]/60 bg-[#E5A918]/18 text-[#855B00] dark:text-[#F5C443]'
-                      : 'border-border bg-secondary/60 text-muted-foreground'
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'size-1.5 rounded-full',
-                      poseDepthDefault ? 'bg-[#E5A918]' : 'bg-muted-foreground/60'
-                    )}
-                  />
-                  <span>{poseDepthDefault ? '深度图' : '姿势原图'}</span>
-                </button>
-              </div>
-            )}
 
             {tab === 'gallery' && (
               <div className="flex flex-wrap items-center gap-1">
@@ -636,7 +605,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                 <div className="space-y-2.5">
                   <div className="grid grid-cols-2 gap-2">
                     {filteredPoses.map((pose) => {
-                      const useDepth = poseDepthDefault && hasPoseDepthMap(pose)
+                      const useDepth = false
                       const thumb = poseThumbPath(pose, useDepth)
                       const full = referenceImageUrl(poseImagePath(pose, useDepth))
                       const payload: CanvasAssetInsertPayload = {
@@ -901,7 +870,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                         : item.creationKind === 'visual_ref'
                           ? '纯图参考'
                           : item.creationKind === 'recipe'
-                            ? '配方'
+                            ? '参考组合'
                             : '文生图'
                     const promptPayload: CanvasAssetInsertPayload | null = promptText
                       ? {
@@ -1165,21 +1134,24 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                   <div className="grid grid-cols-2 gap-2.5">
                     {list.map((char) => {
                       const buildCastPayload = (): CanvasAssetInsertPayload => {
+                        const actorUrl = char.anchorUrl || char.coverUrl
+                        const actorR2Key = char.anchorR2Key ?? char.coverR2Key ?? undefined
                         const refs = uploadedReferences(
                           char.name,
-                          char.coverUrl,
+                          actorUrl,
                           1024,
                           1365,
                           0,
-                          char.coverR2Key ?? undefined
+                          actorR2Key
                         )
                         return {
                           asset: {
                             title: `演员 · ${char.name}`,
                             sourceKind: 'portrait',
-                            thumbUrl: char.coverUrl,
-                            fullUrl: char.coverUrl,
-                            r2Key: char.coverR2Key ?? undefined,
+                            thumbUrl: actorUrl,
+                            fullUrl: actorUrl,
+                            r2Key: actorR2Key,
+                            contain: char.hasSheetAnchor,
                             caption: char.tagline || char.name,
                             portraitItem: refs.portrait,
                           },
@@ -1470,7 +1442,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
               ) : succeededHistory.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center text-xs text-muted-foreground">
                   <HistoryIcon className="size-6 opacity-60" />
-                  <span>暂无云端历史作品，生成图片后会显示在这里</span>
+                  <span>暂无我的作品，生成图片后会显示在这里</span>
                   <button
                     type="button"
                     onClick={() => void refreshHistory()}
@@ -1489,12 +1461,12 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                         : undefined
                       const payload: CanvasAssetInsertPayload = {
                         asset: {
-                          title: '历史作品',
+                          title: '我的作品',
                           sourceKind: 'history',
                           thumbUrl: job.imageUrl,
                           fullUrl: job.imageUrl,
                           r2Key,
-                          caption: job.recipeSummary || '云端作品',
+                          caption: job.recipeSummary || '我的作品',
                         },
                       }
                       return (
@@ -1509,7 +1481,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                           <div className="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
                             <DrawerThumbImage
                               src={toPrivateThumbUrl(job.imageUrl)}
-                              alt={job.recipeSummary || '历史成图'}
+                              alt={job.recipeSummary || '我的作品'}
                               className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
                             />
                             <span className="absolute right-1.5 bottom-1.5 flex size-6 scale-90 items-center justify-center rounded-full bg-[#D9381E] text-white opacity-0 shadow transition-[opacity,scale] duration-150 ease-[var(--ease-out)] group-hover:scale-100 group-hover:opacity-100">
@@ -1517,7 +1489,7 @@ export const CanvasAssetDrawer = memo(function CanvasAssetDrawer({
                             </span>
                           </div>
                           <div className="truncate px-2 py-1.5 text-xs font-medium text-foreground">
-                            {job.recipeSummary || '云端作品'}
+                            {job.recipeSummary || '我的作品'}
                           </div>
                         </button>
                       )

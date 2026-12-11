@@ -170,7 +170,8 @@ export function SheetResultWorkbench({
               value={specCardName}
               onChange={(e) => onChangeSpecCardName(e.target.value)}
               maxLength={28}
-              placeholder="角色名称（可选）"
+              aria-label="演员或角色名称"
+              placeholder="输入名称（可选）"
               className="h-9 max-w-xs min-w-[140px] rounded-full border-border/90 bg-card px-3.5 text-base sm:text-xs dark:border-white/15 dark:bg-[#161513]/90"
             />
             <Button

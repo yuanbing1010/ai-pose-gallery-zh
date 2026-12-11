@@ -207,7 +207,7 @@ export function buildTwoShotSummary(params: {
   hasSceneRef?: boolean
 }): string {
   const count = Math.max(2, Math.min(4, params.castCount || 2))
-  const prefix = count === 2 ? '双人合影' : `${count}人合影`
+  const prefix = `${count}人合影`
   if (params.layout === 'photobooth') return `${prefix} · 四格连拍`
   if (params.layout === 'triptych') {
     return [prefix, '三格电影', params.hasSceneRef ? '场景参考' : ''].filter(Boolean).join(' · ')

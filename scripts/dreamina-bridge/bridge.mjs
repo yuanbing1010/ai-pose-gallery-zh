@@ -21,7 +21,10 @@
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import crypto from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import fs from 'node:fs/promises'
+import { Readable } from 'node:stream'
 import { execFile, spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -37,9 +40,20 @@ const IDLE_PARK_MS = Math.max(0, Number(process.env.DREAMINA_IDLE_PARK_MS ?? 120
 // 优先通过 CDP/页面网络响应直取无损原图 URL（aigc_resize:0:0），仅在抓包未命中时回退到页面「下载」动作
 const DOWNLOAD_DIR = process.env.DREAMINA_DOWNLOAD_DIR || path.join(os.tmpdir(), 'dreamina-bridge-downloads')
 
+// 官方 dreamina-canvas CLI（视频生成通道，免浏览器、直走官方接口与流式 MP4 下载）
+const CLI_BIN = process.env.DREAMINA_CLI_BIN || 'dreamina-canvas'
+const CLI_HOME = process.env.DREAMINA_CLI_HOME || ''
+const CLI_STATE_DIR = process.env.DREAMINA_CLI_STATE_DIR || ''
+const VIDEO_CANVAS_NAME = process.env.DREAMINA_VIDEO_CANVAS_NAME || 'dreamina-bridge-video'
+const VIDEO_TIMEOUT_MS = Math.max(60000, Number(process.env.DREAMINA_VIDEO_TIMEOUT_MS || 600000))
+const VIDEO_MAX_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.DREAMINA_VIDEO_MAX_CONCURRENCY || 2)))
+const VIDEO_DEFAULT_CREDIT_CEILING = Math.max(1, Number(process.env.DREAMINA_VIDEO_CREDIT_CEILING || 200))
+
 let chromeChild = null
 const activeJobs = new Set()
 const queuedJobIds = new Set()
+const activeVideoJobs = new Set()
+const queuedVideoJobIds = new Set()
 let submitBusy = false
 let submitOwnerJobId = null
 
@@ -801,7 +815,393 @@ function createSemaphore(limit) {
 }
 
 const jobSemaphore = createSemaphore(MAX_CONCURRENCY)
+const videoSemaphore = createSemaphore(VIDEO_MAX_CONCURRENCY)
 const submitSemaphore = createSemaphore(1)
+
+// -------------------------------------------------- video CLI (dreamina-canvas)
+
+const VIDEO_MODELS = [
+  { id: 'seedance_2.0_mini', maxDuration: 15, resolutions: ['480p', '720p'], defaultResolution: '720p' },
+  { id: 'seedance_2.0_fast', maxDuration: 15, resolutions: ['480p', '720p'], defaultResolution: '720p' },
+  { id: 'seedance_2.0', maxDuration: 15, resolutions: ['480p', '720p', '1080p', '4k'], defaultResolution: '720p' },
+  { id: 'seedance_2.5_flash', maxDuration: 30, resolutions: ['480p', '720p'], defaultResolution: '720p' },
+  { id: 'seedance_2.5_draft', maxDuration: 30, resolutions: ['480p'], defaultResolution: '480p' },
+  { id: 'seedance_2.5', maxDuration: 30, resolutions: ['480p', '720p', '1080p', '4k'], defaultResolution: '720p' },
+]
+const VIDEO_MODEL_BY_ID = new Map(VIDEO_MODELS.map((m) => [m.id, m]))
+const VIDEO_RATIOS = new Set(['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'])
+const SAFE_CLI_ID_RE = /^[A-Za-z0-9_-]{6,128}$/
+
+/** @type {Map<string, any>} */
+const videoJobs = new Map()
+let videoCanvasPromise = null
+let cachedCliStatus = { ts: 0, value: null }
+
+function buildCliEnv() {
+  const env = { ...process.env }
+  if (CLI_HOME) env.HOME = CLI_HOME
+  if (CLI_STATE_DIR) env.DREAMINA_CANVAS_STATE_DIR = CLI_STATE_DIR
+  return env
+}
+
+function parseCliJson(raw) {
+  const txt = String(raw || '').trim()
+  if (!txt) return null
+  try {
+    return JSON.parse(txt)
+  } catch {
+    // 兼容 stderr/stdout 混杂前导日志时截取最后一个 JSON 对象
+    const start = txt.lastIndexOf('{"schemaVersion"')
+    if (start >= 0) {
+      try {
+        return JSON.parse(txt.slice(start))
+      } catch {}
+    }
+    return null
+  }
+}
+
+function formatCliError(parsed, stderr, fallback) {
+  const base = parsed?.error?.message || parsed?.submissionError?.message || ''
+  const ceil = parsed?.creditConfirmation?.minimumCreditCeiling
+  if (base && ceil) return `${base}（需要至少 ${ceil} 积分上限）`
+  const diag = parsed?.error?.diagnostics?.[0]?.detail || parsed?.submissionError?.diagnostics?.[0]?.detail || ''
+  if (base && diag && !base.includes(diag)) return `${base}：${diag}`
+  if (base) return base
+  const errLine = String(stderr || '').trim().split('\n').pop()
+  return errLine || fallback || 'dreamina-canvas CLI 调用失败'
+}
+
+async function execDreaminaCli(args, { timeoutMs = 60000 } = {}) {
+  if (CLI_HOME) await fs.mkdir(CLI_HOME, { recursive: true }).catch(() => {})
+  if (CLI_STATE_DIR) await fs.mkdir(CLI_STATE_DIR, { recursive: true }).catch(() => {})
+  const fullArgs = [...args, '--non-interactive', '--format', 'json']
+  return new Promise((resolve, reject) => {
+    execFile(
+      CLI_BIN,
+      fullArgs,
+      { env: buildCliEnv(), maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs },
+      (err, stdout, stderr) => {
+        const parsed = parseCliJson(stdout) || parseCliJson(stderr)
+        if (!err && parsed && parsed.ok !== false) {
+          return resolve(parsed)
+        }
+        if (err && err.code === 'ENOENT') {
+          return reject(new Error(`未找到 ${CLI_BIN} 可执行文件，请确认容器已内置 dreamina-canvas CLI`))
+        }
+        const msg = formatCliError(parsed, stderr, err?.message)
+        const wrapped = new Error(msg)
+        wrapped.cliData = parsed
+        wrapped.exitCode = err?.code ?? null
+        reject(wrapped)
+      }
+    )
+  })
+}
+
+async function getVideoCliHealth(force = false) {
+  const now = Date.now()
+  if (!force && cachedCliStatus.value && now - cachedCliStatus.ts < 60_000) {
+    return {
+      ...cachedCliStatus.value,
+      videoRunningCount: activeVideoJobs.size,
+      videoQueuedCount: queuedVideoJobIds.size,
+      videoMaxConcurrency: VIDEO_MAX_CONCURRENCY,
+    }
+  }
+  let status
+  try {
+    const res = await execDreaminaCli(['auth', 'status'], { timeoutMs: 8000 })
+    status = {
+      available: true,
+      loggedIn: Boolean(res?.data?.loggedIn),
+      version: res?.data?.version || null,
+      profile: res?.data?.profile || 'default',
+    }
+  } catch (err) {
+    status = {
+      available: false,
+      loggedIn: false,
+      error: err?.message || 'cli unavailable',
+    }
+  }
+  cachedCliStatus = { ts: now, value: status }
+  return {
+    ...status,
+    videoRunningCount: activeVideoJobs.size,
+    videoQueuedCount: queuedVideoJobIds.size,
+    videoMaxConcurrency: VIDEO_MAX_CONCURRENCY,
+  }
+}
+
+export function normalizeVideoModel(raw) {
+  const compact = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^dreamina[-_\s]+/, '')
+    .replace(/[\s-]+/g, '_')
+    .replace(/^seedance(\d)/, 'seedance_$1')
+    .replace(/^seedance_2_0/, 'seedance_2.0')
+    .replace(/^seedance_2_5/, 'seedance_2.5')
+    .replace(/^seedance_2\.0(mini|fast)$/, 'seedance_2.0_$1')
+    .replace(/^seedance_2\.5(flash|draft)$/, 'seedance_2.5_$1')
+  if (!compact) return 'seedance_2.0_mini'
+  return VIDEO_MODEL_BY_ID.has(compact) ? compact : null
+}
+
+export function parseVideoRequest(body) {
+  const model = normalizeVideoModel(body?.model)
+  if (!model) {
+    throw new Error(`不支持的视频模型：${body?.model}（可选：${VIDEO_MODELS.map((m) => m.id).join(', ')}）`)
+  }
+  const spec = VIDEO_MODEL_BY_ID.get(model)
+  const prompt = String(body?.prompt || '').trim()
+  const firstFrame = body?.first_frame ? String(body.first_frame).trim() : ''
+  const lastFrame = body?.last_frame ? String(body.last_frame).trim() : ''
+  const refImages = Array.isArray(body?.ref_images) ? body.ref_images.map((x) => String(x || '').trim()).filter(Boolean) : []
+  const refVideos = Array.isArray(body?.ref_videos) ? body.ref_videos.map((x) => String(x || '').trim()).filter(Boolean) : []
+  const refAudios = Array.isArray(body?.ref_audios) ? body.ref_audios.map((x) => String(x || '').trim()).filter(Boolean) : []
+
+  let mode = String(body?.mode || '').trim().toLowerCase()
+  if (!mode) {
+    if (firstFrame || lastFrame) mode = 'first_last_frame'
+    else if (refImages.length || refVideos.length || refAudios.length) mode = 'm2v'
+    else mode = 't2v'
+  }
+  if (!['t2v', 'first_last_frame', 'm2v'].includes(mode)) {
+    throw new Error(`不支持的视频模式：${mode}（可选：t2v, first_last_frame, m2v）`)
+  }
+
+  /** @type {Array<{ src: string, type: 'image' | 'video' | 'audio' }>} */
+  const refs = []
+  if (mode === 'first_last_frame') {
+    const frames = [firstFrame, lastFrame].filter(Boolean)
+    const effective = frames.length ? frames : refImages.slice(0, 2)
+    if (effective.length < 1 || effective.length > 2) {
+      throw new Error('first_last_frame 模式需要 1 张首帧图，或首帧 + 尾帧共 2 张图')
+    }
+    for (const src of effective) refs.push({ src, type: 'image' })
+  } else if (mode === 'm2v') {
+    for (const src of refImages) refs.push({ src, type: 'image' })
+    for (const src of refVideos) refs.push({ src, type: 'video' })
+    for (const src of refAudios) refs.push({ src, type: 'audio' })
+    if (!refs.length) throw new Error('m2v 模式至少需要 1 个参考素材（ref_images / ref_videos / ref_audios）')
+  } else if (!prompt) {
+    throw new Error('t2v 模式必须提供 prompt')
+  }
+
+  const ratio = String(body?.aspect_ratio || body?.ratio || '16:9').trim()
+  if (!VIDEO_RATIOS.has(ratio)) {
+    throw new Error(`不支持的视频画幅：${ratio}（可选：${[...VIDEO_RATIOS].join(', ')}）`)
+  }
+
+  const rawRes = String(body?.resolution || spec.defaultResolution).trim().toLowerCase()
+  if (!spec.resolutions.includes(rawRes)) {
+    throw new Error(`模型 ${model} 不支持分辨率 ${rawRes}（可选：${spec.resolutions.join(', ')}）`)
+  }
+
+  const duration = body?.duration == null || body?.duration === '' ? 5 : Math.round(Number(body.duration))
+  if (!Number.isFinite(duration) || duration < 4 || duration > spec.maxDuration) {
+    throw new Error(`模型 ${model} 时长需在 4~${spec.maxDuration} 秒之间`)
+  }
+
+  const count = body?.count == null || body?.count === '' ? 1 : Math.round(Number(body.count))
+  if (!Number.isFinite(count) || count < 1 || count > 4) {
+    throw new Error('count 需在 1~4 之间')
+  }
+
+  const creditCeiling =
+    body?.credit_ceiling == null || body?.credit_ceiling === ''
+      ? VIDEO_DEFAULT_CREDIT_CEILING
+      : Math.round(Number(body.credit_ceiling))
+  if (!Number.isFinite(creditCeiling) || creditCeiling < 1 || creditCeiling > 10000) {
+    throw new Error('credit_ceiling 需为 1~10000 的正整数')
+  }
+
+  return { model, mode, prompt, ratio, resolution: rawRes, duration, count, creditCeiling, refs }
+}
+
+async function ensureVideoCanvasProjectId() {
+  if (process.env.DREAMINA_VIDEO_PROJECT_ID) {
+    return process.env.DREAMINA_VIDEO_PROJECT_ID.trim()
+  }
+  if (videoCanvasPromise) return videoCanvasPromise
+  videoCanvasPromise = (async () => {
+    const listed = await execDreaminaCli(['canvas', 'ls'], { timeoutMs: 20000 })
+    const items = Array.isArray(listed?.data?.items) ? listed.data.items : []
+    const hit = items.find((c) => (c?.name || c?.title) === VIDEO_CANVAS_NAME && (c?.projectId || c?.id))
+    if (hit) return String(hit.projectId || hit.id)
+    const created = await execDreaminaCli(['canvas', 'create', VIDEO_CANVAS_NAME], { timeoutMs: 20000 })
+    const pid = created?.data?.project?.projectId || created?.data?.projectId || created?.data?.canvas?.projectId || created?.data?.id
+    if (!pid) throw new Error('dreamina-canvas 创建视频画布未返回 projectId')
+    return String(pid)
+  })().catch((err) => {
+    videoCanvasPromise = null
+    throw err
+  })
+  return videoCanvasPromise
+}
+
+function extForMedia(mime, fallbackType) {
+  const m = String(mime || '').toLowerCase()
+  if (m.includes('jpeg') || m.includes('jpg')) return '.jpg'
+  if (m.includes('png')) return '.png'
+  if (m.includes('webp')) return '.webp'
+  if (m.includes('mp4')) return '.mp4'
+  if (m.includes('quicktime') || m.includes('mov')) return '.mov'
+  if (m.includes('mpeg') || m.includes('mp3')) return '.mp3'
+  if (m.includes('wav')) return '.wav'
+  return fallbackType === 'video' ? '.mp4' : fallbackType === 'audio' ? '.mp3' : '.png'
+}
+
+async function uploadVideoRefToCanvas(projectId, ref, idx) {
+  const tmpDir = path.join(DOWNLOAD_DIR, 'tmp-video-refs')
+  await fs.mkdir(tmpDir, { recursive: true })
+  const maxBytes = ref.type === 'video' ? 200 * 1024 * 1024 : ref.type === 'audio' ? 15 * 1024 * 1024 : 30 * 1024 * 1024
+  let buf
+  let mime = ''
+  if (ref.src.startsWith('data:')) {
+    const m = ref.src.match(/^data:([^;]+);base64,(.+)$/i)
+    if (!m) throw new Error(`第 ${idx + 1} 个参考素材 data URI 格式无效`)
+    mime = m[1].toLowerCase()
+    buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64')
+  } else {
+    const parsed = new URL(ref.src)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error(`第 ${idx + 1} 个参考素材仅支持 http(s) 或 data URI`)
+    }
+    if (process.env.DREAMINA_ALLOW_PRIVATE_REF !== '1' && isPrivateHost(parsed.hostname)) {
+      throw new Error(`第 ${idx + 1} 个参考素材禁止访问内网地址`)
+    }
+    const r = await fetch(parsed.toString(), {
+      headers: {
+        referer: 'https://dreamina.capcut.com/',
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(45000),
+    })
+    if (!r.ok) throw new Error(`第 ${idx + 1} 个参考素材下载失败（HTTP ${r.status}）`)
+    mime = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
+    buf = Buffer.from(await r.arrayBuffer())
+  }
+  if (!buf.length || buf.length > maxBytes) {
+    throw new Error(`第 ${idx + 1} 个参考素材大小超限（${buf.length} bytes）`)
+  }
+  const tmpFile = path.join(tmpDir, `ref-${Date.now()}-${idx}-${crypto.randomBytes(4).toString('hex')}${extForMedia(mime, ref.type)}`)
+  await fs.writeFile(tmpFile, buf)
+  try {
+    const uploaded = await execDreaminaCli(
+      ['resource', 'upload', '--project-id', projectId, '--file', tmpFile, '--type', ref.type],
+      { timeoutMs: 90000 }
+    )
+    const resourceId = uploaded?.data?.resourceId
+    if (!resourceId) throw new Error(`第 ${idx + 1} 个参考素材上传未返回 resourceId`)
+    return { resourceId: String(resourceId), type: ref.type }
+  } finally {
+    await fs.unlink(tmpFile).catch(() => {})
+  }
+}
+
+async function runVideoJob(job, parsedReq) {
+  const touch = (patch) => Object.assign(job, patch, { updatedAt: Date.now() })
+  const t0 = Date.now()
+  activeVideoJobs.add(job.id)
+  try {
+    touch({ status: 'running', stage: '准备视频画布', startedAt: t0 })
+    const projectId = await ensureVideoCanvasProjectId()
+    touch({ projectId })
+
+    const uploadedRefs = []
+    if (parsedReq.refs.length) {
+      touch({ stage: `上传参考素材（${parsedReq.refs.length} 个）` })
+      for (let i = 0; i < parsedReq.refs.length; i++) {
+        const up = await uploadVideoRefToCanvas(projectId, parsedReq.refs[i], i)
+        uploadedRefs.push(up)
+      }
+    }
+
+    // 允许调用方在 prompt 里用 {{ref_0}} / {{ref_1}} 引用已上传素材
+    let finalPrompt = parsedReq.prompt
+    uploadedRefs.forEach((u, idx) => {
+      finalPrompt = finalPrompt.replaceAll(`{{ref_${idx}}}`, `{{res:${u.resourceId}}}`)
+    })
+
+    const createArgs = [
+      'node',
+      'create',
+      'video',
+      '--project-id',
+      projectId,
+      '--model',
+      parsedReq.model,
+      '--mode',
+      parsedReq.mode,
+      '--ratio',
+      parsedReq.ratio,
+      '--resolution',
+      parsedReq.resolution,
+      '--duration',
+      String(parsedReq.duration),
+      '--count',
+      String(parsedReq.count),
+      '--credit-ceiling',
+      String(parsedReq.creditCeiling),
+      '--run',
+    ]
+    if (finalPrompt) createArgs.push('--prompt', finalPrompt)
+    for (const u of uploadedRefs) createArgs.push('--ref', `res:${u.resourceId}`)
+
+    touch({ stage: '提交视频生成任务' })
+    const created = await execDreaminaCli(createArgs, { timeoutMs: 90000 })
+    const nodeId = created?.data?.node?.nodeId || null
+    const submitId = created?.data?.submission?.submitId || created?.meta?.operationRef || null
+    const estimatedCredits = created?.data?.quote?.maxCredits ?? null
+    if (!submitId) {
+      throw new Error(formatCliError(created, '', '视频任务提交成功但未返回 submitId'))
+    }
+    const tSubmit = Date.now()
+    touch({ nodeId, submitId, estimatedCredits, stage: '等待视频生成中' })
+    console.log(
+      `[dreamina-bridge] video job=${job.id} submitted model=${parsedReq.model} mode=${parsedReq.mode} ratio=${parsedReq.ratio} res=${parsedReq.resolution} dur=${parsedReq.duration}s credits=${estimatedCredits ?? '?'} submitId=${submitId}`
+    )
+
+    const waitTimeoutSec = Math.max(60, Math.round(VIDEO_TIMEOUT_MS / 1000))
+    const waited = await execDreaminaCli(
+      ['operation', 'wait', submitId, '--project-id', projectId, '--timeout', `${waitTimeoutSec}s`, '--interval', '5s'],
+      { timeoutMs: VIDEO_TIMEOUT_MS + 30000 }
+    )
+    const resources = Array.isArray(waited?.data?.resources) ? waited.data.resources : []
+    const okResources = resources.filter(
+      (r) => r?.resourceId && /^(succeeded|success|completed)$/i.test(String(r.state || ''))
+    )
+    if (!okResources.length) {
+      const errMsg =
+        waited?.data?.submissionError?.message ||
+        resources.find((r) => r?.message)?.message ||
+        `视频生成未成功（state=${waited?.data?.state || 'unknown'}）`
+      throw new Error(errMsg)
+    }
+
+    const videos = okResources.map((r) => {
+      const pid = r.sourceProjectId || projectId
+      return {
+        resourceId: String(r.resourceId),
+        projectId: String(pid),
+        width: Number(r.width) || 0,
+        height: Number(r.height) || 0,
+        format: String(r.format || 'mp4').toLowerCase(),
+        download: `/v1/videos/download?resource_id=${encodeURIComponent(r.resourceId)}&project_id=${encodeURIComponent(pid)}`,
+      }
+    })
+    const tDone = Date.now()
+    console.log(
+      `[dreamina-bridge] video job=${job.id} succeeded genMs=${tDone - tSubmit} totalMs=${tDone - t0} videos=${videos.length}`
+    )
+    touch({ status: 'succeeded', stage: '完成', videos, finishedAt: tDone })
+  } finally {
+    activeVideoJobs.delete(job.id)
+  }
+}
 
 async function withSubmitLock(ownerId, fn) {
   return submitSemaphore(async () => {
@@ -1959,13 +2359,16 @@ const server = http.createServer(async (req, res) => {
           page = { ok: false, error: err.message }
         }
       }
+      const videoCli = await getVideoCliHealth(url.searchParams.get('live') === '1')
       return json(res, 200, {
         ok: true,
         bridge: 'dreamina',
         tokenRequired: Boolean(TOKEN),
         chrome: cachedBrowser?.version || null,
         page,
+        videoCli,
         jobs: jobs.size,
+        videoJobs: videoJobs.size,
         queueBusy: runningCount >= MAX_CONCURRENCY || queuedCount > 0,
         activeJobId: activeJobIds[0] || null,
         activeJobIds,
@@ -1984,9 +2387,17 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, {
         object: 'list',
         data: [
-          { id: 'seedream-5.0-flash', object: 'model', owned_by: 'dreamina-bridge' },
-          { id: 'seedream-5.0-pro', object: 'model', owned_by: 'dreamina-bridge' },
-          { id: 'seedream-5.5', object: 'model', owned_by: 'dreamina-bridge' },
+          { id: 'seedream-5.0-flash', type: 'image', object: 'model', owned_by: 'dreamina-bridge' },
+          { id: 'seedream-5.0-pro', type: 'image', object: 'model', owned_by: 'dreamina-bridge' },
+          { id: 'seedream-5.5', type: 'image', object: 'model', owned_by: 'dreamina-bridge' },
+          ...VIDEO_MODELS.map((m) => ({
+            id: m.id,
+            type: 'video',
+            object: 'model',
+            owned_by: 'dreamina-canvas-cli',
+            max_duration: m.maxDuration,
+            resolutions: m.resolutions,
+          })),
         ],
       })
     }
@@ -2009,16 +2420,22 @@ const server = http.createServer(async (req, res) => {
           referer: 'https://dreamina.capcut.com/',
           'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140 Safari/537.36',
         },
-        signal: AbortSignal.timeout(30000),
+        signal: AbortSignal.timeout(120000),
       })
       if (!upstream.ok || !upstream.body) return json(res, 502, { error: `upstream ${upstream.status}` })
-      const buf = Buffer.from(await upstream.arrayBuffer())
-      res.writeHead(200, {
-        'content-type': upstream.headers.get('content-type') || 'image/png',
-        'content-length': buf.length,
+      const outHeaders = {
+        'content-type': upstream.headers.get('content-type') || 'application/octet-stream',
         'cache-control': 'no-store',
+      }
+      const cl = upstream.headers.get('content-length')
+      if (cl) outHeaders['content-length'] = cl
+      res.writeHead(200, outHeaders)
+      const stream = Readable.fromWeb(upstream.body)
+      stream.on('error', () => {
+        if (!res.destroyed) res.destroy()
       })
-      return res.end(buf)
+      stream.pipe(res)
+      return
     }
 
     if (url.pathname === '/v1/collect') {
@@ -2201,6 +2618,116 @@ const server = http.createServer(async (req, res) => {
       })
     }
 
+    if (url.pathname === '/v1/videos/generations' && req.method === 'POST') {
+      if (!authorized(req)) return json(res, 401, { error: 'invalid token' })
+      const body = await readBody(req)
+      let parsedReq
+      try {
+        parsedReq = parseVideoRequest(body)
+      } catch (err) {
+        return json(res, 400, { error: err?.message || 'invalid video request' })
+      }
+      const id = `dmv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+      const job = {
+        id,
+        status: 'queued',
+        stage: '排队中',
+        model: parsedReq.model,
+        mode: parsedReq.mode,
+        prompt: parsedReq.prompt,
+        projectId: null,
+        nodeId: null,
+        submitId: null,
+        estimatedCredits: null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        videos: [],
+        error: null,
+      }
+      videoJobs.set(id, job)
+      if (videoJobs.size > 200) {
+        const oldest = [...videoJobs.values()].sort((a, b) => a.createdAt - b.createdAt)[0]
+        if (oldest && oldest.status !== 'running' && oldest.status !== 'queued') videoJobs.delete(oldest.id)
+      }
+      queuedVideoJobIds.add(id)
+      videoSemaphore(async () => {
+        queuedVideoJobIds.delete(id)
+        try {
+          await runVideoJob(job, parsedReq)
+        } catch (err) {
+          Object.assign(job, { status: 'failed', error: err?.message || 'video generation failed', stage: '失败', updatedAt: Date.now() })
+        }
+      })
+      return json(res, 202, { id, status: job.status, model: job.model, mode: job.mode, poll: `/v1/videos/generations/${id}` })
+    }
+
+    const videoJobMatch = url.pathname.match(/^\/v1\/videos\/generations\/([A-Za-z0-9_-]+)$/)
+    if (videoJobMatch && req.method === 'GET') {
+      if (!authorized(req)) return json(res, 401, { error: 'invalid token' })
+      const job = videoJobs.get(videoJobMatch[1])
+      if (!job) return json(res, 404, { error: 'video job not found' })
+      return json(res, 200, {
+        id: job.id,
+        status: job.status,
+        stage: job.stage,
+        error: job.error ?? null,
+        model: job.model,
+        mode: job.mode,
+        projectId: job.projectId,
+        nodeId: job.nodeId,
+        submitId: job.submitId,
+        estimatedCredits: job.estimatedCredits,
+        videos: job.videos,
+      })
+    }
+
+    if (url.pathname === '/v1/videos/download' && req.method === 'GET') {
+      if (!authorized(req)) return json(res, 401, { error: 'invalid token' })
+      const resourceId = (url.searchParams.get('resource_id') || '').trim()
+      const projectId = (url.searchParams.get('project_id') || '').trim()
+      if (!SAFE_CLI_ID_RE.test(resourceId)) return json(res, 400, { error: 'invalid resource_id' })
+      if (projectId && !SAFE_CLI_ID_RE.test(projectId)) return json(res, 400, { error: 'invalid project_id' })
+
+      const tmpDir = path.join(DOWNLOAD_DIR, `video-dl-${crypto.randomUUID()}`)
+      await fs.mkdir(tmpDir, { recursive: true })
+      const cleanupDir = () => fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {})
+      try {
+        const dlArgs = ['resource', 'download', resourceId, '--output', tmpDir]
+        if (projectId) dlArgs.push('--project-id', projectId)
+        const dl = await execDreaminaCli(dlArgs, { timeoutMs: 180000 })
+        const filePath = dl?.data?.path
+        if (!filePath) throw new Error('dreamina-canvas 未返回下载文件路径')
+        const st = await fs.stat(filePath)
+        const filename = path.basename(filePath) || `dreamina-${resourceId}.mp4`
+        const mime = dl?.data?.contentType || (filename.endsWith('.mov') ? 'video/quicktime' : 'video/mp4')
+        res.writeHead(200, {
+          'content-type': mime,
+          'content-length': st.size,
+          'cache-control': 'no-store',
+          'x-dreamina-source': 'canvas-cli',
+          'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(filename)}`,
+        })
+        const stream = createReadStream(filePath)
+        let cleaned = false
+        const done = () => {
+          if (cleaned) return
+          cleaned = true
+          void cleanupDir()
+        }
+        stream.on('error', () => {
+          done()
+          if (!res.destroyed) res.destroy()
+        })
+        res.on('close', done)
+        stream.on('end', done)
+        stream.pipe(res)
+        return
+      } catch (err) {
+        await cleanupDir()
+        return json(res, 502, { error: err?.message || 'video download failed' })
+      }
+    }
+
     return json(res, 404, { error: 'not found' })
   } catch (err) {
     return json(res, 500, { error: err?.message || 'internal error' })
@@ -2241,4 +2768,6 @@ async function main() {
   bootstrapCookies()
 }
 
-main()
+if (process.env.DREAMINA_BRIDGE_NO_AUTOSTART !== '1') {
+  main()
+}

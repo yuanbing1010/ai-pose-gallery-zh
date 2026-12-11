@@ -7,16 +7,22 @@ import {
   CheckIcon,
   CopyIcon,
   ImagesIcon,
+  LayersIcon,
   LoaderCircleIcon,
   SearchIcon,
   SparklesIcon,
   XIcon,
 } from 'lucide-react'
+import {
+  canPrimaryRemixGalleryItem,
+  hasPublicRecipeSlots,
+} from '@/components/gallery/galleryUtils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { fetchMyGalleryBookmarksApi, fetchPublicGalleryItemsApi } from '@/lib/apiClient'
 import { toast } from '@/lib/notifications'
+import { referenceImageUrl } from '@/lib/recipeImages'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioStore } from '@/store/studioStore'
@@ -30,8 +36,8 @@ const KIND_OPTIONS: Array<{ id: 'all' | GalleryCreationKind | 'bookmarks'; label
   { id: 'bookmarks', label: '收藏' },
   { id: 't2i', label: '文生图' },
   { id: 'i2i_redraw', label: '参考转绘' },
-  { id: 'visual_ref', label: '纯图参考' },
   { id: 'recipe', label: '参考组合' },
+  { id: 'visual_ref', label: '纯图参考' },
 ]
 
 function kindLabel(kind: GalleryCreationKind): string {
@@ -229,14 +235,14 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
     onOpenChange(false)
   }
 
-  const isVisualRefItem = (item: GalleryItemDTO): boolean =>
-    item.creationKind === 'visual_ref' ||
-    (item.sourceType !== 'user_recipe' && !resolveItemPrompt(item))
-
   const resolveItemPrompt = (item: GalleryItemDTO): string => {
     if (!item.promptPublic) return ''
     return (item.promptText || item.promptZh || '').trim()
   }
+
+  const canRemixItem = (item: GalleryItemDTO): boolean =>
+    canPrimaryRemixGalleryItem(item) &&
+    (hasPublicRecipeSlots(item) || Boolean(resolveItemPrompt(item)))
 
   const handleCopyPrompt = async (item: GalleryItemDTO) => {
     const text = resolveItemPrompt(item)
@@ -271,7 +277,7 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
         <SheetHeader className="shrink-0 border-b border-border/80 px-4 py-3.5 pr-12 text-left">
           <div className="flex items-center justify-between gap-2">
             <SheetTitle className="flex items-center gap-2 text-base font-extrabold tracking-tight">
-              <ImagesIcon className="size-4 text-[#E5A918]" />
+              <ImagesIcon className="size-4 text-[#855B00] dark:text-[#F5C443]" />
               <span>画廊</span>
               {!(kind === 'bookmarks' && !userId) && total > 0 && (
                 <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
@@ -329,6 +335,47 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
               </div>
             )}
 
+            {hasPublicRecipeSlots(previewItem) && previewItem.recipePublic && (
+              <div className="mt-3">
+                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                  <LayersIcon className="size-3.5" />
+                  <span>参考组合</span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['姿势', previewItem.recipePublic.pose],
+                      ['服装', previewItem.recipePublic.costume],
+                      ['人像', previewItem.recipePublic.portrait],
+                    ] as const
+                  ).map(([label, ref]) =>
+                    ref ? (
+                      <div
+                        key={label}
+                        className="overflow-hidden rounded-xl border border-border bg-secondary/45"
+                      >
+                        {ref.thumb && (
+                          <img
+                            src={referenceImageUrl(ref.thumb)}
+                            alt={ref.name}
+                            loading="lazy"
+                            decoding="async"
+                            className="aspect-square w-full object-cover"
+                          />
+                        )}
+                        <div className="space-y-0.5 p-1.5">
+                          <div className="text-xs text-muted-foreground">{label}</div>
+                          <div className="truncate text-xs font-medium text-foreground">
+                            {ref.name}
+                          </div>
+                        </div>
+                      </div>
+                    ) : null
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="mt-3.5 space-y-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="rounded-full border border-border bg-secondary px-2 py-0.5 text-xs font-medium text-foreground">
@@ -372,26 +419,24 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
             </div>
 
             <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/80 pt-3">
-              <Button
-                type="button"
-                size="sm"
-                onClick={() =>
-                  handleApply(
-                    previewItem,
-                    isVisualRefItem(previewItem)
-                      ? { useArtworkAsReference: true }
-                      : { includeReferenceImages: false }
-                  )
-                }
-                className="skin-accent-btn h-9 flex-1 rounded-full text-xs font-semibold"
-              >
-                <SparklesIcon className="size-3.5" />
-                <span>
-                  {isVisualRefItem(previewItem)
-                    ? '以此图转绘'
-                    : '做同款'}
-                </span>
-              </Button>
+              {(canRemixItem(previewItem) || Boolean(previewItem.imageUrl)) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    handleApply(
+                      previewItem,
+                      canRemixItem(previewItem)
+                        ? { includeReferenceImages: false }
+                        : { useArtworkAsReference: true }
+                    )
+                  }
+                  className="skin-accent-btn h-9 flex-1 rounded-full text-xs font-semibold"
+                >
+                  <SparklesIcon className="size-3.5" />
+                  <span>{canRemixItem(previewItem) ? '做同款' : '以此图转绘'}</span>
+                </Button>
+              )}
               {previewItem.referenceImages &&
                 previewItem.referenceImages.length > 0 &&
                 Boolean(resolveItemPrompt(previewItem)) && (
@@ -472,7 +517,7 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
                 </div>
               ) : loading ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
-                  <LoaderCircleIcon className="size-5 animate-spin text-[#E5A918]" />
+                  <LoaderCircleIcon className="size-5 animate-spin text-[#855B00] dark:text-[#F5C443]" />
                   <span>{kind === 'bookmarks' ? '正在加载收藏…' : '正在加载画廊…'}</span>
                 </div>
               ) : loadError ? (
@@ -549,22 +594,24 @@ export const StudioInspirationDrawer = memo(function StudioInspirationDrawer({
                               </p>
                             )}
                           </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              handleApply(
-                                item,
-                                isVisualRefItem(item)
-                                  ? { useArtworkAsReference: true }
-                                  : { includeReferenceImages: false }
-                              )
-                            }
-                            className="h-7 w-full rounded-full px-2.5 text-xs font-semibold"
-                          >
-                            {isVisualRefItem(item) ? '以此图转绘' : '做同款'}
-                          </Button>
+                          {(canRemixItem(item) || Boolean(item.imageUrl)) && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                handleApply(
+                                  item,
+                                  canRemixItem(item)
+                                    ? { includeReferenceImages: false }
+                                    : { useArtworkAsReference: true }
+                                )
+                              }
+                              className="h-7 w-full rounded-full px-2.5 text-xs font-semibold"
+                            >
+                              {canRemixItem(item) ? '做同款' : '以此图转绘'}
+                            </Button>
+                          )}
                         </div>
                       </article>
                     ))}

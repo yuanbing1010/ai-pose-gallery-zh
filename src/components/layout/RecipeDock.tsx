@@ -442,7 +442,7 @@ export function RecipeDock() {
                           <button
                             type="button"
                             onClick={toggleRecipePoseDepth}
-                            className="flex w-full items-center justify-between rounded-xl border border-border bg-muted/50 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted"
+                            className="flex w-full cursor-pointer items-center justify-between rounded-xl border border-border bg-muted/50 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted"
                           >
                             <span>底图模式：{recipe.pose.useDepth ? '深度图' : '原图'}</span>
                             <span className="text-xs text-[#D9381E]">切换</span>
@@ -455,13 +455,13 @@ export function RecipeDock() {
                           >
                             <Link to="/poses">
                               <ExternalLinkIcon className="size-3" />
-                              <span>去图库换卡</span>
+                              <span>去素材库换卡</span>
                             </Link>
                           </DropdownMenuItem>
                           <button
                             type="button"
                             onClick={removePoseCard}
-                            className="inline-flex items-center justify-center gap-1 rounded-xl border border-border px-2.5 py-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+                            className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-xl border border-border px-2.5 py-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
                           >
                             <Trash2Icon className="size-3" />
                             <span>移除</span>
@@ -478,7 +478,7 @@ export function RecipeDock() {
                       title="切换原图或深度图"
                       aria-label={`切换原图或深度图，当前为${recipe.pose.useDepth ? '深度图' : '原图'}`}
                       className={cn(
-                        'absolute bottom-1 left-1 z-10 hidden h-5 items-center rounded-md px-1.5 text-xs font-bold leading-none shadow-xs backdrop-blur-xs transition-colors sm:inline-flex',
+                        'absolute bottom-1 left-1 z-10 hidden h-5 cursor-pointer items-center rounded-md px-1.5 text-xs font-bold leading-none shadow-xs backdrop-blur-xs transition-colors sm:inline-flex',
                         recipe.pose.useDepth
                           ? 'bg-[#C42F16] text-white'
                           : 'border border-white/15 bg-[#1A1916]/85 text-white hover:bg-[#1A1916]'
@@ -492,7 +492,7 @@ export function RecipeDock() {
                     title="清除姿势参考图"
                     aria-label="清除姿势参考图"
                     onClick={removePoseCard}
-                    className="absolute -top-1.5 -right-1.5 z-10 hidden size-5 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-sm transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-destructive/40 hover:bg-destructive hover:text-white sm:flex"
+                    className="absolute -top-1.5 -right-1.5 z-10 hidden size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-sm transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-destructive/40 hover:bg-destructive hover:text-white sm:flex"
                   >
                     <XIcon className="size-3" />
                   </button>
@@ -597,7 +597,7 @@ export function RecipeDock() {
                                       }
                                     }}
                                     className={cn(
-                                      'rounded-lg py-1 text-xs font-medium transition-colors',
+                                      'cursor-pointer rounded-lg py-1 text-xs font-medium transition-colors',
                                       active
                                         ? 'bg-[#19857B] text-white'
                                         : 'border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
@@ -619,7 +619,7 @@ export function RecipeDock() {
                         >
                           <Link to="/costumes">
                             <ExternalLinkIcon className="size-3" />
-                            <span>去图库换卡</span>
+                            <span>去素材库换卡</span>
                           </Link>
                         </DropdownMenuItem>
                         <button
@@ -639,7 +639,7 @@ export function RecipeDock() {
                     title="清除服装参考图"
                     aria-label="清除服装参考图"
                     onClick={removeCostumeCard}
-                    className="absolute -top-1.5 -right-1.5 z-10 hidden size-5 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-sm transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-destructive/40 hover:bg-destructive hover:text-white sm:flex"
+                    className="absolute -top-1.5 -right-1.5 z-10 hidden size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-sm transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-destructive/40 hover:bg-destructive hover:text-white sm:flex"
                   >
                     <XIcon className="size-3" />
                   </button>
@@ -718,7 +718,7 @@ export function RecipeDock() {
                         >
                           <Link to="/portraits">
                             <ExternalLinkIcon className="size-3" />
-                            <span>去图库换卡</span>
+                            <span>去素材库换卡</span>
                           </Link>
                         </DropdownMenuItem>
                         <button
@@ -738,7 +738,7 @@ export function RecipeDock() {
                     title="清除人像参考图"
                     aria-label="清除人像参考图"
                     onClick={removePortraitCard}
-                    className="absolute -top-1.5 -right-1.5 z-10 hidden size-5 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-sm transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-destructive/40 hover:bg-destructive hover:text-white sm:flex"
+                    className="absolute -top-1.5 -right-1.5 z-10 hidden size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-sm transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:border-destructive/40 hover:bg-destructive hover:text-white sm:flex"
                   >
                     <XIcon className="size-3" />
                   </button>
@@ -771,7 +771,7 @@ export function RecipeDock() {
                     type="button"
                     aria-label={`查看或移除 ${extraCount} 张附加参考图`}
                     title="查看或移除附加参考图"
-                    className="flex h-[58px] flex-col items-center justify-center gap-1 rounded-lg border border-border bg-card/85 px-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-card sm:h-[92px] sm:rounded-xl sm:px-2.5"
+                    className="flex h-[58px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-border bg-card/85 px-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-card sm:h-[92px] sm:rounded-xl sm:px-2.5"
                   >
                     <PaperclipIcon className="size-3.5 text-muted-foreground" />
                     <span className="font-mono">+{extraCount}</span>
@@ -805,7 +805,7 @@ export function RecipeDock() {
                           type="button"
                           aria-label={`移除附图 ${img.name}`}
                           onClick={() => removeExtraImage(img.id)}
-                          className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                         >
                           <XIcon className="size-3.5" />
                         </button>

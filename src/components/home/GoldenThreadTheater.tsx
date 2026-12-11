@@ -9,6 +9,7 @@ import {
   useTransform,
 } from 'motion/react'
 import { ArrowUpRightIcon, EqualIcon, ImageOffIcon, PlusIcon } from 'lucide-react'
+import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 import {
   CURATED_FORMULA_CASES,
   type CuratedFormulaCase,
@@ -19,7 +20,6 @@ import {
 } from '@/components/motion/SignatureBlocks'
 import {
   MOTION_EASE_OUT,
-  MOTION_SPRING_CRISP,
   MOTION_SPRING_SCROLL,
 } from '@/lib/motionTokens'
 import { poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
@@ -188,11 +188,14 @@ function ReferencePlateCard({
             />
           </AnimatePresence>
         ) : (
-          <div className="flex size-full flex-col items-center justify-center p-3 text-center">
-            <span className="font-editorial-serif text-5xl font-semibold text-[#9A6B00] transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110 motion-reduce:transform-none dark:text-[#F5C443]">
+          <div className="flex size-full flex-col items-center justify-center gap-1.5 p-3 text-center">
+            <span className="rounded-full border border-[#855B00]/25 bg-card/85 px-2 py-0.5 text-xs font-medium text-[#855B00] dark:border-[#E5A918]/35 dark:bg-[#191815]/85 dark:text-[#F5C443]">
+              可选灵感
+            </span>
+            <span className="font-editorial-serif text-4xl font-semibold text-[#855B00] transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-110 motion-reduce:transform-none dark:text-[#F5C443]">
               ?
             </span>
-            <span className="mt-2 text-xs text-muted-foreground">逛画廊找灵感</span>
+            <span className="text-xs text-muted-foreground">逛画廊找灵感</span>
           </div>
         )}
       </div>
@@ -215,75 +218,28 @@ function CaseSwitcher({
   activeIdx: number
   onChange: (idx: number) => void
 }) {
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
-  const total = CURATED_FORMULA_CASES.length
-
-  const selectTab = (nextIdx: number, focusTab = false) => {
-    const normalized = ((nextIdx % total) + total) % total
-    if (normalized !== activeIdx) {
-      playBrassDialTick()
-      onChange(normalized)
-    }
-    if (focusTab) {
-      tabRefs.current[normalized]?.focus()
-    }
-  }
+  const items = useMemo(
+    () =>
+      CURATED_FORMULA_CASES.map((item) => ({
+        id: item.id,
+        label: item.title,
+      })),
+    []
+  )
+  const activeId = CURATED_FORMULA_CASES[activeIdx]?.id ?? CURATED_FORMULA_CASES[0]!.id
 
   return (
-    <div
-      role="tablist"
-      aria-label="切换实拍案例"
-      className="ks-recess inline-flex items-center gap-1 rounded-full p-1"
-    >
-      {CURATED_FORMULA_CASES.map((item, idx) => {
-        const active = idx === activeIdx
-        return (
-          <button
-            key={item.id}
-            ref={(el) => {
-              tabRefs.current[idx] = el
-            }}
-            id={`theater-tab-${item.id}`}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            aria-controls="theater-case-panel"
-            tabIndex={active ? 0 : -1}
-            onClick={() => selectTab(idx)}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowRight') {
-                e.preventDefault()
-                selectTab(idx + 1, true)
-              } else if (e.key === 'ArrowLeft') {
-                e.preventDefault()
-                selectTab(idx - 1, true)
-              } else if (e.key === 'Home') {
-                e.preventDefault()
-                selectTab(0, true)
-              } else if (e.key === 'End') {
-                e.preventDefault()
-                selectTab(total - 1, true)
-              }
-            }}
-            className={cn(
-              'relative inline-flex h-8 cursor-pointer items-center rounded-full px-3.5 text-xs whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none',
-              active
-                ? 'font-semibold text-background dark:text-[#F5C443]'
-                : 'font-medium text-muted-foreground hover:text-foreground'
-            )}
-          >
-            {active && (
-              <motion.span
-                layoutId="home-convergence-case-pill"
-                transition={MOTION_SPRING_CRISP}
-                className="pointer-events-none absolute inset-0 rounded-full bg-foreground shadow-xs dark:bg-[#E5A918]/20 dark:ring-1 dark:ring-[#E5A918]/45"
-              />
-            )}
-            <span className="relative z-10">{item.title}</span>
-          </button>
-        )
-      })}
-    </div>
+    <SegmentedTabs
+      items={items}
+      value={activeId}
+      onChange={(id) => {
+        const nextIdx = CURATED_FORMULA_CASES.findIndex((c) => c.id === id)
+        if (nextIdx >= 0) onChange(nextIdx)
+      }}
+      layoutId="home-convergence-case-pill"
+      ariaLabel="切换实拍案例"
+      foley="dial"
+    />
   )
 }
 
@@ -529,7 +485,7 @@ export const GoldenThreadTheater = memo(function GoldenThreadTheater({
       <div
         role="tabpanel"
         id="theater-case-panel"
-        aria-labelledby={`theater-tab-${activeCase.id}`}
+        aria-label={activeCase.title}
       >
         {prefersReduced || !isDesktopLg ? (
           <StaticMuseumComposition

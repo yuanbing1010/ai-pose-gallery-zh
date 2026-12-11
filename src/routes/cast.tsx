@@ -24,6 +24,7 @@ import {
   PencilIcon,
   PlusIcon,
   SearchIcon,
+  ShirtIcon,
   SmileIcon,
   SparklesIcon,
   StarIcon,
@@ -38,6 +39,7 @@ import {
 import { ImageViewer } from '@/components/common/ImageViewer'
 import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 import type { SourcePickerTab } from '@/components/common/ReferenceSourcePickerDialog'
+import { EditorialTextEffect } from '@/components/motion/SignatureBlocks'
 import { compressReferenceBlob } from '@/services/aiGenerator'
 
 const CastForgeDialog = lazy(() =>
@@ -61,6 +63,7 @@ import {
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogHeader,
   DialogTitle,
@@ -132,18 +135,21 @@ function CastDeckPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const routeSearch = Route.useSearch()
-  const { user, bootstrapLoaded, firstCastRewardCredits } = useStudioShallow((s) => ({
+  const { user, bootstrapLoaded, firstCastRewardCredits, history } = useStudioShallow((s) => ({
     user: s.user,
     bootstrapLoaded: s.bootstrapLoaded,
     firstCastRewardCredits: s.platform.firstCastRewardCredits ?? 0,
+    history: s.history,
   }))
-  const { openAuthModal } = useStudioActions()
+  const { openAuthModal, refreshHistory } = useStudioActions()
 
   const [searchText, setSearchText] = useState('')
   const [anchorFilter, setAnchorFilter] = useState<'all' | 'anchored' | 'needs-sheet'>('all')
+  const [groupSelectMode, setGroupSelectMode] = useState(false)
+  const [groupSelectedIds, setGroupSelectedIds] = useState<string[]>([])
 
   const selectedCharId = routeSearch.id ?? null
-  const [kindFilter, setKindFilter] = useState<'all' | CharacterItemKind>('all')
+  const [kindFilter, setKindFilter] = useState<'all' | CharacterItemKind | 'appearances'>('all')
 
   const [forgeOpen, setForgeOpen] = useState(false)
   const [forgeMounted, setForgeMounted] = useState(false)
@@ -237,16 +243,23 @@ function CastDeckPage() {
   const [editingName, setEditingName] = useState(false)
   const [editName, setEditName] = useState('')
   const [savingName, setSavingName] = useState(false)
+  const [editingItemId, setEditingItemId] = useState<string | null>(null)
+  const [editItemTitle, setEditItemTitle] = useState('')
+  const cancelItemEditRef = useRef(false)
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerMounted, setPickerMounted] = useState(false)
   if (pickerOpen && !pickerMounted) setPickerMounted(true)
   const [pickerTab, setPickerTab] = useState<SourcePickerTab>('works')
+  const [tryOnChar, setTryOnChar] = useState<UserCharacterDTO | null>(null)
+  const [archivingWorkIds, setArchivingWorkIds] = useState<Record<string, boolean>>({})
   const [uploadingImage, setUploadingImage] = useState(false)
   const [pageDragging, setPageDragging] = useState(false)
   const [detailDragging, setDetailDragging] = useState(false)
   const [pendingDeleteChar, setPendingDeleteChar] = useState<UserCharacterDTO | null>(null)
   const [deletingChar, setDeletingChar] = useState(false)
+  const [pendingRemoveItem, setPendingRemoveItem] = useState<UserCharacterItemDTO | null>(null)
+  const [removingItem, setRemovingItem] = useState(false)
   const [zoomItem, setZoomItem] = useState<{ url: string; title: string } | null>(null)
 
   const currentUserId = user?.id ?? null
@@ -255,12 +268,18 @@ function CastDeckPage() {
     setPrevCastUserId(currentUserId)
     setEditingName(false)
     setEditName('')
+    setEditingItemId(null)
+    setEditItemTitle('')
     setPickerOpen(false)
+    setTryOnChar(null)
+    setGroupSelectMode(false)
+    setGroupSelectedIds([])
     setForgeOpen(false)
     setForgeProtoUrl('')
     setForgeProtoR2Key(null)
     setForgeProtoTitle('')
     setPendingDeleteChar(null)
+    setPendingRemoveItem(null)
     setZoomItem(null)
   }
 
@@ -315,18 +334,49 @@ function CastDeckPage() {
     [detailQuery.data?.items, activeCharSummary?.previewItems]
   )
 
-  const effectiveKindFilter = useMemo<'all' | CharacterItemKind>(() => {
+  useEffect(() => {
+    if (user && activeChar && history.length === 0) {
+      void refreshHistory()
+    }
+  }, [user, activeChar, history.length, refreshHistory])
+
+  const actorWorks = useMemo(() => {
+    if (!activeChar) return []
+    return history.filter(
+      (item) =>
+        item.status === 'succeeded' &&
+        Boolean(item.imageUrl) &&
+        item.snapshot?.castRefs?.some((ref) => ref.characterId === activeChar.id)
+    )
+  }, [activeChar, history])
+
+  const archivedItemUrls = useMemo(() => {
+    const set = new Set<string>()
+    for (const it of activeItems) set.add(it.imageUrl)
+    return set
+  }, [activeItems])
+
+  const effectiveKindFilter = useMemo<'all' | CharacterItemKind | 'appearances'>(() => {
     if (kindFilter === 'all') return 'all'
+    if (kindFilter === 'appearances') {
+      return actorWorks.length > 0 ? 'appearances' : 'all'
+    }
     return activeItems.some((it) => it.kind === kindFilter) ? kindFilter : 'all'
-  }, [activeItems, kindFilter])
+  }, [activeItems, actorWorks.length, kindFilter])
 
   const filteredItems = useMemo(
     () =>
-      effectiveKindFilter === 'all'
+      effectiveKindFilter === 'all' || effectiveKindFilter === 'appearances'
         ? activeItems
         : activeItems.filter((it) => it.kind === effectiveKindFilter),
     [activeItems, effectiveKindFilter]
   )
+
+  const activeGroupSelectedIds = useMemo(() => {
+    if (!groupSelectMode) return []
+    const valid = new Set(characters.map((c) => c.id))
+    return groupSelectedIds.filter((id) => valid.has(id)).slice(0, 4)
+  }, [groupSelectMode, characters, groupSelectedIds])
 
   const activeCoverIsSheet = useMemo(() => {
     if (!activeChar) return false
@@ -371,18 +421,23 @@ function CastDeckPage() {
         title?: string
         r2Key?: string | null
         kind?: CharacterItemKind
+        sourceJobId?: string | null
       },
       silent = false
     ) => {
       if (!activeChar) return false
       const targetKind =
-        params.kind ?? (effectiveKindFilter !== 'all' ? effectiveKindFilter : 'work')
+        params.kind ??
+        (effectiveKindFilter !== 'all' && effectiveKindFilter !== 'appearances'
+          ? effectiveKindFilter
+          : 'work')
       try {
         const res = await addCharacterItemApi(activeChar.id, {
           kind: targetKind,
           title: params.title || `${activeChar.name} · ${KIND_LABEL[targetKind]}`,
           imageUrl: params.imageUrl,
           r2Key: params.r2Key ?? null,
+          sourceJobId: params.sourceJobId ?? null,
         })
         if (!silent) {
           playInkStamp()
@@ -539,8 +594,35 @@ function CastDeckPage() {
     }
   }
 
-  const handleRemoveItem = async (item: UserCharacterItemDTO) => {
-    if (!activeChar || busyItemIdsRef.current.has(item.id)) return
+  const handleSaveItemTitle = async (item: UserCharacterItemDTO) => {
+    if (!activeChar || busyItemIdsRef.current.has(item.id)) {
+      setEditingItemId(null)
+      return
+    }
+    const cleanTitle = editItemTitle.trim().slice(0, 48)
+    setEditingItemId(null)
+    if (cleanTitle === (item.title || '').trim()) return
+    busyItemIdsRef.current.add(item.id)
+    try {
+      await updateCharacterItemApi(activeChar.id, item.id, { title: cleanTitle })
+      playBrassDialTick()
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['user-characters'] }),
+        queryClient.invalidateQueries({
+          queryKey: ['user-character-detail', user?.id ?? null, activeChar.id],
+        }),
+      ])
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '修改名称失败')
+    } finally {
+      busyItemIdsRef.current.delete(item.id)
+    }
+  }
+
+  const handleConfirmRemoveItem = async () => {
+    const item = pendingRemoveItem
+    if (!activeChar || !item || removingItem || busyItemIdsRef.current.has(item.id)) return
+    setRemovingItem(true)
     busyItemIdsRef.current.add(item.id)
     try {
       await removeCharacterItemApi(activeChar.id, item.id)
@@ -550,11 +632,13 @@ function CastDeckPage() {
           queryKey: ['user-character-detail', user?.id ?? null, activeChar.id],
         }),
       ])
+      setPendingRemoveItem(null)
       toast.success('已移出')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '移出失败')
     } finally {
       busyItemIdsRef.current.delete(item.id)
+      setRemovingItem(false)
     }
   }
 
@@ -562,7 +646,7 @@ function CastDeckPage() {
     e.preventDefault()
     const clean = sanitizeCharacterName(editName)
     if (!activeChar || !clean) {
-      toast.info('请输入有效的角色名称')
+      toast.info('请输入有效的演员名')
       return
     }
     if (clean === activeChar.name) {
@@ -612,6 +696,78 @@ function CastDeckPage() {
       to: '/studio',
       search: lookItemId ? { cast: charId, look: lookItemId } : { cast: charId },
     })
+  }
+
+  const handleOpenTryOnPicker = (char: UserCharacterDTO) => {
+    playBrassDialTick()
+    setTryOnChar(char)
+    setPickerTab('costumes')
+    setPickerOpen(true)
+  }
+
+  const handleLaunchTryOn = (char: UserCharacterDTO, outfitUrl: string, outfitTitle?: string) => {
+    playInkStamp()
+    setTryOnChar(null)
+    setPickerOpen(false)
+    void navigate({
+      to: '/studio',
+      search: {
+        cast: char.id,
+        source: outfitUrl,
+        label: outfitTitle ? `服装 · ${outfitTitle}`.slice(0, 24) : '服装参考',
+        prompt: '换上参考图中的服装，自然穿着，保持原有面部特征与发型一致',
+      },
+    })
+  }
+
+  const handleToggleGroupSelectChar = (charId: string) => {
+    playBrassDialTick()
+    setGroupSelectedIds((prev) => {
+      if (prev.includes(charId)) return prev.filter((id) => id !== charId)
+      if (prev.length >= 4) {
+        toast.info('多人合影最多支持 4 位演员同框')
+        return prev
+      }
+      return [...prev, charId]
+    })
+  }
+
+  const handleLaunchGroupShot = () => {
+    if (activeGroupSelectedIds.length < 2) {
+      toast.info('请至少勾选 2 位演员')
+      return
+    }
+    playInkStamp()
+    const idsParam = activeGroupSelectedIds.join(',')
+    setGroupSelectMode(false)
+    setGroupSelectedIds([])
+    void navigate({
+      to: '/group-shot',
+      search: { characterIds: idsParam },
+    })
+  }
+
+  const handleArchiveAppearanceWork = async (work: (typeof actorWorks)[number]) => {
+    if (!work.imageUrl || archivingWorkIds[work.id]) return
+    setArchivingWorkIds((prev) => ({ ...prev, [work.id]: true }))
+    try {
+      const r2Key = work.imageUrl.startsWith('/api/files/')
+        ? work.imageUrl.slice('/api/files/'.length)
+        : null
+      await handleAttachImageToActive({
+        imageUrl: work.imageUrl,
+        r2Key,
+        kind: 'work',
+        title: (work.recipeSummary || '').slice(0, 36) || undefined,
+        sourceJobId: work.id,
+      })
+    } finally {
+      setArchivingWorkIds((prev) => {
+        const next = { ...prev }
+        delete next[work.id]
+        return next
+      })
+    }
   }
 
   const handleMultiItemInputChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -673,12 +829,12 @@ function CastDeckPage() {
       {/* 页头 */}
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border/75 pb-4">
         <div className="space-y-1">
-          <div className="flex items-baseline gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
             <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
-              我的演员卡
+              <EditorialTextEffect text="我的演员卡" stagger={0.04} />
             </h1>
             {user && characters.length > 0 && (
-              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              <span className="rounded-full bg-secondary px-3 py-1 font-mono text-xs font-semibold text-muted-foreground tabular-nums">
                 {characters.length} 位
               </span>
             )}
@@ -689,16 +845,96 @@ function CastDeckPage() {
         </div>
 
         {user && (charactersQuery.isLoading || characters.length > 0) && (
-          <Button
-            type="button"
-            onClick={() => openForge({ mode: 'image' })}
-            className="skin-accent-btn h-9.5 rounded-full border-0 px-4.5 text-xs font-semibold"
-          >
-            <PlusIcon className="size-3.5" />
-            <span>新建演员卡</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {characters.length >= 2 && !groupSelectMode && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  playBrassDialTick()
+                  setGroupSelectMode(true)
+                  setGroupSelectedIds([])
+                }}
+                className="h-9 rounded-full px-4 text-xs font-semibold"
+              >
+                <UsersRoundIcon className="size-3.5 text-[#D9381E]" />
+                <span>选人合影</span>
+              </Button>
+            )}
+            {!groupSelectMode && (
+              <Button
+                type="button"
+                onClick={() => openForge({ mode: 'image' })}
+                className="skin-accent-btn h-9 rounded-full border-0 px-4.5 text-xs font-semibold"
+              >
+                <PlusIcon className="size-3.5" />
+                <span>新建演员卡</span>
+              </Button>
+            )}
+          </div>
         )}
       </header>
+
+      {/* 多人合影勾选条（选人模式下替换唯一朱砂主按钮，避免同视口双红按钮） */}
+      {user && groupSelectMode && (
+        <div className="atelier-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5A918]/55 px-4 py-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              勾选 2～4 位演员合拍（{activeGroupSelectedIds.length}/4）
+            </span>
+            {activeGroupSelectedIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {activeGroupSelectedIds.map((id, idx) => {
+                  const ch = characters.find((c) => c.id === id)
+                  if (!ch) return null
+                  const seat = ['A', 'B', 'C', 'D'][idx] ?? String(idx + 1)
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => handleToggleGroupSelectChar(id)}
+                      title={`点击取消选择 ${ch.name}`}
+                      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[#E5A918]/60 bg-card pr-2 pl-1 text-xs font-semibold text-foreground hover:border-destructive/50"
+                    >
+                      <span className="flex size-5 items-center justify-center rounded-full bg-[#E5A918] font-mono text-xs font-bold text-[#171512]">
+                        {seat}
+                      </span>
+                      <span className="max-w-[72px] truncate">{ch.name}</span>
+                      <XIcon className="size-3 text-muted-foreground" />
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setGroupSelectMode(false)
+                setGroupSelectedIds([])
+              }}
+              className="h-8.5 rounded-full px-3.5 text-xs font-medium"
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              disabled={activeGroupSelectedIds.length < 2}
+              onClick={handleLaunchGroupShot}
+              className="skin-accent-btn h-8.5 rounded-full border-0 px-4 text-xs font-semibold"
+            >
+              <UsersRoundIcon className="size-3.5" />
+              <span>
+                {activeGroupSelectedIds.length >= 2
+                  ? `去多人合影（${activeGroupSelectedIds.length} 位）`
+                  : '至少选 2 位'}
+              </span>
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* 筛选与搜索（左筛选滑槽、右搜索框，2 位及以上时展示） */}
       {user && characters.length > 1 && (
@@ -721,9 +957,11 @@ function CastDeckPage() {
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               type="text"
+              aria-label="搜索演员"
+              enterKeyHint="search"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              placeholder="搜索角色名…"
+              placeholder="搜索演员名…"
               className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
             />
             {searchText && (
@@ -731,7 +969,7 @@ function CastDeckPage() {
                 type="button"
                 aria-label="清空搜索"
                 onClick={() => setSearchText('')}
-                className="inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                className="relative inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:bg-secondary hover:text-foreground"
               >
                 <XIcon className="size-3" />
               </button>
@@ -748,7 +986,7 @@ function CastDeckPage() {
           <div className="space-y-1">
             <h2 className="text-base font-bold text-foreground">登录管理你的演员卡</h2>
             <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
-              整理常用角色的定妆照与设定图，在创作台和画布中输入 @演员名 即可直接引用。
+              整理常用演员的定妆照与设定图，在创作台和画布中输入 @演员名 即可直接引用。
             </p>
           </div>
           <Button
@@ -762,7 +1000,7 @@ function CastDeckPage() {
         </section>
       ) : charactersQuery.isLoading ? (
         <div className="flex h-64 items-center justify-center gap-2 text-xs text-muted-foreground">
-          <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+          <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#F5C443]" />
           <span>读取演员卡中…</span>
         </div>
       ) : charactersQuery.isError ? (
@@ -792,7 +1030,7 @@ function CastDeckPage() {
           <div className="space-y-1">
             <h2 className="text-base font-bold text-foreground">还没有演员卡</h2>
             <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
-              从图片创建、拖入或按 {formatShortcut('V')} 粘贴，也可用文字描述生成新角色。
+              从图片创建、拖入或按 {formatShortcut('V')} 粘贴，也可用文字描述生成新演员。
             </p>
             {firstCastRewardCredits > 0 && (
               <p className="pt-1 text-xs font-semibold text-[#855B00] dark:text-[#F5C443]">
@@ -821,18 +1059,20 @@ function CastDeckPage() {
           </div>
         </section>
       ) : filteredCharacters.length === 0 ? (
-        <div className="flex h-52 flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-          <span>没有匹配的演员卡</span>
-          <button
+        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-border/85 bg-card/55 py-16 text-center">
+          <p className="text-sm font-medium text-muted-foreground">没有匹配的演员卡</p>
+          <Button
             type="button"
+            size="sm"
+            variant="outline"
             onClick={() => {
               setSearchText('')
               setAnchorFilter('all')
             }}
-            className="cursor-pointer rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary"
+            className="h-9 rounded-full px-4 text-xs"
           >
-            清除筛选
-          </button>
+            重置筛选
+          </Button>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -843,11 +1083,18 @@ function CastDeckPage() {
             const remainingCount = Math.max(0, char.itemCount - 1 - extraThumbs.length)
             const coverItem = char.previewItems.find((it) => it.imageUrl === char.coverUrl)
             const coverIsSheet = coverItem?.kind === 'sheet'
+            const groupSeatIdx = groupSelectMode ? activeGroupSelectedIds.indexOf(char.id) : -1
+            const groupSeatLetter = groupSeatIdx >= 0 ? (['A', 'B', 'C', 'D'][groupSeatIdx] ?? '') : ''
 
             return (
               <article
                 key={char.id}
-                className="group relative flex flex-col overflow-hidden rounded-[22px] border border-border/85 bg-card/95 shadow-[0_1px_2px_rgba(20,18,14,0.04)] transition-[transform,border-color,box-shadow] duration-150 hover:-translate-y-0.5 hover:border-[#E5A918]/75 hover:shadow-md dark:border-white/10 dark:bg-[#191815]/95"
+                className={cn(
+                  'group relative flex flex-col overflow-hidden rounded-[20px] border bg-card shadow-[0_1px_2px_rgba(20,18,14,0.04)] transition-[transform,border-color,box-shadow] duration-150 hover:-translate-y-0.5 hover:shadow-md',
+                  groupSeatIdx >= 0
+                    ? 'border-[#E5A918] ring-2 ring-[#E5A918]/45'
+                    : 'border-border/85 hover:border-[#E5A918]/75 dark:border-white/10'
+                )}
               >
                 <span
                   aria-hidden="true"
@@ -858,6 +1105,10 @@ function CastDeckPage() {
                   role="button"
                   tabIndex={0}
                   onClick={() => {
+                    if (groupSelectMode) {
+                      handleToggleGroupSelectChar(char.id)
+                      return
+                    }
                     playBrassDialTick()
                     setKindFilter('all')
                     setEditingName(false)
@@ -866,6 +1117,10 @@ function CastDeckPage() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault()
+                      if (groupSelectMode) {
+                        handleToggleGroupSelectChar(char.id)
+                        return
+                      }
                       playBrassDialTick()
                       setKindFilter('all')
                       setEditingName(false)
@@ -891,8 +1146,19 @@ function CastDeckPage() {
                       )}
                     />
 
-                    {/* 左上：设定图状态标（桌面悬停速览设定图） */}
-                    {char.hasSheetAnchor && (
+                    {/* 左上：选人合影模式显示席位圈，常规模式显示设定图状态标 */}
+                    {groupSelectMode ? (
+                      <span
+                        className={cn(
+                          'absolute top-2.5 left-2.5 z-10 flex size-7 items-center justify-center rounded-full border-2 font-mono text-xs font-bold shadow-sm transition-colors',
+                          groupSeatLetter
+                            ? 'border-[#E5A918] bg-[#E5A918] text-[#171512]'
+                            : 'border-white/85 bg-black/45 text-white backdrop-blur-xs'
+                        )}
+                      >
+                        {groupSeatLetter || '+'}
+                      </span>
+                    ) : char.hasSheetAnchor ? (
                       <div className="group/anchor absolute top-2.5 left-2.5 z-10">
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#116E65]/90 px-2.5 py-0.5 text-xs font-semibold text-white shadow-xs backdrop-blur-xs">
                           <span className="size-1.5 rounded-full bg-[#5EEAD4]" />
@@ -908,7 +1174,7 @@ function CastDeckPage() {
                           />
                         </div>
                       </div>
-                    )}
+                    ) : null}
 
                     <span className="absolute top-2.5 right-2.5 rounded-full bg-black/72 px-2.5 py-0.5 font-mono text-xs font-medium text-white backdrop-blur-xs">
                       {char.itemCount} 张
@@ -952,68 +1218,99 @@ function CastDeckPage() {
                   </div>
                 </div>
 
-                {/* 底栏：去创作台 + 更多工具 */}
+                {/* 底栏：常规态为去创作台 + 更多工具；选人合影态为席位勾选按钮（保持卡高零抖动） */}
                 <div className="flex items-center gap-1.5 border-t border-border/75 bg-secondary/25 p-2">
-                  <button
-                    type="button"
-                    onClick={() => handleGoStudioWithCast(char.id)}
-                    className="inline-flex h-8.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/85 bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:border-[#D9381E]/60 hover:text-[#D9381E]"
-                  >
-                    <SparklesIcon className="size-3.5 shrink-0 text-[#D9381E]" />
-                    <span>去创作台</span>
-                  </button>
-
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
+                  {groupSelectMode ? (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleGroupSelectChar(char.id)}
+                      className={cn(
+                        'inline-flex h-8.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors',
+                        groupSeatLetter
+                          ? 'border-[#E5A918]/75 bg-[#E5A918]/15 text-[#855B00] dark:text-[#F5C443]'
+                          : 'border-border/85 bg-card text-foreground hover:border-[#E5A918]/65'
+                      )}
+                    >
+                      {groupSeatLetter ? (
+                        <>
+                          <CheckIcon className="size-3.5" />
+                          <span>已选 · 席位 {groupSeatLetter}</span>
+                        </>
+                      ) : (
+                        <span>点击勾选合拍</span>
+                      )}
+                    </button>
+                  ) : (
+                    <>
                       <button
                         type="button"
-                        aria-label={`更多工具：${char.name}`}
-                        className="inline-flex size-8.5 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border/85 bg-card text-muted-foreground transition-colors hover:border-[#E5A918]/70 hover:text-foreground"
+                        onClick={() => handleGoStudioWithCast(char.id)}
+                        className="inline-flex h-8.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/85 bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:border-[#D9381E]/60 hover:text-[#D9381E]"
                       >
-                        <MoreHorizontalIcon className="size-4" />
+                        <SparklesIcon className="size-3.5 shrink-0 text-[#D9381E]" />
+                        <span>去创作台</span>
                       </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-40 rounded-2xl p-1.5">
-                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl px-2.5 py-2">
-                        <Link
-                          to="/character-sheet"
-                          search={{ characterId: char.id, source: char.coverUrl }}
-                          className="flex items-center gap-2 text-xs font-medium"
-                        >
-                          <UsersIcon className="size-3.5 text-[#19857B]" />
-                          <span>{char.hasSheetAnchor ? '重做设定图' : '制作设定图'}</span>
-                        </Link>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl px-2.5 py-2">
-                        <Link
-                          to="/stickers"
-                          search={{ characterId: char.id, source: char.anchorUrl || char.coverUrl }}
-                          className="flex items-center gap-2 text-xs font-medium"
-                        >
-                          <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                          <span>做表情包</span>
-                        </Link>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl px-2.5 py-2">
-                        <Link
-                          to="/group-shot"
-                          search={{ characterId: char.id, source: char.anchorUrl || char.coverUrl }}
-                          className="flex items-center gap-2 text-xs font-medium"
-                        >
-                          <UsersRoundIcon className="size-3.5 text-[#D9381E]" />
-                          <span>多人合影</span>
-                        </Link>
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onClick={() => setPendingDeleteChar(char)}
-                        className="flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-destructive focus:text-destructive"
-                      >
-                        <Trash2Icon className="size-3.5" />
-                        <span>删除演员卡</span>
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={`更多工具：${char.name}`}
+                            className="inline-flex size-8.5 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border/85 bg-card text-muted-foreground transition-colors hover:border-[#E5A918]/70 hover:text-foreground"
+                          >
+                            <MoreHorizontalIcon className="size-4" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-40 rounded-2xl p-1.5">
+                          <DropdownMenuItem asChild className="cursor-pointer rounded-xl px-2.5 py-2">
+                            <Link
+                              to="/character-sheet"
+                              search={{ characterId: char.id, source: char.coverUrl }}
+                              className="flex items-center gap-2 text-xs font-medium"
+                            >
+                              <UsersIcon className="size-3.5 text-[#19857B]" />
+                              <span>{char.hasSheetAnchor ? '重做设定图' : '制作设定图'}</span>
+                            </Link>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => handleOpenTryOnPicker(char)}
+                            className="flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium"
+                          >
+                            <ShirtIcon className="size-3.5 text-[#19857B]" />
+                            <span>换装</span>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem asChild className="cursor-pointer rounded-xl px-2.5 py-2">
+                            <Link
+                              to="/stickers"
+                              search={{ characterId: char.id, source: char.anchorUrl || char.coverUrl }}
+                              className="flex items-center gap-2 text-xs font-medium"
+                            >
+                              <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                              <span>表情包</span>
+                            </Link>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem asChild className="cursor-pointer rounded-xl px-2.5 py-2">
+                            <Link
+                              to="/group-shot"
+                              search={{ characterId: char.id, source: char.anchorUrl || char.coverUrl }}
+                              className="flex items-center gap-2 text-xs font-medium"
+                            >
+                              <UsersRoundIcon className="size-3.5 text-[#D9381E]" />
+                              <span>多人合影</span>
+                            </Link>
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onClick={() => setPendingDeleteChar(char)}
+                            className="flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-destructive focus:text-destructive"
+                          >
+                            <Trash2Icon className="size-3.5" />
+                            <span>删除演员卡</span>
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </>
+                  )}
                 </div>
               </article>
             )
@@ -1028,11 +1325,14 @@ function CastDeckPage() {
           if (!next) {
             openCharacterDetail(null)
             setEditingName(false)
+            setEditingItemId(null)
             setDetailDragging(false)
+            setPendingRemoveItem(null)
           }
         }}
       >
         <DialogContent
+          showCloseButton={false}
           aria-describedby={undefined}
           onDragOver={(e) => {
             if (!e.dataTransfer?.types?.includes('Files')) return
@@ -1049,6 +1349,15 @@ function CastDeckPage() {
             detailDragging && 'ring-2 ring-[#E5A918]'
           )}
         >
+          <DialogClose asChild>
+            <button
+              type="button"
+              aria-label="关闭"
+              className="absolute top-3.5 right-3.5 z-40 flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-xs backdrop-blur-sm transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-background active:scale-95"
+            >
+              <XIcon className="size-4" />
+            </button>
+          </DialogClose>
           {detailDragging && activeChar && (
             <div className="pointer-events-none absolute inset-0 z-50 flex flex-col items-center justify-center gap-2 rounded-[24px] bg-background/90 backdrop-blur-sm">
               <div className="flex size-12 items-center justify-center rounded-full border border-[#E5A918]/60 bg-[#E5A918]/12 text-[#855B00] dark:text-[#F5C443]">
@@ -1110,7 +1419,7 @@ function CastDeckPage() {
                             }
                           }}
                           maxLength={32}
-                          placeholder="角色名称"
+                          placeholder="演员名"
                           autoFocus
                           className="h-9 w-full rounded-xl border border-border bg-card px-3 text-base text-foreground focus:border-[#E5A918] focus:outline-none sm:text-xs"
                         />
@@ -1144,7 +1453,7 @@ function CastDeckPage() {
                         </h2>
                         <button
                           type="button"
-                          aria-label="修改角色名称"
+                          aria-label="修改演员名"
                           title="改名"
                           onClick={() => {
                             setEditName(activeChar.name)
@@ -1166,20 +1475,28 @@ function CastDeckPage() {
                     onClick={() => handleGoStudioWithCast(activeChar.id)}
                     className="skin-accent-btn inline-flex h-9.5 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border-0 text-xs font-semibold"
                   >
-                    <WandSparklesIcon className="size-3.5" />
+                    <SparklesIcon className="size-3.5" />
                     <span>去创作台</span>
                   </button>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenTryOnPicker(activeChar)}
+                      className="inline-flex h-8.5 cursor-pointer items-center justify-center gap-1 rounded-full border border-border/80 bg-card px-1.5 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                    >
+                      <ShirtIcon className="size-3.5 shrink-0 text-[#19857B]" />
+                      <span>换装</span>
+                    </button>
                     <Link
                       to="/stickers"
                       search={{
                         characterId: activeChar.id,
                         source: activeChar.anchorUrl || activeChar.coverUrl,
                       }}
-                      className="inline-flex h-8.5 items-center justify-center gap-1 rounded-full border border-border/80 bg-card text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                      className="inline-flex h-8.5 items-center justify-center gap-1 rounded-full border border-border/80 bg-card px-1.5 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
                     >
-                      <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                      <span>做表情包</span>
+                      <SmileIcon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#F5C443]" />
+                      <span>表情包</span>
                     </Link>
                     <Link
                       to="/group-shot"
@@ -1187,9 +1504,9 @@ function CastDeckPage() {
                         characterId: activeChar.id,
                         source: activeChar.anchorUrl || activeChar.coverUrl,
                       }}
-                      className="inline-flex h-8.5 items-center justify-center gap-1 rounded-full border border-border/80 bg-card text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+                      className="inline-flex h-8.5 items-center justify-center gap-1 rounded-full border border-border/80 bg-card px-1.5 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
                     >
-                      <UsersRoundIcon className="size-3.5 text-[#D9381E]" />
+                      <UsersRoundIcon className="size-3.5 shrink-0 text-[#D9381E]" />
                       <span>多人合影</span>
                     </Link>
                   </div>
@@ -1242,6 +1559,26 @@ function CastDeckPage() {
                         </button>
                       )
                     })}
+                    {actorWorks.length > 0 && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="mx-0.5 h-4 w-px shrink-0 bg-border/80"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setKindFilter('appearances')}
+                          className={cn(
+                            'h-7.5 shrink-0 cursor-pointer rounded-full border px-3 text-xs font-medium transition-colors',
+                            effectiveKindFilter === 'appearances'
+                              ? 'border-[#19857B] bg-[#19857B]/15 text-[#116E65] dark:text-[#5EEAD4]'
+                              : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                          )}
+                        >
+                          参演作品 {actorWorks.length}
+                        </button>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1262,6 +1599,7 @@ function CastDeckPage() {
                     <button
                       type="button"
                       onClick={() => {
+                        setTryOnChar(null)
                         setPickerTab('works')
                         setPickerOpen(true)
                       }}
@@ -1274,7 +1612,7 @@ function CastDeckPage() {
                 </div>
 
                 <div className="space-y-4 p-4 md:min-h-0 md:flex-1 md:overflow-y-auto md:p-5">
-                  {/* 默认设定图横幅（唯一设定图入口） */}
+                  {/* 默认参考横幅：清晰区分「设定图（默认参考）」与普通「默认参考图」 */}
                   {activeChar.hasSheetAnchor ? (
                     <div className="flex items-center gap-3 rounded-2xl border border-[#19857B]/35 bg-[#19857B]/[0.06] p-3 sm:gap-3.5">
                       <button
@@ -1299,7 +1637,7 @@ function CastDeckPage() {
                       <div className="flex min-w-0 flex-1 flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#19857B]/15 px-2.5 py-0.5 text-xs font-semibold text-[#116E65] dark:text-[#5EEAD4]">
                           <AnchorIcon className="size-3" />
-                          <span>默认设定图</span>
+                          <span>设定图（默认参考）</span>
                         </span>
                         <Link
                           to="/character-sheet"
@@ -1312,24 +1650,118 @@ function CastDeckPage() {
                       </div>
                     </div>
                   ) : (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed border-[#E5A918]/55 bg-[#E5A918]/[0.06] px-4 py-3">
-                      <span className="text-xs font-semibold text-foreground">
-                        暂无设定图
-                      </span>
-                      <Link
-                        to="/character-sheet"
-                        search={{ characterId: activeChar.id, source: activeChar.coverUrl }}
-                        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[#19857B]/55 bg-[#19857B]/12 px-3.5 text-xs font-semibold text-[#116E65] hover:bg-[#19857B]/20 dark:text-[#5EEAD4]"
+                    <div className="flex items-center gap-3 rounded-2xl border border-dashed border-[#E5A918]/55 bg-[#E5A918]/[0.06] p-3 sm:gap-3.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setZoomItem({
+                            url: activeChar.anchorUrl || activeChar.coverUrl,
+                            title: `${activeChar.name} · 默认参考图`,
+                          })
+                        }
+                        className="group relative aspect-[3/4] w-12 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-border/80 bg-muted"
                       >
-                        <UsersIcon className="size-3.5" />
-                        <span>制作设定图</span>
-                      </Link>
+                        <img
+                          src={toPrivateThumbUrl(activeChar.anchorUrl || activeChar.coverUrl)}
+                          alt={`${activeChar.name} 默认参考图`}
+                          className="size-full object-cover object-top"
+                        />
+                        <span className="absolute right-1 bottom-1 flex size-5 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity group-hover:opacity-100">
+                          <ZoomInIcon className="size-2.5" />
+                        </span>
+                      </button>
+                      <div className="flex min-w-0 flex-1 flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#E5A918]/18 px-2.5 py-0.5 text-xs font-semibold text-[#855B00] dark:text-[#F5C443]">
+                            <AnchorIcon className="size-3" />
+                            <span>默认参考图 · {KIND_LABEL[activeChar.anchorKind]}</span>
+                          </span>
+                          <span className="text-xs text-muted-foreground">暂无设定图</span>
+                        </div>
+                        <Link
+                          to="/character-sheet"
+                          search={{ characterId: activeChar.id, source: activeChar.coverUrl }}
+                          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[#19857B]/55 bg-[#19857B]/12 px-3.5 text-xs font-semibold text-[#116E65] hover:bg-[#19857B]/20 dark:text-[#5EEAD4]"
+                        >
+                          <UsersIcon className="size-3.5" />
+                          <span>制作设定图</span>
+                        </Link>
+                      </div>
                     </div>
                   )}
 
-                  {detailQuery.isLoading && activeItems.length === 0 ? (
+                  {effectiveKindFilter === 'appearances' ? (
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      {actorWorks.map((work) => {
+                        const workUrl = work.imageUrl!
+                        const archived = archivedItemUrls.has(workUrl)
+                        const archiving = Boolean(archivingWorkIds[work.id])
+                        return (
+                          <div
+                            key={work.id}
+                            className="group relative flex flex-col overflow-hidden rounded-2xl border border-border/80 bg-card transition-colors hover:border-foreground/30"
+                          >
+                            <div className="relative aspect-[3/4] w-full overflow-hidden bg-muted">
+                              <button
+                                type="button"
+                                aria-label={`查看大图：${work.recipeSummary || activeChar.name}`}
+                                onClick={() =>
+                                  setZoomItem({
+                                    url: workUrl,
+                                    title: work.recipeSummary || `${activeChar.name} · 参演作品`,
+                                  })
+                                }
+                                className="block size-full cursor-zoom-in text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                              >
+                                <img
+                                  src={toPrivateThumbUrl(workUrl)}
+                                  alt={work.recipeSummary || activeChar.name}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="size-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.03]"
+                                />
+                              </button>
+                              {archived && (
+                                <span className="pointer-events-none absolute top-2 left-2 rounded-full bg-[#116E65] px-2 py-0.5 text-xs font-semibold text-white shadow-xs">
+                                  已收录
+                                </span>
+                              )}
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute top-2 right-2 flex size-7 items-center justify-center rounded-full bg-black/62 text-white opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
+                              >
+                                <ZoomInIcon className="size-3.5" />
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1.5 px-2.5 py-2">
+                              {archived ? (
+                                <span className="inline-flex items-center gap-1 text-xs font-medium text-[#116E65] dark:text-[#5EEAD4]">
+                                  <CheckIcon className="size-3.5" />
+                                  <span>已收入演员卡</span>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={archiving}
+                                  onClick={() => void handleArchiveAppearanceWork(work)}
+                                  className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-foreground hover:text-[#D9381E] disabled:opacity-50"
+                                >
+                                  {archiving ? (
+                                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                  ) : (
+                                    <PlusIcon className="size-3.5 text-[#D9381E]" />
+                                  )}
+                                  <span>收入演员卡</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : detailQuery.isLoading && activeItems.length === 0 ? (
                     <div className="flex h-52 items-center justify-center gap-2 text-xs text-muted-foreground">
-                      <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                      <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#F5C443]" />
                       <span>加载中…</span>
                     </div>
                   ) : filteredItems.length === 0 ? (
@@ -1363,17 +1795,29 @@ function CastDeckPage() {
                                 isSheet ? 'bg-[#F8F6F1] p-1.5 dark:bg-[#1E1D1A]' : 'bg-muted'
                               )}
                             >
-                              <img
-                                src={toPrivateThumbUrl(item.imageUrl)}
-                                alt={item.title || activeChar.name}
-                                loading="lazy"
-                                decoding="async"
-                                className={cn(
-                                  'size-full',
-                                  isSheet ? 'object-contain' : 'object-cover object-top'
-                                )}
-                              />
-                              <div className="absolute top-2 left-2 flex flex-wrap items-center gap-1 pr-9">
+                              <button
+                                type="button"
+                                aria-label={`查看大图：${item.title || activeChar.name}`}
+                                onClick={() =>
+                                  setZoomItem({
+                                    url: item.imageUrl,
+                                    title: item.title || activeChar.name,
+                                  })
+                                }
+                                className="block size-full cursor-zoom-in text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                              >
+                                <img
+                                  src={toPrivateThumbUrl(item.imageUrl)}
+                                  alt={item.title || activeChar.name}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className={cn(
+                                    'size-full transition-transform duration-200 group-hover:scale-[1.03]',
+                                    isSheet ? 'object-contain' : 'object-cover object-top'
+                                  )}
+                                />
+                              </button>
+                              <div className="pointer-events-none absolute top-2 left-2 flex flex-wrap items-center gap-1 pr-9">
                                 {isAnchor && (
                                   <span className="rounded-full bg-[#116E65] px-2 py-0.5 text-xs font-semibold text-white shadow-xs">
                                     默认参考
@@ -1389,7 +1833,7 @@ function CastDeckPage() {
                                     <button
                                       type="button"
                                       aria-label="修改分类"
-                                      className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-black/72 px-2 text-xs font-medium text-white backdrop-blur-xs transition-colors hover:bg-black/88 focus:outline-none"
+                                      className="pointer-events-auto inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-black/72 px-2 text-xs font-medium text-white backdrop-blur-xs transition-colors hover:bg-black/88 focus:outline-none"
                                     >
                                       <span>{KIND_LABEL[item.kind]}</span>
                                       <ChevronDownIcon className="size-3 opacity-80" />
@@ -1414,22 +1858,68 @@ function CastDeckPage() {
                                   </DropdownMenuContent>
                                 </DropdownMenu>
                               </div>
-                              <button
-                                type="button"
-                                aria-label="查看大图"
-                                onClick={() =>
-                                  setZoomItem({
-                                    url: item.imageUrl,
-                                    title: item.title || activeChar.name,
-                                  })
-                                }
-                                className="absolute top-2 right-2 flex size-7 cursor-pointer items-center justify-center rounded-full bg-black/62 text-white opacity-100 transition-opacity hover:bg-black/82 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute top-2 right-2 flex size-7 items-center justify-center rounded-full bg-black/62 text-white opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
                               >
                                 <ZoomInIcon className="size-3.5" />
-                              </button>
+                              </span>
                             </div>
 
-                            <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 py-2">
+                            <div className="border-t border-border/60 px-2.5 pt-2">
+                              {editingItemId === item.id ? (
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault()
+                                    void handleSaveItemTitle(item)
+                                  }}
+                                  className="flex items-center gap-1"
+                                >
+                                  <input
+                                    type="text"
+                                    value={editItemTitle}
+                                    onChange={(e) => setEditItemTitle(e.target.value)}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onBlur={() => {
+                                      if (cancelItemEditRef.current) {
+                                        cancelItemEditRef.current = false
+                                        return
+                                      }
+                                      void handleSaveItemTitle(item)
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        e.preventDefault()
+                                        e.stopPropagation()
+                                        cancelItemEditRef.current = true
+                                        setEditingItemId(null)
+                                      }
+                                    }}
+                                    maxLength={48}
+                                    placeholder={KIND_LABEL[item.kind]}
+                                    autoFocus
+                                    className="h-6.5 min-w-0 flex-1 rounded-lg border border-[#E5A918]/70 bg-background px-2 text-base text-foreground focus:outline-none sm:text-xs"
+                                  />
+                                </form>
+                              ) : (
+                                <button
+                                  type="button"
+                                  title="点击修改造型名，支持在创作台用 @演员名/造型名 引用"
+                                  onClick={() => {
+                                    setEditingItemId(item.id)
+                                    setEditItemTitle(item.title || '')
+                                  }}
+                                  className="group/title flex h-6 w-full cursor-pointer items-center justify-between gap-1 rounded-md px-0.5 text-left text-xs font-medium text-foreground/90 transition-colors hover:text-foreground"
+                                >
+                                  <span className="truncate">
+                                    {item.title || KIND_LABEL[item.kind]}
+                                  </span>
+                                  <PencilIcon className="size-3 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover/title:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/title:opacity-100" />
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 py-1.5">
                               <button
                                 type="button"
                                 onClick={() => handleGoStudioWithCast(activeChar.id, item.id)}
@@ -1438,14 +1928,14 @@ function CastDeckPage() {
                                 <SparklesIcon className="size-3 shrink-0 text-[#D9381E]" />
                                 <span className="truncate">用此图创作</span>
                               </button>
-                              <div className="flex shrink-0 items-center gap-0.5">
+                              <div className="flex shrink-0 items-center gap-1.5">
                                 {!isAnchor && (
                                   <button
                                     type="button"
                                     aria-label="设为默认参考图"
                                     title="设为默认参考图"
                                     onClick={() => void handleSetAsAnchor(item)}
-                                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-[#116E65] dark:hover:text-[#5EEAD4]"
+                                    className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground before:absolute before:-inset-1 before:content-[''] hover:bg-secondary hover:text-[#116E65] dark:hover:text-[#5EEAD4]"
                                   >
                                     <AnchorIcon className="size-3.5" />
                                   </button>
@@ -1456,7 +1946,7 @@ function CastDeckPage() {
                                     aria-label="设为封面"
                                     title="设为封面"
                                     onClick={() => void handleSetAsCover(item)}
-                                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-[#855B00] dark:hover:text-[#F5C443]"
+                                    className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground before:absolute before:-inset-1 before:content-[''] hover:bg-secondary hover:text-[#855B00] dark:hover:text-[#F5C443]"
                                   >
                                     <StarIcon className="size-3.5" />
                                   </button>
@@ -1470,8 +1960,8 @@ function CastDeckPage() {
                                       ? '至少保留 1 张图片，如需移除请删除整张演员卡'
                                       : '移出'
                                   }
-                                  onClick={() => void handleRemoveItem(item)}
-                                  className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35"
+                                  onClick={() => setPendingRemoveItem(item)}
+                                  className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground before:absolute before:-inset-1 before:content-[''] hover:bg-secondary hover:text-destructive disabled:cursor-not-allowed disabled:opacity-35"
                                 >
                                   <Trash2Icon className="size-3.5" />
                                 </button>
@@ -1506,20 +1996,39 @@ function CastDeckPage() {
         </Suspense>
       )}
 
-      {/* 站内选图器 */}
+      {/* 站内选图器（兼容「添加图片到演员卡」与「给 TA 换装」双场景） */}
       {pickerMounted && (
         <Suspense fallback={null}>
           <ReferenceSourcePickerDialog
             open={pickerOpen}
             activeTab={pickerTab}
             isLoggedIn={Boolean(user)}
-            title="添加图片到演员卡"
+            showCostumesTab={Boolean(tryOnChar)}
+            preferVaultDimension={tryOnChar ? 'costume' : 'portrait'}
+            title={tryOnChar ? `为 ${tryOnChar.name} 挑选服装` : '添加图片到演员卡'}
             onSelectLocalFile={(file) => {
+              if (tryOnChar) {
+                const target = tryOnChar
+                void (async () => {
+                  const uploaded = await uploadLocalImage(file)
+                  if (uploaded) {
+                    handleLaunchTryOn(target, uploaded.url, file.name.replace(/\.[^.]+$/, ''))
+                  }
+                })()
+                return
+              }
               void handleUploadFilesBatch([file])
             }}
             onTabChange={setPickerTab}
-            onOpenChange={setPickerOpen}
+            onOpenChange={(next) => {
+              setPickerOpen(next)
+              if (!next) setTryOnChar(null)
+            }}
             onSelectImage={(picked) => {
+              if (tryOnChar) {
+                handleLaunchTryOn(tryOnChar, picked.imageUrl, picked.title)
+                return
+              }
               const r2Key = picked.imageUrl.startsWith('/api/files/')
                 ? picked.imageUrl.slice('/api/files/'.length)
                 : null
@@ -1558,6 +2067,40 @@ function CastDeckPage() {
               className="bg-destructive text-white hover:bg-destructive/90"
             >
               {deletingChar ? '删除中…' : '确认删除'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={pendingRemoveItem !== null}
+        onOpenChange={(next) => {
+          if (!next && !removingItem) setPendingRemoveItem(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              确认从「{activeChar?.name ?? ''}」移出这张图片？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              仅从演员卡中移出「
+              {pendingRemoveItem?.title ||
+                (pendingRemoveItem ? KIND_LABEL[pendingRemoveItem.kind] : '')}
+              」，不会删除我的作品或我的素材里的原图。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={removingItem}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={removingItem}
+              onClick={(e) => {
+                e.preventDefault()
+                void handleConfirmRemoveItem()
+              }}
+              className="bg-destructive text-white hover:bg-destructive/90"
+            >
+              {removingItem ? '移出中…' : '确认移出'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -570,7 +570,7 @@ export function LocalInpaintDialog({
             <span>{title.includes('局部重绘') ? title : `${title} · 局部重绘`}</span>
           </DialogTitle>
           <DialogDescription className="text-xs">
-            点击画面添加编号图钉并拖动定位，或使用涂抹画笔圈出需要调整的局部区域。
+            点击画面添加编号图钉并拖动定位，使用移位箭头拖动挪动物体，或用涂抹画笔圈出需要调整的局部区域。
           </DialogDescription>
         </DialogHeader>
 
@@ -626,7 +626,7 @@ export function LocalInpaintDialog({
                     className={cn(
                       'inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors',
                       tool === 'arrow'
-                        ? 'bg-[#2563EB] text-white'
+                        ? 'bg-[#19857B] text-white'
                         : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                     )}
                   >
@@ -783,7 +783,7 @@ export function LocalInpaintDialog({
                       )}
                     />
 
-                    {/* 蓝色虚线移位箭头浮层 */}
+                    {/* 青瓷虚线移位箭头浮层 */}
                     {(arrows.length > 0 || draftArrow) && (
                       <svg
                         viewBox="0 0 1000 1000"
@@ -799,7 +799,7 @@ export function LocalInpaintDialog({
                             refY="5"
                             orient="auto"
                           >
-                            <path d="M0,1 L9,5 L0,9 Z" fill="#2563EB" stroke="#FFFFFF" strokeWidth="1" />
+                            <path d="M0,1 L9,5 L0,9 Z" fill="#19857B" stroke="#FFFFFF" strokeWidth="1" />
                           </marker>
                         </defs>
                         {[
@@ -822,7 +822,7 @@ export function LocalInpaintDialog({
                               y1={arrow.fromNy * 1000}
                               x2={arrow.toNx * 1000}
                               y2={arrow.toNy * 1000}
-                              stroke="#2563EB"
+                              stroke="#19857B"
                               strokeWidth="5"
                               strokeDasharray="16 10"
                               strokeLinecap="round"
@@ -832,7 +832,7 @@ export function LocalInpaintDialog({
                               cx={arrow.fromNx * 1000}
                               cy={arrow.fromNy * 1000}
                               r="11"
-                              fill="#2563EB"
+                              fill="#19857B"
                               stroke="#FFFFFF"
                               strokeWidth="3"
                             />
@@ -857,7 +857,7 @@ export function LocalInpaintDialog({
                           top: `${((arrow.fromNy + arrow.toNy) / 2) * 100}%`,
                         }}
                         className={cn(
-                          'absolute z-25 flex size-5 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white bg-[#2563EB] text-white shadow-sm transition-transform hover:scale-115 hover:bg-destructive',
+                          'absolute z-25 flex size-5 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white bg-[#19857B] text-white shadow-sm transition-transform hover:scale-115 hover:bg-destructive',
                           tool !== 'arrow' && 'opacity-80'
                         )}
                       >
@@ -907,7 +907,7 @@ export function LocalInpaintDialog({
                       <span className="font-bold text-foreground">图钉修改清单</span>
                       <span className="font-mono text-muted-foreground">{pins.length} 处</span>
                     </div>
-                    <div className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5">
+                    <div className="space-y-1.5 pr-0.5 md:max-h-44 md:overflow-y-auto">
                       {pins.map((pin, idx) => (
                         <div
                           key={pin.id}
@@ -967,7 +967,7 @@ export function LocalInpaintDialog({
                       <span className="font-bold text-foreground">移位箭头清单</span>
                       <span className="font-mono text-muted-foreground">{arrows.length} 条</span>
                     </div>
-                    <div className="max-h-28 space-y-1 overflow-y-auto pr-0.5">
+                    <div className="space-y-1 pr-0.5 md:max-h-28 md:overflow-y-auto">
                       {arrows.map((arrow, idx) => (
                         <div
                           key={arrow.id}
@@ -1069,9 +1069,12 @@ export function LocalInpaintDialog({
               <>
                 <SparklesIcon className="size-3.5" />
                 <span>
-                  {creditCost && creditCost > 0
-                    ? `${primaryLabel} · ${creditCost} 积分`
-                    : primaryLabel}
+                  {(() => {
+                    const actionText = isAuthenticated ? primaryLabel : '登录后重绘'
+                    return creditCost && creditCost > 0
+                      ? `${actionText} · ${creditCost} 积分`
+                      : actionText
+                  })()}
                 </span>
               </>
             )}

@@ -24,6 +24,7 @@ import { base64ToBytes, bytesToBase64, detectImageFormat } from './crypto'
 import { getPlatformConfig, resolveVisionFallbackTargets } from './db'
 import {
   cleanTweetTextToPrompt,
+  detectGalleryNsfwFromText,
   downloadExternalImageToGalleryR2,
   fetchXTweetPreview,
   findGalleryItemByImageSha256,
@@ -84,9 +85,10 @@ Your task is to analyze BOTH the text AND the actual visual content of every ima
       "referenceImageIndices": [],
       "title": "简短有质感的中文作品标题（6~24字）",
       "promptSource": "original" | "ai_inferred",
-      "promptOriginal": "若已填写 sharedPrompt 则填 @shared（且 promptSource 必须为 original）；若原帖明确为本图提供了独立提示词，则优先填 @block:<N> 或一字不改原样照抄该原始提示词（严禁改写、润色、翻译、删减或调整格式/参数，且 promptSource 为 original）；仅当整帖完全没有提供原始提示词（或明确说明本图无提示词）时，只需输出 20~45 字简短简体中文画面检索关键词（用空格或顿号分隔主体、穿搭、姿态、场景、光影与风格，仅作站内文本搜索索引，不必写成完整生图提示词），并把 promptSource 设为 ai_inferred",
+      "promptOriginal": "若已填写 sharedPrompt 则填 @shared（且 promptSource 必须为 original）；若原帖明确为本图提供了独立提示词，则优先填 @block:<N> 或一字不改原样照抄该原始提示词（严禁改写、润色、翻译、删减或调整格式/参数，且 promptSource 为 original）；仅当整帖完全没有提供原始提示词（或明确说明本图无提示词）时，只需输出 20~45 字简短简体中文画面检索关键词（用空格或顿号分隔主体、穿搭材质、姿态、场景、光线方向与色温、媒介风格，只写图里真实可见的具体名词，禁用「唯美/高级感/大片感/极具张力/氛围感拉满」等空泛赞美词，仅作站内文本搜索索引，不必写成完整生图提示词），并把 promptSource 设为 ai_inferred",
       "modelName": "若可从正文、自回评论、图片标注或博主习惯中推断出该作品所用生图模型，填最具体的模型名（如 GPT Image / Grok Imagine / Nano Banana / Seedream / Muse / Midjourney）；无法判断填空字符串",
-      "category": "必须从允许分类中选一个"
+      "category": "必须从允许分类中选一个",
+      "isNsfw": false
     }
   ]
 }
@@ -101,7 +103,7 @@ General classification rules (apply automatically to any creator or source):
      * political/geopolitical/social satire comics, low-effort memes/stickers, or cute anthropomorphic cartoon-animal office/holiday gag illustrations (e.g. capybara/donkey/frog/hamster office-worker memes).
    - SINGLE-PROMPT MULTI-IMAGE RULE (CRITICAL): When a post provides ONE original prompt and MULTIPLE finished artwork images (and does NOT explicitly assign different prompts to different images), EVERY finished artwork image in "works" MUST share that SAME original prompt via "sharedPrompt" + "promptOriginal": "@shared" and "promptSource": "original". NEVER assign the original prompt only to 1-2 images and set "promptSource": "ai_inferred" for the remaining images — even if those images vary in pose, framing, seed, lighting, outfit, or model!
    - Use "promptSource": "ai_inferred" ONLY when the post has NO written prompt at all (e.g. image-only showcase or pure chatter without a prompt), OR when the post explicitly states a specific image has no prompt. In that case, put ONLY concise Chinese search keywords (20~45 characters covering subject, outfit, pose, scene, lighting, style) into "promptOriginal" for internal search indexing — do NOT write a long reverse-engineered prompt.
-   - Do NOT reject valid art/fashion/cosplay/portrait works for stylistic or maturity preferences.
+   - Do NOT reject valid art/fashion/cosplay/portrait works for stylistic or maturity preferences. Instead, ALWAYS label "isNsfw": true when the image or prompt clearly depicts adult/suggestive content (lingerie/underwear, bikini/swimsuit, bunny-girl, boudoir/bedroom teasing, explicit nudity, suggestive sexual poses or intimate couple poses), and false for normal SFW fashion/portraits/scenes/anime.
    - Routing pose & costume material libraries (CRITICAL — evaluate BOTH visual content AND post theme, for single images as well as multi-panel grids!):
      * Set "assetTarget": "costume" whenever the image or post is primarily a reusable OUTFIT / CLOTHING / WARDROBE REFERENCE (NOT only multi-panel grids — single full-frame outfit photos count too!):
        1) Visual signals: faceless / blank-face / headless / transparent / plastic mannequins or dress forms wearing outfits (无脸模特 / 假人模特 / 透明人台 / 服装展示架 / 试衣间人台), flatlay / isolated / hanging garment photos, clothing breakdown sheets, character outfit turnarounds, or multi-outfit grids (九宫格穿搭 / N款服装). NEVER hallucinate "精致面部细节" on a faceless mannequin!
@@ -442,9 +444,9 @@ export async function lookupCreatorParserRule(
   db: D1Database,
   platform: 'x' | 'linux_do' | 'static_site',
   authorHandle?: string
-): Promise<{ parserRule: string; autoPublish: boolean }> {
+): Promise<{ parserRule: string; autoPublish: boolean; defaultNsfw: boolean }> {
   const cleanHandle = (authorHandle || '').replace(/^@+/, '').trim()
-  if (!cleanHandle) return { parserRule: '', autoPublish: true }
+  if (!cleanHandle) return { parserRule: '', autoPublish: true, defaultNsfw: false }
   const row = await db
     .prepare(
       `SELECT * FROM x_sync_sources
@@ -455,10 +457,11 @@ export async function lookupCreatorParserRule(
     )
     .bind(cleanHandle, platform)
     .first<XSyncSourceRow>()
-  if (!row) return { parserRule: '', autoPublish: true }
+  if (!row) return { parserRule: '', autoPublish: true, defaultNsfw: false }
   return {
     parserRule: (row.parser_rule || '').trim(),
     autoPublish: row.auto_publish === 1,
+    defaultNsfw: row.default_nsfw === 1,
   }
 }
 
@@ -490,10 +493,11 @@ export async function parseRawPostWithVisionAi(
     .map((r) => PROVIDER_MODEL_ALIASES[r.provider_id] || r.provider_id)
     .filter(Boolean)
 
+  const creatorLookup = await lookupCreatorParserRule(env.DB, bundle.platform, bundle.authorHandle)
   const creatorMeta =
     bundle.parserRule && bundle.parserRule.trim()
-      ? { parserRule: bundle.parserRule.trim(), autoPublish: true }
-      : await lookupCreatorParserRule(env.DB, bundle.platform, bundle.authorHandle)
+      ? { ...creatorLookup, parserRule: bundle.parserRule.trim() }
+      : creatorLookup
 
   const cappedImages = (bundle.images || []).slice(0, MAX_VISION_IMAGE_COUNT)
   const loadedEntries = await Promise.all(
@@ -722,6 +726,20 @@ export async function parseRawPostWithVisionAi(
     const category = normalizeGalleryCategory(typeof rec.category === 'string' ? rec.category : '')
     const rawModelHint = typeof rec.modelName === 'string' ? rec.modelName.trim() : ''
     const profileName = resolveProfileNameFromModelHint(rawModelHint)
+    const isNsfw =
+      rec.isNsfw === true ||
+      bundle.isNsfw === true ||
+      creatorMeta.defaultNsfw ||
+      (assetTarget === 'costume' &&
+        (materialCategory === '内衣・睡衣' ||
+          materialCategory === '性感穿搭' ||
+          materialCategory === '泳装・度假')) ||
+      (assetTarget === 'pose' &&
+        (poseSystem === '双人缠绵' ||
+          poseSystem === '全身单人・性感系' ||
+          materialCategory === '性感・大胆系' ||
+          materialCategory === '挤胸・强调事业线系')) ||
+      detectGalleryNsfwFromText(`${title} ${finalPrompt}`)
     draftWorks.push({
       creationKind,
       assetTarget,
@@ -739,6 +757,7 @@ export async function parseRawPostWithVisionAi(
       tags: [],
       profileName,
       aspectRatio: inferAspectRatioFromDims(resultImgMeta?.width, resultImgMeta?.height),
+      isNsfw,
     })
   }
 
@@ -1656,6 +1675,7 @@ export async function syncStaticSiteGallerySource(
     aiInferCap?: number
     publishNow?: boolean
     isFeatured?: boolean
+    defaultNsfw?: boolean
     reviewedBy?: string | null
     allowEmptyPrompt?: boolean
     defaultAuthorName?: string
@@ -1907,6 +1927,11 @@ export async function syncStaticSiteGallerySource(
       const creationKind =
         storedRefs.length > 0 || entry.hintedCreationKind === 'i2i_redraw' ? 'i2i_redraw' : 't2i'
       const normalizedTags = entry.tags.filter(Boolean).slice(0, 6)
+      const itemIsNsfw =
+        options.defaultNsfw === true ||
+        detectGalleryNsfwFromText(
+          `${entry.title} ${promptText} ${entry.promptZh} ${normalizedTags.join(' ')} ${entry.authorHandle} ${resolvedAuthorName}`
+        )
       await env.DB.prepare(
         `INSERT INTO gallery_items (
           id, source_type, creation_kind, source_platform, status, author_name,
@@ -1915,9 +1940,9 @@ export async function syncStaticSiteGallerySource(
           title, prompt_text, prompt_zh, prompt_public, prompt_source,
           aspect_ratio, width, height, profile_name,
           image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
-          tags_json, category, is_featured,
+          tags_json, category, is_featured, is_nsfw,
           reviewed_by, reviewed_at, created_at, updated_at, published_at, shuffle_key
-        ) VALUES (?, 'x_sync', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
+        ) VALUES (?, 'x_sync', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
       )
         .bind(
           itemId,
@@ -1948,6 +1973,7 @@ export async function syncStaticSiteGallerySource(
           JSON.stringify(normalizedTags),
           normalizedCategory,
           isFeatured ? 1 : 0,
+          itemIsNsfw ? 1 : 0,
           publishNow ? (options.reviewedBy ?? null) : null,
           publishNow ? now : null,
           now,

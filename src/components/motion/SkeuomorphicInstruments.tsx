@@ -32,8 +32,13 @@ export function MechanicalCameraShutter({
   className?: string
 }) {
   const prefersReduced = useReducedMotion()
+  const prefersReducedRef = useRef(prefersReduced)
   const [phase, setPhase] = useState<'idle' | 'closed'>('idle')
   const prevTickRef = useRef(triggerTick)
+
+  useEffect(() => {
+    prefersReducedRef.current = prefersReduced
+  }, [prefersReduced])
 
   useEffect(() => {
     if (triggerTick <= prevTickRef.current) return
@@ -41,12 +46,16 @@ export function MechanicalCameraShutter({
     playCameraShutter()
 
     const openTimer = window.setTimeout(() => setPhase('closed'), 0)
-    const releaseTimer = window.setTimeout(() => setPhase('idle'), prefersReduced ? 160 : 210)
+    const releaseTimer = window.setTimeout(
+      () => setPhase('idle'),
+      prefersReducedRef.current ? 160 : 210
+    )
     return () => {
       window.clearTimeout(openTimer)
       window.clearTimeout(releaseTimer)
+      setPhase('idle')
     }
-  }, [triggerTick, prefersReduced])
+  }, [triggerTick])
 
   return (
     <AnimatePresence>
@@ -116,7 +125,7 @@ export function MechanicalCameraShutter({
 
 export function VermilionHankoStamp({
   stampTick,
-  label = '已入配方',
+  label = '已加入参考组合',
   sublabel = 'CASTDECK',
   playSound = true,
   className,
@@ -128,20 +137,26 @@ export function VermilionHankoStamp({
   className?: string
 }) {
   const prefersReduced = useReducedMotion()
+  const playSoundRef = useRef(playSound)
   const [visible, setVisible] = useState(false)
   const prevTickRef = useRef(stampTick)
 
   useEffect(() => {
+    playSoundRef.current = playSound
+  }, [playSound])
+
+  useEffect(() => {
     if (stampTick <= prevTickRef.current) return
     prevTickRef.current = stampTick
-    if (playSound) playInkStamp()
+    if (playSoundRef.current) playInkStamp()
     const showTimer = window.setTimeout(() => setVisible(true), 0)
     const hideTimer = window.setTimeout(() => setVisible(false), 1150)
     return () => {
       window.clearTimeout(showTimer)
       window.clearTimeout(hideTimer)
+      setVisible(false)
     }
-  }, [stampTick, playSound])
+  }, [stampTick])
 
   return (
     <AnimatePresence>
@@ -166,11 +181,11 @@ export function VermilionHankoStamp({
           }
           transition={prefersReduced ? { duration: 0.14, ease: MOTION_EASE_OUT } : MOTION_SPRING_TACTILE}
           className={cn(
-            'pointer-events-none absolute z-30 flex flex-col items-center justify-center rounded-xl border-[3px] border-[#D9381E] bg-[#FAF6EE]/92 px-3.5 py-2 text-[#D9381E] shadow-[0_10px_28px_rgba(217,56,30,0.32)] backdrop-blur-[2px] dark:bg-[#1B1412]/92',
+            'pointer-events-none absolute z-30 flex flex-col items-center justify-center rounded-xl border-[3px] border-[#D9381E] bg-[#FAF6EE]/92 px-3.5 py-2 text-[#D9381E] shadow-[0_10px_28px_rgba(217,56,30,0.32)] backdrop-blur-[2px] dark:border-[#FF7A63] dark:bg-[#1B1412]/92 dark:text-[#FF7A63]',
             className
           )}
         >
-          <span className="border-b border-[#D9381E]/45 pb-0.5 font-mono text-xs font-bold tracking-[0.22em]">
+          <span className="border-b border-[#D9381E]/45 pb-0.5 font-mono text-xs font-bold tracking-[0.22em] dark:border-[#FF7A63]/45">
             {sublabel}
           </span>
           <span className="font-editorial-serif pt-0.5 text-lg font-bold tracking-[0.14em]">
@@ -196,12 +211,12 @@ export function OpticalSplitCurtain({
   rightLabel = '姿势原图',
   heading = '原图 ⇄ 深度图',
   title = '原图与深度图对比',
-  hintText = '左右拖动滑块或按方向键，实时对照原图与深度图',
+  hintText = '左右拖动滑块或按方向键对比细节',
   ariaLabel,
   valueTextPrefix = '左侧画面占比',
   imageFit = 'contain',
   backdropTone = 'split-depth',
-  countLabel = '1,439 POSES',
+  countLabel = '',
   hideHeader = false,
   onShuffle,
   viewportClassName,
@@ -225,6 +240,10 @@ export function OpticalSplitCurtain({
   className?: string
 }) {
   const [percent, setPercent] = useState(50)
+  const [failedRightSrc, setFailedRightSrc] = useState<string | null>(null)
+  const [failedLeftSrc, setFailedLeftSrc] = useState<string | null>(null)
+  const rightFailed = failedRightSrc === rightSrc
+  const leftFailed = failedLeftSrc === leftSrc
   const containerRef = useRef<HTMLDivElement | null>(null)
   const clipLayerRef = useRef<HTMLDivElement | null>(null)
   const dividerTrackRef = useRef<HTMLDivElement | null>(null)
@@ -310,9 +329,9 @@ export function OpticalSplitCurtain({
               </button>
             )}
           </div>
-          <div className="flex min-w-0 items-center gap-2 font-mono text-xs text-muted-foreground">
+          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
             <span className="max-w-[180px] truncate">{title}</span>
-            <span ref={readoutRef} className="shrink-0 tabular-nums text-[#855B00] dark:text-[#F5C443]">
+            <span ref={readoutRef} className="shrink-0 font-mono tabular-nums text-[#855B00] dark:text-[#F5C443]">
               {percent}%
             </span>
           </div>
@@ -331,6 +350,7 @@ export function OpticalSplitCurtain({
         onPointerDown={(e) => {
           if (e.button !== 0 && e.pointerType === 'mouse') return
           if (draggingRef.current) return
+          e.currentTarget.focus()
           activePointerIdRef.current = e.pointerId
           e.currentTarget.setPointerCapture(e.pointerId)
           draggingRef.current = true
@@ -373,42 +393,61 @@ export function OpticalSplitCurtain({
         }}
         className={cn(
           'relative h-[220px] w-full cursor-ew-resize touch-pan-y overflow-hidden rounded-[14px] border border-border/70 select-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:outline-none sm:h-[260px]',
-          backdropTone === 'neutral' ? 'bg-secondary/75 dark:bg-[#161513]' : 'bg-card',
+          backdropTone === 'neutral' ? 'bg-[#EFECE5] dark:bg-[#161513]' : 'bg-card',
           viewportClassName
         )}
       >
         {/* 右侧底层 */}
-        <img
-          src={rightSrc}
-          alt={rightLabel}
-          fetchPriority="high"
-          decoding="async"
-          draggable={false}
-          className={cn(
-            'pointer-events-none absolute inset-0 size-full',
-            imageFit === 'cover' ? 'object-cover object-top' : 'object-contain p-3'
-          )}
-        />
+        {rightFailed ? (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4 text-center text-xs text-muted-foreground">
+            {rightLabel}加载失败
+          </div>
+        ) : (
+          <img
+            src={rightSrc}
+            alt={rightLabel}
+            fetchPriority="high"
+            decoding="async"
+            draggable={false}
+            onError={() => setFailedRightSrc(rightSrc)}
+            className={cn(
+              'pointer-events-none absolute inset-0 size-full',
+              imageFit === 'cover' ? 'object-cover object-top' : 'object-contain p-3'
+            )}
+          />
+        )}
 
         {/* 左侧上层（拖拽期间由 ref 直写 clipPath，零 React 重渲染） */}
         <div
           ref={clipLayerRef}
           className={cn(
             'pointer-events-none absolute inset-0 overflow-hidden',
-            backdropTone === 'neutral' ? 'bg-secondary/75 dark:bg-[#161513]' : 'bg-[#141311]'
+            backdropTone === 'neutral' ? 'bg-[#EFECE5] dark:bg-[#161513]' : 'bg-[#141311]'
           )}
           style={{ clipPath: `inset(0 ${100 - percent}% 0 0)` }}
         >
-          <img
-            src={leftSrc}
-            alt={leftLabel}
-            decoding="async"
-            draggable={false}
-            className={cn(
-              'size-full',
-              imageFit === 'cover' ? 'object-cover object-top' : 'object-contain p-3'
-            )}
-          />
+          {leftFailed ? (
+            <div
+              className={cn(
+                'flex size-full items-center justify-center p-4 text-center text-xs',
+                backdropTone === 'neutral' ? 'text-muted-foreground' : 'text-[#EAE7DF]/80'
+              )}
+            >
+              {leftLabel}加载失败
+            </div>
+          ) : (
+            <img
+              src={leftSrc}
+              alt={leftLabel}
+              decoding="async"
+              draggable={false}
+              onError={() => setFailedLeftSrc(leftSrc)}
+              className={cn(
+                'size-full',
+                imageFit === 'cover' ? 'object-cover object-top' : 'object-contain p-3'
+              )}
+            />
+          )}
         </div>
 
         {/* 左右标签 */}
@@ -451,7 +490,7 @@ export function OpticalSplitCurtain({
 
       <div className="mt-2.5 flex items-center justify-between text-xs text-muted-foreground">
         <span>{hintText}</span>
-        <span className="hidden font-mono tabular-nums sm:inline">{countLabel}</span>
+        {countLabel && <span className="hidden font-mono tabular-nums sm:inline">{countLabel}</span>}
       </div>
     </div>
   )

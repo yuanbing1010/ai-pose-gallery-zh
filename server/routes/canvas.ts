@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import {
   formatUserFacingGenerationError,
+  getLayerDecomposeCreditCost,
   STUDIO_ASPECT_RATIOS,
   type GenerationAspectRatio,
 } from '../../shared/studio'
@@ -473,8 +474,7 @@ canvasRoutes.post('/decompose-layers', async (c) => {
   }
   const primaryChannel = picked.channels[0]!
 
-  // 多图层拆解由上游按输出图层计费，按基础单图 2 倍积分核算（管理员免扣）
-  const effectiveCost = user.role === 'admin' ? 0 : Math.max(1, picked.baseCreditCost * 2)
+  const effectiveCost = getLayerDecomposeCreditCost(picked.baseCreditCost, user.role)
   const jobId = crypto.randomUUID()
   const snapshotJson = JSON.stringify({
     generationMode: 'prompt',

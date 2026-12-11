@@ -200,7 +200,7 @@ function mapCharacterRow(
     hasSheetAnchor: anchor.hasSheetAnchor,
     tags: parseTags(row.tags_json),
     itemCount: items.length,
-    previewItems: items.slice(0, 8),
+    previewItems: items.slice(0, MAX_ITEMS_PER_CHARACTER),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }

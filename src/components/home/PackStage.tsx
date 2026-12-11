@@ -272,7 +272,7 @@ interface FlyingCardClone {
 
 export function PackStage({
   drawn,
-  totalCount = 6529,
+  totalCount = 12000,
   packSeed,
   muted,
   onToggleMute,
@@ -408,13 +408,14 @@ export function PackStage({
         contain: drawn.pose.source === 'x-community',
       },
     ]
-    return seededShuffle(
-      base,
-      `${packSeed}:${drawn.portrait.id}:${drawn.costume.id}:${drawn.pose.id}`
-    )
+    return seededShuffle(base, `pack:${packSeed}`)
   }, [drawn, packSeed])
+  const cardSpecsRef = useRef(cardSpecs)
+  useEffect(() => {
+    cardSpecsRef.current = cardSpecs
+  }, [cardSpecs])
 
-  // 当底部 RecipeDock 移除、清空或随机替换了配方槽位时，自动恢复舞台对应卡片的显示与可交互性
+  // 当单换槽位或底部 RecipeDock 移除/清空槽位时，同步舞台卡片图文与显示状态
   useEffect(() => {
     const scene = sceneRef.current
     if (!scene || phase === 'sealed') return
@@ -422,6 +423,16 @@ export function PackStage({
     cardSpecs.forEach((spec, idx) => {
       const el = cardEls[idx]
       if (!el) return
+      el.setAttribute('aria-label', `将${spec.kindLabel}「${spec.title}」加入参考组合`)
+      const win = el.querySelector<HTMLElement>('.hp-win')
+      const img = el.querySelector<HTMLImageElement>('.hp-win img')
+      if (win && img) {
+        if (img.getAttribute('src') !== spec.img) img.src = spec.img
+        if (img.alt !== spec.title) img.alt = spec.title
+        const contain = 'contain' in spec && Boolean(spec.contain)
+        win.style.background = contain ? 'var(--secondary)' : ''
+        img.style.objectFit = contain ? 'contain' : ''
+      }
       const isLocked = Boolean(lockedSlots[spec.slotKey])
       if (!isLocked && el.dataset.docked === '1') {
         delete el.dataset.docked
@@ -495,7 +506,7 @@ export function PackStage({
         flyTimersRef.current.push(fullChime)
       } else if (announceSingle && validIndices.length === 1) {
         const spec = cardSpecs[validIndices[0]]
-        if (spec) toast.success(`已收入${spec.kindLabel}：${spec.title}`)
+        if (spec) toast.success(`已加入${spec.kindLabel}：${spec.title}`)
       }
       return
     }
@@ -1093,7 +1104,7 @@ export function PackStage({
     }
 
     const spawnCards = () => {
-      cards = cardSpecs.map((spec, i) => {
+      cards = cardSpecsRef.current.map((spec, i) => {
         const slot = i
         const el = document.createElement('div')
         el.className = 'hp-card'
@@ -1922,7 +1933,7 @@ export function PackStage({
       sfxRef.current?.rip(0)
       scene.querySelectorAll('.hp-card').forEach((n) => n.remove())
     }
-  }, [drawn, packSeed, cardSpecs])
+  }, [packSeed])
 
   return (
     <div
@@ -1931,8 +1942,8 @@ export function PackStage({
       className={cn(
         'hp-stage relative flex w-full flex-col items-center justify-between overflow-hidden px-4 py-4 sm:px-6 sm:py-5',
         variant === 'inline'
-          ? 'min-h-0 flex-1 text-[#141414] dark:text-white'
-          : 'min-h-[560px] text-[#141414] dark:text-white sm:min-h-[600px]',
+          ? 'min-h-0 flex-1 text-foreground'
+          : 'min-h-[560px] text-foreground sm:min-h-[600px]',
         className
       )}
     >
@@ -1944,7 +1955,12 @@ export function PackStage({
       </div>
 
       {/* 顶部导视与实时抽卡结果标签（开包前后动态切换） */}
-      <div className="pointer-events-none relative z-20 flex w-full flex-col items-center gap-1.5 px-11 pt-1 text-center sm:px-14">
+      <div
+        className={cn(
+          'pointer-events-none relative z-30 flex w-full flex-col items-center gap-1.5 pt-1 text-center',
+          variant === 'modal' ? 'px-24 sm:px-28' : 'px-14'
+        )}
+      >
         <AnimatePresence mode="wait">
           {phase === 'sealed' ? (
             <motion.div
@@ -1955,7 +1971,7 @@ export function PackStage({
               transition={{ duration: 0.18, ease: MOTION_EASE_OUT }}
               className="flex flex-col items-center gap-1.5"
             >
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-white/75 px-3 py-0.5 text-xs font-semibold whitespace-nowrap text-foreground/85 backdrop-blur-md dark:border-white/15 dark:bg-white/10">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card/85 px-3 py-0.5 text-xs font-semibold whitespace-nowrap text-foreground/85 backdrop-blur-md">
                 <span className="size-1.5 shrink-0 rounded-full bg-[#D9381E]" />
                 <span>
                   盲盒抽卡 ·{' '}
@@ -1987,7 +2003,7 @@ export function PackStage({
                     <motion.button
                       key={spec.slotKey}
                       type="button"
-                      title={`点击单独锁入${spec.kindLabel}：${displayTitle}`}
+                      title={`点击单独加入${spec.kindLabel}：${displayTitle}`}
                       initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.92, y: 4 }}
                       animate={{ opacity: 1, scale: 1, y: 0 }}
                       transition={{ duration: 0.22, delay: chipDelay, ease: MOTION_EASE_OUT }}
@@ -2000,7 +2016,7 @@ export function PackStage({
                         'inline-flex max-w-[14rem] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium shadow-2xs backdrop-blur-md transition-[transform,scale,translate,background-color,border-color,color] duration-150 ease-[var(--ease-out)] active:scale-95 disabled:cursor-default',
                         isLocked
                           ? 'border-[#151412] bg-[#151412] text-white dark:border-[#E5A918]/50 dark:bg-[#2A2722] dark:text-[#F5C443]'
-                          : 'cursor-pointer border-black/10 bg-white/85 text-foreground hover:bg-white dark:border-white/15 dark:bg-white/10 dark:hover:bg-white/20'
+                          : 'cursor-pointer border-border bg-card/85 text-foreground hover:bg-card'
                       )}
                     >
                       <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: spec.dotColor }} />
@@ -2024,13 +2040,13 @@ export function PackStage({
       </div>
 
       {/* 右上角静音与关闭按钮 */}
-      <div className="absolute top-4 right-4 z-30 flex items-center gap-2 sm:right-6">
+      <div className="absolute top-4 right-4 z-40 flex items-center gap-2 sm:right-6">
         <button
           type="button"
           aria-label={muted ? '开启音效' : '静音'}
           aria-pressed={muted}
           onClick={onToggleMute}
-          className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-black/10 bg-white/75 text-[#141414] backdrop-blur-md transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-95 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+          className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-card/85 text-foreground backdrop-blur-md transition-[transform,scale,translate,background-color] duration-150 ease-[var(--ease-out)] hover:bg-card active:scale-95"
         >
           {muted ? <VolumeXIcon className="size-4" /> : <Volume2Icon className="size-4" />}
         </button>
@@ -2039,7 +2055,7 @@ export function PackStage({
             type="button"
             aria-label="关闭抽卡舞台"
             onClick={onClose}
-            className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-black/10 bg-white/75 text-[#141414] backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-white active:scale-95 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+            className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-card/85 text-foreground backdrop-blur-md transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-card active:scale-95"
           >
             <XIcon className="size-4" />
           </button>
@@ -2108,9 +2124,9 @@ export function PackStage({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
             transition={{ duration: 0.24, ease: MOTION_EASE_OUT }}
-            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-4"
+            className="pointer-events-none absolute inset-0 z-[35] flex items-center justify-center px-4"
           >
-            <div className="pointer-events-auto flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border border-black/10 bg-white/88 px-5 py-4 text-center shadow-lg backdrop-blur-md sm:px-6 sm:py-5 dark:border-white/12 dark:bg-[#1E1D1A]/90">
+            <div className="pointer-events-auto flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border border-border bg-card/90 px-5 py-4 text-center shadow-lg backdrop-blur-md sm:px-6 sm:py-5">
               <div className="flex items-center gap-2">
                 <span className="inline-flex size-7 items-center justify-center rounded-full bg-[#19857B]/15 text-[#116E65] dark:text-[#4FD1C5]">
                   <CheckIcon className="size-4 stroke-[2.5]" />
@@ -2118,7 +2134,9 @@ export function PackStage({
                 <span className="text-sm font-bold text-foreground">本包 3 张参考卡已加入参考组合</span>
               </div>
               <p className="text-xs text-muted-foreground">
-                点击下方卡片即可单独换新，实时预览当前组合
+                {variant === 'inline'
+                  ? '点击下方卡片可单独换新，或在下方参考组合栏直接去创作台'
+                  : '点击下方卡片即可单独换新，实时预览当前组合'}
               </p>
 
               {/* 紧凑 3 卡预览缩略图 + 一键单换 */}
@@ -2201,15 +2219,26 @@ export function PackStage({
                 })}
               </div>
 
-              {onGoToStudio && variant !== 'inline' && (
+              {variant === 'inline' ? (
                 <button
                   type="button"
-                  onClick={onGoToStudio}
-                  className="skin-accent-btn mt-0.5 inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border-0 px-5 text-xs font-bold text-white"
+                  onClick={onRedraw}
+                  className="mt-0.5 inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-5 text-xs font-bold text-background shadow-sm transition-[transform,scale,opacity] duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-[0.97] dark:border dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:hover:bg-[#E5A918]/30"
                 >
-                  <SparklesIcon className="size-3.5" />
-                  <span>去创作台生成</span>
+                  <DicesIcon className="size-3.5" />
+                  <span>再来一包</span>
                 </button>
+              ) : (
+                onGoToStudio && (
+                  <button
+                    type="button"
+                    onClick={onGoToStudio}
+                    className="skin-accent-btn mt-0.5 inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border-0 px-5 text-xs font-bold text-white"
+                  >
+                    <SparklesIcon className="size-3.5" />
+                    <span>去创作台生成</span>
+                  </button>
+                )
               )}
             </div>
           </motion.div>
@@ -2219,7 +2248,14 @@ export function PackStage({
       {/* 底部操作栏 */}
       <div className="relative z-30 flex min-h-11 flex-wrap items-center justify-center gap-3 pb-1">
         <AnimatePresence>
-          {(phase === 'opened' || phase === 'flying') && (
+          {(phase === 'opened' || phase === 'flying') &&
+            !(
+              variant === 'inline' &&
+              phase === 'opened' &&
+              lockedSlots.portrait &&
+              lockedSlots.costume &&
+              lockedSlots.pose
+            ) && (
             <motion.div
               initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.94 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}

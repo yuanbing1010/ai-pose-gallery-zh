@@ -146,7 +146,7 @@ export function AdminJobsTab({ reloadTick, onLoadingChange }: AdminJobsTabProps)
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="rounded-none">
-                <SelectItem value="all">全部画师</SelectItem>
+                <SelectItem value="all">全部模型</SelectItem>
                 {PROVIDER_ORDER.map((pid) => (
                   <SelectItem key={pid} value={pid}>
                     {PROVIDER_META[pid].shortName}

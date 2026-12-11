@@ -18,6 +18,7 @@ import {
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
+import { SegmentedTabs, type SegmentedTabItem } from '@/components/common/SegmentedTabs'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -268,25 +269,26 @@ function CloudWorksDialogInner({
     ? getRegenerateWarning?.(pendingRegenerateItem) ?? null
     : null
   const effectiveTotal = Math.max(history.length, historyTotal ?? history.length)
+  const hasMore = history.length < effectiveTotal
 
-  const statusTabs: Array<{ id: StatusFilter; label: string; count: number }> = [
+  const statusTabs: Array<SegmentedTabItem<StatusFilter>> = [
     { id: 'all', label: '全部', count: effectiveTotal },
-    { id: 'succeeded', label: '已完成', count: counts.succeeded },
-    { id: 'processing', label: '生成中', count: counts.processing },
-    { id: 'queued', label: '排队中', count: counts.queued },
-    { id: 'failed', label: '失败/取消', count: counts.failed },
+    { id: 'succeeded', label: '已完成', ...(hasMore ? {} : { count: counts.succeeded }) },
+    { id: 'processing', label: '生成中', ...(hasMore ? {} : { count: counts.processing }) },
+    { id: 'queued', label: '排队中', ...(hasMore ? {} : { count: counts.queued }) },
+    { id: 'failed', label: '失败/取消', ...(hasMore ? {} : { count: counts.failed }) },
   ]
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[90dvh] w-[96vw] max-w-5xl flex-col gap-3 overflow-hidden rounded-[24px] p-4 sm:max-w-5xl sm:p-5">
+      <DialogContent className="flex max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-5xl flex-col gap-3 overflow-hidden rounded-[24px] p-4 sm:max-w-5xl sm:p-5">
         {/* 顶栏：左标题 + 右侧自动保存、刷新与批量管理 */}
         <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 pr-8 text-left">
           <DialogTitle className="flex items-center gap-2 text-base font-extrabold tracking-tight sm:text-lg">
             <span>我的作品</span>
             {effectiveTotal > 0 && (
               <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
-                {effectiveTotal}
+                {hasMore ? `已加载 ${history.length} / 共 ${effectiveTotal}` : effectiveTotal}
               </span>
             )}
           </DialogTitle>
@@ -424,39 +426,15 @@ function CloudWorksDialogInner({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                role="radiogroup"
-                aria-label="按生成状态筛选"
-                className="no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto"
-              >
-                {statusTabs.map((tab) => {
-                  const active = statusFilter === tab.id
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => setStatusFilter(tab.id)}
-                      className={cn(
-                        'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors',
-                        active
-                          ? 'border-foreground bg-foreground text-background'
-                          : 'border-border/80 bg-card text-muted-foreground hover:text-foreground'
-                      )}
-                    >
-                      <span>{tab.label}</span>
-                      <span
-                        className={cn(
-                          'font-mono text-xs tabular-nums',
-                          active ? 'text-background/80' : 'text-muted-foreground/80'
-                        )}
-                      >
-                        {tab.count}
-                      </span>
-                    </button>
-                  )
-                })}
+              <div className="no-scrollbar max-w-full overflow-x-auto">
+                <SegmentedTabs
+                  items={statusTabs}
+                  value={statusFilter}
+                  onChange={setStatusFilter}
+                  layoutId="cloud-works-status-tabs"
+                  ariaLabel="按生成状态筛选"
+                  foley="dial"
+                />
               </div>
 
               {batchMode && (
@@ -494,7 +472,7 @@ function CloudWorksDialogInner({
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">
           {history.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-14 text-center">
-              <SparklesIcon className="size-7 text-[#E5A918]" />
+              <SparklesIcon className="size-7 text-[#855B00] dark:text-[#F5C443]" />
               <div className="text-sm font-bold text-foreground">暂无云端生成作品</div>
               <p className="text-xs text-muted-foreground">
                 在创作台生成第一张作品后，将自动存档至此并支持跨设备回看。
@@ -588,7 +566,7 @@ function CloudWorksDialogInner({
                         </button>
                       ) : h.status === 'processing' ? (
                         <div className="flex h-full min-h-[168px] flex-col items-center justify-center gap-2 p-3 text-center">
-                          <LoaderCircleIcon className="size-6 animate-spin text-[#E5A918]" />
+                          <LoaderCircleIcon className="size-6 animate-spin text-[#855B00] dark:text-[#F5C443]" />
                           <span className="text-xs font-semibold text-foreground">
                             {h.liveProgress?.message || '生成中…'}
                           </span>
@@ -613,7 +591,7 @@ function CloudWorksDialogInner({
                         </div>
                       ) : h.status === 'queued' ? (
                         <div className="flex h-full min-h-[168px] flex-col items-center justify-center gap-1.5 p-3 text-center">
-                          <ClockIcon className="size-6 text-[#855B00] dark:text-[#E5A918]" />
+                          <ClockIcon className="size-6 text-[#855B00] dark:text-[#F5C443]" />
                           <span className="text-xs font-bold text-foreground">
                             第 {h.queueInfo?.position ?? '—'} 位
                           </span>
@@ -792,9 +770,12 @@ function CloudWorksDialogInner({
                           {h.status === 'succeeded' && h.imageUrl && (
                             <a
                               href={h.imageUrl}
-                              download={downloadFileName(`character-${h.id}`, h.imageUrl)}
-                              title="下载原图"
-                              aria-label="下载原图"
+                              download={downloadFileName(
+                                (h.recipeSummary || '').trim() || `castdeck-work-${h.id.slice(0, 8)}`,
+                                h.imageUrl
+                              )}
+                              title="下载成品"
+                              aria-label="下载成品"
                               className="inline-flex size-7 items-center justify-center rounded-lg border border-border/75 bg-background text-foreground transition-[scale,background-color] duration-150 ease-[var(--ease-out)] hover:bg-muted active:scale-95"
                             >
                               <DownloadIcon className="size-3.5" />

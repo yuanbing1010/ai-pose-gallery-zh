@@ -7,7 +7,9 @@ import {
   ChevronDownIcon,
   ContactRoundIcon,
   DownloadIcon,
+  FolderHeartIcon,
   LoaderCircleIcon,
+  LogInIcon,
   MountainIcon,
   PencilIcon,
   PersonStandingIcon,
@@ -21,6 +23,7 @@ import {
   XIcon,
 } from 'lucide-react'
 import { ImageViewer } from '@/components/common/ImageViewer'
+import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
 import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 const SaveToCharacterDialog = lazy(() =>
   import('@/components/common/SaveToCharacterDialog').then((m) => ({
@@ -503,7 +506,7 @@ function MyVaultPage() {
             className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border/85 bg-card px-3.5 text-xs font-semibold text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
           >
             <ScissorsIcon className="size-3.5 text-muted-foreground" />
-            <span>去逆向拆图</span>
+            <span>逆向拆图</span>
           </Link>
 
           {user && (
@@ -544,18 +547,25 @@ function MyVaultPage() {
       </header>
 
       {!user ? (
-        <div className="atelier-glass flex flex-col items-center justify-center gap-4 rounded-[22px] px-6 py-16 text-center">
-          <p className="max-w-md text-sm font-medium text-muted-foreground">
-            登录后统一管理姿势、服装、人像与场景素材，全站创作台与选图器随时调用
-          </p>
+        <section className="atelier-glass flex flex-col items-center justify-center gap-4 rounded-[24px] px-6 py-16 text-center">
+          <div className="flex size-12 items-center justify-center rounded-full border border-border bg-secondary/60 text-[#D9381E]">
+            <FolderHeartIcon className="size-5" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-foreground">登录管理你的素材</h2>
+            <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+              登录后统一管理姿势、服装、人像与场景素材，全站创作台与选图器随时调用。
+            </p>
+          </div>
           <Button
             type="button"
             onClick={() => openAuthModal('login')}
             className="skin-accent-btn h-10 rounded-full border-0 px-6 text-xs font-semibold"
           >
-            立即登录
+            <LogInIcon className="size-4" />
+            <span>立即登录</span>
           </Button>
-        </div>
+        </section>
       ) : (
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -578,6 +588,8 @@ function MyVaultPage() {
                 <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
                 <input
                   type="text"
+                  aria-label="搜索素材"
+                  enterKeyHint="search"
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
                   placeholder="搜索素材名或标签…"
@@ -588,7 +600,7 @@ function MyVaultPage() {
                     type="button"
                     aria-label="清空素材搜索"
                     onClick={() => setSearchText('')}
-                    className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    className="relative inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:bg-secondary hover:text-foreground"
                   >
                     <XIcon className="size-3" />
                   </button>
@@ -626,24 +638,26 @@ function MyVaultPage() {
               {searchText.trim() ? (
                 <button
                   type="button"
-                  onClick={() => setSearchText('')}
+                  onClick={() => {
+                    setSearchText('')
+                    setActiveTab('all')
+                  }}
                   className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-semibold text-foreground hover:border-foreground/30 hover:bg-secondary"
                 >
-                  <XIcon className="size-3.5" />
-                  <span>清空搜索</span>
+                  <span>重置筛选</span>
                 </button>
               ) : activeTab === 'all' ? (
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  {(['portrait', 'costume', 'pose', 'scene'] as const).map((dim) => (
+                  {ACTIVE_VAULT_DIMS.map((dim) => (
                     <button
-                      key={dim}
+                      key={dim.id}
                       type="button"
                       disabled={uploading}
-                      onClick={() => triggerUploadFor(dim)}
+                      onClick={() => triggerUploadFor(dim.id)}
                       className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:border-foreground/30 hover:bg-secondary disabled:opacity-50"
                     >
                       <UploadIcon className="size-3.5" />
-                      <span>上传{VAULT_DIM_LABEL[dim]}图</span>
+                      <span>上传{dim.label}图</span>
                     </button>
                   ))}
                 </div>
@@ -744,7 +758,7 @@ function MyVaultPage() {
                                   if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                                     void handleConfirmRename(asset.id)
                                   }
-                                  if (e.key === 'Escape') setRenamingId(null)
+                                  if (e.key === 'Escape' && !renamingSaving) setRenamingId(null)
                                 }}
                                 className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-2 text-base text-foreground outline-none focus:border-[#E5A918] disabled:opacity-60 sm:text-xs"
                               />
@@ -802,7 +816,7 @@ function MyVaultPage() {
                               onClick={() => applyToStudio(asset)}
                               className="inline-flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-full bg-secondary px-2.5 text-xs font-bold text-foreground transition-colors hover:bg-foreground hover:text-background"
                             >
-                              <span className="truncate">发创作台</span>
+                              <span className="truncate">去创作台</span>
                               <ArrowRightIcon className="size-3.5 shrink-0" />
                             </button>
                             {asset.dimension === 'portrait' && (
@@ -888,6 +902,8 @@ function MyVaultPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <ScrollToTopButton />
     </div>
   )
 }

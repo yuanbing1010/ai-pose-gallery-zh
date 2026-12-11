@@ -381,7 +381,7 @@ export function AdminDescriptionsTab({
       <AdminPageHeader
         eyebrow="SECTION 11 // IMAGE-TO-TEXT CACHE"
         title="图转文生图与描述库"
-        description="开启后，前台工作台将常驻「带图生图 / 图转文生图」切换开关：用户选择图转文生图时，将把姿势图、服装图、人像图及附加参考图转译为文字描述并执行纯文生图（适用于 GPT / Grok / Gemini 自家协议渠道，跳过 WaveSpeed 渠道）。同一张图仅转译一次，后续命中 D1 缓存直读。"
+        description="开启后，前台创作台将常驻「带图生图 / 图转文生图」切换开关：用户选择图转文生图时，将把姿势图、服装图、人像图及附加参考图转译为文字描述并执行纯文生图（适用于 GPT / Grok / Gemini 自家协议渠道，跳过 WaveSpeed 渠道）。同一张图仅转译一次，后续命中 D1 缓存直读。"
       />
 
       {!platformCfg && configLoadError && (
@@ -408,9 +408,9 @@ export function AdminDescriptionsTab({
         <div className="space-y-4">
           <div className="flex items-center justify-between border border-zinc-200 px-3 py-2.5 dark:border-zinc-800">
             <div>
-              <div className="text-xs font-bold">开启工作台常驻「图转文 · 文生图」功能</div>
+              <div className="text-xs font-bold">开启创作台常驻「图转文 · 文生图」功能</div>
               <div className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                开启后，工作台支持在「带图生图」与「图转文生图」间自由切换；开启图转文生图时将先转译全部参考图为文字，再交由自家协议渠道纯文生图。
+                开启后，创作台支持在「带图生图」与「图转文生图」间自由切换；开启图转文生图时将先转译全部参考图为文字，再交由自家协议渠道纯文生图。
               </div>
             </div>
             <Switch
@@ -795,7 +795,7 @@ export function AdminDescriptionsTab({
 
       <Dialog open={Boolean(editingItem)} onOpenChange={(v) => !v && setEditingItem(null)}>
         <DialogContent className={`w-[95vw] max-w-xl sm:max-w-xl ${ADMIN_DIALOG_CLS}`}>
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               编辑参考图文字描述（保存后锁定为人工精修）
             </DialogTitle>
@@ -847,7 +847,7 @@ export function AdminDescriptionsTab({
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className={`w-[95vw] max-w-xl sm:max-w-xl ${ADMIN_DIALOG_CLS}`}>
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               即时测试视觉转译 / 手动预录入参考图描述
             </DialogTitle>

@@ -17,6 +17,7 @@ import {
 import { AdminShell } from '@/components/admin/AdminShell'
 import { CopyActionButton, TraceAttemptCard } from '@/components/admin/TraceAttemptCard'
 import {
+  ADMIN_DIALOG_CLS,
   AUDIT_STATUS_META,
   TRACE_SLOT_LABELS,
   buildFallbackReferences,
@@ -259,7 +260,7 @@ function AdminJobDetailPage() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
+              <h1 className="text-xl font-extrabold tracking-[-0.025em] sm:text-2xl">
                 {job.recipeSummary || '自定义角色合成'}
               </h1>
               <span className={`border px-2 py-0.5 text-xs font-bold ${statusMeta.badgeClass}`}>
@@ -1003,9 +1004,9 @@ function AdminJobDetailPage() {
 
       {/* 放大预览弹窗（成图与参考图通用） */}
       <Dialog open={Boolean(previewImg)} onOpenChange={(o) => !o && setPreviewImg(null)}>
-        <DialogContent className="max-w-3xl rounded-none border-zinc-950 sm:max-w-3xl dark:border-zinc-200">
-          <DialogHeader>
-            <DialogTitle className="truncate pr-8 text-xs font-bold">
+        <DialogContent className={`w-[95vw] max-w-3xl sm:max-w-3xl ${ADMIN_DIALOG_CLS}`}>
+          <DialogHeader className="pr-8">
+            <DialogTitle className="truncate text-xs font-bold">
               {previewImg?.title || '图片预览'}
             </DialogTitle>
           </DialogHeader>

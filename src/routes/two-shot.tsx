@@ -5,12 +5,22 @@ export const Route = createFileRoute('/two-shot')({
   staticData: { title: '多人合影' },
   validateSearch: (
     search: Record<string, unknown>
-  ): { source?: string; characterId?: string; compRef?: string; compLabel?: string } => ({
+  ): {
+    source?: string
+    characterId?: string
+    characterIds?: string
+    compRef?: string
+    compLabel?: string
+  } => ({
     source:
       typeof search.source === 'string' && search.source.trim() ? search.source.trim() : undefined,
     characterId:
       typeof search.characterId === 'string' && search.characterId.trim()
         ? search.characterId.trim()
+        : undefined,
+    characterIds:
+      typeof search.characterIds === 'string' && search.characterIds.trim()
+        ? search.characterIds.trim()
         : undefined,
     compRef:
       typeof search.compRef === 'string' && search.compRef.trim()

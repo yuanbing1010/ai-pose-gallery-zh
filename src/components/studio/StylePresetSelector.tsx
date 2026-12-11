@@ -231,7 +231,7 @@ export const StylePresetSelector = memo(function StylePresetSelector({
               transition={{ duration: 0.26, ease: MOTION_EASE_OUT }}
               className="inline-flex items-center"
             >
-              <DicesIcon className="size-3 text-[#E5A918]" />
+              <DicesIcon className="size-3 text-[#855B00] dark:text-[#F5C443]" />
             </motion.span>
             <span>盲选</span>
           </button>

@@ -18,6 +18,7 @@ import {
   buildGalleryKindFilterSql,
   cleanTweetTextToPrompt,
   deleteGalleryReferenceImagesFromR2,
+  detectGalleryNsfwFromText,
   downloadExternalImageToGalleryR2,
   fetchExternalPostPreview,
   fetchXTweetPreview,
@@ -48,6 +49,7 @@ adminGalleryRoutes.get('/', async (c) => {
   const source = (c.req.query('source') || 'all').trim()
   const kind = (c.req.query('kind') || 'all').trim()
   const assetTarget = (c.req.query('assetTarget') || 'all').trim()
+  const nsfw = (c.req.query('nsfw') || 'all').trim()
   const q = (c.req.query('q') || '').trim()
   const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || '50') || 50))
   const offset = Math.max(0, Number(c.req.query('offset') || '0') || 0)
@@ -62,6 +64,11 @@ adminGalleryRoutes.get('/', async (c) => {
   if (VALID_ASSET_TARGETS.has(assetTarget as GalleryAssetTarget)) {
     where.push(`asset_target = ?`)
     binds.push(assetTarget)
+  }
+  if (nsfw === 'nsfw') {
+    where.push(`is_nsfw = 1`)
+  } else if (nsfw === 'sfw') {
+    where.push(`is_nsfw = 0`)
   }
   if (source === 'linux_do') {
     where.push(`source_platform = 'linux_do'`)
@@ -98,17 +105,19 @@ adminGalleryRoutes.get('/', async (c) => {
     source === 'user_t2i' ||
     source === 'user_recipe'
   const hasKindFilter = Boolean(kindFilter)
+  const hasNsfwFilter = nsfw === 'nsfw' || nsfw === 'sfw'
   const activeFilterCount =
     (hasStatusFilter ? 1 : 0) +
     (hasAssetTargetFilter ? 1 : 0) +
     (hasSourceFilter ? 1 : 0) +
     (hasKindFilter ? 1 : 0) +
+    (hasNsfwFilter ? 1 : 0) +
     (q ? 1 : 0)
   const canReuseStatsTotal =
     activeFilterCount === 0 ||
     (activeFilterCount === 1 &&
       !q &&
-      (hasStatusFilter || hasAssetTargetFilter || hasSourceFilter || kind === 'i2i_redraw'))
+      (hasStatusFilter || hasAssetTargetFilter || hasSourceFilter || hasNsfwFilter || kind === 'i2i_redraw'))
 
   const [listRes, countRes, statsRes] = await Promise.all([
     c.env.DB.prepare(`SELECT * FROM gallery_items ${whereSql} ${orderSql} LIMIT ? OFFSET ?`)
@@ -132,7 +141,8 @@ adminGalleryRoutes.get('/', async (c) => {
         SUM(CASE WHEN source_type = 'user_t2i' THEN 1 ELSE 0 END) AS user_t2i,
         SUM(CASE WHEN source_type = 'user_recipe' THEN 1 ELSE 0 END) AS user_recipe,
         SUM(CASE WHEN asset_target = 'costume' THEN 1 ELSE 0 END) AS costume,
-        SUM(CASE WHEN asset_target = 'pose' THEN 1 ELSE 0 END) AS pose
+        SUM(CASE WHEN asset_target = 'pose' THEN 1 ELSE 0 END) AS pose,
+        SUM(CASE WHEN is_nsfw = 1 THEN 1 ELSE 0 END) AS nsfw
       FROM gallery_items`
     ).first<{
       total: number
@@ -147,6 +157,7 @@ adminGalleryRoutes.get('/', async (c) => {
       user_recipe: number | null
       costume: number | null
       pose: number | null
+      nsfw: number | null
     }>(),
   ])
 
@@ -163,6 +174,7 @@ adminGalleryRoutes.get('/', async (c) => {
     userRecipe: Number(statsRes?.user_recipe ?? 0),
     costume: Number(statsRes?.costume ?? 0),
     pose: Number(statsRes?.pose ?? 0),
+    nsfw: Number(statsRes?.nsfw ?? 0),
   }
 
   let resolvedTotal = Number(countRes?.total ?? 0)
@@ -181,6 +193,8 @@ adminGalleryRoutes.get('/', async (c) => {
     else if (source === 'user_t2i') resolvedTotal = stats.userT2i
     else if (source === 'user_recipe') resolvedTotal = stats.userRecipe
     else if (kind === 'i2i_redraw') resolvedTotal = stats.i2iRedraw
+    else if (nsfw === 'nsfw') resolvedTotal = stats.nsfw
+    else if (nsfw === 'sfw') resolvedTotal = Math.max(0, stats.total - stats.nsfw)
   }
 
   const keyInfo = await getOrCreateGalleryIngestKey(c.env, { createIfMissing: false })
@@ -264,6 +278,8 @@ adminGalleryRoutes.patch('/:id', async (c) => {
       : existing.aspect_ratio
   const nextFeatured =
     typeof body.isFeatured === 'boolean' ? (body.isFeatured ? 1 : 0) : existing.is_featured
+  const nextIsNsfw =
+    typeof body.isNsfw === 'boolean' ? (body.isNsfw ? 1 : 0) : (existing.is_nsfw ?? 0)
   const nextReviewNote =
     typeof body.reviewNote === 'string'
       ? body.reviewNote.trim().slice(0, 300)
@@ -322,6 +338,7 @@ adminGalleryRoutes.patch('/:id', async (c) => {
       aspect_ratio = ?,
       profile_name = ?,
       is_featured = ?,
+      is_nsfw = ?,
       review_note = ?,
       reviewed_by = ?,
       reviewed_at = ?,
@@ -342,6 +359,7 @@ adminGalleryRoutes.patch('/:id', async (c) => {
       nextAspectRatio,
       nextProfileName,
       nextFeatured,
+      nextIsNsfw,
       nextReviewNote,
       nextReviewedBy,
       nextReviewedAt,
@@ -492,7 +510,11 @@ adminGalleryRoutes.post('/batch', async (c) => {
   }
 
   const action = typeof body.action === 'string' ? body.action.trim() : ''
-  if (!['publish', 'hide', 'reject', 'feature', 'unfeature', 'delete', 'edit'].includes(action)) {
+  if (
+    !['publish', 'hide', 'reject', 'feature', 'unfeature', 'mark_nsfw', 'unmark_nsfw', 'delete', 'edit'].includes(
+      action
+    )
+  ) {
     return c.json({ error: { message: '不支持的批量操作类型' } }, 400)
   }
 
@@ -619,6 +641,14 @@ adminGalleryRoutes.post('/batch', async (c) => {
       setBinds.push(patch.isFeatured ? 1 : 0)
     }
 
+    if (patch.isNsfw !== undefined) {
+      if (typeof patch.isNsfw !== 'boolean') {
+        return c.json({ error: { message: '无效的 NSFW 标记状态' } }, 400)
+      }
+      setClauses.push('is_nsfw = ?')
+      setBinds.push(patch.isNsfw ? 1 : 0)
+    }
+
     if (patch.reviewNote !== undefined) {
       if (typeof patch.reviewNote !== 'string') {
         return c.json({ error: { message: '无效的审核备注' } }, 400)
@@ -738,6 +768,11 @@ adminGalleryRoutes.post('/batch', async (c) => {
       return c.env.DB.prepare(
         `UPDATE gallery_items SET status = 'rejected', review_note = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id IN (${placeholders})`
       ).bind(reviewNote || '批量驳回', admin.id, now, now, ...chunk)
+    }
+    if (action === 'mark_nsfw' || action === 'unmark_nsfw') {
+      return c.env.DB.prepare(
+        `UPDATE gallery_items SET is_nsfw = ?, updated_at = ? WHERE id IN (${placeholders})`
+      ).bind(action === 'mark_nsfw' ? 1 : 0, now, ...chunk)
     }
     return c.env.DB.prepare(
       `UPDATE gallery_items SET is_featured = ?, updated_at = ? WHERE id IN (${placeholders})`
@@ -1004,6 +1039,10 @@ adminGalleryRoutes.post('/import-post', async (c) => {
 
   const now = Date.now()
   const status: GalleryItemStatus = publishNow ? 'published' : 'pending'
+  const itemIsNsfw =
+    body.isNsfw === true ||
+    (body.isNsfw !== false &&
+      detectGalleryNsfwFromText(`${title} ${promptText} ${promptZh} ${authorHandle} ${authorName}`))
 
   await c.env.DB.prepare(
     `INSERT INTO gallery_items (
@@ -1013,9 +1052,9 @@ adminGalleryRoutes.post('/import-post', async (c) => {
       title, prompt_text, prompt_zh, prompt_public, prompt_source,
       aspect_ratio, width, height,
       image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
-      tags_json, category, is_featured,
+      tags_json, category, is_featured, is_nsfw,
       reviewed_by, reviewed_at, created_at, updated_at, published_at, shuffle_key
-    ) VALUES (?, ?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
+    ) VALUES (?, ?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
   )
     .bind(
       itemId,
@@ -1047,6 +1086,7 @@ adminGalleryRoutes.post('/import-post', async (c) => {
       '[]',
       category,
       isFeatured ? 1 : 0,
+      itemIsNsfw ? 1 : 0,
       publishNow ? admin.id : null,
       publishNow ? now : null,
       now,
@@ -1204,6 +1244,10 @@ adminGalleryRoutes.post('/import-x', async (c) => {
 
   const now = Date.now()
   const status: GalleryItemStatus = publishNow ? 'published' : 'pending'
+  const itemIsNsfw =
+    body.isNsfw === true ||
+    (body.isNsfw !== false &&
+      detectGalleryNsfwFromText(`${title} ${promptText} ${promptZh} ${authorHandle} ${authorName}`))
 
   await c.env.DB.prepare(
     `INSERT INTO gallery_items (
@@ -1212,9 +1256,9 @@ adminGalleryRoutes.post('/import-x', async (c) => {
       title, prompt_text, prompt_zh, prompt_public,
       aspect_ratio, width, height,
       image_r2_key, thumb_r2_key, image_mime, image_bytes, image_sha256,
-      tags_json, category, is_featured,
+      tags_json, category, is_featured, is_nsfw,
       reviewed_by, reviewed_at, created_at, updated_at, published_at, shuffle_key
-    ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
+    ) VALUES (?, 'x_sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (RANDOM() & 2147483647))`
   )
     .bind(
       itemId,
@@ -1239,6 +1283,7 @@ adminGalleryRoutes.post('/import-x', async (c) => {
       '[]',
       category,
       isFeatured ? 1 : 0,
+      itemIsNsfw ? 1 : 0,
       publishNow ? admin.id : null,
       publishNow ? now : null,
       now,
@@ -1341,10 +1386,10 @@ adminGalleryRoutes.post('/sync-static-site', async (c) => {
     : undefined
 
   const matchedSource = await c.env.DB.prepare(
-    `SELECT id, display_name FROM x_sync_sources WHERE platform = 'static_site' AND source_url = ? LIMIT 1`
+    `SELECT id, display_name, default_nsfw FROM x_sync_sources WHERE platform = 'static_site' AND source_url = ? LIMIT 1`
   )
     .bind(siteUrl)
-    .first<{ id: string; display_name: string }>()
+    .first<{ id: string; display_name: string; default_nsfw?: number | null }>()
     .catch(() => null)
 
   try {
@@ -1354,6 +1399,7 @@ adminGalleryRoutes.post('/sync-static-site', async (c) => {
       limit,
       publishNow,
       isFeatured,
+      defaultNsfw: matchedSource?.default_nsfw === 1,
       reviewedBy: admin.id,
       allowEmptyPrompt,
       defaultAuthorName: matchedSource?.display_name || undefined,
@@ -1429,14 +1475,15 @@ adminGalleryRoutes.post('/x-sources', async (c) => {
   const parserRule =
     typeof body.parserRule === 'string' ? body.parserRule.trim().slice(0, 1000) : ''
   const autoPublish = body.autoPublish === true ? 1 : 0
+  const defaultNsfw = body.defaultNsfw === true ? 1 : 0
   const note = typeof body.note === 'string' ? body.note.trim().slice(0, 200) : ''
 
   await c.env.DB.prepare(
     `INSERT INTO x_sync_sources (
-      id, platform, handle, display_name, source_url, parser_rule, auto_publish, enabled, note, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+      id, platform, handle, display_name, source_url, parser_rule, auto_publish, default_nsfw, enabled, note, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
   )
-    .bind(id, platform, handle, displayName, sourceUrl, parserRule, autoPublish, note, now, now)
+    .bind(id, platform, handle, displayName, sourceUrl, parserRule, autoPublish, defaultNsfw, note, now, now)
     .run()
 
   const created = await c.env.DB.prepare(`SELECT * FROM x_sync_sources WHERE id = ?`)
@@ -1482,13 +1529,19 @@ adminGalleryRoutes.patch('/x-sources/:id', async (c) => {
       : existing.parser_rule || ''
   const autoPublish =
     typeof body.autoPublish === 'boolean' ? (body.autoPublish ? 1 : 0) : existing.auto_publish
+  const defaultNsfw =
+    typeof body.defaultNsfw === 'boolean'
+      ? body.defaultNsfw
+        ? 1
+        : 0
+      : (existing.default_nsfw ?? 0)
   const enabled = typeof body.enabled === 'boolean' ? (body.enabled ? 1 : 0) : existing.enabled
   const note = typeof body.note === 'string' ? body.note.trim().slice(0, 200) : existing.note
 
   await c.env.DB.prepare(
-    `UPDATE x_sync_sources SET platform = ?, display_name = ?, source_url = ?, parser_rule = ?, auto_publish = ?, enabled = ?, note = ?, updated_at = ? WHERE id = ?`
+    `UPDATE x_sync_sources SET platform = ?, display_name = ?, source_url = ?, parser_rule = ?, auto_publish = ?, default_nsfw = ?, enabled = ?, note = ?, updated_at = ? WHERE id = ?`
   )
-    .bind(platform, displayName, sourceUrl, parserRule, autoPublish, enabled, note, Date.now(), id)
+    .bind(platform, displayName, sourceUrl, parserRule, autoPublish, defaultNsfw, enabled, note, Date.now(), id)
     .run()
 
   const updated = await c.env.DB.prepare(`SELECT * FROM x_sync_sources WHERE id = ?`)

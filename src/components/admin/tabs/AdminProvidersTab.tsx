@@ -854,7 +854,7 @@ export function AdminProvidersTab({
       <AdminPageHeader
         eyebrow="SECTION 06 // BRUSH PROFILES & ROUTING"
         title="画笔档位、分辨率定价与路由调度"
-        description="每位画师家族下可开放多支画笔（建议用直白中文命名与简短特点词，如 GPT Sunburst 设为「稳绘精修 · 画得稳」、Flare 设为「疾速草图 · 画得快」），分别配置分辨率开关与积分价格；每支画笔内部独立挂载多条官方/中转站渠道做容灾调度。"
+        description="每个模型系列下可开放多支画笔（建议用直白中文命名与简短特点词，如 GPT Sunburst 设为「稳绘精修 · 画得稳」、Flare 设为「疾速草图 · 画得快」），分别配置分辨率开关与积分价格；每支画笔内部独立挂载多条官方/中转站渠道做容灾调度。"
       />
 
       {/* 顶部 4 栏：画师家族切换 */}
@@ -894,9 +894,9 @@ export function AdminProvidersTab({
         })}
       </div>
 
-      {/* 画师总开关与兜底状态 */}
+      {/* 模型总开关与兜底状态 */}
       <AdminPanel
-        title={`${meta.name} · 对应画师「${getStudioArtist(activePid).name}」总控`}
+        title={`${meta.name} · 画笔 / 模型总控`}
         headerRight={
           <div className="flex flex-wrap items-center gap-2">
             {activeSlot.hasEnvKey ? (
@@ -914,7 +914,7 @@ export function AdminProvidersTab({
         }
       >
         <div className="grid gap-4">
-          <AdminField label="画师家族总开关">
+          <AdminField label="模型总开关">
             <div className="flex h-8 items-center justify-between border border-zinc-200 px-3 dark:border-zinc-800">
               <span className="text-xs text-zinc-600 dark:text-zinc-400">
                 {activeSlot.enabled ? '对用户前端开放' : '已下线（前端显示暂休）'}
@@ -941,7 +941,7 @@ export function AdminProvidersTab({
             ) : (
               <CheckIcon className="size-3.5" />
             )}
-            保存画师开放状态
+            保存模型开放状态
           </Button>
         </div>
       </AdminPanel>
@@ -1002,7 +1002,7 @@ export function AdminProvidersTab({
       {/* 画笔档位列表 */}
       <AdminPanel
         title={`前端画笔档位 (${activeProfiles.length})`}
-        subtitle="每个档位对应工作台中的一支画笔；建议填写直白中文名和简短特点短标（如：画得稳、画得快），点击某行可管理该画笔下的路由渠道。"
+        subtitle="每个档位对应创作台中的一支画笔；建议填写直白中文名和简短特点短标（如：画得稳、画得快），点击某行可管理该画笔下的路由渠道。"
         icon={<LayersIcon className="size-3.5" />}
         headerRight={
           <Button size="sm" className={ADMIN_BTN_CLS} onClick={openNewProfile}>
@@ -1014,7 +1014,7 @@ export function AdminProvidersTab({
       >
         {activeProfiles.length === 0 ? (
           <div className="p-8 text-center text-xs text-zinc-500">
-            当前画师尚无画笔档位，请点击右上角「新增画笔档位」。
+            当前模型尚无画笔档位，请点击右上角「新增画笔档位」。
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -1322,7 +1322,7 @@ export function AdminProvidersTab({
       {/* 新建/编辑画笔档位弹窗 */}
       <Dialog open={profileDialogOpen} onOpenChange={setProfileDialogOpen}>
         <DialogContent className={`max-h-[90dvh] w-[95vw] max-w-2xl overflow-y-auto sm:max-w-2xl ${ADMIN_DIALOG_CLS}`}>
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               {profileForm?.id ? '编辑画笔档位' : '新增画笔档位'}
             </DialogTitle>
@@ -1506,7 +1506,7 @@ export function AdminProvidersTab({
                         前端可选分辨率与分档积分定价
                       </span>
                       <span className="text-xs text-zinc-500">
-                        开启 2 个及以上分辨率时，工作台前端将展示分辨率切换按钮
+                        开启 2 个及以上分辨率时，创作台前端将展示分辨率切换按钮
                       </span>
                     </div>
                     <div className="divide-y divide-zinc-200 border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
@@ -1658,7 +1658,7 @@ export function AdminProvidersTab({
       {/* 新建/编辑渠道弹窗 */}
       <Dialog open={channelDialogOpen} onOpenChange={setChannelDialogOpen}>
         <DialogContent className={`max-h-[90dvh] w-[95vw] max-w-2xl overflow-y-auto sm:max-w-2xl ${ADMIN_DIALOG_CLS}`}>
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               {channelForm?.id ? '编辑路由渠道' : '添加路由渠道'}
             </DialogTitle>
@@ -2606,7 +2606,7 @@ export function AdminProvidersTab({
                           </AdminField>
 
                           <div className="border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-500 sm:col-span-3 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-400">
-                            分辨率档位选「auto」时会自动跟随用户在工作台选择的 1K / 1.5K / 2K（未选默认
+                            分辨率档位选「auto」时会自动跟随用户在创作台选择的 1K / 1.5K / 2K（未选默认
                             1.5K），也可在上方固定锁定为 1.5k（Seedream 5.5 同 1K 价更清晰推荐，单张约
                             $0.028 / 折后 $0.0266）。若使用「单张左中右拼合图」，系统会自动生成带「图1
                             左侧 · 姿势 / 图2 中间 · 服装 / 图3 右侧 · 人像」编号的拼图并将提示词改写为对应的左中右分区指令；MiniMax

@@ -334,15 +334,17 @@
 }
 
 /* 主题自适应磨砂弹层 */
-.md-glass {
-    background-color: rgba(255, 255, 255, 0.88);
-    backdrop-filter: blur(16px) saturate(1.5);
-    box-shadow: 0 16px 42px rgba(10, 10, 10, 0.12), inset 0 0 0 1px rgba(10, 10, 10, 0.08);
-}
+@layer components {
+    .md-glass {
+        background-color: rgba(255, 255, 255, 0.88);
+        backdrop-filter: blur(16px) saturate(1.5);
+        box-shadow: 0 16px 42px rgba(10, 10, 10, 0.12), inset 0 0 0 1px rgba(10, 10, 10, 0.08);
+    }
 
-.dark .md-glass {
-    background-color: rgba(23, 23, 23, 0.85);
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.72), inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+    .dark .md-glass {
+        background-color: rgba(23, 23, 23, 0.85);
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.72), inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+    }
 }
 
 .no-scrollbar {

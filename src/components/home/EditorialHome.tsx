@@ -168,8 +168,8 @@ export function EditorialHome() {
         fallback.push({
           id: `cost-${c.id}`,
           imageUrl: referenceImageUrl(c.缩略图),
-          title: cleanPlateTitle(c.服装名称, '服饰样片'),
-          tag: c.分类 || '服饰样片',
+          title: cleanPlateTitle(c.服装名称, '服装样片'),
+          tag: c.分类 || '服装样片',
           to: '/costumes',
         })
       }
@@ -218,7 +218,18 @@ export function EditorialHome() {
         return
       }
       if (mode !== 'edit') {
-        clearRecipe({ silent: !hasRecipe })
+        if (hasRecipe) {
+          const prevSnapshot = useStudioStore.getState().recipe
+          clearRecipe({ silent: true })
+          toast.info('已切换为文案创作并暂清旧参考组合', {
+            action: {
+              label: '恢复旧组合',
+              onClick: () => applyRecipe(prevSnapshot),
+            },
+          })
+        } else {
+          clearRecipe({ silent: true })
+        }
       }
       dismissPreview()
       setStudioMode('prompt')

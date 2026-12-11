@@ -13,6 +13,7 @@ import {
   SendIcon,
   SparklesIcon,
 } from 'lucide-react'
+import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -182,9 +183,11 @@ export function NotificationCenter({
     setDrawerOpen(false)
     setItems([])
     setUnreadCount(0)
+    setLoading(false)
     setLoadError('')
     setFeedbackOpen(false)
     setMyFeedback([])
+    setLoadingFeedback(false)
     setFeedbackError('')
     setFbTitle('')
     setFbContent('')
@@ -212,15 +215,21 @@ export function NotificationCenter({
   }, [])
 
   useEffect(() => {
+    notifyReqIdRef.current += 1
+    feedbackReqIdRef.current += 1
+    lastNotifyFetchAtRef.current = 0
+  }, [activeUserId])
+
+  useEffect(() => {
     if (!bootstrapLoaded || !user?.id) return
     const timer = window.setTimeout(() => {
-      void loadNotifications(false)
+      void loadNotifications(true)
     }, 0)
     return () => window.clearTimeout(timer)
   }, [bootstrapLoaded, loadNotifications, user?.id])
 
   useEffect(() => {
-    if (!drawerOpen || !user?.id) return
+    if (!drawerOpen) return
     const timer = window.setTimeout(() => {
       void loadNotifications(false)
     }, 0)
@@ -388,7 +397,7 @@ export function NotificationCenter({
           <SheetHeader className="shrink-0 border-b border-border/80 px-3.5 py-3.5 pr-12 text-left sm:px-4">
             <div className="flex min-w-0 items-center justify-between gap-2">
               <SheetTitle className="flex min-w-0 items-center gap-1.5 text-sm font-extrabold tracking-tight whitespace-nowrap sm:gap-2 sm:text-base">
-                <MegaphoneIcon className="size-4 shrink-0 text-[#E5A918]" />
+                <MegaphoneIcon className="size-4 shrink-0 text-[#855B00] dark:text-[#F5C443]" />
                 <span>通知中心</span>
                 {unreadCount > 0 && (
                   <span className="shrink-0 rounded-full bg-[#D9381E]/12 px-2 py-0.5 font-mono text-xs font-semibold whitespace-nowrap text-[#C42F16] dark:text-[#FF7A63]">
@@ -425,30 +434,21 @@ export function NotificationCenter({
 
           {/* 分类筛选 */}
           <div className="shrink-0 border-b border-border/80 bg-secondary/35 px-4 py-2.5">
-            <div className="flex flex-wrap items-center gap-1">
-              {FILTER_TABS.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFilter(tab.id)}
-                  className={cn(
-                    'h-7 cursor-pointer rounded-full border px-2.5 text-xs font-medium transition-colors',
-                    filter === tab.id
-                      ? 'border-foreground bg-foreground text-background'
-                      : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              items={FILTER_TABS}
+              value={filter}
+              onChange={setFilter}
+              layoutId="notification-filter-tab"
+              ariaLabel="通知分类筛选"
+              className="overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            />
           </div>
 
           {/* 列表 */}
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
             {loading && items.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-muted-foreground">
-                <LoaderCircleIcon className="size-5 animate-spin text-[#E5A918]" />
+                <LoaderCircleIcon className="size-5 animate-spin text-[#855B00] dark:text-[#F5C443]" />
                 <span>正在加载通知…</span>
               </div>
             ) : loadError && items.length === 0 ? (
@@ -564,7 +564,8 @@ export function NotificationCenter({
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground hover:underline"
             >
               <ActivityIcon className="size-3.5 text-[#116E65] dark:text-[#4FD1C5]" />
-              <span>服务状态 →</span>
+              <span>服务状态</span>
+              <ArrowUpRightIcon className="size-3.5" />
             </Link>
             <button
               type="button"
@@ -580,7 +581,7 @@ export function NotificationCenter({
 
       {/* 我的反馈 & 提交反馈弹窗 */}
       <Dialog open={feedbackOpen} onOpenChange={setFeedbackOpen}>
-        <DialogContent className="max-h-[88dvh] w-[95vw] max-w-lg overflow-y-auto rounded-2xl p-5 sm:max-w-lg">
+        <DialogContent className="max-h-[88dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto rounded-2xl p-5 sm:max-w-lg">
           <DialogHeader className="space-y-1 text-left">
             <div className="flex items-center justify-between gap-2 pr-10">
               <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
@@ -687,7 +688,10 @@ export function NotificationCenter({
                   className="skin-accent-btn h-9 rounded-full border-0 px-5 text-xs font-semibold text-white"
                 >
                   {submittingFb ? (
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    <>
+                      <LoaderCircleIcon className="size-3.5 animate-spin" />
+                      <span>提交中…</span>
+                    </>
                   ) : (
                     <>
                       <SendIcon className="size-3.5" />

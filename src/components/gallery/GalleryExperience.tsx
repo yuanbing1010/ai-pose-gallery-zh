@@ -25,6 +25,7 @@ import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 import { GalleryDetailDialog } from '@/components/gallery/GalleryDetailDialog'
 import { GalleryMasonryCard } from '@/components/gallery/GalleryMasonryCard'
 import { GalleryMineSection } from '@/components/gallery/GalleryMineSection'
+import { EditorialTextEffect } from '@/components/motion/SignatureBlocks'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -250,9 +251,7 @@ export function GalleryExperience() {
   const rerollShuffle = () => {
     playBrassDialTick()
     setShuffleSeed(Math.floor(Math.random() * 2_000_000_000) + 1)
-    if (typeof window !== 'undefined' && window.scrollY > 120) {
-      window.scrollTo({ top: 0, behavior: 'smooth' })
-    }
+    scrollGalleryToTop()
   }
 
   const syncDebouncedSearch = useEffectEvent((trimmed: string) => {
@@ -621,6 +620,18 @@ export function GalleryExperience() {
     void navigate({ to: '/studio', search: { mode: nextMode } })
   }
 
+  const handleSaveToCast = (item: GalleryItemDTO) => {
+    setActiveItemSnapshot(null)
+    void navigate({
+      to: '/cast',
+      search: {
+        forge: 'image',
+        proto: item.imageUrl,
+        protoTitle: cleanGalleryTitle(item.title),
+      },
+    })
+  }
+
   const cardHandlersRef = useRef({
     openDetail: handleOpenDetail,
     toggleLike: handleToggleLike,
@@ -822,7 +833,7 @@ export function GalleryExperience() {
         <div className="mx-auto flex w-full max-w-[1476px] flex-wrap items-center justify-between gap-3 px-3 sm:px-5 lg:px-7">
           <div className="flex items-center gap-3">
             <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
-              画廊
+              <EditorialTextEffect text="画廊" stagger={0.04} />
             </h1>
             {(() => {
               const activeTotal =
@@ -862,7 +873,7 @@ export function GalleryExperience() {
           {/* 通栏吸顶工具栏：分类 + 搜索 + 换一批 + 筛选 + 列数（无缝贴合顶栏底部，滚动不夹缝露图） */}
           <div className="w-full border-b border-border/60 bg-background/94 backdrop-blur-md lg:sticky lg:top-[68px] lg:z-20">
             <div className="mx-auto flex w-full max-w-[1476px] flex-col gap-3 px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 lg:px-7 lg:pt-3.5 lg:pb-3">
-              <HorizontalFilterStrip className="min-w-0 flex-1">
+              <HorizontalFilterStrip className="min-w-0 sm:flex-1">
                 {(['全部', ...GALLERY_CATEGORIES] as const).map((cat) => {
                   const active = categoryFilter === cat
                   return (
@@ -1086,8 +1097,8 @@ export function GalleryExperience() {
               title={hasAnyFilter ? '没有符合当前筛选的作品' : '画廊暂未收录公开作品'}
               description={
                 hasAnyFilter
-                  ? '可以一键重置筛选条件，或前往创作台生成新作品。'
-                  : '当前画廊暂无公开作品，前往创作台生成并分享第一件作品吧。'
+                  ? '可以一键重置筛选条件，或去创作台生成新作品。'
+                  : '当前画廊暂无公开作品，去创作台生成并分享第一件作品吧。'
               }
               action={
                 <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1112,7 +1123,7 @@ export function GalleryExperience() {
                     }}
                   >
                     <SparklesIcon className="size-3.5" />
-                    <span>前往创作台</span>
+                    <span>去创作台</span>
                   </Button>
                 </div>
               }
@@ -1227,6 +1238,7 @@ export function GalleryExperience() {
         onToggleLike={handleToggleLike}
         onToggleBookmark={handleToggleBookmark}
         onRemix={handleRemix}
+        onSaveToCast={handleSaveToCast}
         onPatchItem={patchItemAcrossCaches}
         onFilterByAuthor={(authorQuery) => {
           setActiveItemSnapshot(null)

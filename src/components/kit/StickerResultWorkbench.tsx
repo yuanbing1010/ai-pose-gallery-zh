@@ -203,12 +203,13 @@ export function StickerResultWorkbench({
   const currentGifPreviewTile = currentGifPreviewEntry?.tile ?? null
 
   const toggleGifFrame = (idx: number) => {
+    if (!gifExcludedIndices.includes(idx) && tiles.length - gifExcludedIndices.length <= 1) {
+      toast.info('至少保留 1 帧画面')
+      return
+    }
     setGifExcludedIndices((prev) => {
       if (prev.includes(idx)) return prev.filter((x) => x !== idx)
-      if (tiles.length - prev.length <= 1) {
-        toast.info('至少保留 1 帧画面')
-        return prev
-      }
+      if (tiles.length - prev.length <= 1) return prev
       return [...prev, idx]
     })
   }
@@ -477,6 +478,7 @@ export function StickerResultWorkbench({
                   <button
                     key={g.id}
                     type="button"
+                    aria-pressed={activeResultGrid.id === g.id}
                     onClick={() => onSelectGrid(g.id)}
                     className={cn(
                       'h-full cursor-pointer rounded-full px-2.5 font-mono text-xs transition-colors',
@@ -509,6 +511,7 @@ export function StickerResultWorkbench({
                 <button
                   key={st}
                   type="button"
+                  aria-pressed={captionStyle === st}
                   onClick={() => {
                     playBrassDialTick()
                     onChangeCaptionStyle(st)
@@ -539,6 +542,7 @@ export function StickerResultWorkbench({
                   <button
                     key={f.id}
                     type="button"
+                    aria-pressed={captionFont === f.id}
                     onClick={() => {
                       playBrassDialTick()
                       onChangeCaptionFont(f.id)
@@ -741,7 +745,7 @@ export function StickerResultWorkbench({
                 size="sm"
                 disabled={exportingGif || activeGifTiles.length === 0}
                 onClick={handleExportAnimatedGif}
-                className="h-7 rounded-full border-0 bg-foreground px-3.5 text-xs font-bold text-background hover:opacity-90"
+                className="h-7 rounded-full border-0 bg-foreground px-3.5 text-xs font-bold text-background hover:opacity-90 dark:bg-[#E5A918] dark:text-[#121110] dark:hover:bg-[#E5A918]/90"
               >
                 <DownloadIcon className="size-3.5" />
                 <span>{exportingGif ? '编码中…' : '导出 GIF 动图'}</span>

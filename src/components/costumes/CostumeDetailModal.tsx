@@ -4,6 +4,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   ImageIcon,
+  SparklesIcon,
   ZoomInIcon,
 } from 'lucide-react'
 import {
@@ -39,6 +40,7 @@ export interface CostumeDetailModalProps {
   similarItems?: Array<{ item: CostumeItem; index: number }>
   onSelectSimilar?: (index: number) => void
   onGoStudio?: () => void
+  onRedrawInStudio?: () => void
   currentIndex: number
   totalCount: number
   direction?: 1 | -1
@@ -63,6 +65,7 @@ export function CostumeDetailModal({
   similarItems = [],
   onSelectSimilar,
   onGoStudio,
+  onRedrawInStudio,
   currentIndex,
   totalCount,
   direction = 1,
@@ -331,12 +334,28 @@ export function CostumeDetailModal({
             </div>
           )}
 
-          <dl className="grid grid-cols-[52px_1fr] gap-y-1.5 rounded-xl border border-border bg-muted/40 px-3 py-2.5 text-xs">
+          <dl className="grid grid-cols-[52px_1fr] gap-y-1.5 rounded-xl border border-border/80 bg-muted/40 px-3.5 py-3 text-xs">
             <dt className="text-muted-foreground">编号</dt>
             <dd className="font-mono text-foreground">{item.id}</dd>
             <dt className="text-muted-foreground">来源</dt>
             <dd className="truncate text-foreground">{sourceLabel}</dd>
           </dl>
+
+          {!isRedrawPick && onRedrawInStudio && (
+            <div className="space-y-2.5">
+              <div className="text-xs font-medium tracking-wide text-muted-foreground">
+                直接用于创作
+              </div>
+              <button
+                type="button"
+                onClick={onRedrawInStudio}
+                className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary/60"
+              >
+                <SparklesIcon className="size-3.5 text-muted-foreground" />
+                <span>创作台转绘</span>
+              </button>
+            </div>
+          )}
 
           {similarItems.length > 0 && onSelectSimilar && (
             <div className="space-y-1.5">

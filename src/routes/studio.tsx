@@ -121,6 +121,7 @@ export const Route = createFileRoute('/studio')({
     works?: '1'
     cast?: string
     look?: string
+    prompt?: string
   } => ({
     mode:
       search.mode === 'prompt' || search.mode === 'recipe' || search.mode === 'edit'
@@ -139,6 +140,10 @@ export const Route = createFileRoute('/studio')({
       typeof search.cast === 'string' && search.cast.trim() ? search.cast.trim() : undefined,
     look:
       typeof search.look === 'string' && search.look.trim() ? search.look.trim() : undefined,
+    prompt:
+      typeof search.prompt === 'string' && search.prompt.trim()
+        ? search.prompt.trim().slice(0, 240)
+        : undefined,
   }),
   component: StudioPage,
 })
@@ -268,6 +273,7 @@ function StudioPage() {
     works: routeWorks,
     cast: routeCastId,
     look: routeLookId,
+    prompt: routePrompt,
   } = Route.useSearch()
   const appliedRouteSourceRef = useRef<string | null>(null)
   const appliedRouteCastRef = useRef<string | null>(null)
@@ -289,11 +295,14 @@ function StudioPage() {
     [charactersQuery.data?.characters]
   )
 
-  // 支持从演员卡页面直达 /studio?cast=<id>&look=<itemId>：切换到自由创作、自动写入 @演员名 并聚焦
+  const [localInpaintOpen, setLocalInpaintOpen] = useState(false)
+  const [lastFailedWasLocalEdit, setLastFailedWasLocalEdit] = useState(false)
+
+  // 支持从演员卡页面直达 /studio?cast=<id>&look=<itemId>&prompt=<text>：切换到自由创作、自动写入 @演员名 并聚焦
   useEffect(() => {
     if (!hydrated || !routeCastId || !user) return
     if (!charactersQuery.isFetched) return
-    const routeKey = `${routeCastId}::${routeLookId || ''}`
+    const routeKey = `${routeCastId}::${routeLookId || ''}::${routePrompt || ''}`
     if (appliedRouteCastRef.current === routeKey) return
     const targetChar = userCharacters.find((c) => c.id === routeCastId)
     if (!targetChar) {
@@ -314,10 +323,15 @@ function StudioPage() {
       })
     }
     setStudioMode('prompt')
+    setLocalInpaintOpen(false)
+    setLastFailedWasLocalEdit(false)
     dismissStorePreview()
     setUserPrompt((prev) => {
-      if (extractMentionedActors(prev, [targetChar]).length > 0) return prev
       const token = `@${targetChar.name}`
+      if (routePrompt) {
+        return `${token} ${routePrompt}`
+      }
+      if (extractMentionedActors(prev, [targetChar]).length > 0) return prev
       const trimmed = prev.trim()
       return trimmed ? `${token} ${trimmed}` : `${token} `
     })
@@ -350,6 +364,10 @@ function StudioPage() {
     charactersQuery.isFetched,
     routeCastId,
     routeLookId,
+    routePrompt,
+    routeSource,
+    routeLabel,
+    routeWorks,
     userCharacters,
     applyRecipe,
     setStudioMode,
@@ -361,9 +379,13 @@ function StudioPage() {
   useEffect(() => {
     if (!routeMode) return
     if (routeMode === 'prompt' || routeMode === 'recipe') {
+      setLocalInpaintOpen(false)
+      setLastFailedWasLocalEdit(false)
       dismissStorePreview()
       setStudioMode(routeMode)
     } else if (routeMode === 'edit') {
+      setLocalInpaintOpen(false)
+      setLastFailedWasLocalEdit(false)
       dismissStorePreview()
       setStudioMode('prompt')
     }
@@ -395,6 +417,8 @@ function StudioPage() {
     if (routeSource.startsWith('/api/files/') && !user) return
     if (appliedRouteSourceRef.current === routeSource) return
     appliedRouteSourceRef.current = routeSource
+    setLocalInpaintOpen(false)
+    setLastFailedWasLocalEdit(false)
     dismissStorePreview()
     // 外部传图进入创作台时清空残留三轨槽位避免被旧槽位劫持
     const curRecipe = useStudioStore.getState().recipe
@@ -422,6 +446,7 @@ function StudioPage() {
       search: {
         ...(routeCastId ? { cast: routeCastId } : {}),
         ...(routeLookId ? { look: routeLookId } : {}),
+        ...(routePrompt ? { prompt: routePrompt } : {}),
         ...(routeWorks ? { works: routeWorks } : {}),
       },
       replace: true,
@@ -449,7 +474,6 @@ function StudioPage() {
   const [pendingDeleteHistoryItem, setPendingDeleteHistoryItem] = useState<GenerationHistoryItem | null>(null)
   const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null)
   const [promptChipsOpen, setPromptChipsOpen] = useState(false)
-  const [localInpaintOpen, setLocalInpaintOpen] = useState(false)
   const previewResult = useMemo(
     () => history.find((item) => item.imageUrl === previewUrl),
     [history, previewUrl]
@@ -934,6 +958,9 @@ function StudioPage() {
 
       if (previewUrl) {
         lastRevealedUrlRef.current = previewUrl
+      }
+      if (!enteringFailedStage) {
+        setLastFailedWasLocalEdit(false)
       }
 
       const raf = requestAnimationFrame(() => {
@@ -1723,6 +1750,8 @@ function StudioPage() {
         }
       }
     }
+    setLocalInpaintOpen(false)
+    setLastFailedWasLocalEdit(false)
     setGalleryModalOpen(false)
     if (!opts?.silent) {
       if (!brushInfo.originalMatched && brushInfo.unavailableReason) {
@@ -1816,6 +1845,8 @@ function StudioPage() {
         `${info.unavailableReason}，已改用「${info.brushDisplayName}」重新生成（${info.creditCost} 积分）`
       )
     }
+    setLocalInpaintOpen(false)
+    setLastFailedWasLocalEdit(false)
     setDeliveryState(null)
     setHomeworkThrowTask(null)
     if (showFailedStage) {
@@ -1906,6 +1937,8 @@ function StudioPage() {
         : {}),
       ...(castRefsPayload.length > 0 ? { castRefs: castRefsPayload } : {}),
     }
+    setLocalInpaintOpen(false)
+    setLastFailedWasLocalEdit(false)
     setDeliveryState(null)
     setHomeworkThrowTask(null)
     if (showFailedStage && failedStageArtist?.providerId === selectedProvider) {
@@ -1968,6 +2001,7 @@ function StudioPage() {
   )
 
   const handleMoveToBackground = () => {
+    setLastFailedWasLocalEdit(false)
     launchArtistReturnHome({
       providerId: runningArtist.id,
       brushHex: runningBrushColorHex,
@@ -2006,6 +2040,7 @@ function StudioPage() {
     }
     const cancelled = await cancelQueuedJob(targetId)
     if (cancelled) {
+      setLastFailedWasLocalEdit(false)
       launchArtistReturnHome(info)
       setEntranceDone(false)
       entranceStartedRef.current = false
@@ -2020,6 +2055,7 @@ function StudioPage() {
         brushGlow: runningBrushGlowHex,
       })
     }
+    setLastFailedWasLocalEdit(false)
     setEntranceDone(false)
     entranceStartedRef.current = false
     cancelGeneration()
@@ -2224,8 +2260,11 @@ function StudioPage() {
     handleCancelForegroundQueued,
     clearFailedAndPreview: () => {
       setGenerationError('')
+      setLastFailedWasLocalEdit(false)
     },
     dismissPreview: () => {
+      setLocalInpaintOpen(false)
+      setLastFailedWasLocalEdit(false)
       setDeliveryState(null)
       setHomeworkThrowTask(null)
       setPendingDeliveryUrl(null)
@@ -2234,6 +2273,8 @@ function StudioPage() {
     },
     setPreviewUrl,
     selectHistoryPreview: (h) => {
+      setLocalInpaintOpen(false)
+      setLastFailedWasLocalEdit(false)
       setDeliveryState(null)
       setHomeworkThrowTask(null)
       setSkipResultIntro(false)
@@ -2250,6 +2291,14 @@ function StudioPage() {
     inpaintMode: Boolean(
       localInpaintOpen && previewUrl && !showGeneratingState && !showDeliveryScene && !showFailedStage
     ),
+    lastFailedWasLocalEdit,
+    retryFailedLocalEdit: () => {
+      setGenerationError('')
+      setLastFailedWasLocalEdit(false)
+      if (previewUrl) {
+        setLocalInpaintOpen(true)
+      }
+    },
     openLocalInpaintModal: () => {
       if (!user) {
         toast.info('请先登录后使用局部重绘')
@@ -2301,6 +2350,7 @@ function StudioPage() {
         return
       }
       setLocalInpaintOpen(false)
+      setLastFailedWasLocalEdit(true)
       setShutterTick((n) => n + 1)
       void startGeneration('', { localEdit: payload })
     },
@@ -2357,7 +2407,11 @@ function StudioPage() {
             onRefresh={refreshHistory}
             onLoadMore={loadMoreHistory}
             onOpenDetail={(item) => setDetailWorkItem(item)}
-            onFocusMonitor={focusJobInMonitor}
+            onFocusMonitor={(jobId) => {
+              setLocalInpaintOpen(false)
+              setLastFailedWasLocalEdit(false)
+              focusJobInMonitor(jobId)
+            }}
             onCancelQueued={cancelQueuedJob}
             onApplyRecipe={(item) => handleApplyHistoryRecipe(item)}
             onRegenerate={(item) => handleRegenerateFromHistory(item)}
@@ -2408,16 +2462,25 @@ function StudioPage() {
                   openAuthModal('login')
                   return
                 }
+                if (showGeneratingState) {
+                  toast.info('当前正在生图，请等待完成或切换后再精修')
+                  return
+                }
                 if (!item.imageUrl) return
                 setDetailWorkItem(null)
                 setGalleryModalOpen(false)
                 setSkipResultIntro(true)
                 setGenerationError('')
+                setLastFailedWasLocalEdit(false)
                 setPreviewUrl(item.imageUrl)
                 setLocalInpaintOpen(true)
               }}
               onShareToGallery={(item) => setShareGalleryJob(item)}
-              onFocusMonitor={focusJobInMonitor}
+              onFocusMonitor={(jobId) => {
+                setLocalInpaintOpen(false)
+                setLastFailedWasLocalEdit(false)
+                focusJobInMonitor(jobId)
+              }}
               onCancelQueued={(id) => void cancelQueuedJob(id)}
               onDelete={(item) => setPendingDeleteHistoryItem(item)}
             />
@@ -2505,7 +2568,7 @@ function StudioPage() {
 
       {/* 画风图鉴弹窗（移动端选风 + 桌面端放大浏览） */}
       <Dialog open={styleModalOpen} onOpenChange={setStyleModalOpen}>
-        <DialogContent className="flex h-[86dvh] w-[96vw] max-w-4xl flex-col gap-3 overflow-hidden p-4 sm:max-w-4xl">
+        <DialogContent className="flex h-[86dvh] w-[calc(100%-1.5rem)] max-w-4xl flex-col gap-3 overflow-hidden p-4 sm:max-w-4xl">
           <DialogHeader className="shrink-0 pr-8">
             <DialogTitle className="flex items-center gap-2 text-base font-extrabold">
               <LayersIcon className="size-4 text-[var(--skin-accent)]" />

@@ -129,7 +129,7 @@ export function SaveToCharacterDialog({
   const handleCreateNew = async (e: FormEvent) => {
     e.preventDefault()
     if (!cleanNewName) {
-      toast.info('请输入角色名称')
+      toast.info('请输入演员名')
       return
     }
     if (!normalizedUrl || submittingId) return
@@ -173,7 +173,13 @@ export function SaveToCharacterDialog({
     creatingNew || (!charactersQuery.isLoading && !charactersQuery.isError && characters.length === 0)
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && submittingId !== null) return
+        onOpenChange(next)
+      }}
+    >
       <DialogContent
         aria-describedby={undefined}
         className="flex max-h-[84dvh] w-[calc(100%-1.5rem)] max-w-lg flex-col gap-0 overflow-hidden rounded-[22px] border-border/90 p-0 sm:max-w-lg"
@@ -181,7 +187,7 @@ export function SaveToCharacterDialog({
         <DialogHeader className="border-b border-border/80 px-5 py-3.5 text-left">
           <DialogTitle className="flex items-center gap-2 pr-8 text-base font-bold tracking-tight text-foreground">
             <ContactRoundIcon className="size-4 text-[#D9381E]" />
-            <span>存入演员卡</span>
+            <span>存为演员卡</span>
           </DialogTitle>
         </DialogHeader>
 
@@ -196,7 +202,7 @@ export function SaveToCharacterDialog({
                 onOpenChange(false)
                 openAuthModal('login')
               }}
-              className="h-9 rounded-full px-5 text-xs font-semibold"
+              className="skin-accent-btn h-9 rounded-full border-0 px-5 text-xs font-semibold"
             >
               <LogInIcon className="size-3.5" />
               <span>立即登录</span>
@@ -252,7 +258,7 @@ export function SaveToCharacterDialog({
 
             {charactersQuery.isLoading ? (
               <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-                <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+                <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#F5C443]" />
                 <span>加载中…</span>
               </div>
             ) : charactersQuery.isError ? (
@@ -358,8 +364,9 @@ export function SaveToCharacterDialog({
                   {characters.length > 0 && (
                     <button
                       type="button"
+                      disabled={submittingId !== null}
                       onClick={() => setCreatingNew(false)}
-                      className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground"
+                      className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       返回已有演员
                     </button>
@@ -372,7 +379,7 @@ export function SaveToCharacterDialog({
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     maxLength={32}
-                    placeholder="角色名称，如：林雾"
+                    placeholder="演员名，如：林雾"
                     autoFocus
                     className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
                   />

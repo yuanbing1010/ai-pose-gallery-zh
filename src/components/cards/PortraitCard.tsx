@@ -1,4 +1,4 @@
-import { memo, useState, type MouseEvent } from 'react'
+import { memo, useState, type CSSProperties, type MouseEvent } from 'react'
 import { CheckIcon, ImageOffIcon, PlusIcon, RotateCwIcon } from 'lucide-react'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import { playInkStamp } from '@/lib/tactileFoley'
@@ -7,6 +7,7 @@ import type { PortraitItem } from '@/types/gallery'
 
 export interface PortraitCardProps {
   item: PortraitItem
+  index?: number
   listIndex?: number
   picked: boolean
   isRedrawPick?: boolean
@@ -17,6 +18,7 @@ export interface PortraitCardProps {
 
 export const PortraitCard = memo(function PortraitCard({
   item,
+  index = 0,
   listIndex = 0,
   picked,
   isRedrawPick = false,
@@ -33,12 +35,17 @@ export const PortraitCard = memo(function PortraitCard({
 
   const handleTogglePick = (e: MouseEvent) => {
     e.stopPropagation()
-    playInkStamp()
+    if (!picked) {
+      playInkStamp()
+    }
     onTogglePick(item)
   }
 
   return (
-    <figure className="cv-card md-tile-enter group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.985] motion-reduce:transform-none">
+    <figure
+      style={{ '--enter-index': index } as CSSProperties}
+      className="cv-card md-tile-enter group select-none transition-transform duration-180 ease-[var(--ease-out)] hover:-translate-y-0.5 active:scale-[0.985] motion-reduce:transform-none"
+    >
       <div
         className={cn(
           'relative flex w-full flex-col overflow-hidden rounded-[14px] border bg-card transition-[border-color,box-shadow] duration-200 ease-[var(--ease-out)] group-hover:shadow-[0_14px_30px_rgba(10,10,10,0.09)] dark:group-hover:shadow-[0_16px_36px_rgba(0,0,0,0.65)]',
@@ -117,7 +124,7 @@ export const PortraitCard = memo(function PortraitCard({
           >
             <span
               className={cn(
-                'flex size-7 items-center justify-center rounded-full shadow-sm transition-colors sm:size-7.5',
+                'flex size-8 items-center justify-center rounded-full shadow-sm transition-colors sm:size-7.5',
                 picked
                   ? 'bg-[#C42F16] text-white ring-2 ring-background'
                   : 'bg-[#121110]/82 text-[#f7f4ec] ring-1 ring-white/18 hover:bg-[#C42F16]'

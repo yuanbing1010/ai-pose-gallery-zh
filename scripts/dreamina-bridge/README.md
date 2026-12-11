@@ -70,12 +70,16 @@ node scripts/dreamina-bridge/net-capture.mjs <资源哈希>           # 记录�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/health` | 桥 + 页面 + 登录态自检 |
+| GET | `/health` | 桥 + 浏览器页面 + `videoCli` 登录态自检 |
+| GET | `/v1/models` | 列出已接入的生图（Seedream）与生视频（Seedance）模型 |
 | POST | `/v1/session` | 运行时注入 Cookie（`{cookies:[...]}`），热更新登录态 |
 | GET | `/v1/collect` | 只跑一次「滚动 + 采集」，不提交生成、不消耗额度 |
-| POST | `/v1/images/generations` | 提交任务，立刻返回 `id` |
-| GET | `/v1/images/generations/{id}` | 轮询状态与图片 |
-| GET | `/v1/proxy?url=` | 代理即梦 CDN 图片（带 Referer，避免防盗链/过期问题） |
+| POST | `/v1/images/generations` | 提交生图任务，立刻返回 `id` |
+| GET | `/v1/images/generations/{id}` | 轮询生图状态与图片 |
+| POST | `/v1/videos/generations` | 提交生视频任务（走内置官方 `dreamina-canvas` CLI，免浏览器），立刻返回 `id` |
+| GET | `/v1/videos/generations/{id}` | 轮询生视频状态、预估积分与 `videos[]` |
+| GET | `/v1/videos/download?resource_id=&project_id=` | **流式下载原片 MP4**：经 `dreamina-canvas resource download` 拉取并流式转发，自动清理临时文件 |
+| GET | `/v1/proxy?url=` | 流式代理即梦 CDN 媒体（带 Referer，避免防盗链/过期问题） |
 | GET | `/v1/download?url=` | **取原图**：优先直取 CDP/页面网络抓包捕获的无损原图（`aigc_resize:0:0`，不占页面锁）；未命中时回退 UI 悬停「下载」 |
 
 > 若触发 UI 悬停下载兜底，`/v1/download` 会短暂把 Chrome 窗口拉到系统前台；常规生成后通过 CDP 抓包直取原图无需切前台、不抢标签锁。
@@ -125,6 +129,37 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8790/v1/images/generations/$($job.id)" 
 
 `status`：`queued` → `running` → `succeeded` / `failed`。`images[].download` 才是原图，`url`/`proxy` 是 480×640 预览。
 
+### 生视频（走内置官方 `dreamina-canvas` CLI）
+
+视频通道独立于 Chromium 生图标签池，直接调用容器内预装的官方 `dreamina-canvas` CLI（OAuth 凭据持久化在 `/data/cli-home`），支持模型：`seedance_2.0_mini`（默认）、`seedance_2.0_fast`、`seedance_2.0`、`seedance_2.5_flash`、`seedance_2.5_draft`、`seedance_2.5`。
+
+- 模式 `mode`：
+  - `t2v`：文生视频（默认，需 `prompt`）
+  - `first_last_frame`：首尾帧生视频（传 `first_frame` + 可选 `last_frame`，或 `ref_images` 1~2 张）
+  - `m2v`：多模态参考（传 `ref_images` / `ref_videos` / `ref_audios`，可在 `prompt` 中用 `{{ref_0}}` 引用第 1 个上传素材）
+- 默认扣分护栏：`DREAMINA_VIDEO_CREDIT_CEILING=200`（单次请求可用 `credit_ceiling` 覆盖）。
+
+```powershell
+# 提交文生视频（5s 720p Seedance 2.0 Mini）
+$body = @{
+  model          = "seedance_2.0_mini"
+  mode           = "t2v"
+  prompt         = "清晨微风拂过湖面，金色阳光在水波上闪烁，电影感慢推镜头"
+  aspect_ratio   = "16:9"
+  resolution     = "720p"
+  duration       = 5
+  credit_ceiling = 60
+} | ConvertTo-Json
+$vjob = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8790/v1/videos/generations `
+  -Headers $h -ContentType 'application/json' -Body $body
+
+# 轮询并在完成后流式下载原片 MP4
+$vstat = Invoke-RestMethod -Uri "http://127.0.0.1:8790/v1/videos/generations/$($vjob.id)" -Headers $h
+Invoke-WebRequest -Uri "http://127.0.0.1:8790$($vstat.videos[0].download)" -Headers $h -OutFile out.mp4
+```
+
+> 首次使用视频 CLI 需在容器内做一次 OAuth Device Flow 授权：`docker exec -e HOME=/data/cli-home -e DREAMINA_CANVAS_STATE_DIR=/data/cli-state dreamina-bridge dreamina-canvas auth login --no-browser`，随后用 `auth wait --device-code <code >` 落盘至 `/data/cli-home`（有效期约 60 天，支持 `auth refresh`）。
+
 ## 接到站点后端
 
 1. 把本机端口暴露到公网（二选一）：
@@ -163,4 +198,5 @@ docker compose up -d --build
 - **提交串行 + 出图多标签有限并发**：UI 写入提示词、粘贴参考图、点击提交使用短锁串行执行；点击提交后立即释放提交锁，允许最多 `DREAMINA_MAX_CONCURRENCY`（默认 `2`，上限 `4`）个标签页并行等待出图，避免单账号并发过高触发风控。
 - **依赖页面结构**：锚点 `[data-testid="dreamina.generator.submit"]` 与 `[aria-label="Prompt"][contenteditable="true"]` 是当前结构；即梦改版后跑一次 `probe.mjs` 就能定位新锚点。
 - **图生图**：参考图走「粘贴上传」（`ClipboardEvent` + `DataTransfer`），未登录时页面没有 file input，所以没有走 `DOM.setFileInputFiles`。
+- **视频风控边界（实测）**：在 GCP 东京机房 IP 上，官方 CLI `node run`（`code 20046`）与浏览器 `/ai-tool/ai-video` 提交（`ret -6 / fail_code 4013 / shark not pass reject`）均可能触发字节风控拒绝；视频通道更适合运行在日常本机/住宅网络，服务端稳定产能请走火山方舟 / BytePlus / WaveSpeed 官方 API。
 - **合规**：这是个人会话的自动化，不是即梦官方 API。请勿把它作为面向公众的付费产能，详见 `docs/DREAMINA-INTEGRATION.md` 的风险一节。

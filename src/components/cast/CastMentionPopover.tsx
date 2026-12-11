@@ -14,6 +14,7 @@ import {
   filterMentionCandidates,
   type ActiveMentionRange,
 } from '@/lib/castMentions'
+import { toPrivateThumbUrl } from '@/lib/recipeImages'
 import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioShallow } from '@/store/studioStore'
@@ -160,7 +161,7 @@ export function CastMentionPopover({
 
           {detailQuery.isLoading && candidates.looks.length === 0 ? (
             <div className="flex items-center justify-center gap-2 px-3 py-5 text-xs text-muted-foreground">
-              <LoaderCircleIcon className="size-3.5 animate-spin text-[#E5A918]" />
+              <LoaderCircleIcon className="size-3.5 animate-spin text-[#855B00] dark:text-[#F5C443]" />
               <span>加载中…</span>
             </div>
           ) : candidates.looks.length === 0 ? (
@@ -196,7 +197,7 @@ export function CastMentionPopover({
                       )}
                     >
                       <img
-                        src={item.imageUrl}
+                        src={toPrivateThumbUrl(item.imageUrl)}
                         alt={item.title || candidates.targetActor!.name}
                         className={cn(
                           'size-full',
@@ -296,7 +297,7 @@ export function CastMentionPopover({
                         )}
                       >
                         <img
-                          src={char.coverUrl}
+                          src={toPrivateThumbUrl(char.coverUrl)}
                           alt={char.name}
                           className={cn(
                             'size-full',

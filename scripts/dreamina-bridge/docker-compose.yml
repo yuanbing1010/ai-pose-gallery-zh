@@ -17,9 +17,15 @@ services:
       DREAMINA_CHROME_BIN: /usr/bin/chromium
       DREAMINA_PROFILE_DIR: /data/profile
       DREAMINA_DOWNLOAD_DIR: /data/downloads
+      DREAMINA_CLI_BIN: /usr/local/bin/dreamina-canvas
+      DREAMINA_CLI_HOME: /data/cli-home
+      DREAMINA_CLI_STATE_DIR: /data/cli-state
       DREAMINA_JOB_TIMEOUT_MS: "310000"
       DREAMINA_IMAGE_TIMEOUT_MS: "280000"
+      DREAMINA_VIDEO_TIMEOUT_MS: "600000"
       DREAMINA_MAX_CONCURRENCY: "${DREAMINA_MAX_CONCURRENCY:-2}"
+      DREAMINA_VIDEO_MAX_CONCURRENCY: "${DREAMINA_VIDEO_MAX_CONCURRENCY:-2}"
+      DREAMINA_VIDEO_CREDIT_CEILING: "${DREAMINA_VIDEO_CREDIT_CEILING:-200}"
     volumes:
       # /data 里存的是已登录的浏览器 profile，等同于账号凭证，务必持久化并限制权限
       - dreamina-data:/data

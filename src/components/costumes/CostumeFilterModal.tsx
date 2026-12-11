@@ -46,6 +46,7 @@ export interface CostumeFilterModalProps {
   tagOptions: Array<{ label: string; count: number }>
   colorOptions: Array<CostumeColorPreset & { count: number }>
   resultCount: number
+  hasSearchQuery?: boolean
   onReset: () => void
 }
 
@@ -79,6 +80,7 @@ export function CostumeFilterModal({
   tagOptions,
   colorOptions,
   resultCount,
+  hasSearchQuery = false,
   onReset,
 }: CostumeFilterModalProps) {
   const prefersReduced = useReducedMotion()
@@ -145,7 +147,12 @@ export function CostumeFilterModal({
   }
 
   const hasActiveFilters = Boolean(
-    colorFilter || sourceFilter !== 'all' || tag !== 'all' || styleTab !== 'all' || category !== ''
+    colorFilter ||
+      sourceFilter !== 'all' ||
+      tag !== 'all' ||
+      styleTab !== 'all' ||
+      category !== '' ||
+      hasSearchQuery
   )
 
   const showColor = (activeSection === 'all' || activeSection === 'color') && filteredColors.length > 0
@@ -168,7 +175,7 @@ export function CostumeFilterModal({
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
-        className="w-[94vw] max-w-[680px] gap-0 overflow-hidden rounded-[22px] border border-border bg-popover p-0 text-popover-foreground shadow-[0_24px_70px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.7)] sm:max-w-[680px]"
+        className="w-[calc(100%-1.5rem)] max-w-[680px] gap-0 overflow-hidden rounded-[22px] border border-border bg-popover p-0 text-popover-foreground shadow-[0_24px_70px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.7)] sm:max-w-[680px]"
       >
         <DialogTitle className="sr-only">筛选服装库</DialogTitle>
 
@@ -258,7 +265,7 @@ export function CostumeFilterModal({
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="色系">
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3" role="radiogroup" aria-label="色系">
                   {filteredColors.map((c) => {
                     const checked = colorFilter === c.id
                     return (
@@ -544,7 +551,6 @@ export function CostumeFilterModal({
           </button>
           <button
             type="button"
-            aria-label="关闭筛选弹窗"
             onClick={() => onOpenChange(false)}
             className="h-9 cursor-pointer rounded-full bg-primary px-5 text-xs font-semibold text-primary-foreground transition-[transform,scale,translate,opacity] duration-150 hover:opacity-90 active:scale-[0.97]"
           >

@@ -144,7 +144,7 @@ function AdminTrendSvgChart({
                 x={padL - 8}
                 y={y + 4}
                 textAnchor="end"
-                className="fill-zinc-500 font-mono text-[11px] dark:fill-zinc-400"
+                className="fill-zinc-500 font-mono text-xs dark:fill-zinc-400"
               >
                 {tick}
               </text>
@@ -197,7 +197,7 @@ function AdminTrendSvgChart({
                 x={x}
                 y={H - 6}
                 textAnchor="middle"
-                className="fill-zinc-500 font-mono text-[11px] dark:fill-zinc-400"
+                className="fill-zinc-500 font-mono text-xs dark:fill-zinc-400"
               >
                 {d.label}
               </text>
@@ -480,7 +480,7 @@ export function AdminOverviewTab({
         >
           {trend7d.length === 0 ? (
             <div className="py-12 text-center font-mono text-xs text-zinc-500">
-              NO DATA // 暂无趋势数据
+              暂无趋势数据
             </div>
           ) : (
             <AdminTrendSvgChart data={trend7d} />
@@ -672,7 +672,7 @@ export function AdminOverviewTab({
                 <span className="font-mono text-xs text-zinc-400">A4</span>
               </div>
               <div className="mt-1 text-xs leading-relaxed text-zinc-500">
-                查看并调整画师档位定价与多渠道容灾
+                查看并调整画笔档位定价与多渠道容灾
               </div>
             </div>
           </button>

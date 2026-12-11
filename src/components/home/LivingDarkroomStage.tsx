@@ -427,7 +427,7 @@ const FloatingDeskPlate = memo(function FloatingDeskPlate({
     [0, 0.72, 1],
     prefersReduced ? [1, 1, 1] : [1, 0.92, 0.2]
   )
-  const actionLabel = plate.canRemix ? '做同款' : '逛画廊'
+  const actionLabel = plate.canRemix ? '做同款' : plate.galleryItem ? '看详情' : '看素材'
 
   return (
     <motion.div
@@ -656,30 +656,39 @@ const ScrollCinemaRibbon = memo(function ScrollCinemaRibbon({
           }}
           className="w-full space-y-5 overflow-x-auto py-3"
         >
-          <div className="flex w-max gap-4 px-4">
-            {ribbonRowA.map((plate, i) => (
-              <button
-                key={`row-a-${plate.id}-${i}`}
-                type="button"
-                onClick={() => onQuickRemixPlate(plate)}
-                className="group relative w-[200px] shrink-0 cursor-pointer overflow-hidden rounded-[16px] bg-card p-1.5 text-left shadow-sm focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none sm:w-[232px] dark:ring-1 dark:ring-white/10"
-              >
-                <div className="relative aspect-[4/5] overflow-hidden rounded-[11px] bg-muted">
-                  <ShowcasePlateImage
-                    key={plate.imageUrl}
-                    src={plate.imageUrl}
-                    alt={plate.title}
-                    loading="lazy"
-                    className="size-full object-cover object-top"
-                  />
-                </div>
-                <div className="mt-1.5 flex items-center justify-between gap-2 px-1.5 pb-0.5 text-xs">
-                  <span className="truncate font-semibold text-foreground">{plate.title}</span>
-                  <span className="shrink-0 text-muted-foreground">{plate.tag}</span>
-                </div>
-              </button>
-            ))}
-          </div>
+          {[
+            { rowKey: 'row-a', items: ribbonRowA },
+            { rowKey: 'row-b', items: ribbonRowB },
+          ].map(({ rowKey, items }) => (
+            <div key={rowKey} className="flex w-max gap-4 px-4">
+              {items.map((plate, i) => (
+                <button
+                  key={`${rowKey}-${plate.id}-${i}`}
+                  type="button"
+                  onClick={() => onQuickRemixPlate(plate)}
+                  className="group relative w-[200px] shrink-0 cursor-pointer overflow-hidden rounded-[16px] bg-card p-1.5 text-left shadow-sm focus-visible:ring-2 focus-visible:ring-[#E5A918] focus-visible:outline-none sm:w-[232px] dark:ring-1 dark:ring-white/10"
+                >
+                  <div className="relative aspect-[4/5] overflow-hidden rounded-[11px] bg-muted">
+                    <ShowcasePlateImage
+                      key={plate.imageUrl}
+                      src={plate.imageUrl}
+                      alt={plate.title}
+                      loading="lazy"
+                      className="size-full object-cover object-top"
+                    />
+                    <span className="pointer-events-none absolute right-2 bottom-2 inline-flex h-7 items-center gap-1 rounded-full bg-[#121110]/86 px-2.5 text-xs font-semibold text-white">
+                      <WandSparklesIcon className="size-3" />
+                      <span>{plate.canRemix ? '做同款' : plate.galleryItem ? '看详情' : '看素材'}</span>
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between gap-2 px-1.5 pb-0.5 text-xs">
+                    <span className="truncate font-semibold text-foreground">{plate.title}</span>
+                    <span className="shrink-0 text-muted-foreground">{plate.tag}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          ))}
         </div>
       ) : (
         <CinemaRibbonRows

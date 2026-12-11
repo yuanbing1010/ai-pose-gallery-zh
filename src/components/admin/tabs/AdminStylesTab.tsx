@@ -701,7 +701,7 @@ export function AdminStylesTab({
   const handleDeleteStyle = (item: StylePresetItem) => {
     onConfirm({
       title: `删除画风预设「${item.label}」`,
-      description: '删除后该画风将立即从前台画风图鉴与工作台下线（对应示意图也会自动清理），确定删除？',
+      description: '删除后该画风将立即从前台画风图鉴与创作台下线（对应示意图也会自动清理），确定删除？',
       confirmLabel: '确认删除',
       destructive: true,
       run: async () => {
@@ -728,7 +728,7 @@ export function AdminStylesTab({
       <AdminPageHeader
         eyebrow="SECTION 07 // STYLE CATALOG"
         title="画风图鉴管理"
-        description="动态管理「大类 → 小类 → 画风预设」层级结构，实时同步至工作台 3D 展台与画风图鉴。"
+        description="动态管理「大类 → 小类 → 画风预设」层级结构，实时同步至创作台 3D 展台与画风图鉴。"
       />
 
       <AdminPanel
@@ -1339,7 +1339,7 @@ export function AdminStylesTab({
 
       <Dialog open={styleDialogOpen} onOpenChange={setStyleDialogOpen}>
         <DialogContent className={`max-h-[90dvh] w-[95vw] max-w-2xl overflow-y-auto sm:max-w-2xl ${ADMIN_DIALOG_CLS}`}>
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               {styleForm?.isNew ? '新增画风预设' : '编辑画风预设'}
             </DialogTitle>
@@ -1524,7 +1524,7 @@ export function AdminStylesTab({
                       className={ADMIN_INPUT_CLS}
                     />
                     <p className="text-xs text-zinc-500">
-                      上传后将持久化至云端存储，并在用户端「合成台」画风选择器中实时展示。
+                      上传后将持久化至云端存储，并在用户端「创作台」画风选择器中实时展示。
                     </p>
                   </div>
                 </div>
@@ -1582,7 +1582,7 @@ export function AdminStylesTab({
 
       <Dialog open={categoryDialogOpen} onOpenChange={setCategoryDialogOpen}>
         <DialogContent className={`w-[94vw] max-w-md sm:max-w-md ${ADMIN_DIALOG_CLS}`}>
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               {categoryForm?.isNew ? '新增画风大类' : '编辑画风大类'}
             </DialogTitle>
@@ -1644,7 +1644,7 @@ export function AdminStylesTab({
 
       <Dialog open={subcategoryDialogOpen} onOpenChange={setSubcategoryDialogOpen}>
         <DialogContent className={`w-[94vw] max-w-md sm:max-w-md ${ADMIN_DIALOG_CLS}`}>
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               {subcategoryForm?.isNew ? '新增画风小类' : '编辑画风小类'}
             </DialogTitle>

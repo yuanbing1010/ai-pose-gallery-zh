@@ -26,6 +26,7 @@ import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
   STUDIO_ASPECT_RATIOS,
   filterProvidersByCapability,
+  getUserEffectiveCreditCost,
   type StudioAspectRatio,
 } from '../../../shared/studio'
 import { sanitizeLayeredSvg } from '../../../shared/svgSanitizer'
@@ -200,6 +201,8 @@ export function LayeredSvgEditorDialog({
   const [loadSavedError, setLoadSavedError] = useState<string | null>(null)
   const [localRef, setLocalRef] = useState<LayeredSvgSourceRef | null>(null)
   const [ignoreSourceRef, setIgnoreSourceRef] = useState(false)
+  const [textEntries, setTextEntries] = useState<EditableTextSnapshot[]>([])
+  const [activeTextIndex, setActiveTextIndex] = useState<number>(0)
   const [prevSourceKey, setPrevSourceKey] = useState<string>(
     `${sourceRef?.imageUrl ?? ''}::${initialSvgUrl ?? ''}`
   )
@@ -212,17 +215,15 @@ export function LayeredSvgEditorDialog({
     setIgnoreSourceRef(false)
     setGenError(null)
     setLoadSavedError(null)
-    if (!initialSvgUrl) {
-      setSvgSource('')
-      setLoadedInitialSvgUrl(null)
-    }
+    setTextEntries([])
+    setActiveTextIndex(0)
+    setSvgSource('')
+    setLoadedInitialSvgUrl(null)
   }
   const activeSourceRef = localRef ?? (ignoreSourceRef ? null : sourceRef)
   const loadingSavedSvg = Boolean(
     open && initialSvgUrl && loadedInitialSvgUrl !== initialSvgUrl && !loadSavedError
   )
-  const [textEntries, setTextEntries] = useState<EditableTextSnapshot[]>([])
-  const [activeTextIndex, setActiveTextIndex] = useState<number>(0)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const stageHostRef = useRef<HTMLDivElement | null>(null)
@@ -310,7 +311,7 @@ export function LayeredSvgEditorDialog({
         providerId: prov.providerId as 'gemini' | 'gpt',
         profileId: m.profileId,
         profileName: m.displayName,
-        creditCost: user?.role === 'admin' ? 0 : m.creditCost,
+        creditCost: getUserEffectiveCreditCost(m.creditCost, user?.role),
       }))
   )
 
@@ -433,7 +434,7 @@ export function LayeredSvgEditorDialog({
       return
     }
     if (user.role !== 'admin' && user.creditBalance < activeSvgBrush.creditCost) {
-      toast.error(`积分不足：生成活字 SVG 需 ${activeSvgBrush.creditCost} 积分`)
+      toast.error(`积分不足：生成活字排版需 ${activeSvgBrush.creditCost} 积分`)
       openAccountModal('redeem')
       return
     }
@@ -461,6 +462,7 @@ export function LayeredSvgEditorDialog({
       const msg = err instanceof Error ? err.message : '生成失败，积分已退还'
       setGenError(msg)
       toast.error(msg)
+      void refreshBootstrap()
     } finally {
       setGenerating(false)
     }
@@ -479,7 +481,7 @@ export function LayeredSvgEditorDialog({
     if (!serialized) return
     const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' })
     triggerBlobDownload(blob, downloadFileName('layered-svg', '', 'svg'))
-    toast.success('已下载分层 SVG')
+    toast.success('已下载活字排版 SVG')
   }
 
   const handleDownloadPng = async () => {
@@ -526,7 +528,7 @@ export function LayeredSvgEditorDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="max-h-[92dvh] w-[96vw] max-w-[1040px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-[1040px] md:overflow-hidden"
+        className="max-h-[92dvh] w-[calc(100%-2rem)] max-w-[1040px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-[1040px] md:overflow-hidden"
       >
         <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
           <DialogHeader className="space-y-0">
@@ -740,16 +742,20 @@ export function LayeredSvgEditorDialog({
                       <LoaderCircleIcon className="size-3.5 animate-spin" />
                       <span>正在生成活字…</span>
                     </>
+                  ) : !activeSvgBrush ? (
+                    <span>暂无可用活字画笔</span>
                   ) : (
                     <>
                       <SparklesIcon className="size-3.5" />
                       <span>
-                        {svgSource
-                          ? '重新生成活字'
-                          : activeSourceRef?.imageUrl && !prompt.trim()
-                            ? '提取活字'
-                            : '生成活字'}
-                        {activeSvgBrush && activeSvgBrush.creditCost > 0
+                        {!user
+                          ? '登录后生成'
+                          : svgSource
+                            ? '重新生成活字'
+                            : activeSourceRef?.imageUrl && !prompt.trim()
+                              ? '提取活字'
+                              : '生成活字'}
+                        {activeSvgBrush.creditCost > 0
                           ? ` · ${activeSvgBrush.creditCost} 积分`
                           : ''}
                       </span>

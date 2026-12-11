@@ -3095,6 +3095,8 @@ adminRoutes.put('/settings', async (c) => {
     firstCastRewardCredits,
     maintenanceMode,
     maintenanceMessage,
+    sfwMode:
+      typeof body.sfwMode === 'boolean' ? body.sfwMode : current.sfwMode !== false,
     allowRegistration:
       typeof body.allowRegistration === 'boolean' ? body.allowRegistration : current.allowRegistration,
     requireInviteCode:
@@ -3353,6 +3355,8 @@ adminRoutes.get('/users', async (c) => {
     clauses.push(`u.status = 'disabled'`)
   } else if (filter === 'admin') {
     clauses.push(`u.role = 'admin'`)
+  } else if (filter === 'nsfw') {
+    clauses.push(`u.allow_nsfw = 1`)
   }
 
   const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
@@ -3442,6 +3446,7 @@ adminRoutes.post('/users', async (c) => {
   const displayNameRaw = typeof body.displayName === 'string' ? body.displayName.trim() : ''
   const displayName = (displayNameRaw || username).slice(0, 40)
   const role = body.role === 'admin' ? 'admin' : 'user'
+  const allowNsfw = body.allowNsfw === true
 
   const existingName = await c.env.DB.prepare(
     `SELECT id FROM users WHERE username_lower = ?`
@@ -3472,6 +3477,7 @@ adminRoutes.post('/users', async (c) => {
     adminNote,
     passwordHash,
     role,
+    allowNsfw,
     initialCredits,
     bonusNote: `管理员创建账号赠送 ${initialCredits} 积分`,
     operatorId: adminUser.id,
@@ -3525,6 +3531,9 @@ adminRoutes.patch('/users/:id', async (c) => {
       ? body.displayName.trim().slice(0, 40)
       : target.display_name
 
+  const nextAllowNsfw =
+    typeof body.allowNsfw === 'boolean' ? (body.allowNsfw ? 1 : 0) : (target.allow_nsfw ?? 0)
+
   let nextPasswordHash = target.password_hash
   let passwordChanged = false
   if (typeof body.newPassword === 'string' && body.newPassword.length > 0) {
@@ -3538,7 +3547,7 @@ adminRoutes.patch('/users/:id', async (c) => {
 
   await c.env.DB.prepare(
     `UPDATE users
-     SET display_name = ?, admin_note = ?, password_hash = ?, status = ?, role = ?, updated_at = ?
+     SET display_name = ?, admin_note = ?, password_hash = ?, status = ?, role = ?, allow_nsfw = ?, updated_at = ?
      WHERE id = ?`
   )
     .bind(
@@ -3547,6 +3556,7 @@ adminRoutes.patch('/users/:id', async (c) => {
       nextPasswordHash,
       nextStatus,
       nextRole,
+      nextAllowNsfw,
       Date.now(),
       targetUserId
     )

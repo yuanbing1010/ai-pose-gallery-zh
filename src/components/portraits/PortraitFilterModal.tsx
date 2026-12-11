@@ -10,6 +10,7 @@ import {
   XIcon,
 } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { MOTION_SPRING_CRISP } from '@/lib/motionTokens'
 import { cn } from '@/lib/utils'
 
 export type PortraitFilterTab = 'all' | 'section' | 'hair' | 'trait' | 'style'
@@ -33,6 +34,7 @@ export interface PortraitFilterModalProps {
   traitOptions: Array<{ id: string; count: number }>
   styleOptions: Array<{ label: string; count: number }>
   resultCount: number
+  hasSearchQuery?: boolean
   onReset: () => void
 }
 
@@ -65,6 +67,7 @@ export function PortraitFilterModal({
   traitOptions,
   styleOptions,
   resultCount,
+  hasSearchQuery = false,
   onReset,
 }: PortraitFilterModalProps) {
   const prefersReduced = useReducedMotion()
@@ -108,14 +111,14 @@ export function PortraitFilterModal({
     trait: Boolean(trait),
     style: styleName !== 'all',
   }
-  const hasActiveFilters = Boolean(section || hair || trait || styleName !== 'all')
+  const hasActiveFilters = Boolean(section || hair || trait || styleName !== 'all' || hasSearchQuery)
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) setFilterSearch(''); onOpenChange(next) }}>
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
-        className="w-[94vw] max-w-[680px] gap-0 overflow-hidden rounded-[22px] border border-border bg-popover p-0 text-popover-foreground shadow-[0_24px_70px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.7)] sm:max-w-[680px]"
+        className="w-[calc(100%-1.5rem)] max-w-[680px] gap-0 overflow-hidden rounded-[22px] border border-border bg-popover p-0 text-popover-foreground shadow-[0_24px_70px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.7)] sm:max-w-[680px]"
       >
         <DialogTitle className="sr-only">筛选人像库</DialogTitle>
 
@@ -126,7 +129,7 @@ export function PortraitFilterModal({
             aria-label="搜索人像筛选项"
             value={filterSearch}
             onChange={(e) => setFilterSearch(e.target.value)}
-            placeholder={`搜索分区、发长或 ${styleOptions.length} 款发型与发色…`}
+            placeholder={`搜索分区、发长或 ${styleOptions.length.toLocaleString('zh-CN')} 款发型与发色…`}
             className="h-7 w-full bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:h-6 sm:text-sm"
           />
           {filterSearch && (
@@ -169,7 +172,7 @@ export function PortraitFilterModal({
                   {active && (
                     <motion.span
                       layoutId="portrait-filter-rail"
-                      transition={prefersReduced ? { duration: 0 } : { type: 'spring', stiffness: 460, damping: 34 }}
+                      transition={prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP}
                       className="absolute inset-0 rounded-[10px] bg-muted"
                     />
                   )}
@@ -217,7 +220,7 @@ export function PortraitFilterModal({
                         </span>
                       </span>
                       <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                        {totalCount}
+                        {totalCount.toLocaleString('zh-CN')}
                       </span>
                     </button>
                   )}
@@ -248,7 +251,7 @@ export function PortraitFilterModal({
                           </span>
                         </span>
                         <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                          {sectionCounts[sec]}
+                          {sectionCounts[sec].toLocaleString('zh-CN')}
                         </span>
                       </button>
                     )
@@ -317,7 +320,7 @@ export function PortraitFilterModal({
                           </span>
                         </span>
                         <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                          {h.count}
+                          {h.count.toLocaleString('zh-CN')}
                         </span>
                       </button>
                     )
@@ -384,7 +387,7 @@ export function PortraitFilterModal({
                           </span>
                         </span>
                         <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                          {t.count}
+                          {t.count.toLocaleString('zh-CN')}
                         </span>
                       </button>
                     )
@@ -396,7 +399,7 @@ export function PortraitFilterModal({
             {showStyle && (
               <section className="space-y-1.5">
                 <div className="px-2 text-xs font-medium tracking-wider text-muted-foreground uppercase">
-                  细分发型（{filteredStyles.length} 款）
+                  细分发型（{filteredStyles.length.toLocaleString('zh-CN')} 款）
                 </div>
                 <div className="space-y-0.5" role="radiogroup" aria-label="细分发型">
                   {!q && (
@@ -451,7 +454,7 @@ export function PortraitFilterModal({
                           </span>
                         </span>
                         <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                          {s.count}
+                          {s.count.toLocaleString('zh-CN')}
                         </span>
                       </button>
                     )
@@ -482,7 +485,6 @@ export function PortraitFilterModal({
           </button>
           <button
             type="button"
-            aria-label="关闭筛选弹窗"
             onClick={() => onOpenChange(false)}
             className="h-9 cursor-pointer rounded-full bg-primary px-5 text-xs font-semibold text-primary-foreground transition-[transform,scale,translate,opacity] duration-150 hover:opacity-90 active:scale-[0.97]"
           >

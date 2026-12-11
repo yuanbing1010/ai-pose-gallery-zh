@@ -2,6 +2,8 @@ import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import {
   ArrowUpRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ImageIcon,
@@ -28,10 +30,17 @@ import { ShowcaseArtworkFrame, ShowcaseDialog, ShowcaseStageTabs } from '@/compo
 import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
 import { PortraitFilterModal, type PortraitFilterTab } from '@/components/portraits/PortraitFilterModal'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getPortraitAccent } from '@/lib/cardAccents'
 import { galleryGridClassName, useGalleryDesktopCols } from '@/lib/galleryDensity'
 import { downloadFileName, referenceImageUrl } from '@/lib/recipeImages'
+import { playBrassDialTick } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import type { PortraitItem } from '@/types/gallery'
@@ -95,14 +104,14 @@ export const Route = createFileRoute('/portraits')({
           <Skeleton className="h-6 w-20 rounded-full" />
         </div>
         <div className="flex items-center gap-2.5">
-          <Skeleton className="h-10 w-64 rounded-full" />
-          <Skeleton className="h-10 w-24 rounded-full" />
-          <Skeleton className="h-10 w-40 rounded-full" />
+          <Skeleton className="h-9 w-40 rounded-full" />
+          <Skeleton className="h-9 w-24 rounded-full" />
+          <Skeleton className="h-9 w-64 rounded-full" />
         </div>
       </div>
       <div className="flex items-center justify-between gap-3">
-        <Skeleton className="h-10 w-80 rounded-full" />
-        <Skeleton className="hidden h-9 w-64 rounded-full lg:block" />
+        <Skeleton className="h-9 w-80 rounded-full" />
+        <Skeleton className="hidden h-9 w-28 rounded-full lg:block" />
       </div>
       <Skeleton className="h-9 w-full rounded-xl" />
       <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
@@ -196,7 +205,8 @@ function interleavePortraits<
 function PortraitsPage() {
   const { data: rawPortraits } = useSuspenseQuery(portraitsQuery)
   const portraits = useMemo(() => interleavePortraits(rawPortraits), [rawPortraits])
-  const { recipePortrait, extraImages } = useStudioShallow((s) => ({
+  const { user, recipePortrait, extraImages } = useStudioShallow((s) => ({
+    user: s.user,
     recipePortrait: s.recipe.portrait,
     extraImages: s.recipe.extraImages,
   }))
@@ -565,6 +575,7 @@ function PortraitsPage() {
         filteredCount={filtered.length}
         onResetFilters={resetFilters}
         hideFilterControls={libraryScope === 'private'}
+        hideSearch={libraryScope === 'private' && !user}
         extraControls={
           <>
             <LibraryScopeToggle value={libraryScope} onChange={setLibraryScope} />
@@ -573,49 +584,60 @@ function PortraitsPage() {
         }
         tabsRightSlot={
           libraryScope === 'public' ? (
-            <div
-              role="group"
-              aria-label="头发长度"
-              className="ks-recess no-scrollbar inline-flex max-w-full shrink-0 items-center gap-1 self-start overflow-x-auto rounded-full p-1 ring-1 ring-black/[0.06] lg:self-auto dark:ring-white/[0.08]"
-            >
-              <button
-                type="button"
-                aria-pressed={hair === ''}
-                onClick={() => selectHair('')}
-                className={cn(
-                  'h-7.5 shrink-0 cursor-pointer rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-3',
-                  hair === ''
-                    ? 'bg-foreground font-semibold text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
-                    : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                全部发长
-              </button>
-              {hairOptions.map((h) => {
-                const isActive = hair === h.label
-                const disabled = !isActive && h.count === 0
-                return (
-                  <button
-                    key={h.label}
-                    type="button"
-                    aria-pressed={isActive}
-                    disabled={disabled}
-                    onClick={() => selectHair(isActive ? '' : h.label)}
-                    className={cn(
-                      'inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40 sm:px-3',
-                      isActive
-                        ? 'bg-foreground font-semibold text-background dark:bg-[#E5A918]/20 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    <span>{h.label}</span>
-                    <span className={cn('hidden font-mono text-xs tabular-nums sm:inline', isActive ? 'opacity-75' : 'text-muted-foreground/80')}>
-                      {h.count}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="按头发长度筛选"
+                  className={cn(
+                    'inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-full border px-3.5 text-xs font-medium transition-colors lg:self-auto',
+                    hair !== ''
+                      ? 'border-foreground bg-foreground text-background dark:border-[#E5A918]/55 dark:bg-[#E5A918]/20 dark:text-[#F5C443]'
+                      : 'border-border/85 bg-card/85 text-foreground hover:border-foreground/30 hover:bg-secondary/60'
+                  )}
+                >
+                  <span>{hair ? `发长：${hair}` : '全部发长'}</span>
+                  <ChevronDownIcon className="size-3.5 opacity-70" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" collisionPadding={12} className="w-40 rounded-xl p-1">
+                <DropdownMenuItem
+                  onClick={() => {
+                    if (hair !== '') {
+                      playBrassDialTick()
+                      selectHair('')
+                    }
+                  }}
+                  className="cursor-pointer justify-between rounded-lg text-xs font-medium"
+                >
+                  <span>全部发长</span>
+                  {hair === '' && <CheckIcon className="size-3.5 text-[#D9381E] dark:text-[#F5C443]" />}
+                </DropdownMenuItem>
+                {hairOptions.map((h) => {
+                  const isActive = hair === h.label
+                  const disabled = !isActive && h.count === 0
+                  return (
+                    <DropdownMenuItem
+                      key={h.label}
+                      disabled={disabled}
+                      onClick={() => {
+                        playBrassDialTick()
+                        selectHair(isActive ? '' : h.label)
+                      }}
+                      className="cursor-pointer justify-between rounded-lg text-xs font-medium"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <span>{h.label}</span>
+                        <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                          {h.count.toLocaleString('zh-CN')}
+                        </span>
+                      </span>
+                      {isActive && <CheckIcon className="size-3.5 text-[#D9381E] dark:text-[#F5C443]" />}
+                    </DropdownMenuItem>
+                  )
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
           ) : undefined
         }
       />
@@ -717,6 +739,7 @@ function PortraitsPage() {
             <PortraitCard
               key={item.id}
               item={item}
+              index={idx % 60}
               listIndex={idx}
               isRedrawPick={isRedrawPick}
               picked={
@@ -773,6 +796,7 @@ function PortraitsPage() {
         traitOptions={traitOptions}
         styleOptions={styleOptions}
         resultCount={filtered.length}
+        hasSearchQuery={Boolean(q.trim())}
         onReset={resetFilters}
       />
 
@@ -869,23 +893,28 @@ function PortraitsPage() {
             }
             stageFooter={
               viewerStageMode !== 'zoom' ? (
-                <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
+                <>
                   {filtered.length > 1 && (
-                    <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono font-medium tabular-nums text-foreground backdrop-blur-md">
-                      {viewerIndex + 1} / {filtered.length}
+                    <span className="rounded-full border border-border bg-background/85 px-3 py-1 font-mono text-xs font-medium tabular-nums text-foreground backdrop-blur-md">
+                      {(viewerIndex + 1).toLocaleString('zh-CN')} / {filtered.length.toLocaleString('zh-CN')}
                     </span>
                   )}
-                  <span className="hidden rounded-full border border-border/75 bg-background/80 px-3 py-1 backdrop-blur-md sm:inline-block">
-                    点击画框放大{filtered.length > 1 ? ' · ←/→ 切换' : ''}
-                  </span>
-                </div>
+                  <p className="text-xs text-muted-foreground">
+                    <span>点击画框放大</span>
+                    {filtered.length > 1 && (
+                      <span className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline">
+                        {' · ←/→ 切换'}
+                      </span>
+                    )}
+                  </p>
+                </>
               ) : null
             }
             sidebarBody={
               <div className="space-y-5">
                 {picked && !isRedrawPick && (
-                  <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#19857B]/35 bg-[#19857B]/10 px-3.5 py-2.5 text-xs">
-                    <span className="font-semibold text-[#116E65] dark:text-[#4FD1C5]">
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[#19857B]/35 bg-[#19857B]/10 px-3 py-2 text-xs">
+                    <span className="font-medium text-[#116E65] dark:text-[#4FD1C5]">
                       已加入当前参考组合
                     </span>
                     <button
@@ -894,7 +923,7 @@ function PortraitsPage() {
                         setViewerOpen(false)
                         void navigate({ to: '/studio', search: { mode: 'recipe' } })
                       }}
-                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-foreground px-3 text-xs font-semibold text-background transition-opacity hover:opacity-90"
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-foreground px-2.5 py-1 text-xs font-semibold text-background transition-opacity hover:opacity-90"
                     >
                       <span>去创作台</span>
                       <ArrowUpRightIcon className="size-3.5" />
@@ -934,11 +963,11 @@ function PortraitsPage() {
                   )
                 )}
 
-                <div className="space-y-2 border-t border-border/70 pt-4">
+                <div className="space-y-2.5">
                   <div className="text-xs font-medium tracking-wide text-muted-foreground">
                     人像档案
                   </div>
-                  <dl className="grid grid-cols-[64px_1fr] gap-y-1.5 text-xs">
+                  <dl className="grid grid-cols-[64px_1fr] gap-y-1.5 rounded-xl border border-border/80 bg-muted/40 px-3.5 py-3 text-xs">
                     <dt className="text-muted-foreground">编号</dt>
                     <dd className="font-mono text-foreground">{currentItem.id}</dd>
                     <dt className="text-muted-foreground">分区</dt>

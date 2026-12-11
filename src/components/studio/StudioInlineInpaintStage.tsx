@@ -88,20 +88,32 @@ export function useStudioInlineInpaint(active: boolean, imageUrl: string | null)
     setImgLoadError(false)
   }, [])
 
-  // 仅在局部改图激活时，切换目标图才清空旧标注（避免关闭态切换底片触发无意义渲染期 setState）
-  if (active && imageUrl !== boundUrl) {
+  // 底图变更时立即同步 boundUrl，仅当存在旧标注/说明/尺寸时才清零（失败时底图未变则保留原标注重试）
+  if (imageUrl !== boundUrl) {
     setBoundUrl(imageUrl)
-    setStrokes([])
-    setPins([])
-    setArrows([])
-    setUndoStack([])
-    setHasVisibleMask(false)
-    setActivePinId(null)
-    setInstruction('')
-    setTool('brush')
-    setSubmitting(false)
-    setImgSize({ w: 0, h: 0 })
-    setImgLoadError(false)
+    if (
+      strokes.length > 0 ||
+      pins.length > 0 ||
+      arrows.length > 0 ||
+      undoStack.length > 0 ||
+      hasVisibleMask ||
+      activePinId !== null ||
+      instruction !== '' ||
+      imgSize.w !== 0 ||
+      imgLoadError
+    ) {
+      setStrokes([])
+      setPins([])
+      setArrows([])
+      setUndoStack([])
+      setHasVisibleMask(false)
+      setActivePinId(null)
+      setInstruction('')
+      setTool('brush')
+      setSubmitting(false)
+      setImgSize({ w: 0, h: 0 })
+      setImgLoadError(false)
+    }
   }
 
   useEffect(() => {
@@ -184,11 +196,13 @@ export function useStudioInlineInpaint(active: boolean, imageUrl: string | null)
       resolveSourceUrl?: () => Promise<string>
       instructionOverride?: string
       pinDefaultNote?: string
+      ignoreArrows?: boolean
     }): Promise<LocalEditPayload | null> => {
       if (!imageUrl || imgLoadError) return null
       const hasStrokes = hasVisibleMask
       const hasPins = pins.length > 0
-      const hasArrows = arrows.length > 0
+      const effectiveArrows = opts.ignoreArrows ? [] : arrows
+      const hasArrows = effectiveArrows.length > 0
 
       if (!hasStrokes && !hasPins && !hasArrows) {
         toast.error('请先在画面上涂抹区域、放置图钉，或拖出移位箭头')
@@ -238,7 +252,7 @@ export function useStudioInlineInpaint(active: boolean, imageUrl: string | null)
           maskCanvas: overlayCanvasRef.current,
           hasVisibleMask: hasStrokes,
           pins: effectivePins,
-          arrows,
+          arrows: effectiveArrows,
           instruction: effectiveInstruction,
         })
         playCameraShutter()
@@ -302,10 +316,14 @@ export function StudioInlineInpaintToolbar({
   inpaint,
   onExit,
   embedded = false,
+  disableArrowTool = false,
+  disableArrowHint,
 }: {
   inpaint: StudioInlineInpaintController
   onExit?: () => void
   embedded?: boolean
+  disableArrowTool?: boolean
+  disableArrowHint?: string
 }) {
   const prefersReduced = useReducedMotion()
   const pillTransition = prefersReduced ? { duration: 0 } : MOTION_SPRING_CRISP
@@ -352,7 +370,8 @@ export function StudioInlineInpaintToolbar({
             { id: 'erase', label: '橡皮', title: '擦除涂抹区域', icon: EraserIcon },
           ] as const
         ).map((item) => {
-          const active = inpaint.tool === item.id
+          const isArrowDisabled = item.id === 'arrow' && disableArrowTool
+          const active = inpaint.tool === item.id && !isArrowDisabled
           const Icon = item.icon
           return (
             <button
@@ -360,16 +379,20 @@ export function StudioInlineInpaintToolbar({
               type="button"
               role="radio"
               aria-checked={active}
-              title={item.title}
+              disabled={isArrowDisabled}
+              title={isArrowDisabled ? (disableArrowHint || '当前模式暂不支持移位箭头') : item.title}
               onClick={() => {
+                if (isArrowDisabled) return
                 playMechanicalSwitch(active ? 0.94 : 1.05)
                 inpaint.setTool(item.id)
               }}
               className={cn(
-                'relative inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap transition-colors',
-                active
-                  ? 'text-background dark:text-[#F5C443]'
-                  : 'text-muted-foreground hover:text-foreground'
+                'relative inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-semibold whitespace-nowrap transition-colors',
+                isArrowDisabled
+                  ? 'cursor-not-allowed text-muted-foreground/45'
+                  : active
+                    ? 'cursor-pointer text-background dark:text-[#F5C443]'
+                    : 'cursor-pointer text-muted-foreground hover:text-foreground'
               )}
             >
               {active && (
@@ -953,33 +976,46 @@ export function StudioInlineInpaintCanvas({
             </svg>
           )}
 
-          {inpaint.arrows.map((arrow, idx) => (
-            <button
-              key={`del-${arrow.id}`}
-              type="button"
-              aria-label={`移除移位箭头 ${idx + 1}`}
-              title="点击移除该移位箭头"
-              onClick={(e) => {
-                e.stopPropagation()
-                playMechanicalSwitch(0.84)
-                inpaint.removeArrow(arrow.id)
-              }}
-              style={{
-                left: `${((arrow.fromNx + arrow.toNx) / 2) * 100}%`,
-                top: `${((arrow.fromNy + arrow.toNy) / 2) * 100}%`,
-              }}
-              className={cn(
-                'absolute z-25 flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white bg-[#2563EB] text-white shadow-sm transition-transform hover:scale-115 hover:bg-destructive',
-                inpaint.tool !== 'arrow' && 'pointer-events-none opacity-75'
-              )}
-            >
-              <XIcon className="size-3" />
-            </button>
-          ))}
+          {inpaint.tool === 'arrow' &&
+            inpaint.arrows.map((arrow, idx) => (
+              <button
+                key={`del-${arrow.id}`}
+                type="button"
+                aria-label={`移除移位箭头 ${idx + 1}`}
+                title="点击移除该移位箭头"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  playMechanicalSwitch(0.84)
+                  inpaint.removeArrow(arrow.id)
+                }}
+                style={{
+                  left: `${((arrow.fromNx + arrow.toNx) / 2) * 100}%`,
+                  top: `${((arrow.fromNy + arrow.toNy) / 2) * 100}%`,
+                }}
+                className="absolute z-25 flex size-5 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white bg-[#2563EB] text-white shadow-sm transition-transform hover:scale-115 hover:bg-destructive"
+              >
+                <XIcon className="size-3" />
+              </button>
+            ))}
 
           {/* 可拖动编号图钉浮标 */}
           {inpaint.pins.map((pin, idx) => {
             const isFocused = inpaint.activePinId === pin.id
+            if (inpaint.tool !== 'pin') {
+              return (
+                <span
+                  key={pin.id}
+                  aria-hidden="true"
+                  style={{
+                    left: `${pin.nx * 100}%`,
+                    top: `${pin.ny * 100}%`,
+                  }}
+                  className="pointer-events-none absolute z-20 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-[#D9381E] font-mono text-xs font-extrabold text-white opacity-75 shadow-md"
+                >
+                  {idx + 1}
+                </span>
+              )
+            }
             return (
               <button
                 key={pin.id}
@@ -995,10 +1031,7 @@ export function StudioInlineInpaintCanvas({
                   top: `${pin.ny * 100}%`,
                 }}
                 className={cn(
-                  'absolute z-20 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-[#D9381E] font-mono text-xs font-extrabold text-white shadow-md transition-transform',
-                  inpaint.tool !== 'pin'
-                    ? 'pointer-events-none opacity-75'
-                    : 'cursor-grab active:cursor-grabbing',
+                  'absolute z-20 flex size-7 -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full border-2 border-white bg-[#D9381E] font-mono text-xs font-extrabold text-white shadow-md transition-transform active:cursor-grabbing',
                   isFocused ? 'scale-120 ring-4 ring-[#D9381E]/35' : 'hover:scale-110'
                 )}
               >
@@ -1192,7 +1225,7 @@ export function StudioInlineInpaintDock({
                   <LogInIcon className="size-4 shrink-0" />
                   <span className="truncate">
                     {s.providersLoaded && s.activeCost > 0
-                      ? `登录重绘 · ${s.activeCost} 积分`
+                      ? `登录后局部重绘 · ${s.activeCost} 积分`
                       : '登录后局部重绘'}
                   </span>
                 </>

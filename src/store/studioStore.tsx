@@ -1,5 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { invalidateExternalGalleryCaches, setGallerySfwMode } from '@/api/gallery'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { toast } from '@/lib/notifications'
@@ -68,6 +69,7 @@ const INITIAL_CLIENT_PLATFORM_CONFIG: PlatformConfig = {
   firstCastRewardCredits: 50,
   maintenanceMode: false,
   maintenanceMessage: '',
+  sfwMode: true,
   allowRegistration: true,
   requireInviteCode: false,
   inviteCodeHint: '',
@@ -1091,6 +1093,27 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const prevPreviewBeforeSubmitRef = useRef<string>('')
   const historyPollFailCountRef = useRef(0)
 
+  const syncEffectiveSfwMode = useCallback(
+    (platformCfg: PlatformConfig, currentUser: PublicUser | null) => {
+      const nextSfwMode = platformCfg.sfwMode !== false && !currentUser?.allowNsfw
+      if (setGallerySfwMode(nextSfwMode)) {
+        invalidateExternalGalleryCaches()
+        void queryClient.invalidateQueries({ queryKey: ['gallery'] })
+        void queryClient.invalidateQueries({ queryKey: ['gallery-public'] })
+        void queryClient.invalidateQueries({ queryKey: ['gallery-bookmarks'] })
+      }
+    },
+    [queryClient]
+  )
+
+  useEffect(() => {
+    const cur = useStudioStore.getState()
+    syncEffectiveSfwMode(cur.platform, cur.user)
+    return useStudioStore.subscribe((state) => {
+      syncEffectiveSfwMode(state.platform, state.user)
+    })
+  }, [syncEffectiveSfwMode])
+
   const clearUserScopedQueryCaches = useCallback(() => {
     const userScopedPrefixes = [
       'user-characters',
@@ -1440,6 +1463,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       }
       setUser(data.user)
       setPlatform(data.platform)
+      syncEffectiveSfwMode(data.platform, data.user)
       setProviders(data.providers)
       setWechatLogin(data.wechatLogin ?? DEFAULT_WECHAT_LOGIN_INFO)
       setProvidersLoaded(true)
@@ -2125,7 +2149,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       )
       if (!next) {
         if (scope === 'similar' && current.recipe[slot]?.source === 'upload') {
-          toast.info('当前为本地上传参考，请点击“换其他”从图库抽取')
+          toast.info('当前为本地上传参考，请点击“换其他”从素材库抽取')
         } else {
           toast.info(scope === 'similar' ? '没有其他同类素材，可点击“换其他”试试' : '没有其他可用素材')
         }

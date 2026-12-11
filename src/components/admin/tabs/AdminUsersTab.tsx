@@ -50,7 +50,7 @@ import {
   type AdminConfirmAction,
 } from '../auditHelpers'
 
-type UsersFilter = 'all' | 'active' | 'disabled' | 'admin'
+type UsersFilter = 'all' | 'active' | 'disabled' | 'admin' | 'nsfw'
 type UsersSubView = 'members' | 'ledger'
 
 interface AdminUsersTabProps {
@@ -101,6 +101,7 @@ export function AdminUsersTab({
   const [createPassword, setCreatePassword] = useState(() => generateRandomPassword(10))
   const [createCredits, setCreateCredits] = useState(() => defaultBonusCredits)
   const [createRole, setCreateRole] = useState<UserRole>('user')
+  const [createAllowNsfw, setCreateAllowNsfw] = useState(false)
   const [showCreatePwd, setShowCreatePwd] = useState(true)
   const [creatingUser, setCreatingUser] = useState(false)
   const [createdCredential, setCreatedCredential] = useState<{
@@ -121,6 +122,7 @@ export function AdminUsersTab({
       setCreatePassword(generateRandomPassword(10))
       setCreateCredits(String(liveBonusCredits))
       setCreateRole('user')
+      setCreateAllowNsfw(false)
       setShowCreatePwd(true)
       setCreatedCredential(null)
       setCreateOpen(true)
@@ -137,6 +139,8 @@ export function AdminUsersTab({
   const [showEditPwd, setShowEditPwd] = useState(true)
   const [editRole, setEditRole] = useState<UserRole>('user')
   const [editStatus, setEditStatus] = useState<UserStatus>('active')
+  const [editAllowNsfw, setEditAllowNsfw] = useState(false)
+  const [togglingNsfwId, setTogglingNsfwId] = useState<string | null>(null)
   const [savingEdit, setSavingEdit] = useState(false)
 
   // 调整积分弹窗
@@ -231,6 +235,7 @@ export function AdminUsersTab({
     setCreatePassword(generateRandomPassword(10))
     setCreateCredits(defaultBonusCredits)
     setCreateRole('user')
+    setCreateAllowNsfw(false)
     setShowCreatePwd(true)
     setCreateOpen(true)
   }, [defaultBonusCredits])
@@ -260,6 +265,7 @@ export function AdminUsersTab({
         email: createEmail.trim() || undefined,
         initialCredits: credits,
         role: createRole,
+        allowNsfw: createAllowNsfw,
       })
       setCreatedCredential({
         username: res.user.username,
@@ -301,6 +307,7 @@ export function AdminUsersTab({
     setShowEditPwd(true)
     setEditRole(u.role)
     setEditStatus(u.status)
+    setEditAllowNsfw(Boolean(u.allowNsfw))
   }
 
   const handleSaveEditUser = async () => {
@@ -327,6 +334,7 @@ export function AdminUsersTab({
         await updateAdminUserApi(target.id, {
           adminNote: editAdminNote.trim(),
           displayName: editDisplayName.trim() || target.displayName,
+          allowNsfw: editAllowNsfw,
           ...(editNewPassword ? { newPassword: editNewPassword } : {}),
           ...(!isSelf ? { role: editRole, status: editStatus } : {}),
         })
@@ -353,6 +361,31 @@ export function AdminUsersTab({
       return
     }
     await runSave()
+  }
+
+  const handleToggleUserNsfw = async (u: AdminUserItem, nextAllowNsfw: boolean) => {
+    if (togglingNsfwId === u.id) return
+    setTogglingNsfwId(u.id)
+    try {
+      const res = await updateAdminUserApi(u.id, { allowNsfw: nextAllowNsfw })
+      if (res.user) {
+        setUsers((prev) => prev.map((item) => (item.id === u.id ? res.user! : item)))
+      } else {
+        await loadData()
+      }
+      if (u.id === currentUser.id) {
+        await onRefreshBootstrap()
+      }
+      toast.success(
+        nextAllowNsfw
+          ? `已为 @${u.username} 开启 NSFW 内容权限`
+          : `已为 @${u.username} 关闭 NSFW 内容权限`
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '更新 NSFW 权限失败')
+    } finally {
+      setTogglingNsfwId(null)
+    }
   }
 
   const handleToggleUserStatus = async (u: AdminUserItem) => {
@@ -534,6 +567,7 @@ export function AdminUsersTab({
               { id: 'active', label: '正常活跃' },
               { id: 'disabled', label: '已禁用' },
               { id: 'admin', label: '管理员' },
+              { id: 'nsfw', label: '已开 NSFW' },
             ]}
             value={userFilter}
             onChange={(next) => {
@@ -551,6 +585,7 @@ export function AdminUsersTab({
                   <th className="px-4 py-2.5">积分余额</th>
                   <th className="px-4 py-2.5">生图数</th>
                   <th className="px-4 py-2.5">状态</th>
+                  <th className="px-4 py-2.5">NSFW 权限</th>
                   <th className="px-4 py-2.5">最近登录 / 创建</th>
                   <th className="px-4 py-2.5 text-right">操作</th>
                 </tr>
@@ -558,7 +593,7 @@ export function AdminUsersTab({
               <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
                 {users.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-10 text-center text-xs text-zinc-500">
+                    <td colSpan={8} className="px-4 py-10 text-center text-xs text-zinc-500">
                       {appliedUserQuery.trim()
                         ? `未找到匹配“${appliedUserQuery.trim()}”的成员账号。`
                         : '当前筛选下暂无成员账号，可点击右上角「新建成员账号」创建账号。'}
@@ -614,6 +649,26 @@ export function AdminUsersTab({
                         <AdminBadge tone={u.status === 'active' ? 'success' : 'danger'}>
                           {u.status === 'active' ? '正常' : '已禁用'}
                         </AdminBadge>
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <label className="inline-flex items-center gap-2">
+                          <Switch
+                            className="rounded-none"
+                            checked={Boolean(u.allowNsfw)}
+                            disabled={togglingNsfwId === u.id}
+                            aria-label={`切换 @${u.username} 的 NSFW 权限`}
+                            onCheckedChange={(checked) => void handleToggleUserNsfw(u, checked)}
+                          />
+                          <span
+                            className={
+                              u.allowNsfw
+                                ? 'font-mono text-xs font-semibold text-rose-700 dark:text-rose-300'
+                                : 'font-mono text-xs text-zinc-400'
+                            }
+                          >
+                            {u.allowNsfw ? '已开启' : '隐藏'}
+                          </span>
+                        </label>
                       </td>
                       <td className="px-4 py-2.5 font-mono text-xs text-zinc-500">
                         <div>{u.lastLoginAt ? formatAdminDateTime(u.lastLoginAt) : '尚未登录'}</div>
@@ -753,7 +808,7 @@ export function AdminUsersTab({
         }}
       >
         <DialogContent className={`w-[95vw] max-w-lg sm:max-w-lg ${ADMIN_DIALOG_CLS}`}>
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               {createdCredential ? '成员账号创建成功' : '新建成员账号（后台直开）'}
             </DialogTitle>
@@ -954,6 +1009,21 @@ export function AdminUsersTab({
                 </AdminField>
               </div>
 
+              <AdminField label="NSFW 内容权限（全局安全模式下生效）">
+                <div className="flex h-8 items-center justify-between border border-zinc-200 px-3 dark:border-zinc-800">
+                  <span className="text-zinc-500">
+                    {createAllowNsfw
+                      ? '允许查看 NSFW 标记内容'
+                      : '默认隐藏（遵循全局 SFW 模式）'}
+                  </span>
+                  <Switch
+                    className="rounded-none"
+                    checked={createAllowNsfw}
+                    onCheckedChange={setCreateAllowNsfw}
+                  />
+                </div>
+              </AdminField>
+
               <div className="flex justify-end gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
                 <Button
                   type="button"
@@ -987,7 +1057,7 @@ export function AdminUsersTab({
       {/* 编辑成员备注 / 昵称 / 重置密码弹窗 */}
       <Dialog open={Boolean(editTarget)} onOpenChange={(o) => !o && setEditTarget(null)}>
         <DialogContent className={`w-[95vw] max-w-md sm:max-w-md ${ADMIN_DIALOG_CLS}`}>
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               编辑成员信息 · @{editTarget?.username}
             </DialogTitle>
@@ -1066,6 +1136,21 @@ export function AdminUsersTab({
                 </div>
               </AdminField>
 
+              <AdminField label="NSFW 内容权限（全局安全模式下单独放行）">
+                <div className="flex h-8 items-center justify-between border border-zinc-200 px-3 dark:border-zinc-800">
+                  <span className="text-zinc-500">
+                    {editAllowNsfw
+                      ? '已开启（该成员可查看画廊 / 姿势库 / 服装库 NSFW 内容）'
+                      : '默认隐藏（遵循全局 SFW 模式）'}
+                  </span>
+                  <Switch
+                    className="rounded-none"
+                    checked={editAllowNsfw}
+                    onCheckedChange={setEditAllowNsfw}
+                  />
+                </div>
+              </AdminField>
+
               {editTarget.id !== currentUser.id && (
                 <div className="grid grid-cols-2 gap-3">
                   <AdminField label="账号角色">
@@ -1130,7 +1215,7 @@ export function AdminUsersTab({
       {/* 手动调积分弹窗 */}
       <Dialog open={Boolean(adjustTarget)} onOpenChange={(o) => !o && setAdjustTarget(null)}>
         <DialogContent className={`w-[95vw] max-w-sm sm:max-w-sm ${ADMIN_DIALOG_CLS}`}>
-          <DialogHeader>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               调整积分 · @{adjustTarget?.username}
               {adjustTarget?.adminNote ? `（${adjustTarget.adminNote}）` : ''}

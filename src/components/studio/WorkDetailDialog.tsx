@@ -62,6 +62,7 @@ import { formatFullDateTime, formatJobDuration, isWorkshopExclusiveJob } from '@
 import { cn } from '@/lib/utils'
 import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
+  getUserEffectiveCreditCost,
   IMAGE_TRANSLATE_LANGUAGES,
   NONE_STYLE_PRESET,
   PUBLIC_CAMERA_PRESETS,
@@ -183,19 +184,27 @@ function WorkDetailDialogInner({
   if (saveCharOpen && !saveCharMounted) setSaveCharMounted(true)
   if (svgEditorOpen && !svgEditorMounted) setSvgEditorMounted(true)
 
-  const upscale4kTarget = (() => {
-    const geminiProv = providers.find((p) => p.providerId === 'gemini' && p.enabled && p.configured)
-    if (!geminiProv) return null
-    const candidates = geminiProv.models
-      .filter((m) => m.enabled && m.supportsImageToImage !== false)
-      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
-    for (const model of candidates) {
-      const r4k = model.resolutions.find((r) => r.resolution === '4K')
-      if (r4k) {
+  const enabledI2IModels = providers
+    .filter((p) => p.enabled && p.configured)
+    .flatMap((prov) =>
+      prov.models
+        .filter((m) => m.enabled && m.configured && m.supportsImageToImage !== false)
+        .map((model) => ({ providerId: prov.providerId, model }))
+    )
+    .sort((a, b) => Number(b.model.isDefault) - Number(a.model.isDefault))
+
+  const upscaleTarget = (() => {
+    for (const { providerId, model } of enabledI2IModels) {
+      const highRes =
+        model.resolutions.find((r) => r.resolution === '4K') ??
+        model.resolutions.find((r) => r.resolution === '8K')
+      if (highRes) {
         return {
+          providerId,
           profileId: model.profileId,
           profileName: model.displayName,
-          creditCost: r4k.creditCost,
+          resolution: highRes.resolution,
+          creditCost: getUserEffectiveCreditCost(highRes.creditCost, user?.role),
         }
       }
     }
@@ -203,7 +212,7 @@ function WorkDetailDialogInner({
   })()
 
   const pickEditTarget = (
-    preferredProviders: ReadonlyArray<ImageProviderId>
+    predicate?: (entry: (typeof enabledI2IModels)[number]) => boolean
   ): {
     providerId: ImageProviderId
     profileId: string
@@ -211,31 +220,33 @@ function WorkDetailDialogInner({
     resolution?: StudioResolution
     creditCost: number
   } | null => {
-    for (const pid of preferredProviders) {
-      const prov = providers.find((p) => p.providerId === pid && p.enabled && p.configured)
-      if (!prov) continue
-      const model = prov.models
-        .filter((m) => m.enabled && m.supportsImageToImage !== false)
-        .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))[0]
-      if (!model) continue
-      const resChoice =
-        model.resolutions.find((r) => r.resolution === '2K') ??
-        model.resolutions.find((r) => r.resolution === '1K') ??
-        model.resolutions[0]
-      return {
-        providerId: pid,
-        profileId: model.profileId,
-        profileName: model.displayName,
-        resolution: resChoice?.resolution,
-        creditCost: resChoice ? resChoice.creditCost : model.creditCost,
-      }
+    const matched = predicate ? enabledI2IModels.find(predicate) : enabledI2IModels[0]
+    if (!matched) return null
+    const { providerId, model } = matched
+    const resChoice =
+      model.resolutions.find((r) => r.resolution === '2K') ??
+      model.resolutions.find((r) => r.resolution === '1K') ??
+      model.resolutions[0]
+    return {
+      providerId,
+      profileId: model.profileId,
+      profileName: model.displayName,
+      resolution: resChoice?.resolution,
+      creditCost: getUserEffectiveCreditCost(
+        resChoice ? resChoice.creditCost : model.creditCost,
+        user?.role
+      ),
     }
-    return null
   }
 
-  const cutoutTarget = pickEditTarget(['gemini', 'gpt'])
-  const translateTarget = pickEditTarget(['gemini'])
-  const svgAvailable = Boolean(translateTarget)
+  const cutoutTarget = pickEditTarget(({ model }) => model.supportsTransparentBackground === true)
+  const translateTarget = pickEditTarget()
+  const svgAvailable = providers.some(
+    (p) =>
+      p.enabled &&
+      p.configured &&
+      p.models.some((m) => m.enabled && m.configured && m.supportsLayeredSvg === true)
+  )
 
   const triggerPrev = useEffectEvent(() => onPrev?.())
   const triggerNext = useEffectEvent(() => onNext?.())
@@ -331,14 +342,17 @@ function WorkDetailDialogInner({
         item.recipeSummary.trim() !== '自定义合成')
   )
 
-  const effectiveRegenCost = regenerateCreditCost ?? item.creditsCost
+  const effectiveRegenCost = getUserEffectiveCreditCost(
+    regenerateCreditCost ?? item.creditsCost,
+    user?.role
+  )
   const copiedRecipe = copiedRecipeForId === item.id
-  const canUpscale4k = Boolean(
+  const canUpscale = Boolean(
     item.status === 'succeeded' &&
       item.imageUrl &&
       item.resolution !== '4K' &&
       item.resolution !== '8K' &&
-      upscale4kTarget
+      upscaleTarget
   )
   const existingSvgUrl =
     item.status === 'succeeded'
@@ -349,14 +363,14 @@ function WorkDetailDialogInner({
           : null)
       : null
 
-  const handleConfirmUpscale4k = async () => {
-    if (!upscale4kTarget || !item.imageUrl || upscaling) return
+  const handleConfirmUpscale = async () => {
+    if (!upscaleTarget || !item.imageUrl || upscaling) return
     if (!user) {
       openAuthModal('login')
       return
     }
-    if (user.creditBalance < upscale4kTarget.creditCost) {
-      toast.error(`积分不足：4K 超分需 ${upscale4kTarget.creditCost} 积分`)
+    if (user.creditBalance < upscaleTarget.creditCost) {
+      toast.error(`积分不足：高清超分需 ${upscaleTarget.creditCost} 积分`)
       openAccountModal('redeem')
       return
     }
@@ -365,7 +379,7 @@ function WorkDetailDialogInner({
       : undefined
     setConfirmUpscaleOpen(false)
     setUpscaling(true)
-    const toastId = toast.loading('正在发起 4K 高清超分…')
+    const toastId = toast.loading(`正在发起 ${upscaleTarget.resolution} 高清超分…`)
     const ctrl = new AbortController()
     quickActionAbortRef.current.add(ctrl)
     let seenJobId = false
@@ -376,9 +390,9 @@ function WorkDetailDialogInner({
           generationMode: 'prompt',
           sourceKind: 'upscale',
           kitLabel: (item.recipeSummary || '作品').slice(0, 36),
-          provider: 'gemini',
-          modelProfileId: upscale4kTarget.profileId,
-          resolution: '4K',
+          provider: upscaleTarget.providerId,
+          modelProfileId: upscaleTarget.profileId,
+          resolution: upscaleTarget.resolution,
           stylePreset: 'none',
           aspectRatio: item.aspectRatio || 'auto',
           recipe: {
@@ -408,13 +422,19 @@ function WorkDetailDialogInner({
       void refreshHistory()
       void refreshBootstrap()
       if (res.kind === 'done') {
-        toast.success('4K 超分完成，已保存至「我的作品」', { id: toastId })
+        toast.success(`${upscaleTarget.resolution} 高清超分完成，已保存至「我的作品」`, {
+          id: toastId,
+        })
       } else {
-        toast.info('已进入 4K 超分队列，稍后可在「我的作品」查看', { id: toastId })
+        toast.info(`已进入 ${upscaleTarget.resolution} 高清超分队列，稍后可在「我的作品」查看`, {
+          id: toastId,
+        })
       }
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return
-      toast.error(err instanceof Error ? err.message : '4K 超分失败，积分已退还', { id: toastId })
+      toast.error(err instanceof Error ? err.message : '高清超分失败，积分已退还', { id: toastId })
+      void refreshBootstrap()
+      void refreshHistory()
     } finally {
       quickActionAbortRef.current.delete(ctrl)
       setUpscaling(false)
@@ -488,6 +508,8 @@ function WorkDetailDialogInner({
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return
       toast.error(err instanceof Error ? err.message : '透明抠图失败，积分已退还', { id: toastId })
+      void refreshBootstrap()
+      void refreshHistory()
     } finally {
       quickActionAbortRef.current.delete(ctrl)
       setCuttingOut(false)
@@ -563,6 +585,8 @@ function WorkDetailDialogInner({
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return
       toast.error(err instanceof Error ? err.message : '图内翻译失败，积分已退还', { id: toastId })
+      void refreshBootstrap()
+      void refreshHistory()
     } finally {
       quickActionAbortRef.current.delete(ctrl)
       setTranslating(false)
@@ -573,7 +597,7 @@ function WorkDetailDialogInner({
     try {
       await navigator.clipboard.writeText(copyPayload)
       setCopiedRecipeForId(item.id)
-      toast.success(isPromptMode ? '已复制创作描述' : '已复制参考摘要')
+      toast.success(isPromptMode ? '已复制画面描述' : '已复制参考摘要')
       window.setTimeout(() => {
         setCopiedRecipeForId((curr) => (curr === item.id ? null : curr))
       }, 1800)
@@ -586,7 +610,7 @@ function WorkDetailDialogInner({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="max-h-[92dvh] w-[96vw] max-w-[980px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-[980px] md:overflow-hidden"
+        className="max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-[980px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-[980px] md:overflow-hidden"
       >
         <div className="relative grid md:h-[min(86dvh,760px)] md:grid-cols-[1.28fr_360px]">
           {/* 左侧：作品展示区 */}
@@ -644,7 +668,10 @@ function WorkDetailDialogInner({
                     >
                       <a
                         href={item.imageUrl}
-                        download={downloadFileName(`character-${item.id}`, item.imageUrl)}
+                        download={downloadFileName(
+                          (item.recipeSummary || '').trim() || 'castdeck-work',
+                          item.imageUrl
+                        )}
                       >
                         <DownloadIcon className="size-3.5" />
                         <span>下载</span>
@@ -729,7 +756,7 @@ function WorkDetailDialogInner({
               })()
             ) : item.status === 'processing' ? (
               <div className="flex max-w-xs flex-col items-center gap-3 text-center">
-                <LoaderCircleIcon className="size-8 animate-spin text-[#E5A918]" />
+                <LoaderCircleIcon className="size-8 animate-spin text-[#855B00] dark:text-[#F5C443]" />
                 <div className="text-sm font-bold text-foreground">
                   {item.liveProgress?.message ||
                     (item.profileName ? `${item.profileName} 正在绘制中…` : '正在绘制成图…')}
@@ -751,7 +778,7 @@ function WorkDetailDialogInner({
               </div>
             ) : item.status === 'queued' ? (
               <div className="flex max-w-xs flex-col items-center gap-3 text-center">
-                <ClockIcon className="size-8 text-[#855B00] dark:text-[#E5A918]" />
+                <ClockIcon className="size-8 text-[#855B00] dark:text-[#F5C443]" />
                 <div className="text-sm font-bold text-foreground">
                   排队第 {item.queueInfo?.position ?? '—'} 位
                 </div>
@@ -883,10 +910,26 @@ function WorkDetailDialogInner({
               {/* 本次参考图缩略条 */}
               {refs.length > 0 && (
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-muted-foreground">
                       使用参考图 ({refs.length})
                     </span>
+                    {item.snapshot?.castRefs && item.snapshot.castRefs.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {item.snapshot.castRefs.map((cast) => (
+                          <Link
+                            key={cast.characterId}
+                            to="/cast"
+                            search={{ id: cast.characterId }}
+                            onClick={() => onOpenChange(false)}
+                            className="inline-flex h-6 items-center gap-1 rounded-full border border-[#E5A918]/50 bg-[#E5A918]/12 px-2 text-xs font-semibold text-[#855B00] transition-colors hover:bg-[#E5A918]/22 dark:text-[#F5C443]"
+                          >
+                            <ContactRoundIcon className="size-3 shrink-0" />
+                            <span className="max-w-[76px] truncate">@{cast.name}</span>
+                          </Link>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="grid grid-cols-4 gap-2">
                     {refs.map((ref) => (
@@ -898,14 +941,20 @@ function WorkDetailDialogInner({
                           else onZoom(ref.url)
                         }}
                         title={ref.label}
-                        className="group relative aspect-square overflow-hidden rounded-xl border border-border bg-muted/30"
+                        className={cn(
+                          'group relative aspect-square overflow-hidden rounded-xl border border-border',
+                          ref.isSheet ? 'bg-[#F8F6F1] p-1 dark:bg-[#1E1D1A]' : 'bg-muted/30'
+                        )}
                       >
                         <img
                           src={toPrivateThumbUrl(ref.url)}
                           alt={ref.label}
                           loading="lazy"
                           decoding="async"
-                          className="h-full w-full object-cover object-top transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-105 motion-reduce:transform-none dark:brightness-[0.9] dark:contrast-[0.97]"
+                          className={cn(
+                            'h-full w-full transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-105 motion-reduce:transform-none dark:brightness-[0.9] dark:contrast-[0.97]',
+                            ref.isSheet ? 'object-contain' : 'object-cover object-top'
+                          )}
                         />
                         <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 via-black/45 to-transparent px-1.5 pt-3 pb-1 text-center text-xs font-medium text-white">
                           {ref.label.split(/[：·]/)[0]?.trim() || ref.label}
@@ -986,236 +1035,261 @@ function WorkDetailDialogInner({
                 )}
               </div>
 
-              {item.snapshot?.recipe && !isKitJob && !isLocalEditJob && !existingSvgUrl && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      onApplyRecipe(item)
-                      onOpenChange(false)
-                    }}
-                    className="h-8 flex-1 rounded-xl text-xs font-semibold"
-                  >
-                    <RotateCcwIcon className="size-3.5" />
-                    <span>{isPromptMode ? '套用参数' : '套用参考'}</span>
-                  </Button>
-                  {!isRunningJob && onRegenerate && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => setConfirmRegenOpen(true)}
-                      className="ks-keycap h-8 flex-1 rounded-xl border-0 skin-accent-btn text-xs font-bold"
-                    >
-                      <SparklesIcon className="size-3.5" />
-                      <span>
-                        {effectiveRegenCost > 0
-                          ? `重新生成 · ${effectiveRegenCost} 积分`
-                          : '重新生成'}
-                      </span>
-                    </Button>
-                  )}
-                </div>
-              )}
+              {(() => {
+                const showRegenRow = Boolean(
+                  item.snapshot?.recipe && !isKitJob && !isLocalEditJob && !existingSvgUrl
+                )
+                const hasPrimaryRegenBtn = Boolean(showRegenRow && !isRunningJob && onRegenerate)
+                const showPanoramaBtn = Boolean(
+                  item.status === 'succeeded' &&
+                    item.imageUrl &&
+                    item.snapshot?.sourceKind === 'panorama'
+                )
+                return (
+                  <>
+                    {showRegenRow && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            onApplyRecipe(item)
+                            onOpenChange(false)
+                          }}
+                          className="h-8 flex-1 rounded-xl text-xs font-semibold"
+                        >
+                          <RotateCcwIcon className="size-3.5" />
+                          <span>{isPromptMode ? '套用参数' : '套用参考'}</span>
+                        </Button>
+                        {!isRunningJob && onRegenerate && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => setConfirmRegenOpen(true)}
+                            className="ks-keycap h-8 flex-1 rounded-xl border-0 skin-accent-btn text-xs font-bold"
+                          >
+                            <SparklesIcon className="size-3.5" />
+                            <span>
+                              {effectiveRegenCost > 0
+                                ? `重新生成 · ${effectiveRegenCost} 积分`
+                                : '重新生成'}
+                            </span>
+                          </Button>
+                        )}
+                      </div>
+                    )}
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {existingSvgUrl && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => setSvgEditorOpen(true)}
-                    className="ks-keycap h-8 flex-1 rounded-xl border-0 skin-accent-btn text-xs font-bold"
-                  >
-                    <FileCode2Icon className="size-3.5" />
-                    <span>编辑活字 SVG</span>
-                  </Button>
-                )}
-                {item.status === 'succeeded' &&
-                  item.imageUrl &&
-                  item.snapshot?.sourceKind === 'panorama' && (
-                    <Button
-                      asChild
-                      size="sm"
-                      className="ks-keycap h-8 flex-1 rounded-xl border-0 skin-accent-btn text-xs font-bold"
-                    >
-                      <Link
-                        to="/panorama"
-                        search={{ source: item.imageUrl }}
-                        onClick={() => onOpenChange(false)}
-                      >
-                        <CompassIcon className="size-3.5" />
-                        <span>进入全景片场</span>
-                      </Link>
-                    </Button>
-                  )}
-                {item.status === 'succeeded' && item.imageUrl && onInpaint && !existingSvgUrl && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      onOpenChange(false)
-                      onInpaint(item)
-                    }}
-                    className="h-8 flex-1 rounded-xl border-[#D9381E]/35 text-xs font-semibold text-[#D9381E] hover:bg-[#D9381E]/10 dark:text-[#FF7A63]"
-                  >
-                    <Paintbrush2Icon className="size-3.5" />
-                    <span>局部重绘</span>
-                  </Button>
-                )}
-                {item.status === 'succeeded' && item.imageUrl && onShareToGallery && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onShareToGallery(item)}
-                    className="h-8 flex-1 rounded-xl border-[#E5A918]/45 bg-[#E5A918]/8 text-xs font-semibold text-foreground hover:bg-[#E5A918]/15"
-                  >
-                    <Share2Icon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                    <span>投稿画廊</span>
-                  </Button>
-                )}
-                {item.status === 'succeeded' && item.imageUrl && onUseAsExtraRef && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      onUseAsExtraRef(item)
-                      onOpenChange(false)
-                    }}
-                    className="h-8 flex-1 rounded-xl text-xs font-semibold"
-                  >
-                    <ImagePlusIcon className="size-3.5 text-[#116E65] dark:text-[#4FD1C5]" />
-                    <span>设为参考</span>
-                  </Button>
-                )}
-                {item.status === 'succeeded' && item.imageUrl && (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
+                    {existingSvgUrl && (
                       <Button
                         type="button"
-                        variant="outline"
+                        variant={hasPrimaryRegenBtn ? 'outline' : 'default'}
                         size="sm"
-                        aria-label="更多操作"
-                        title="更多操作"
-                        className="h-8 cursor-pointer rounded-xl px-2.5 text-xs"
+                        onClick={() => setSvgEditorOpen(true)}
+                        className={cn(
+                          'h-8 w-full rounded-xl text-xs font-bold',
+                          !hasPrimaryRegenBtn && 'ks-keycap border-0 skin-accent-btn'
+                        )}
                       >
-                        <MoreHorizontalIcon className="size-3.5" />
+                        <FileCode2Icon className="size-3.5" />
+                        <span>编辑活字排版</span>
                       </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" sideOffset={8} className="w-44 rounded-2xl p-1.5">
-                      {canUpscale4k && (
-                        <DropdownMenuItem
-                          disabled={upscaling}
-                          onSelect={() => setConfirmUpscaleOpen(true)}
-                          className="cursor-pointer rounded-xl text-xs font-medium"
-                        >
-                          <Maximize2Icon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
-                          <span>超分到 4K</span>
-                        </DropdownMenuItem>
-                      )}
-                      {cutoutTarget && (
-                        <DropdownMenuItem
-                          disabled={cuttingOut}
-                          onSelect={() => setConfirmCutoutOpen(true)}
-                          className="cursor-pointer rounded-xl text-xs font-medium"
-                        >
-                          <ScissorsIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
-                          <span>透明抠图</span>
-                        </DropdownMenuItem>
-                      )}
-                      {translateTarget && (
-                        <DropdownMenuItem
-                          disabled={translating}
-                          onSelect={() => setConfirmTranslateOpen(true)}
-                          className="cursor-pointer rounded-xl text-xs font-medium"
-                        >
-                          <LanguagesIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                          <span>图内翻译</span>
-                        </DropdownMenuItem>
-                      )}
-                      {svgAvailable && !existingSvgUrl && (
-                        <DropdownMenuItem
-                          onSelect={() => setSvgEditorOpen(true)}
-                          className="cursor-pointer rounded-xl text-xs font-medium"
-                        >
-                          <FileCode2Icon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                          <span>活字 SVG</span>
-                        </DropdownMenuItem>
-                      )}
-                      {(canUpscale4k || cutoutTarget || translateTarget || (svgAvailable && !existingSvgUrl)) && (
-                        <DropdownMenuSeparator />
-                      )}
-                      <DropdownMenuItem
-                        onSelect={() => setSaveCharOpen(true)}
-                        className="cursor-pointer rounded-xl text-xs font-medium"
+                    )}
+
+                    {showPanoramaBtn && (
+                      <Button
+                        asChild
+                        variant={hasPrimaryRegenBtn || existingSvgUrl ? 'outline' : 'default'}
+                        size="sm"
+                        className={cn(
+                          'h-8 w-full rounded-xl text-xs font-bold',
+                          !hasPrimaryRegenBtn && !existingSvgUrl && 'ks-keycap border-0 skin-accent-btn'
+                        )}
                       >
-                        <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                        <span>存入演员卡</span>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
                         <Link
-                          to="/character-sheet"
+                          to="/panorama"
                           search={{ source: item.imageUrl }}
                           onClick={() => onOpenChange(false)}
-                          className="flex items-center gap-2"
                         >
-                          <UsersIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
-                          <span>角色设定</span>
+                          <CompassIcon className="size-3.5" />
+                          <span>进入全景片场</span>
                         </Link>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
-                        <Link
-                          to="/group-shot"
-                          search={{ source: item.imageUrl }}
-                          onClick={() => onOpenChange(false)}
-                          className="flex items-center gap-2"
+                      </Button>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {item.status === 'succeeded' && item.imageUrl && onInpaint && !existingSvgUrl && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            onOpenChange(false)
+                            onInpaint(item)
+                          }}
+                          className="h-8 rounded-xl border-[#D9381E]/35 px-2.5 text-xs font-semibold text-[#D9381E] hover:bg-[#D9381E]/10 dark:text-[#FF7A63]"
                         >
-                          <UsersRoundIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
-                          <span>多人合影</span>
-                        </Link>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
-                        <Link
-                          to="/stickers"
-                          search={{ source: item.imageUrl }}
-                          onClick={() => onOpenChange(false)}
-                          className="flex items-center gap-2"
+                          <Paintbrush2Icon className="size-3.5" />
+                          <span>图片精修</span>
+                        </Button>
+                      )}
+                      {item.status === 'succeeded' && item.imageUrl && onShareToGallery && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => onShareToGallery(item)}
+                          className="h-8 rounded-xl border-[#E5A918]/45 bg-[#E5A918]/8 px-2.5 text-xs font-semibold text-foreground hover:bg-[#E5A918]/15"
                         >
-                          <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                          <span>表情包</span>
-                        </Link>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
-                        <Link
-                          to="/extract"
-                          search={{ source: item.imageUrl }}
-                          onClick={() => onOpenChange(false)}
-                          className="flex items-center gap-2"
+                          <Share2Icon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                          <span>投稿画廊</span>
+                        </Button>
+                      )}
+                      {item.status === 'succeeded' && item.imageUrl && onUseAsExtraRef && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            onUseAsExtraRef(item)
+                            onOpenChange(false)
+                          }}
+                          className="h-8 rounded-xl px-2.5 text-xs font-semibold"
                         >
-                          <ScissorsIcon className="size-3.5 text-muted-foreground" />
-                          <span>逆向拆图</span>
-                        </Link>
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                )}
-                {item.status !== 'processing' && item.status !== 'queued' && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onDelete(item)}
-                    aria-label="删除此作品"
-                    title="删除此作品"
-                    className="h-8 rounded-xl border-border px-2.5 text-xs text-destructive hover:border-destructive/40 hover:bg-destructive/10"
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                )}
-              </div>
+                          <ImagePlusIcon className="size-3.5 text-[#116E65] dark:text-[#4FD1C5]" />
+                          <span>设为参考</span>
+                        </Button>
+                      )}
+                      <div className="ml-auto flex items-center gap-1.5">
+                        {item.status === 'succeeded' && item.imageUrl && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                aria-label="更多操作"
+                                title="更多操作"
+                                className="h-8 cursor-pointer rounded-xl px-2.5 text-xs"
+                              >
+                                <MoreHorizontalIcon className="size-3.5" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" sideOffset={8} className="w-44 rounded-2xl p-1.5">
+                              {canUpscale && (
+                                <DropdownMenuItem
+                                  disabled={upscaling}
+                                  onSelect={() => setConfirmUpscaleOpen(true)}
+                                  className="cursor-pointer rounded-xl text-xs font-medium"
+                                >
+                                  <Maximize2Icon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
+                                  <span>高清超分</span>
+                                </DropdownMenuItem>
+                              )}
+                              {cutoutTarget && (
+                                <DropdownMenuItem
+                                  disabled={cuttingOut}
+                                  onSelect={() => setConfirmCutoutOpen(true)}
+                                  className="cursor-pointer rounded-xl text-xs font-medium"
+                                >
+                                  <ScissorsIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                                  <span>透明抠图</span>
+                                </DropdownMenuItem>
+                              )}
+                              {translateTarget && (
+                                <DropdownMenuItem
+                                  disabled={translating}
+                                  onSelect={() => setConfirmTranslateOpen(true)}
+                                  className="cursor-pointer rounded-xl text-xs font-medium"
+                                >
+                                  <LanguagesIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                                  <span>图内翻译</span>
+                                </DropdownMenuItem>
+                              )}
+                              {svgAvailable && !existingSvgUrl && (
+                                <DropdownMenuItem
+                                  onSelect={() => setSvgEditorOpen(true)}
+                                  className="cursor-pointer rounded-xl text-xs font-medium"
+                                >
+                                  <FileCode2Icon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                                  <span>活字排版</span>
+                                </DropdownMenuItem>
+                              )}
+                              {(canUpscale || cutoutTarget || translateTarget || (svgAvailable && !existingSvgUrl)) && (
+                                <DropdownMenuSeparator />
+                              )}
+                              <DropdownMenuItem
+                                onSelect={() => setSaveCharOpen(true)}
+                                className="cursor-pointer rounded-xl text-xs font-medium"
+                              >
+                                <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                                <span>存为演员卡</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                                <Link
+                                  to="/character-sheet"
+                                  search={{ source: item.imageUrl }}
+                                  onClick={() => onOpenChange(false)}
+                                  className="flex items-center gap-2"
+                                >
+                                  <UsersIcon className="size-3.5 text-[#19857B] dark:text-[#4FD1C5]" />
+                                  <span>角色设定</span>
+                                </Link>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                                <Link
+                                  to="/group-shot"
+                                  search={{ source: item.imageUrl }}
+                                  onClick={() => onOpenChange(false)}
+                                  className="flex items-center gap-2"
+                                >
+                                  <UsersRoundIcon className="size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
+                                  <span>多人合影</span>
+                                </Link>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                                <Link
+                                  to="/stickers"
+                                  search={{ source: item.imageUrl }}
+                                  onClick={() => onOpenChange(false)}
+                                  className="flex items-center gap-2"
+                                >
+                                  <SmileIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
+                                  <span>表情包</span>
+                                </Link>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem asChild className="cursor-pointer rounded-xl text-xs font-medium">
+                                <Link
+                                  to="/extract"
+                                  search={{ source: item.imageUrl }}
+                                  onClick={() => onOpenChange(false)}
+                                  className="flex items-center gap-2"
+                                >
+                                  <ScissorsIcon className="size-3.5 text-muted-foreground" />
+                                  <span>逆向拆图</span>
+                                </Link>
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
+                        {item.status !== 'processing' && item.status !== 'queued' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => onDelete(item)}
+                            aria-label="删除此作品"
+                            title="删除此作品"
+                            className="h-8 rounded-xl border-border px-2.5 text-xs text-destructive hover:border-destructive/40 hover:bg-destructive/10"
+                          >
+                            <Trash2Icon className="size-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )
+              })()}
             </div>
           </div>
         </div>
@@ -1256,11 +1330,13 @@ function WorkDetailDialogInner({
       <AlertDialog open={confirmUpscaleOpen} onOpenChange={setConfirmUpscaleOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认超分放大到 4K？</AlertDialogTitle>
+            <AlertDialogTitle>
+              确认高清超分到 {upscaleTarget?.resolution ?? '4K'}？
+            </AlertDialogTitle>
             <AlertDialogDescription className="text-xs leading-relaxed">
-              在不改变原构图与人物特征的前提下增强细节并输出 4K 高清图
-              {upscale4kTarget && upscale4kTarget.creditCost > 0
-                ? `，本次消耗 ${upscale4kTarget.creditCost} 积分`
+              在不改变原构图与人物特征的前提下增强细节并输出 {upscaleTarget?.resolution ?? '4K'} 高清图
+              {upscaleTarget && upscaleTarget.creditCost > 0
+                ? `，本次消耗 ${upscaleTarget.creditCost} 积分`
                 : ''}
               （失败自动全额退还积分）。
             </AlertDialogDescription>
@@ -1269,11 +1345,11 @@ function WorkDetailDialogInner({
             <AlertDialogCancel>取消</AlertDialogCancel>
             <AlertDialogAction
               className="skin-accent-btn border-0"
-              onClick={() => void handleConfirmUpscale4k()}
+              onClick={() => void handleConfirmUpscale()}
             >
-              确认超分到 4K
-              {upscale4kTarget && upscale4kTarget.creditCost > 0
-                ? ` · ${upscale4kTarget.creditCost} 积分`
+              确认高清超分
+              {upscaleTarget && upscaleTarget.creditCost > 0
+                ? ` · ${upscaleTarget.creditCost} 积分`
                 : ''}
             </AlertDialogAction>
           </AlertDialogFooter>

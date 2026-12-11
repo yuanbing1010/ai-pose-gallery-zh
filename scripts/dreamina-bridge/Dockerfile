@@ -30,11 +30,17 @@ RUN apt-get update \
       procps \
  && rm -rf /var/lib/apt/lists/*
 
+ARG DREAMINA_CANVAS_VERSION=1_0_0_42
+RUN node -e "const fs=require('fs');const arch=process.arch==='arm64'?'arm64':'amd64';const url='https://dreamina.capcut.com/canvas-cli/install/${DREAMINA_CANVAS_VERSION}/dreamina-canvas_linux_'+arch;fetch(url).then(async r=>{if(!r.ok)throw new Error('HTTP '+r.status);fs.writeFileSync('/usr/local/bin/dreamina-canvas',Buffer.from(await r.arrayBuffer()));fs.chmodSync('/usr/local/bin/dreamina-canvas',0o755);}).catch(e=>{console.error(e);process.exit(1);})"
+
 ENV DREAMINA_CHROME_BIN=/usr/bin/chromium \
     DREAMINA_BRIDGE_HOST=0.0.0.0 \
     DREAMINA_BRIDGE_PORT=8790 \
     DREAMINA_PROFILE_DIR=/data/profile \
     DREAMINA_DOWNLOAD_DIR=/data/downloads \
+    DREAMINA_CLI_BIN=/usr/local/bin/dreamina-canvas \
+    DREAMINA_CLI_HOME=/data/cli-home \
+    DREAMINA_CLI_STATE_DIR=/data/cli-state \
     DREAMINA_WINDOW_TITLE=Dreamina
 
 WORKDIR /app

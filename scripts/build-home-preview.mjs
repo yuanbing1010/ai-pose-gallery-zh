@@ -11,12 +11,12 @@ function readJson(file, fallback = []) {
   return JSON.parse(readFileSync(full, 'utf8'))
 }
 
-const giaPoses = readJson('pose-zh.json', [])
+const giaPoses = readJson('pose-zh.json', []).filter((p) => !p?.nsfw)
 const allPoses = [...giaPoses]
 
 const groupKeys = new Set(allPoses.map((item) => `${item.体系}|${item.姿势编号 || item.id}`))
 
-// 仅从原始姿势库（含深度图）中抽取 18 个多体系代表标本，供首页「换标本」瞬时切换
+// 仅从原始姿势库（含深度图、且为 SFW）中抽取 18 个多体系代表标本，供首页「换标本」瞬时切换
 const depthCapable = giaPoses.filter((p) => !p.source && p.缩略图)
 const preferredFront = depthCapable.filter((p) => p.角度 === '正面')
 const pool = preferredFront.length >= 18 ? preferredFront : depthCapable
@@ -35,7 +35,7 @@ const costumeFiles = [
 let costumesCount = 0
 let sampleCostume = null
 for (const file of costumeFiles) {
-  const list = readJson(file, [])
+  const list = readJson(file, []).filter((item) => !item?.nsfw)
   if (Array.isArray(list)) {
     costumesCount += list.length
     if (!sampleCostume && list.length > 0) {

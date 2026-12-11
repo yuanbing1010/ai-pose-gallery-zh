@@ -220,7 +220,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
       label: '随机抽取参考素材',
       subtitle: '随机挑选姿势、服装与人像参考',
       keywords: 'random 随机 抽卡 盲盒 参考 素材',
-      icon: <DicesIcon className="size-4 text-[#E5A918]" />,
+      icon: <DicesIcon className="size-4 text-[#855B00] dark:text-[#E5A918]" />,
       onSelect: () => void handleRandomRecipe(),
     })
 
@@ -256,7 +256,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
         label: '积分兑换',
         subtitle: '输入兑换码为当前账号充值创作积分',
         keywords: 'redeem code credits 卡密 兑换 兑换码 充值 积分',
-        icon: <CoinsIcon className="size-4 text-[#E5A918]" />,
+        icon: <CoinsIcon className="size-4 text-[#855B00] dark:text-[#E5A918]" />,
         onSelect: () => closeAndRun(() => openAccountModal('redeem')),
       })
     } else {
@@ -264,7 +264,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
         id: 'action:login',
         group: 'action',
         label: allowRegistration ? '登录 / 注册' : '登录',
-        subtitle: '登录后解锁云端 AI 合成与跨设备作品存档',
+        subtitle: '登录后解锁云端 AI 创作与跨设备作品存档',
         keywords: 'login register auth 登录 注册 账号',
         icon: <LogInIcon className="size-4" />,
         onSelect: () => closeAndRun(() => openAuthModal('login')),
@@ -385,7 +385,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
             thumbUrl: referenceImageUrl(p.缩略图),
             picked,
             badge: picked ? '已选入' : '选用参考',
-            icon: <UserRoundIcon className="size-4 text-[#E5A918]" />,
+            icon: <UserRoundIcon className="size-4 text-[#855B00] dark:text-[#E5A918]" />,
             onSelect: () => {
               togglePortrait(p)
               setOpen(false)
@@ -672,7 +672,7 @@ export function CommandPalette({ defaultOpen = false }: { defaultOpen?: boolean 
         {/* 在图库查看全部（置于 listbox 之外保证 ARIA 语义合法；灵感画廊已置顶在列表首项不重复） */}
         {trimmedQuery.length >= 1 && galleryExploreSections.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 border-t border-border/75 bg-secondary/30 px-4 py-2 text-xs">
-            <span className="text-muted-foreground">在图库查看全部：</span>
+            <span className="text-muted-foreground">在素材库查看全部：</span>
             {galleryExploreSections.map((section) => {
               const to =
                 section.group === 'pose'

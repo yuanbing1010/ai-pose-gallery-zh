@@ -68,7 +68,7 @@ export function InfiniteScrollSentinel({
           onClick={onLoadMore}
           className="ks-paper-keycap inline-flex h-10 cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-6 text-xs font-medium text-foreground transition-[transform,scale,translate,background-color] duration-150 hover:bg-muted active:scale-[0.98]"
         >
-          <SparklesIcon className="size-3.5 text-[#E5A918]" />
+          <SparklesIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
           <span>
             加载更多（剩余 {(total - shown).toLocaleString('zh-CN')} {unitLabel}）
           </span>

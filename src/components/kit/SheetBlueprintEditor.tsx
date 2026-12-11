@@ -464,6 +464,11 @@ export function SheetBlueprintEditor({
     const meta = dragMetaRef.current
     if (!meta) return
     e.stopPropagation()
+    if (dragMoveRafRef.current !== null) {
+      cancelAnimationFrame(dragMoveRafRef.current)
+      dragMoveRafRef.current = null
+    }
+    pendingDragClientRef.current = null
     dragMetaRef.current = null
     setDraggingMove(null)
   }
@@ -620,7 +625,7 @@ export function SheetBlueprintEditor({
           const renderRect = isBeingDragged ? draggingMove.floating : block
           const isMain = block.id === 'main-views'
           const addonSpec = !isMain ? SHEET_ADDONS.find((a) => a.id === block.id) : null
-          const accent = isMain ? '#C87D20' : addonSpec?.accentHex || '#19857B'
+          const accent = isMain ? '#E5A918' : addonSpec?.accentHex || '#19857B'
           const title = isMain
             ? resolvedLayoutLabel
             : addonLabelMap?.[block.id as SheetAddonId] || addonSpec?.label || block.id
@@ -649,7 +654,7 @@ export function SheetBlueprintEditor({
                 width: `${renderRect.w}%`,
                 height: `${renderRect.h}%`,
                 borderColor: isOvercrowded
-                  ? '#D97706'
+                  ? '#855B00'
                   : isBeingDragged || isFocused
                     ? accent
                     : `${accent}70`,

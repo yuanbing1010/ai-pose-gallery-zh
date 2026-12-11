@@ -14,7 +14,7 @@ import {
   Undo2Icon,
   XIcon,
 } from 'lucide-react'
-import { posesQuery } from '@/api/gallery'
+import { allPosesQuery } from '@/api/gallery'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -182,7 +182,7 @@ export function AdminSanitizeTab({
   const [selectedPoseKey, setSelectedPoseKey] = useState<string | null>(null)
   const [auditQuickTerm, setAuditQuickTerm] = useState('')
 
-  const posesState = useQuery({ ...posesQuery, enabled: subView === 'audit' })
+  const posesState = useQuery({ ...allPosesQuery, enabled: subView === 'audit' })
 
   const loadData = useCallback(async () => {
     onLoadingChange(true)

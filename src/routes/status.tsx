@@ -14,6 +14,7 @@ import {
   RefreshCwIcon,
 } from 'lucide-react'
 import { SegmentedTabs } from '@/components/common/SegmentedTabs'
+import { EditorialTextEffect } from '@/components/motion/SignatureBlocks'
 import { Button } from '@/components/ui/button'
 import { fetchPublicStatusApi } from '@/lib/apiClient'
 import { cn } from '@/lib/utils'
@@ -408,7 +409,7 @@ function PublicStatusPage() {
               )}
             </div>
             <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
-              服务状态
+              <EditorialTextEffect text="服务状态" stagger={0.04} />
             </h1>
             <p className="text-xs text-muted-foreground sm:text-sm">
               实时公开生图任务成功率、平均出图耗时与当前队列负载，服务波动一目了然。
@@ -429,7 +430,7 @@ function PublicStatusPage() {
               size="sm"
               disabled={loading}
               onClick={() => void statusQuery.refetch()}
-              className="h-8.5 rounded-full px-3 text-xs"
+              className="h-9.5 rounded-full px-3 text-xs"
             >
               <RefreshCwIcon className={cn('size-3.5', loading && 'animate-spin')} />
               <span>刷新</span>
@@ -438,10 +439,10 @@ function PublicStatusPage() {
               asChild
               variant="outline"
               size="sm"
-              className="h-8.5 rounded-full border-border/85 bg-card px-4 text-xs font-semibold text-foreground hover:bg-secondary/80"
+              className="h-9.5 rounded-full border-border/85 bg-card px-4 text-xs font-semibold text-foreground hover:bg-secondary/80"
             >
               <Link to="/studio">
-                <span>开始创作</span>
+                <span>去创作台</span>
                 <ArrowUpRightIcon className="size-3.5" />
               </Link>
             </Button>
@@ -549,7 +550,7 @@ function PublicStatusPage() {
       <section className="rounded-[22px] border border-border/85 bg-card p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <ActivityIcon className="size-4 text-[#E5A918]" />
+            <ActivityIcon className="size-4 text-[#855B00] dark:text-[#F5C443]" />
             <h2 className="text-sm font-extrabold text-foreground">核心趋势</h2>
           </div>
           <SegmentedTabs
@@ -566,7 +567,7 @@ function PublicStatusPage() {
 
         {loading && !data ? (
           <div className="flex h-[220px] items-center justify-center gap-2 text-xs text-muted-foreground">
-            <LoaderCircleIcon className="size-4 animate-spin text-[#E5A918]" />
+            <LoaderCircleIcon className="size-4 animate-spin text-[#855B00] dark:text-[#F5C443]" />
             <span>正在聚合服务趋势数据…</span>
           </div>
         ) : data ? (
@@ -589,7 +590,7 @@ function PublicStatusPage() {
       <section className="rounded-[22px] border border-border/85 bg-card p-5">
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <MegaphoneIcon className="size-4 text-[#E5A918]" />
+            <MegaphoneIcon className="size-4 text-[#855B00] dark:text-[#F5C443]" />
             <h2 className="text-sm font-extrabold text-foreground">近期服务公告</h2>
           </div>
           <span className="text-xs text-muted-foreground">

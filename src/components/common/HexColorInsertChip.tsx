@@ -1,4 +1,9 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import {
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import { PipetteIcon, PlusIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -125,6 +130,8 @@ export function HexColorInsertChip({
   }
 
   const handleSvPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    e.currentTarget.focus()
     e.currentTarget.setPointerCapture(e.pointerId)
     updateSvFromPointer(e.clientX, e.clientY)
   }
@@ -134,7 +141,30 @@ export function HexColorInsertChip({
     updateSvFromPointer(e.clientX, e.clientY)
   }
 
+  const handleSvKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 0.1 : 0.02
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault()
+      setCustomDraft(null)
+      setHsv((prev) => ({ ...prev, s: Math.max(0, prev.s - step) }))
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      setCustomDraft(null)
+      setHsv((prev) => ({ ...prev, s: Math.min(1, prev.s + step) }))
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setCustomDraft(null)
+      setHsv((prev) => ({ ...prev, v: Math.min(1, prev.v + step) }))
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setCustomDraft(null)
+      setHsv((prev) => ({ ...prev, v: Math.max(0, prev.v - step) }))
+    }
+  }
+
   const handleHuePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    e.currentTarget.focus()
     e.currentTarget.setPointerCapture(e.pointerId)
     updateHueFromPointer(e.clientX)
   }
@@ -142,6 +172,27 @@ export function HexColorInsertChip({
   const handleHuePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
     updateHueFromPointer(e.clientX)
+  }
+
+  const handleHueKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 15 : 3
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      setCustomDraft(null)
+      setHsv((prev) => ({ ...prev, h: Math.max(0, prev.h - step) }))
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      setCustomDraft(null)
+      setHsv((prev) => ({ ...prev, h: Math.min(359, prev.h + step) }))
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      setCustomDraft(null)
+      setHsv((prev) => ({ ...prev, h: 0 }))
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      setCustomDraft(null)
+      setHsv((prev) => ({ ...prev, h: 359 }))
+    }
   }
 
   const handleEyeDropper = async () => {
@@ -160,8 +211,9 @@ export function HexColorInsertChip({
   }
 
   const applyDraft = (raw: string) => {
-    setCustomDraft(raw)
-    const normalized = raw.trim().startsWith('#') ? raw.trim() : `#${raw.trim()}`
+    const trimmed = raw.trim()
+    setCustomDraft(trimmed)
+    const normalized = trimmed.startsWith('#') ? trimmed : `#${trimmed}`
     if (/^#[0-9a-fA-F]{6}$/.test(normalized)) {
       setHsv(hexToHsv(normalized.toUpperCase()))
     }
@@ -198,12 +250,20 @@ export function HexColorInsertChip({
           <span className="font-mono text-muted-foreground">{hex}</span>
         </div>
 
-        {/* 二维饱和度 × 明度色盘：拖动可选任意颜色 */}
+        {/* 二维饱和度 × 明度色盘：拖动或方向键微调可选任意颜色 */}
         <div
           ref={svPanelRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="饱和度与明度色盘"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(hsv.s * 100)}
+          aria-valuetext={`饱和度 ${Math.round(hsv.s * 100)}%，明度 ${Math.round(hsv.v * 100)}%，${hex}`}
           onPointerDown={handleSvPointerDown}
           onPointerMove={handleSvPointerMove}
-          className="relative h-32 w-full cursor-crosshair touch-none overflow-hidden rounded-xl border border-black/10 select-none dark:border-white/15"
+          onKeyDown={handleSvKeyDown}
+          className="relative h-32 w-full cursor-crosshair touch-none overflow-hidden rounded-xl border border-black/10 select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:border-white/15"
           style={{
             backgroundColor: pureHueHex,
             backgroundImage:
@@ -221,17 +281,28 @@ export function HexColorInsertChip({
           />
         </div>
 
-        {/* 彩虹色相滑条 */}
+        {/* 彩虹色相滑条（扩大纵向点击热区至 28px） */}
         <div
           ref={hueBarRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="色相调节"
+          aria-valuemin={0}
+          aria-valuemax={359}
+          aria-valuenow={Math.round(hsv.h)}
+          aria-valuetext={`色相 ${Math.round(hsv.h)}°，${hex}`}
           onPointerDown={handleHuePointerDown}
           onPointerMove={handleHuePointerMove}
-          className="relative h-3.5 w-full cursor-ew-resize touch-none rounded-full border border-black/10 select-none dark:border-white/15"
-          style={{
-            background:
-              'linear-gradient(to right, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%)',
-          }}
+          onKeyDown={handleHueKeyDown}
+          className="relative flex h-7 w-full cursor-ew-resize touch-none items-center rounded-full select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
+          <div
+            className="h-3.5 w-full rounded-full border border-black/10 dark:border-white/15"
+            style={{
+              background:
+                'linear-gradient(to right, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%)',
+            }}
+          />
           <span
             aria-hidden="true"
             className="pointer-events-none absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_1px_4px_rgba(0,0,0,0.4)]"
@@ -253,7 +324,14 @@ export function HexColorInsertChip({
             value={inputValue}
             onChange={(e) => applyDraft(e.target.value)}
             onBlur={() => setCustomDraft(null)}
-            maxLength={7}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter') return
+              e.preventDefault()
+              const trimmed = inputValue.trim()
+              const normalized = trimmed.startsWith('#') ? trimmed : `#${trimmed}`
+              commitHex(/^#[0-9a-fA-F]{6}$/.test(normalized) ? normalized : hex)
+            }}
+            maxLength={12}
             aria-label="输入十六进制色值"
             placeholder="#D9381E"
             className="h-8 flex-1 rounded-lg font-mono text-base uppercase sm:text-xs"
@@ -281,7 +359,7 @@ export function HexColorInsertChip({
               aria-label={`选择 ${swatch}`}
               title={swatch}
               className={cn(
-                'h-5 w-full cursor-pointer rounded-md border transition-transform hover:scale-105',
+                'h-7 w-full cursor-pointer rounded-md border transition-transform hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none motion-reduce:hover:scale-100',
                 hex === swatch
                   ? 'border-foreground ring-1 ring-foreground/40'
                   : 'border-black/15 dark:border-white/15'

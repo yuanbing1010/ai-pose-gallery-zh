@@ -527,6 +527,16 @@ export async function startGenerationStreamApi(
   throw new ApiError('连接提前断开，请在「我的作品」中确认生成结果或自动退还状态', 502)
 }
 
+/** 判断 SSE 异常是否属于可转后台轮询恢复的传输层中断（服务端显式终态错误 / 4xx / 已退款 / 主动取消均不误判为断网） */
+export function isRecoverableStreamDisconnect(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return false
+  if (err instanceof ApiError) {
+    if (err.refunded) return false
+    return err.status === 502 || err.status === 503 || err.status === 504
+  }
+  return true
+}
+
 // ---------------------------------------------------------------------------
 // 灵感画廊 API（公共画廊 / 个人画廊投稿 / 管理端审核与 X 推文导入）
 // ---------------------------------------------------------------------------
@@ -891,11 +901,12 @@ export interface DecomposedCanvasLayerDTO {
 async function requestJsonOrSse<T>(
   url: string,
   init?: RequestInit,
-  handlers?: { onStarted?: (info: { jobId: string }) => void }
+  handlers?: { onStarted?: (info: { jobId: string }) => void; signal?: AbortSignal }
 ): Promise<T> {
   const res = await fetch(url, {
     credentials: 'include',
     ...init,
+    signal: handlers?.signal ?? init?.signal,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       ...init?.headers,
@@ -961,7 +972,7 @@ async function requestJsonOrSse<T>(
     }
   }
 
-  if (streamErr) throw new ApiError(streamErr, 502)
+  if (streamErr) throw new ApiError(streamErr, 500)
   if (doneData !== null) return doneData
   throw new ApiError('连接提前断开，请稍后在「我的作品」中查看结果', 502)
 }
@@ -974,7 +985,7 @@ export function decomposeCanvasLayersApi(
     profileId?: string
     layerSpec?: string
   },
-  handlers?: { onStarted?: (info: { jobId: string }) => void }
+  handlers?: { onStarted?: (info: { jobId: string }) => void; signal?: AbortSignal }
 ): Promise<{
   jobId: string
   layers: DecomposedCanvasLayerDTO[]
@@ -1001,7 +1012,7 @@ export function generateLayeredSvgApi(
     provider?: 'gemini' | 'gpt'
     profileId?: string
   },
-  handlers?: { onStarted?: (info: { jobId: string }) => void }
+  handlers?: { onStarted?: (info: { jobId: string }) => void; signal?: AbortSignal }
 ): Promise<{
   jobId: string
   svgUrl: string

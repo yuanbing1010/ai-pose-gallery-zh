@@ -19,6 +19,7 @@ export interface PoseItem {
   source?: 'upload' | 'x-community'
   useDepth?: boolean
   r2Key?: string
+  nsfw?: boolean
   来源?: string
   来源地址?: string
   原帖地址?: string
@@ -67,6 +68,7 @@ export interface CostumeItem {
   描述?: string
   日文名称?: string
   敏感?: boolean
+  nsfw?: boolean
   id: string
   分类: string
   服装名称: string
@@ -1095,6 +1097,24 @@ export function getEffectiveProfileCreditCost(
     if (matched) return Math.max(0, Math.floor(matched.creditCost))
   }
   return Math.max(0, Math.floor(enabledList[0]?.creditCost ?? profile.creditCost))
+}
+
+/** 拆分图层由上游按多图层计费，统一按基础单图积分 2 倍核算（管理员免扣） */
+export function getLayerDecomposeCreditCost(
+  baseCreditCost: number,
+  userRole?: string | null
+): number {
+  if (userRole === 'admin') return 0
+  return Math.max(1, Math.floor(baseCreditCost) * 2)
+}
+
+/** 根据用户角色返回实际需扣除的积分（管理员统一免扣为 0） */
+export function getUserEffectiveCreditCost(
+  rawCreditCost: number,
+  userRole?: string | null
+): number {
+  if (userRole === 'admin') return 0
+  return Math.max(0, Math.floor(rawCreditCost))
 }
 
 export function getProfileCreditRange(profile: {
@@ -3104,6 +3124,7 @@ export interface PlatformConfig {
   firstCastRewardCredits?: number
   maintenanceMode?: boolean
   maintenanceMessage?: string
+  sfwMode?: boolean
   allowRegistration: boolean
   requireInviteCode?: boolean
   inviteCodeHint?: string
@@ -3142,6 +3163,7 @@ export const DEFAULT_PLATFORM_CONFIG: PlatformConfig = {
   firstCastRewardCredits: 50,
   maintenanceMode: false,
   maintenanceMessage: '',
+  sfwMode: true,
   allowRegistration: true,
   requireInviteCode: true,
   inviteCodeHint: '',
@@ -3458,6 +3480,7 @@ export interface PublicUser {
   role: UserRole
   creditBalance: number
   status: UserStatus
+  allowNsfw?: boolean
   createdAt: number
   lastLoginAt: number | null
 }
@@ -4601,6 +4624,7 @@ export interface GalleryItemDTO {
   likedByMe?: boolean
   bookmarkedByMe?: boolean
   isFeatured: boolean
+  isNsfw?: boolean
   reviewNote?: string
   reviewedAt?: number | null
   createdAt: number
@@ -4641,6 +4665,7 @@ export interface AdminGalleryStatsSummary {
   userRecipe: number
   costume: number
   pose: number
+  nsfw: number
 }
 
 export type GallerySyncSourcePlatform = 'x' | 'linux_do' | 'static_site'
@@ -4653,6 +4678,7 @@ export interface XSyncSourceDTO {
   sourceUrl: string
   parserRule: string
   autoPublish: boolean
+  defaultNsfw?: boolean
   enabled: boolean
   note: string
   lastTweetId?: string | null
@@ -4689,6 +4715,7 @@ export interface RawPostBundle {
   parserRule?: string
   autoPublish?: boolean
   isFeatured?: boolean
+  isNsfw?: boolean
 }
 
 export interface AiParsedGalleryWork {
@@ -4708,6 +4735,7 @@ export interface AiParsedGalleryWork {
   tags: string[]
   profileName?: string | null
   aspectRatio?: StudioAspectRatio
+  isNsfw?: boolean
 }
 
 export interface AiParsePostResult {
@@ -5176,13 +5204,23 @@ export function compileCastGroundedPrompt(
   const sortedForReplace = [...castRefs].sort((a, b) => b.name.length - a.name.length)
   for (const ref of sortedForReplace) {
     const escapedName = escapeRegExp(ref.name)
+    const tokenLabel = `"${ref.name}" (Reference Image ${ref.imageIndex})`
     if (ref.lookTitle) {
-      const escapedLook = escapeRegExp(ref.lookTitle)
-      const lookRe = new RegExp(`@${escapedName}/${escapedLook}`, 'g')
-      rewritten = rewritten.replace(lookRe, `"${ref.name}" (Reference Image ${ref.imageIndex})`)
+      const cleanLookSlug = ref.lookTitle.replace(/[\s@/\\，。！？、；：,.!?;:]+/g, '').slice(0, 18)
+      const lookVariants = Array.from(new Set([ref.lookTitle.trim(), cleanLookSlug].filter(Boolean)))
+      for (const variant of lookVariants) {
+        const lookRe = new RegExp(
+          `(^|[^A-Za-z0-9._-])@${escapedName}/${escapeRegExp(variant)}(?![A-Za-z0-9_-])`,
+          'g'
+        )
+        rewritten = rewritten.replace(lookRe, `$1${tokenLabel}`)
+      }
     }
-    const bareRe = new RegExp(`@${escapedName}(?=/[^\\s@，。！？、；：,.!?;:]+)?`, 'g')
-    rewritten = rewritten.replace(bareRe, `"${ref.name}" (Reference Image ${ref.imageIndex})`)
+    const bareRe = new RegExp(
+      `(^|[^A-Za-z0-9._-])@${escapedName}(?:/[^\\s@，。！？、；：,.!?;:()（）\\[\\]【】]+|(?![A-Za-z0-9_-]))`,
+      'g'
+    )
+    rewritten = rewritten.replace(bareRe, `$1${tokenLabel}`)
   }
 
   const lines = castRefs.map((ref) => {
@@ -5190,10 +5228,10 @@ export function compileCastGroundedPrompt(
       ? ` Key signature traits to preserve: ${ref.identityPrompt.trim()}.`
       : ''
     if (ref.anchorKind === 'sheet') {
-      return `- Reference Image ${ref.imageIndex} is the multi-view character turnaround reference sheet for character "${ref.name}". Extract ONLY this character's face, hairstyle, body proportions, and outfit identity to render ONE continuous character naturally integrated in the scene — NEVER reproduce the turnaround sheet grid, white studio background, split panels, callout boxes, text labels, or duplicate copies of "${ref.name}".${traitSuffix}`
+      return `- Reference Image ${ref.imageIndex} is the multi-view character turnaround reference sheet for character "${ref.name}". Extract ONLY this character's face, hairstyle, body proportions, and outfit identity to render ONE continuous character naturally integrated in the scene — NEVER reproduce the turnaround sheet grid, white studio background, split panels, callout boxes, text labels, or duplicate copies of "${ref.name}". Always adapt facial expression, gaze, and posture to the scene direction rather than copying the reference's default neutral pose or smile.${traitSuffix}`
     }
     const lookNote = ref.lookTitle ? ` (selected outfit/look: ${ref.lookTitle})` : ''
-    return `- Reference Image ${ref.imageIndex} is the appearance reference for character "${ref.name}"${lookNote}. Strictly preserve this character's facial features, hairstyle, and styling identity while seamlessly integrating them into the requested scene.${traitSuffix}`
+    return `- Reference Image ${ref.imageIndex} is the appearance reference for character "${ref.name}"${lookNote}. Strictly preserve this character's facial features, hairstyle, and styling identity while seamlessly integrating them into the requested scene. Always adapt facial expression, gaze, and body language to the scene direction rather than rigidly copying the reference image's default expression or smile.${traitSuffix}`
   })
 
   const castHeader = `[Cast Identity Grounding]\n${lines.join('\n')}`

@@ -327,7 +327,7 @@ export function ShowcaseNavbar() {
                           </span>
                         )}
                       </span>
-                      <span className="font-mono tabular-nums text-[#855B00] dark:text-[#E5A918]">
+                      <span className="font-mono tabular-nums text-[#855B00] dark:text-[#F5C443]">
                         {user.creditBalance.toLocaleString('zh-CN')} 积分
                       </span>
                     </button>
@@ -484,7 +484,7 @@ export function ShowcaseNavbar() {
                           )}
                         />
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold">{item.title}</div>
+                          <div className="text-[13px] font-semibold">{item.title}</div>
                           <div className="text-xs text-muted-foreground">{item.desc}</div>
                         </div>
                       </Link>
@@ -546,7 +546,7 @@ export function ShowcaseNavbar() {
                           )}
                         />
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold">{item.title}</div>
+                          <div className="text-[13px] font-semibold">{item.title}</div>
                           <div className="text-xs text-muted-foreground">{item.desc}</div>
                         </div>
                       </Link>
@@ -608,7 +608,7 @@ export function ShowcaseNavbar() {
                           )}
                         />
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold">{item.title}</div>
+                          <div className="text-[13px] font-semibold">{item.title}</div>
                           <div className="text-xs text-muted-foreground">{item.desc}</div>
                         </div>
                       </Link>
@@ -669,7 +669,7 @@ export function ShowcaseNavbar() {
               to="/admin"
               title="管理控制台"
               aria-label="管理控制台"
-              className="hidden size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-card/75 hover:text-foreground sm:inline-flex"
+              className="hidden size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-card/75 hover:text-foreground lg:inline-flex"
             >
               <TerminalSquareIcon className="size-4" />
             </Link>
@@ -705,7 +705,7 @@ export function ShowcaseNavbar() {
               <span className="hidden max-w-[78px] truncate font-semibold xl:inline">
                 {user.displayName}
               </span>
-              <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums text-[#855B00] dark:text-[#E5A918]">
+              <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums text-[#855B00] dark:text-[#F5C443]">
                 <CoinsIcon className="size-3.5" />
                 <span>{user.creditBalance.toLocaleString('zh-CN')}</span>
               </span>

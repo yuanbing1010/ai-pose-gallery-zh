@@ -112,7 +112,11 @@ export function AdminCommandPalette({
   }
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setQuery('')
+      setSelectedIndex(0)
+      return
+    }
     const raf = requestAnimationFrame(() => inputRef.current?.focus())
     return () => cancelAnimationFrame(raf)
   }, [open])
@@ -190,7 +194,7 @@ export function AdminCommandPalette({
       group: 'actions',
       code: 'A4',
       label: '返回用户前端',
-      hint: '前往 CASTDECK 面向用户的参考图库与合成台',
+      hint: '前往 CASTDECK 用户端首页',
       keywords: 'home frontend user 返回 前端 首页',
       icon: <ArrowLeftIcon className="size-3.5" />,
       onSelect: () => {
@@ -252,7 +256,7 @@ export function AdminCommandPalette({
       <DialogContent
         showCloseButton={false}
         overlayClassName="duration-0 data-open:animate-none data-closed:animate-none bg-black/45 supports-backdrop-filter:backdrop-blur-none"
-        className="top-[14%] max-w-[560px] translate-y-0 gap-0 overflow-hidden rounded-none border-2 border-zinc-950 bg-white p-0 text-zinc-950 shadow-2xl duration-0 data-open:animate-none data-closed:animate-none dark:border-zinc-100 dark:bg-zinc-950 dark:text-zinc-50"
+        className="top-[14%] w-[calc(100%-1.5rem)] max-w-[560px] translate-y-0 gap-0 overflow-hidden rounded-none border-2 border-zinc-950 bg-white p-0 text-zinc-950 shadow-2xl duration-0 data-open:animate-none data-closed:animate-none sm:max-w-[560px] dark:border-zinc-100 dark:bg-zinc-950 dark:text-zinc-50"
       >
         <DialogTitle className="sr-only">管理控制台快捷指令面板</DialogTitle>
 
@@ -285,7 +289,7 @@ export function AdminCommandPalette({
                 commands[safeIdx]?.onSelect()
               }
             }}
-            placeholder="输入模块编号 (00–11)、名称或运维指令…"
+            placeholder="输入模块编号 (00–13)、名称或运维指令…"
             className="w-full bg-transparent font-mono text-xs text-zinc-950 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-50"
           />
           {query && (
@@ -311,14 +315,14 @@ export function AdminCommandPalette({
         <div ref={listRef} className="max-h-[min(60dvh,420px)] overscroll-contain overflow-y-auto divide-y divide-zinc-200 dark:divide-zinc-800">
           {commands.length === 0 ? (
             <div className="py-12 text-center font-mono text-xs text-zinc-500">
-              NO MATCH // 未找到匹配模块或运维指令
+              未找到匹配模块或运维指令
             </div>
           ) : (
             <>
               {modulesList.length > 0 && (
                 <div>
-                  <div className="bg-zinc-50 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-zinc-500 uppercase dark:bg-zinc-900/70">
-                    MODULES // 管理分区 ({modulesList.length})
+                  <div className="bg-zinc-50 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-zinc-500 dark:bg-zinc-900/70">
+                    管理分区 ({modulesList.length})
                   </div>
                   <div className="divide-y divide-zinc-100 dark:divide-zinc-900">
                     {modulesList.map(({ cmd, idx }) => {
@@ -356,7 +360,7 @@ export function AdminCommandPalette({
                                     : 'border-zinc-300 text-zinc-500 dark:border-zinc-700'
                                 )}
                               >
-                                ACTIVE
+                                当前
                               </span>
                             )}
                             {focused && <CornerDownLeftIcon className="size-3.5" />}
@@ -370,8 +374,8 @@ export function AdminCommandPalette({
 
               {actionsList.length > 0 && (
                 <div>
-                  <div className="bg-zinc-50 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-zinc-500 uppercase dark:bg-zinc-900/70">
-                    ACTIONS // 快捷运维
+                  <div className="bg-zinc-50 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-zinc-500 dark:bg-zinc-900/70">
+                    快捷运维
                   </div>
                   <div className="divide-y divide-zinc-100 dark:divide-zinc-900">
                     {actionsList.map(({ cmd, idx }) => {

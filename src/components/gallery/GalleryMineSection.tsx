@@ -9,11 +9,11 @@ import {
   Share2Icon,
   Trash2Icon,
 } from 'lucide-react'
-import { motion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import { EmptyState } from '@/components/common/EmptyState'
 import { GalleryDensityControl } from '@/components/common/GalleryDensityControl'
 import { Button } from '@/components/ui/button'
-import { MOTION_EASE_OUT, prefersReducedMotionNow } from '@/lib/motionTokens'
+import { MOTION_EASE_OUT } from '@/lib/motionTokens'
 import { cn } from '@/lib/utils'
 import type { GalleryDesktopCols } from '@/lib/galleryDensity'
 import type { GalleryItemDTO, PublicUser } from '@/types/gallery'
@@ -90,6 +90,7 @@ export function GalleryMineSection({
   onLoadMoreSubmissions,
   onRequestAction,
 }: GalleryMineSectionProps) {
+  const prefersReduced = useReducedMotion()
   const [brokenUrls, setBrokenUrls] = useState<Record<string, boolean>>({})
 
   return (
@@ -116,10 +117,10 @@ export function GalleryMineSection({
       ) : (
         <motion.div
           key={activeTab}
-          initial={prefersReducedMotionNow() ? false : { opacity: 0, y: 6 }}
+          initial={prefersReduced ? false : { opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           transition={
-            prefersReducedMotionNow()
+            prefersReduced
               ? { duration: 0.12 }
               : { duration: 0.2, ease: MOTION_EASE_OUT }
           }
@@ -253,7 +254,7 @@ export function GalleryMineSection({
                   to="/works"
                   className="inline-flex h-8 items-center gap-1 rounded-full border border-border bg-secondary/45 px-4 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
                 >
-                  <span>去我的作品页投稿</span>
+                  <span>前往我的作品投稿</span>
                   <ArrowUpRightIcon className="size-3.5" />
                 </Link>
               }
@@ -265,7 +266,7 @@ export function GalleryMineSection({
                   to="/works"
                   className="inline-flex h-8 items-center gap-1 rounded-full border border-border bg-secondary/45 px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
                 >
-                  <span>去我的作品页投稿</span>
+                  <span>前往我的作品投稿</span>
                   <ArrowUpRightIcon className="size-3.5 text-muted-foreground" />
                 </Link>
               </div>
@@ -333,10 +334,16 @@ export function GalleryMineSection({
                           {item.status === 'rejected' && item.reviewNote && (
                             <p className="text-xs text-destructive">驳回：{item.reviewNote}</p>
                           )}
-                          <div className="flex items-center gap-3 text-xs text-muted-foreground tabular-nums">
-                            <span>赞 {item.likeCount}</span>
-                            <span>藏 {item.bookmarkCount}</span>
-                            <span>同款 {item.remixCount}</span>
+                          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                            <span>
+                              赞 <span className="font-mono tabular-nums">{item.likeCount}</span>
+                            </span>
+                            <span>
+                              藏 <span className="font-mono tabular-nums">{item.bookmarkCount}</span>
+                            </span>
+                            <span>
+                              同款 <span className="font-mono tabular-nums">{item.remixCount}</span>
+                            </span>
                           </div>
                         </div>
 

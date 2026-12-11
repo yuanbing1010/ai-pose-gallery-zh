@@ -70,6 +70,7 @@ export interface GalleryItemRow {
   comment_count: number
   remix_count: number
   is_featured: number
+  is_nsfw?: number | null
   review_note: string
   reviewed_by: string | null
   reviewed_at: number | null
@@ -86,6 +87,7 @@ export interface XSyncSourceRow {
   source_url?: string | null
   parser_rule?: string | null
   auto_publish: number
+  default_nsfw?: number | null
   enabled: number
   note: string
   last_tweet_id: string | null
@@ -167,6 +169,15 @@ export async function verifyGalleryIngestKey(env: Env, suppliedKey: string): Pro
     return true
   }
   return false
+}
+
+const NSFW_TEXT_PATTERN =
+  /(?:\b(?:nsfw|lingerie|bikini|swimsuit|panties|erotic|boudoir|topless|hentai|bdsm|bondage|upskirt|ahegao|nipple|naked|bunny\s*girl|playboy\s*bunny|garter\s*belt)\b|情趣|全裸|裸体|露点|乳头|内衣|文胸|内裤|吊带袜|丁字裤|比基尼|泳装|泳衣|兔女郎|私房|束缚|调教|情色|色情|肉欲|色孽)/i
+
+/** 基于标题、提示词与标签的明确 NSFW 关键词检测（供采集入库兜底，与历史迁移规则一致） */
+export function detectGalleryNsfwFromText(text: string | null | undefined): boolean {
+  if (!text) return false
+  return NSFW_TEXT_PATTERN.test(text)
 }
 
 export function normalizeGalleryAspectRatio(raw?: string | null): StudioAspectRatio {
@@ -470,6 +481,7 @@ export function mapGalleryItemRow(
     commentCount: Number(row.comment_count || 0),
     remixCount: Number(row.remix_count || 0),
     isFeatured: row.is_featured === 1,
+    isNsfw: row.is_nsfw === 1,
     ...(isAdmin || isOwner
       ? {
           reviewNote: row.review_note || '',
@@ -493,6 +505,7 @@ export function mapXSyncSourceRow(row: XSyncSourceRow): XSyncSourceDTO {
     sourceUrl: row.source_url || '',
     parserRule: row.parser_rule || '',
     autoPublish: row.auto_publish === 1,
+    defaultNsfw: row.default_nsfw === 1,
     enabled: row.enabled === 1,
     note: row.note || '',
     lastTweetId: row.last_tweet_id,

@@ -292,12 +292,37 @@ function ZoomSurface({
     if (points.length === 1) return { ...points[0], distance: 0 }
     return { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2, distance: Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y) }
   }
-  return <div className={cn('flex min-h-0 w-full flex-col gap-2 text-foreground', className)}>
-    <div className="flex shrink-0 flex-wrap items-center justify-center gap-2" aria-label="图片缩放与光学放大镜控制">
-      <Button type="button" variant="outline" className="min-h-11 min-w-11 text-foreground" aria-label="缩小图片" disabled={view.zoom <= 1} onClick={() => zoomAt(current.current.zoom / 1.25)}><MinusIcon className="size-4" /></Button>
-      <span className="min-w-16 text-center text-sm font-semibold text-foreground tabular-nums" aria-live="polite">{Math.round(view.zoom * 100)}%</span>
-      <Button type="button" variant="outline" className="min-h-11 min-w-11 text-foreground" aria-label="放大图片" disabled={view.zoom >= 8} onClick={() => zoomAt(current.current.zoom * 1.25)}><PlusIcon className="size-4" /></Button>
-      <Button type="button" variant="outline" className="min-h-11 text-foreground" onClick={reset}><RotateCcwIcon className="size-4" />适应窗口</Button>
+  return <div
+    className={cn('flex min-h-0 w-full flex-col gap-2 text-foreground', className)}
+    onKeyDown={(e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      if ((e.key === 'l' || e.key === 'L') && canUseLoupe) { e.preventDefault(); toggleLoupe(); return }
+      if (loupeActive && e.key === '[') { e.preventDefault(); setPowerWithTick(loupePowerRef.current - 0.5); return }
+      if (loupeActive && e.key === ']') { e.preventDefault(); setPowerWithTick(loupePowerRef.current + 0.5); return }
+      if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomAt(current.current.zoom * 1.25); return }
+      if (e.key === '-') { e.preventDefault(); zoomAt(current.current.zoom / 1.25); return }
+      if (e.key === '0' || e.key === 'Home') { e.preventDefault(); reset(); return }
+      if (e.target === viewport.current) {
+        const delta: Record<string, [number, number]> = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] }
+        if (delta[e.key] && current.current.zoom > 1) { e.preventDefault(); e.stopPropagation(); const [x, y] = delta[e.key]; update(clamp(current.current.zoom, current.current.x + x, current.current.y + y)) }
+      }
+    }}
+  >
+    <div className="flex shrink-0 flex-wrap items-center justify-center gap-1.5 sm:gap-2" aria-label="图片缩放与光学放大镜控制">
+      <Button type="button" variant="outline" className="min-h-9 min-w-9 text-foreground sm:min-h-11 sm:min-w-11" aria-label="缩小图片" disabled={view.zoom <= 1} onClick={() => zoomAt(current.current.zoom / 1.25)}><MinusIcon className="size-4" /></Button>
+      <span className="min-w-14 text-center text-sm font-semibold text-foreground tabular-nums sm:min-w-16" aria-live="polite">{Math.round(view.zoom * 100)}%</span>
+      <Button type="button" variant="outline" className="min-h-9 min-w-9 text-foreground sm:min-h-11 sm:min-w-11" aria-label="放大图片" disabled={view.zoom >= 8} onClick={() => zoomAt(current.current.zoom * 1.25)}><PlusIcon className="size-4" /></Button>
+      <Button type="button" variant="outline" className="min-h-9 text-foreground sm:min-h-11" onClick={reset}><RotateCcwIcon className="size-4" />适应窗口</Button>
       {canUseLoupe && (
         <div className="inline-flex items-center gap-1">
           <Button
@@ -306,7 +331,7 @@ function ZoomSurface({
             aria-pressed={loupeActive}
             onClick={toggleLoupe}
             className={cn(
-              'min-h-11 gap-1.5 transition-[background-color,border-color,color,box-shadow] duration-150',
+              'min-h-9 gap-1.5 transition-[background-color,border-color,color,box-shadow] duration-150 sm:min-h-11',
               loupeActive
                 ? 'border-[#C79326] bg-[#171613] text-[#F5C443] shadow-[inset_0_1px_0_rgba(245,196,67,0.35),0_4px_12px_rgba(18,17,16,0.22)] hover:bg-[#22201B] hover:text-[#F5C443]'
                 : 'text-foreground'
@@ -322,7 +347,7 @@ function ZoomSurface({
               onClick={cycleLoupePreset}
               title="点击切换倍率档位，或滚动滚轮微调"
               aria-label={`当前放大镜倍率 ${loupePower.toFixed(1)} 倍，点击切换档位`}
-              className="min-h-11 min-w-14 border-[#C79326]/55 bg-[#F7F6F2] font-mono text-xs font-semibold text-[#855B00] tabular-nums hover:border-[#C79326] dark:bg-[#1A1916] dark:text-[#F5C443]"
+              className="min-h-9 min-w-14 border-[#C79326]/55 bg-[#F7F6F2] font-mono text-xs font-semibold text-[#855B00] tabular-nums hover:border-[#C79326] sm:min-h-11 dark:bg-[#1A1916] dark:text-[#F5C443]"
             >
               {loupePower.toFixed(1)}×
             </Button>
@@ -330,30 +355,20 @@ function ZoomSurface({
         </div>
       )}
     </div>
-    <div ref={viewport} tabIndex={0} role="region" aria-label={`${alt}；加减键缩放，方向键移动，0 键复位，L 键开关放大镜`}
+    <div ref={viewport} data-zoom-viewport="" tabIndex={0} role="region" aria-label={`${alt}；加减键缩放，方向键移动，0 键复位，L 键开关放大镜`}
       className="relative min-h-0 flex-1 overflow-hidden rounded-lg bg-muted/60 outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
       style={{
         touchAction: 'none',
         cursor: loupeActive ? (loupeVisible ? 'none' : 'crosshair') : view.zoom > 1 ? 'grab' : 'zoom-in',
       }}
       onDoubleClick={(e) => {
+        if (loupeActive) return
         const rect = e.currentTarget.getBoundingClientRect()
         if (current.current.zoom > 1.05) {
           reset()
         } else {
           zoomAt(2.2, e.clientX - rect.left - rect.width / 2, e.clientY - rect.top - rect.height / 2)
         }
-      }}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return
-        if ((e.key === 'l' || e.key === 'L') && canUseLoupe) { e.preventDefault(); toggleLoupe(); return }
-        if (loupeActive && e.key === '[') { e.preventDefault(); setPowerWithTick(loupePowerRef.current - 0.5); return }
-        if (loupeActive && e.key === ']') { e.preventDefault(); setPowerWithTick(loupePowerRef.current + 0.5); return }
-        if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomAt(current.current.zoom * 1.25) }
-        if (e.key === '-') { e.preventDefault(); zoomAt(current.current.zoom / 1.25) }
-        if (e.key === '0' || e.key === 'Home') { e.preventDefault(); reset() }
-        const delta: Record<string, [number, number]> = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] }
-        if (delta[e.key] && current.current.zoom > 1) { e.preventDefault(); e.stopPropagation(); const [x, y] = delta[e.key]; update(clamp(current.current.zoom, current.current.x + x, current.current.y + y)) }
       }}
       onPointerEnter={(e) => {
         if (loupeActive && e.pointerType === 'mouse') {
@@ -363,7 +378,12 @@ function ZoomSurface({
       onPointerDown={(e) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return
         viewportRectRef.current = e.currentTarget.getBoundingClientRect()
-        e.currentTarget.focus(); e.currentTarget.setPointerCapture(e.pointerId)
+        e.currentTarget.focus()
+        if (loupeActive && e.pointerType === 'mouse') {
+          updateLoupeFromClient(e.clientX, e.clientY, false, true)
+          return
+        }
+        e.currentTarget.setPointerCapture(e.pointerId)
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); previous.current = gesture()
         if (loupeActive && e.pointerType !== 'mouse') {
           if (pointers.current.size === 1) {
@@ -377,6 +397,7 @@ function ZoomSurface({
         const isMouse = e.pointerType === 'mouse'
         if (loupeActive && isMouse) {
           updateLoupeFromClient(e.clientX, e.clientY, false)
+          return
         }
         if (!pointers.current.has(e.pointerId)) return
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -437,7 +458,7 @@ function ZoomSurface({
         }
       }}>
       <div className="pointer-events-none absolute top-1/2 left-1/2 origin-center select-none" style={{ width: natural.width, height: natural.height, transform: `translate(-50%, -50%) translate3d(${view.x}px, ${view.y}px, 0) scale(${fit * view.zoom})` }}>
-        {children ?? (imageUrl && !imageFailed && <img src={imageUrl} alt={alt} draggable={false} className="h-full w-full object-contain" onError={() => { setImageFailed(true); setLoupeVisible(false) }} onLoad={(e) => { setNatural({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight }); reset() }} />)}
+        {children ?? (imageUrl && !imageFailed && <img src={imageUrl} alt={alt} draggable={false} className="h-full w-full object-contain" onError={() => { setImageFailed(true); setLoupeVisible(false) }} onLoad={(e) => { const nw = e.currentTarget.naturalWidth; const nh = e.currentTarget.naturalHeight; if (nw > 0 && nh > 0) { setNatural({ width: nw, height: nh }); reset() } }} />)}
       </div>
 
       {/* 黄铜光学放大镜：纯 DOM 驱动 120Hz 顺滑跟随 + 车削黄铜镜框 + 凸透镜镀膜高光 */}
@@ -528,11 +549,27 @@ function ZoomSurface({
       </div>}
     </div>
     <p className="shrink-0 text-center text-xs text-muted-foreground">
-      {loupeActive
-        ? '移动检视细节 · 滚轮调节倍率（2×–6×）· 按 L 退出放大镜'
-        : canUseLoupe
-          ? '滚轮或双指缩放 · 放大后拖动 · 按 L 开启放大镜'
-          : '滚轮或双指缩放 · 放大后拖动 · 100% 为适应窗口'}
+      {loupeActive ? (
+        <>
+          <span className="hidden [@media(hover:hover)]:inline">
+            移动检视细节 · 滚轮调节倍率（2×–6×）· 按 L 退出放大镜
+          </span>
+          <span className="[@media(hover:hover)]:hidden">
+            单指按住滑动检视细节 · 点倍率档位切换 · 双指缩放
+          </span>
+        </>
+      ) : canUseLoupe ? (
+        <>
+          <span className="hidden [@media(hover:hover)]:inline">
+            滚轮缩放 · 放大后拖动 · 按 L 开启放大镜
+          </span>
+          <span className="[@media(hover:hover)]:hidden">
+            双指缩放 · 放大后拖动 · 点「放大镜」检视细节
+          </span>
+        </>
+      ) : (
+        '滚轮或双指缩放 · 放大后拖动 · 100% 为适应窗口'
+      )}
     </p>
   </div>
 }

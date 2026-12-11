@@ -188,7 +188,7 @@ export function ShowcaseDialog({
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
-        className="max-h-[92dvh] w-[95vw] max-w-[960px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-[960px]"
+        className="max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-[960px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-[960px]"
       >
         <div className="relative grid md:grid-cols-[1.25fr_340px]">
           <DialogClose asChild>

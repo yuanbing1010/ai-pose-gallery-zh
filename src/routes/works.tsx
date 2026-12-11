@@ -8,13 +8,16 @@ import {
   CircleAlertIcon,
   ClockIcon,
   DownloadIcon,
+  ImageIcon,
   LoaderCircleIcon,
+  LogInIcon,
   RefreshCwIcon,
   SearchIcon,
   SparklesIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
+import { ScrollToTopButton } from '@/components/common/ScrollToTopButton'
 import { SegmentedTabs } from '@/components/common/SegmentedTabs'
 import { computeGalleryCols, distributeMasonryCols } from '@/components/gallery/galleryUtils'
 import { EditorialTextEffect } from '@/components/motion/SignatureBlocks'
@@ -230,6 +233,7 @@ function MyWorksPage() {
         styleLabel,
         item.snapshot?.sceneNote,
         item.snapshot?.userPrompt,
+        ...(item.snapshot?.castRefs || []).map((c) => c.name),
       ]
         .filter(Boolean)
         .join(' ')
@@ -519,7 +523,7 @@ function MyWorksPage() {
           <h1 className="ed-display-serif text-3xl text-foreground sm:text-[38px]">
             <EditorialTextEffect text="我的作品" stagger={0.04} />
           </h1>
-          {user && (
+          {user && history.length > 0 && (
             <span className="rounded-full bg-secondary px-3 py-1 font-mono text-xs font-semibold text-muted-foreground tabular-nums">
               {totalCount} 件
             </span>
@@ -535,31 +539,33 @@ function MyWorksPage() {
                 variant="outline"
                 disabled={refreshing}
                 onClick={() => void handleRefresh()}
-                className="h-8.5 rounded-full px-3 text-xs font-medium"
+                className="h-9 rounded-full px-3 text-xs font-medium"
               >
                 <RefreshCwIcon className={cn('size-3.5 text-muted-foreground', refreshing && 'animate-spin')} />
                 <span>刷新</span>
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={batchMode ? 'default' : 'outline'}
-                onClick={() => {
-                  playBrassDialTick()
-                  setBatchMode((v) => !v)
-                  setSelectedIds(new Set())
-                }}
-                className="h-8.5 rounded-full px-3 text-xs font-medium"
-              >
-                <CheckSquareIcon className="size-3.5" />
-                <span>{batchMode ? '退出批量' : '批量管理'}</span>
-              </Button>
+              {history.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={batchMode ? 'default' : 'outline'}
+                  onClick={() => {
+                    playBrassDialTick()
+                    setBatchMode((v) => !v)
+                    setSelectedIds(new Set())
+                  }}
+                  className="h-9 rounded-full px-3 text-xs font-medium"
+                >
+                  <CheckSquareIcon className="size-3.5" />
+                  <span>{batchMode ? '退出批量' : '批量管理'}</span>
+                </Button>
+              )}
             </>
           )}
           {(!user || history.length > 0) && (
             <Link
               to="/studio"
-              className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-border/85 bg-card px-3.5 text-xs font-semibold text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border/85 bg-card px-3.5 text-xs font-semibold text-foreground transition-colors hover:border-foreground/30 hover:bg-secondary"
             >
               <SparklesIcon className="size-3.5 text-muted-foreground" />
               <span>去创作台</span>
@@ -569,18 +575,25 @@ function MyWorksPage() {
       </header>
 
       {!user ? (
-        <div className="atelier-glass flex flex-col items-center justify-center gap-4 rounded-[22px] px-6 py-16 text-center">
-          <p className="max-w-md text-sm font-medium text-muted-foreground">
-            登录后集中查看和管理你在创作台、工坊与无限画布生成的全部作品
-          </p>
+        <section className="atelier-glass flex flex-col items-center justify-center gap-4 rounded-[24px] px-6 py-16 text-center">
+          <div className="flex size-12 items-center justify-center rounded-full border border-border bg-secondary/60 text-[#D9381E]">
+            <ImageIcon className="size-5" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-foreground">登录查看你的作品</h2>
+            <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+              登录后集中查看和管理你在创作台、工坊与无限画布生成的全部作品。
+            </p>
+          </div>
           <Button
             type="button"
             onClick={() => openAuthModal('login')}
             className="skin-accent-btn h-10 rounded-full border-0 px-6 text-xs font-semibold"
           >
-            立即登录
+            <LogInIcon className="size-4" />
+            <span>立即登录</span>
           </Button>
-        </div>
+        </section>
       ) : (
         <>
           {/* 筛选与搜索条：左凹槽状态切换，右来源筛选 + 搜索 */}
@@ -595,7 +608,7 @@ function MyWorksPage() {
               />
             </div>
 
-            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="flex w-full items-center gap-2 sm:w-auto">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -636,10 +649,12 @@ function MyWorksPage() {
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              <div className="relative min-w-0 flex-1 sm:w-60 sm:flex-initial">
+              <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
                 <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 <input
                   type="text"
+                  aria-label="搜索作品"
+                  enterKeyHint="search"
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
                   placeholder="搜索作品描述、画笔或画风…"
@@ -650,7 +665,7 @@ function MyWorksPage() {
                     type="button"
                     aria-label="清空搜索"
                     onClick={() => setSearchText('')}
-                    className="absolute top-1/2 right-2.5 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    className="absolute top-1/2 right-2.5 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-muted-foreground before:absolute before:-inset-1.5 before:content-[''] hover:bg-secondary hover:text-foreground"
                   >
                     <XIcon className="size-3" />
                   </button>
@@ -729,7 +744,7 @@ function MyWorksPage() {
                       size="sm"
                       disabled={loadingMore}
                       onClick={() => void handleLoadMore()}
-                      className="h-8.5 rounded-full px-4 text-xs"
+                      className="h-9 rounded-full px-4 text-xs"
                     >
                       {loadingMore ? '加载中…' : '加载更多作品'}
                     </Button>
@@ -743,7 +758,7 @@ function MyWorksPage() {
                       setSourceFilter('all')
                       setSearchText('')
                     }}
-                    className="h-8.5 rounded-full px-4 text-xs"
+                    className="h-9 rounded-full px-4 text-xs"
                   >
                     重置筛选
                   </Button>
@@ -803,9 +818,9 @@ function MyWorksPage() {
                           ) : isBusy ? (
                             <div className="flex flex-col items-center gap-2 px-3 text-center text-xs text-muted-foreground">
                               {item.status === 'queued' ? (
-                                <ClockIcon className="size-5 text-[#E5A918]" />
+                                <ClockIcon className="size-5 text-[#855B00] dark:text-[#F5C443]" />
                               ) : (
-                                <LoaderCircleIcon className="size-5 animate-spin text-[#E5A918]" />
+                                <LoaderCircleIcon className="size-5 animate-spin text-[#855B00] dark:text-[#F5C443]" />
                               )}
                               <span>{item.status === 'queued' ? '云端排队中…' : '正在生成…'}</span>
                             </div>
@@ -878,7 +893,7 @@ function MyWorksPage() {
                                   download={downloadFileName(title, item.imageUrl)}
                                   aria-label="下载原图"
                                   title="下载原图"
-                                  className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                                  className="relative inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:bg-secondary hover:text-foreground"
                                 >
                                   <DownloadIcon className="size-3.5" />
                                 </a>
@@ -889,7 +904,7 @@ function MyWorksPage() {
                                   aria-label="删除作品"
                                   title="删除"
                                   onClick={() => setPendingDelete(item)}
-                                  className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
+                                  className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors before:absolute before:-inset-1.5 before:content-[''] hover:bg-destructive/12 hover:text-destructive"
                                 >
                                   <Trash2Icon className="size-3.5" />
                                 </button>
@@ -1046,6 +1061,8 @@ function MyWorksPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <ScrollToTopButton />
     </div>
   )
 }

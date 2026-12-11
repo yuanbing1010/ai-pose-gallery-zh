@@ -14,10 +14,10 @@ const ARTIST_BADGE_STYLES: Record<
   { selected: string; unselected: string; inline: string }
 > = {
   gemini: {
-    selected: 'border-background/25 bg-background/12 text-[#F5C443] dark:text-[#9A6B00]',
+    selected: 'border-background/25 bg-background/12 text-[#F5C443] dark:text-[#855B00]',
     unselected:
-      'border-[#E5A918]/35 bg-[#E5A918]/12 text-[#B88300] dark:border-[#E5A918]/30 dark:bg-[#E5A918]/15 dark:text-[#F5C443]',
-    inline: 'text-[#B88300] dark:text-[#F5C443]',
+      'border-[#E5A918]/35 bg-[#E5A918]/12 text-[#855B00] dark:border-[#E5A918]/30 dark:bg-[#E5A918]/15 dark:text-[#F5C443]',
+    inline: 'text-[#855B00] dark:text-[#F5C443]',
   },
   gpt: {
     selected: 'border-background/25 bg-background/12 text-[#4FD1C5] dark:text-[#0F6A61]',

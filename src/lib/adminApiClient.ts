@@ -516,7 +516,7 @@ export function fetchAdminUsersApi(
   q = '',
   limit = 50,
   offset = 0,
-  filter: 'all' | 'active' | 'disabled' | 'admin' = 'all'
+  filter: 'all' | 'active' | 'disabled' | 'admin' | 'nsfw' = 'all'
 ): Promise<{
   users: AdminUserItem[]
   total: number
@@ -538,6 +538,7 @@ export function createAdminUserApi(payload: {
   email?: string
   initialCredits?: number
   role?: UserRole
+  allowNsfw?: boolean
 }): Promise<{ user: AdminUserItem }> {
   return requestJson('/api/admin/users', {
     method: 'POST',
@@ -553,6 +554,7 @@ export function updateAdminUserApi(
     newPassword?: string
     status?: UserStatus
     role?: UserRole
+    allowNsfw?: boolean
   }
 ): Promise<{ user: AdminUserItem | null }> {
   return requestJson(`/api/admin/users/${encodeURIComponent(userId)}`, {
@@ -820,6 +822,7 @@ export function fetchAdminGalleryApi(params?: {
   assetTarget?: 'all' | GalleryAssetTarget
   source?: 'all' | GalleryItemSourceType
   kind?: 'all' | GalleryCreationKind
+  nsfw?: 'all' | 'sfw' | 'nsfw'
   q?: string
   limit?: number
   offset?: number
@@ -834,6 +837,7 @@ export function fetchAdminGalleryApi(params?: {
   if (params?.assetTarget && params.assetTarget !== 'all') sp.set('assetTarget', params.assetTarget)
   if (params?.source && params.source !== 'all') sp.set('source', params.source)
   if (params?.kind && params.kind !== 'all') sp.set('kind', params.kind)
+  if (params?.nsfw && params.nsfw !== 'all') sp.set('nsfw', params.nsfw)
   if (params?.q) sp.set('q', params.q)
   if (params?.limit) sp.set('limit', String(params.limit))
   if (params?.offset) sp.set('offset', String(params.offset))
@@ -856,6 +860,7 @@ export function updateAdminGalleryItemApi(
     aspectRatio?: StudioAspectRatio
     profileName?: string | null
     isFeatured?: boolean
+    isNsfw?: boolean
     reviewNote?: string
   }
 ): Promise<{ ok: boolean; item: GalleryItemDTO | null }> {
@@ -891,12 +896,13 @@ export interface AdminGalleryBatchEditPatch {
   profileName?: string | null
   promptText?: string
   isFeatured?: boolean
+  isNsfw?: boolean
   reviewNote?: string
 }
 
 export function batchAdminGalleryItemsApi(payload: {
   ids: string[]
-  action: 'publish' | 'hide' | 'reject' | 'feature' | 'unfeature' | 'delete' | 'edit'
+  action: 'publish' | 'hide' | 'reject' | 'feature' | 'unfeature' | 'mark_nsfw' | 'unmark_nsfw' | 'delete' | 'edit'
   reviewNote?: string
   patch?: AdminGalleryBatchEditPatch
 }): Promise<{ ok: boolean; affected: number }> {
@@ -1032,6 +1038,7 @@ export function createAdminXSyncSourceApi(payload: {
   sourceUrl?: string
   parserRule?: string
   autoPublish?: boolean
+  defaultNsfw?: boolean
   note?: string
 }): Promise<{ ok: boolean; source: XSyncSourceDTO | null }> {
   return requestJson('/api/admin/gallery/x-sources', {
@@ -1048,6 +1055,7 @@ export function updateAdminXSyncSourceApi(
     sourceUrl?: string
     parserRule?: string
     autoPublish?: boolean
+    defaultNsfw?: boolean
     enabled?: boolean
     note?: string
   }

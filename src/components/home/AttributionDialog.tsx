@@ -10,11 +10,11 @@ import {
 const LEGAL_RULES = [
   {
     title: '仅限学习与合法艺术创作',
-    body: '本图库与创作台仅用于绘画构图、人体动态研究与艺术创作交流。严禁用于制作传播违法违规、低俗色情或暴力内容；严禁未经授权上传真实人物照片进行换脸或侵权合成。',
+    body: '本素材库与创作台仅用于绘画构图、人体动态研究与艺术创作交流。严禁用于制作传播违法违规、低俗色情或暴力内容；严禁未经授权上传真实人物照片进行换脸或侵权合成。',
   },
   {
     title: '账号积分与云端存档',
-    body: '注册登录后将按平台策略获赠初始积分；每次云端生图消耗对应积分（失败自动全额退还），生成记录与配方快照保存在「我的作品」中以便跨设备回看。使用者对其上传素材与生成内容独立承担全部法律责任。',
+    body: '注册登录后将按平台策略获赠初始积分；每次云端生图消耗对应积分（失败自动全额退还），生成记录与创作参数保存在「我的作品」中以便跨设备回看。使用者对其上传素材与生成内容独立承担全部法律责任。',
   },
 ] as const
 
@@ -33,7 +33,7 @@ export function AttributionDialog({
             使用规范与素材来源
           </DialogTitle>
           <DialogDescription className="text-xs">
-            CASTDECK 图库署名归属与创作合规说明
+            CASTDECK 素材库署名归属与创作合规说明
           </DialogDescription>
         </DialogHeader>
 
@@ -55,7 +55,7 @@ export function AttributionDialog({
 
           <section className="space-y-2.5">
             <div className="flex items-center gap-2 text-foreground">
-              <LayersIcon className="size-4 text-[#B88300] dark:text-[#E5A918]" />
+              <LayersIcon className="size-4 text-[#855B00] dark:text-[#F5C443]" />
               <h3 className="text-xs font-bold tracking-wide">参考素材来源署名</h3>
             </div>
             <div className="space-y-2.5 rounded-xl border border-border/80 bg-muted/35 p-3.5">

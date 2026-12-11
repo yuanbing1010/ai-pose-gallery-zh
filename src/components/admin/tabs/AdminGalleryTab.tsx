@@ -16,6 +16,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
+  ShieldAlertIcon,
   SparklesIcon,
   StarIcon,
   Trash2Icon,
@@ -23,7 +24,7 @@ import {
   XCircleIcon,
   XIcon,
 } from 'lucide-react'
-import { AdminPagination } from '@/components/admin/AdminPrimitives'
+import { AdminPageHeader, AdminPagination } from '@/components/admin/AdminPrimitives'
 import { prefersReducedMotionNow } from '@/lib/motionTokens'
 import { SourcePlatformLogo } from '@/components/gallery/SourcePlatformIcon'
 import {
@@ -204,6 +205,7 @@ export function AdminGalleryTab({
   const [assetTargetFilter, setAssetTargetFilter] = useState<'all' | GalleryAssetTarget>('all')
   const [sourceFilter, setSourceFilter] = useState<'all' | GalleryItemSourceType>('all')
   const [kindFilter, setKindFilter] = useState<'all' | GalleryCreationKind>('all')
+  const [nsfwFilter, setNsfwFilter] = useState<'all' | 'sfw' | 'nsfw'>('all')
   const [searchInput, setSearchInput] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [offset, setOffset] = useState(0)
@@ -227,6 +229,7 @@ export function AdminGalleryTab({
   const [batchAspectRatio, setBatchAspectRatio] = useState<'__keep__' | StudioAspectRatio>('__keep__')
   const [batchCreationKind, setBatchCreationKind] = useState<'__keep__' | 't2i' | 'i2i_redraw' | 'visual_ref'>('__keep__')
   const [batchFeatured, setBatchFeatured] = useState<'__keep__' | 'true' | 'false'>('__keep__')
+  const [batchNsfw, setBatchNsfw] = useState<'__keep__' | 'true' | 'false'>('__keep__')
   const [batchEditTitleEnabled, setBatchEditTitleEnabled] = useState(false)
   const [batchTitle, setBatchTitle] = useState('')
   const [batchEditProfileEnabled, setBatchEditProfileEnabled] = useState(false)
@@ -250,6 +253,7 @@ export function AdminGalleryTab({
   const [editProfileName, setEditProfileName] = useState('')
   const [editAspectRatio, setEditAspectRatio] = useState<StudioAspectRatio>('3:4')
   const [editFeatured, setEditFeatured] = useState(false)
+  const [editNsfw, setEditNsfw] = useState(false)
   const [editStatus, setEditStatus] = useState<GalleryItemStatus>('published')
   const [editSaving, setEditSaving] = useState(false)
   const [editInferWithOriginal, setEditInferWithOriginal] = useState(true)
@@ -292,6 +296,7 @@ export function AdminGalleryTab({
   const [newSourceUrl, setNewSourceUrl] = useState('')
   const [newSourceParserRule, setNewSourceParserRule] = useState('')
   const [newSourceAutoPublish, setNewSourceAutoPublish] = useState(true)
+  const [newSourceDefaultNsfw, setNewSourceDefaultNsfw] = useState(false)
   const [newSourceNote, setNewSourceNote] = useState('')
   const [creatingSource, setCreatingSource] = useState(false)
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null)
@@ -362,6 +367,7 @@ export function AdminGalleryTab({
         assetTarget: assetTargetFilter,
         source: sourceFilter,
         kind: kindFilter,
+        nsfw: nsfwFilter,
         q: searchQuery,
         limit: GALLERY_PAGE_LIMIT,
         offset,
@@ -411,7 +417,7 @@ export function AdminGalleryTab({
       active = false
       window.clearTimeout(timer)
     }
-  }, [section, onLoadingChange, searchQuery, assetTargetFilter, sourceFilter, kindFilter, statusFilter, offset, reloadTick, localRefreshTick])
+  }, [section, onLoadingChange, searchQuery, assetTargetFilter, sourceFilter, kindFilter, nsfwFilter, statusFilter, offset, reloadTick, localRefreshTick])
 
   useEffect(() => {
     if (section !== 'x_sources' && section !== 'import_x') return
@@ -476,7 +482,7 @@ export function AdminGalleryTab({
   }, [])
 
   const handleBatchAction = async (
-    action: 'publish' | 'hide' | 'reject' | 'feature' | 'unfeature' | 'delete',
+    action: 'publish' | 'hide' | 'reject' | 'feature' | 'unfeature' | 'mark_nsfw' | 'unmark_nsfw' | 'delete',
     successMsg: string
   ) => {
     if (selectedIds.length === 0 || batchBusy) return
@@ -536,6 +542,7 @@ export function AdminGalleryTab({
     setBatchAspectRatio('__keep__')
     setBatchCreationKind('__keep__')
     setBatchFeatured('__keep__')
+    setBatchNsfw('__keep__')
     setBatchEditTitleEnabled(false)
     setBatchTitle('')
     setBatchEditProfileEnabled(false)
@@ -561,6 +568,7 @@ export function AdminGalleryTab({
     Number(batchAspectRatio !== '__keep__') +
     Number(batchCreationKind !== '__keep__') +
     Number(batchFeatured !== '__keep__') +
+    Number(batchNsfw !== '__keep__') +
     Number(batchEditTitleEnabled) +
     Number(batchEditProfileEnabled) +
     Number(batchEditPromptEnabled) +
@@ -583,6 +591,7 @@ export function AdminGalleryTab({
     if (batchAspectRatio !== '__keep__') patch.aspectRatio = batchAspectRatio
     if (batchCreationKind !== '__keep__') patch.creationKind = batchCreationKind
     if (batchFeatured !== '__keep__') patch.isFeatured = batchFeatured === 'true'
+    if (batchNsfw !== '__keep__') patch.isNsfw = batchNsfw === 'true'
     if (batchEditProfileEnabled) {
       patch.profileName = batchProfileName.trim() || null
     }
@@ -676,6 +685,7 @@ export function AdminGalleryTab({
     setEditProfileName(item.profileName || '')
     setEditAspectRatio(item.aspectRatio)
     setEditFeatured(item.isFeatured)
+    setEditNsfw(Boolean(item.isNsfw))
     setEditStatus(item.status)
     setEditInferWithOriginal(Boolean(item.promptText?.trim()))
     setEditInferring(false)
@@ -717,6 +727,7 @@ export function AdminGalleryTab({
         profileName: editProfileName.trim() || null,
         aspectRatio: editAspectRatio,
         isFeatured: editFeatured,
+        isNsfw: editNsfw,
         status: editStatus,
       })
       invalidateExternalGalleryCaches()
@@ -1245,6 +1256,7 @@ export function AdminGalleryTab({
         sourceUrl: newSourceUrl.trim() || undefined,
         parserRule: newSourceParserRule.trim() || undefined,
         autoPublish: newSourceAutoPublish,
+        defaultNsfw: newSourceDefaultNsfw,
         note: newSourceNote.trim() || undefined,
       })
       toast.success('已添加创作者/来源规则')
@@ -1253,6 +1265,7 @@ export function AdminGalleryTab({
       setNewSourceUrl('')
       setNewSourceParserRule('')
       setNewSourceAutoPublish(true)
+      setNewSourceDefaultNsfw(false)
       setNewSourceNote('')
       await loadXSources()
     } catch (err) {
@@ -1395,68 +1408,58 @@ export function AdminGalleryTab({
 
   return (
     <div className="space-y-6">
-      {/* 顶栏：左侧分区切换，右侧快捷刷新 */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant={section === 'moderation' ? 'default' : 'outline'}
-            className={ADMIN_BTN_CLS}
-            onClick={() => setSection('moderation')}
-          >
-            <span>作品审核与管理</span>
-            {stats && stats.pending > 0 && (
-              <span className="ml-1.5 bg-red-600 px-1.5 py-0.5 font-mono text-xs font-bold text-white">
-                {stats.pending}
-              </span>
-            )}
-          </Button>
-          <Button
-            type="button"
-            variant={section === 'import_x' ? 'default' : 'outline'}
-            className={ADMIN_BTN_CLS}
-            onClick={() => setSection('import_x')}
-          >
-            <ImportIcon className="size-3.5" />
-            <span>外部作品导入</span>
-          </Button>
-          <Button
-            type="button"
-            variant={section === 'x_sources' ? 'default' : 'outline'}
-            className={ADMIN_BTN_CLS}
-            onClick={() => setSection('x_sources')}
-          >
-            <span>采集工具 & 来源管理</span>
-          </Button>
-          <Button
-            type="button"
-            variant={section === 'comments' ? 'default' : 'outline'}
-            className={ADMIN_BTN_CLS}
-            onClick={() => setSection('comments')}
-          >
-            <MessageSquareIcon className="size-3.5" />
-            <span>评论治理</span>
-          </Button>
-        </div>
+      <AdminPageHeader
+        eyebrow="SECTION 03 // GALLERY MODERATION & IMPORT"
+        title="画廊审核与导入"
+        description="审核用户投稿、管理已上架作品、导入外部精选内容并治理画廊评论。"
+      />
 
+      {/* 二级分区切换 */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 pb-4 dark:border-zinc-800">
         <Button
           type="button"
-          variant="outline"
+          variant={section === 'moderation' ? 'default' : 'outline'}
           className={ADMIN_BTN_CLS}
-          onClick={() => {
-            void loadGallery()
-            if (section === 'x_sources') void loadXSources()
-            if (section === 'comments') setCommentsRefreshTick((n) => n + 1)
-          }}
+          onClick={() => setSection('moderation')}
         >
-          <RefreshCwIcon className="size-3.5" />
-          <span>刷新数据</span>
+          <span>作品审核与管理</span>
+          {stats && stats.pending > 0 && (
+            <span className="ml-1.5 bg-red-600 px-1.5 py-0.5 font-mono text-xs font-bold text-white">
+              {stats.pending}
+            </span>
+          )}
+        </Button>
+        <Button
+          type="button"
+          variant={section === 'import_x' ? 'default' : 'outline'}
+          className={ADMIN_BTN_CLS}
+          onClick={() => setSection('import_x')}
+        >
+          <ImportIcon className="size-3.5" />
+          <span>外部作品导入</span>
+        </Button>
+        <Button
+          type="button"
+          variant={section === 'x_sources' ? 'default' : 'outline'}
+          className={ADMIN_BTN_CLS}
+          onClick={() => setSection('x_sources')}
+        >
+          <span>采集工具 & 来源管理</span>
+        </Button>
+        <Button
+          type="button"
+          variant={section === 'comments' ? 'default' : 'outline'}
+          className={ADMIN_BTN_CLS}
+          onClick={() => setSection('comments')}
+        >
+          <MessageSquareIcon className="size-3.5" />
+          <span>评论治理</span>
         </Button>
       </div>
 
       {/* KPI 总览条 */}
       {stats && (
-        <div className="grid grid-cols-2 border border-border sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid grid-cols-2 border-t border-l border-zinc-200 dark:border-zinc-800 sm:grid-cols-3 lg:grid-cols-6">
           {[
             { label: '画廊总数', value: stats.total },
             { label: '待审核', value: stats.pending, highlight: stats.pending > 0 },
@@ -1467,9 +1470,9 @@ export function AdminGalleryTab({
           ].map((kpi) => (
             <div
               key={kpi.label}
-              className="border-r border-b border-border p-3 last:border-r-0"
+              className="border-r border-b border-zinc-200 p-3 dark:border-zinc-800"
             >
-              <div className="text-xs text-muted-foreground">{kpi.label}</div>
+              <div className="text-xs text-zinc-500 dark:text-zinc-400">{kpi.label}</div>
               <div
                 className={cn(
                   'mt-1 font-mono text-xl font-bold tabular-nums',
@@ -1601,6 +1604,30 @@ export function AdminGalleryTab({
                 </SelectContent>
               </Select>
 
+              <Select
+                value={nsfwFilter}
+                onValueChange={(v) => {
+                  setNsfwFilter(v as 'all' | 'sfw' | 'nsfw')
+                  setOffset(0)
+                  clearSelection()
+                }}
+              >
+                <SelectTrigger className={cn(ADMIN_SELECT_CLS, 'w-32')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="rounded-none">
+                  <SelectItem value="all" className="text-xs">
+                    全部尺度
+                  </SelectItem>
+                  <SelectItem value="sfw" className="text-xs">
+                    仅 SFW
+                  </SelectItem>
+                  <SelectItem value="nsfw" className="text-xs">
+                    仅 NSFW ({stats?.nsfw ?? 0})
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+
               <form
                 onSubmit={(e) => {
                   e.preventDefault()
@@ -1611,7 +1638,7 @@ export function AdminGalleryTab({
                 className="flex items-center gap-1"
               >
                 <div className="relative">
-                  <SearchIcon className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
+                  <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-zinc-500 dark:text-zinc-400" />
                   <Input
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
@@ -1627,7 +1654,7 @@ export function AdminGalleryTab({
           </div>
 
           {(items.length > 0 || selectedIds.length > 0) && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-muted/30 px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 px-3 py-2 text-xs">
               <div className="flex flex-wrap items-center gap-3">
                 <label className="flex cursor-pointer items-center gap-2 font-semibold">
                   <input
@@ -1642,13 +1669,13 @@ export function AdminGalleryTab({
                 </label>
                 {selectedIds.length > 0 && (
                   <div className="flex items-center gap-2">
-                    <span className="font-mono font-semibold text-foreground">
+                    <span className="font-mono font-semibold text-zinc-950 dark:text-zinc-50">
                       已选 {selectedIds.length} 条
                     </span>
                     <button
                       type="button"
                       onClick={clearSelection}
-                      className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                      className="cursor-pointer text-xs text-zinc-500 underline underline-offset-2 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-50"
                     >
                       清空已选
                     </button>
@@ -1720,7 +1747,28 @@ export function AdminGalleryTab({
                     variant="outline"
                     size="sm"
                     disabled={batchBusy}
-                    className={cn(ADMIN_BTN_SM_CLS, 'text-destructive hover:bg-destructive/10')}
+                    className={cn(ADMIN_BTN_SM_CLS, 'border-rose-500/40 text-rose-700 hover:bg-rose-500/10 dark:text-rose-300')}
+                    onClick={() => void handleBatchAction('mark_nsfw', '已批量标记 NSFW')}
+                  >
+                    <ShieldAlertIcon className="size-3.5" />
+                    <span>标为 NSFW</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={batchBusy}
+                    className={ADMIN_BTN_SM_CLS}
+                    onClick={() => void handleBatchAction('unmark_nsfw', '已批量取消 NSFW 标记')}
+                  >
+                    <span>取消 NSFW</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={batchBusy}
+                    className={cn(ADMIN_BTN_SM_CLS, 'text-red-600 hover:bg-red-600/10 dark:text-red-400')}
                     onClick={() =>
                       onConfirm({
                         title: '批量删除画廊作品',
@@ -1742,11 +1790,11 @@ export function AdminGalleryTab({
           )}
 
           {items.length === 0 ? (
-            <div className="border border-border p-10 text-center text-xs text-muted-foreground">
+            <div className="border border-zinc-200 dark:border-zinc-800 p-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
               当前筛选条件下暂无画廊记录（共 {total} 条）
             </div>
           ) : (
-            <div className="divide-y divide-border border border-border">
+            <div className="divide-y divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800">
               {items.map((item) => {
                 const busy = busyId === item.id
                 const checked = selectedIds.includes(item.id)
@@ -1755,7 +1803,7 @@ export function AdminGalleryTab({
                     key={item.id}
                     className={cn(
                       'flex flex-col gap-3 p-3 sm:flex-row sm:items-start',
-                      checked && 'bg-muted/35'
+                      checked && 'bg-zinc-50 dark:bg-zinc-900/60'
                     )}
                   >
                     <div className="flex shrink-0 items-start gap-2.5">
@@ -1770,7 +1818,7 @@ export function AdminGalleryTab({
                         href={item.imageUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="block h-28 w-24 shrink-0 overflow-hidden border border-border bg-muted"
+                        className="block h-28 w-24 shrink-0 overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900"
                       >
                         <img
                           src={item.thumbUrl || item.imageUrl}
@@ -1792,7 +1840,7 @@ export function AdminGalleryTab({
                                 ? 'border-emerald-700 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
                                 : item.status === 'rejected'
                                   ? 'border-red-600 bg-red-500/10 text-red-700 dark:text-red-400'
-                                  : 'border-border bg-muted text-muted-foreground'
+                                  : 'border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400'
                           )}
                         >
                           {STATUS_LABELS[item.status]}
@@ -1803,22 +1851,22 @@ export function AdminGalleryTab({
                           </span>
                         ) : null}
                         {item.sourcePlatform === 'x' || item.sourcePlatform === 'linux_do' ? (
-                          <span className="inline-flex items-center justify-center border border-border px-1.5 py-0.5">
+                          <span className="inline-flex items-center justify-center border border-zinc-200 dark:border-zinc-800 px-1.5 py-0.5">
                             <SourcePlatformLogo platform={item.sourcePlatform} />
                           </span>
                         ) : (
-                          <span className="border border-border px-1.5 py-0.5 font-mono text-xs">
+                          <span className="border border-zinc-200 dark:border-zinc-800 px-1.5 py-0.5 font-mono text-xs">
                             {SOURCE_LABELS[item.sourceType] ?? item.sourceType}
                           </span>
                         )}
-                        <span className="border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                        <span className="border border-zinc-200 dark:border-zinc-800 px-1.5 py-0.5 font-mono text-xs text-zinc-500 dark:text-zinc-400">
                           {KIND_LABELS[item.creationKind] ?? '文生图'}
                           {item.referenceImages?.length > 0 ? ` · ${item.referenceImages.length}图` : ''}
                         </span>
-                        <span className="border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
+                        <span className="border border-zinc-200 dark:border-zinc-800 px-1.5 py-0.5 text-xs text-zinc-500 dark:text-zinc-400">
                           {item.category || '时尚写真'}
                         </span>
-                        <span className="font-mono text-xs text-muted-foreground">
+                        <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
                           {item.aspectRatio} · {formatAdminBytes(item.imageBytes)}
                         </span>
                         {item.isFeatured && (
@@ -1826,9 +1874,14 @@ export function AdminGalleryTab({
                             精选
                           </span>
                         )}
+                        {item.isNsfw && (
+                          <span className="bg-rose-600 px-1.5 py-0.5 font-mono text-xs font-bold text-white">
+                            NSFW
+                          </span>
+                        )}
                       </div>
 
-                      <div className="text-sm font-bold text-foreground">
+                      <div className="text-sm font-bold text-zinc-950 dark:text-zinc-50">
                         {item.title || '未命名作品'}
                       </div>
 
@@ -1836,8 +1889,8 @@ export function AdminGalleryTab({
                         const author = formatAuthorMeta(item.authorName, item.xAuthorHandle)
                         const sourceUrl = item.externalUrl || item.xTweetUrl
                         return (
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
-                            <span className="inline-flex items-center gap-1.5 border border-border bg-muted/40 py-0.5 pr-2 pl-1 text-foreground">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+                            <span className="inline-flex items-center gap-1.5 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 py-0.5 pr-2 pl-1 text-zinc-950 dark:text-zinc-50">
                               {item.xAuthorAvatar ? (
                                 <img
                                   src={item.xAuthorAvatar}
@@ -1854,7 +1907,7 @@ export function AdminGalleryTab({
                               )}
                               <span className="font-semibold">{author.primary}</span>
                               {author.secondary && (
-                                <span className="font-mono text-muted-foreground">
+                                <span className="font-mono text-zinc-500 dark:text-zinc-400">
                                   {author.secondary}
                                 </span>
                               )}
@@ -1864,7 +1917,7 @@ export function AdminGalleryTab({
                                 href={sourceUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 border border-border px-1.5 py-0.5 text-foreground/80 transition hover:bg-muted"
+                                className="inline-flex items-center gap-1 border border-zinc-200 dark:border-zinc-800 px-1.5 py-0.5 text-zinc-800 dark:text-zinc-200 transition hover:bg-zinc-100 dark:hover:bg-zinc-800"
                               >
                                 <span>查看原帖</span>
                                 <ExternalLinkIcon className="size-3" />
@@ -1877,9 +1930,9 @@ export function AdminGalleryTab({
                       })()}
 
                       {item.promptText && (
-                        <p className="line-clamp-2 border-l-2 border-border pl-2 font-mono text-xs text-muted-foreground">
+                        <p className="line-clamp-2 border-l-2 border-zinc-200 dark:border-zinc-800 pl-2 font-mono text-xs text-zinc-500 dark:text-zinc-400">
                           {item.promptSource === 'ai_inferred' && (
-                            <span className="mr-1.5 inline-block border border-border bg-muted px-1 py-0.5 text-xs font-sans font-semibold text-foreground/80">
+                            <span className="mr-1.5 inline-block border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-1 py-0.5 text-xs font-sans font-semibold text-zinc-800 dark:text-zinc-200">
                               仅搜索索引
                             </span>
                           )}
@@ -1972,6 +2025,26 @@ export function AdminGalleryTab({
                           variant="outline"
                           size="sm"
                           disabled={busy}
+                          className={cn(
+                            ADMIN_BTN_SM_CLS,
+                            item.isNsfw && 'border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                          )}
+                          onClick={() =>
+                            void handleQuickPatch(
+                              item,
+                              { isNsfw: !item.isNsfw },
+                              item.isNsfw ? '已取消 NSFW 标记' : '已标记为 NSFW（SFW 模式下隐藏）'
+                            )
+                          }
+                        >
+                          <ShieldAlertIcon className="size-3.5" />
+                          <span>{item.isNsfw ? '取消 NSFW' : '标 NSFW'}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={busy}
                           className={ADMIN_BTN_SM_CLS}
                           onClick={() => openEditDialog(item)}
                         >
@@ -1985,7 +2058,7 @@ export function AdminGalleryTab({
                           disabled={busy}
                           aria-label={`删除画廊作品「${item.title || item.id}」`}
                           title="删除画廊作品"
-                          className={cn(ADMIN_BTN_SM_CLS, 'text-destructive hover:bg-destructive/10')}
+                          className={cn(ADMIN_BTN_SM_CLS, 'text-red-600 hover:bg-red-600/10 dark:text-red-400')}
                           onClick={() =>
                             onConfirm({
                               title: '删除画廊作品',
@@ -2037,10 +2110,10 @@ export function AdminGalleryTab({
 
       {/* ==================== 子区 2：外部作品导入（文生图 & 参考图转绘） ==================== */}
       {section === 'import_x' && (
-        <div className="space-y-4 border border-border p-4">
+        <div className="space-y-4 border border-zinc-200 dark:border-zinc-800 p-4">
           <div className="space-y-1">
             <h3 className="text-sm font-bold">外部作品导入（支持文生图 / 参考图转绘 / 纯图参考）</h3>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
               支持粘贴常见外部社区链接自动提取正文与配图，或直接通过「上传本地图片 / 外链图片」录入任意外部站点的优秀作品；所有成品图与参考原图均自动转存至本站 R2。
             </p>
           </div>
@@ -2074,9 +2147,9 @@ export function AdminGalleryTab({
           </div>
 
           {/* 来源平台 & 范式切换 */}
-          <div className="flex flex-wrap items-center gap-4 border-t border-border pt-3">
+          <div className="flex flex-wrap items-center gap-4 border-t border-zinc-200 dark:border-zinc-800 pt-3">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-semibold text-muted-foreground">来源平台：</span>
+              <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">来源平台：</span>
               {(
                 [
                   ['x', 'X'],
@@ -2097,7 +2170,7 @@ export function AdminGalleryTab({
             </div>
 
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-muted-foreground">创作范式：</span>
+              <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">创作范式：</span>
               {(
                 [
                   ['t2i', '纯文生图'],
@@ -2119,7 +2192,7 @@ export function AdminGalleryTab({
           </div>
 
           {parsedPreview && parsedPreview.images.length > 0 && (
-            <div className="space-y-2 border-t border-border pt-3">
+            <div className="space-y-2 border-t border-zinc-200 dark:border-zinc-800 pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-semibold">
                   检测到 {parsedPreview.images.length} 张配图：请点选「成品图」及可选的「参考原图」
@@ -2144,15 +2217,15 @@ export function AdminGalleryTab({
                     <div
                       key={`${img.url}-${idx}`}
                       className={cn(
-                        'flex w-32 flex-col border bg-muted/40 p-1.5',
+                        'flex w-32 flex-col border bg-zinc-50 dark:bg-zinc-900/70 p-1.5',
                         isResult
                           ? 'border-zinc-950 ring-1 ring-zinc-950 dark:border-white dark:ring-white'
                           : isRef
                             ? 'border-emerald-600 ring-1 ring-emerald-600'
-                            : 'border-border'
+                            : 'border-zinc-200 dark:border-zinc-800'
                       )}
                     >
-                      <div className="relative h-28 w-full overflow-hidden bg-muted">
+                      <div className="relative h-28 w-full overflow-hidden bg-zinc-100 dark:bg-zinc-900">
                         <img
                           src={img.url}
                           alt={img.alt || `配图 ${idx + 1}`}
@@ -2182,7 +2255,7 @@ export function AdminGalleryTab({
                             'cursor-pointer border py-1 text-xs font-medium',
                             isResult
                               ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
-                              : 'border-border bg-background hover:bg-muted'
+                              : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800'
                           )}
                         >
                           设成品
@@ -2194,7 +2267,7 @@ export function AdminGalleryTab({
                             'cursor-pointer border py-1 text-xs font-medium',
                             isRef
                               ? 'border-emerald-700 bg-emerald-700 text-white'
-                              : 'border-border bg-background hover:bg-muted'
+                              : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800'
                           )}
                         >
                           {isRef ? '取消参考' : '设参考'}
@@ -2208,8 +2281,8 @@ export function AdminGalleryTab({
           )}
 
           {/* 成品图 & 参考原图区（支持 HTTPS URL 或本地上传） */}
-          <div className="grid gap-4 border-t border-border pt-4 lg:grid-cols-2">
-            <div className="space-y-2 border border-border p-3">
+          <div className="grid gap-4 border-t border-zinc-200 dark:border-zinc-800 pt-4 lg:grid-cols-2">
+            <div className="space-y-2 border border-zinc-200 dark:border-zinc-800 p-3">
               <div className="flex items-center justify-between gap-2">
                 <Label className="text-xs font-bold">成品图（必填 · 支持外链或本地上传）</Label>
                 <div className="flex items-center gap-1.5">
@@ -2243,11 +2316,11 @@ export function AdminGalleryTab({
               />
 
               {(importImageBase64 || importImageUrl) && (
-                <div className="flex items-center gap-3 border border-border bg-muted/30 p-2">
+                <div className="flex items-center gap-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 p-2">
                   <img
                     src={importImageBase64 || importImageUrl}
                     alt="成品图预览"
-                    className="h-20 w-16 shrink-0 border border-border object-cover"
+                    className="h-20 w-16 shrink-0 border border-zinc-200 dark:border-zinc-800 object-cover"
                   />
                   <div className="min-w-0 flex-1 space-y-1 text-xs">
                     <div className="font-semibold">
@@ -2259,7 +2332,7 @@ export function AdminGalleryTab({
                         setImportImageUrl('')
                         setImportImageBase64('')
                       }}
-                      className="cursor-pointer text-xs text-destructive underline"
+                      className="cursor-pointer text-xs text-red-600 underline dark:text-red-400"
                     >
                       清空成品图
                     </button>
@@ -2268,7 +2341,7 @@ export function AdminGalleryTab({
               )}
             </div>
 
-            <div className="space-y-2 border border-border p-3">
+            <div className="space-y-2 border border-zinc-200 dark:border-zinc-800 p-3">
               <div className="flex items-center justify-between gap-2">
                 <Label className="text-xs font-bold">
                   参考原图（参考图转绘时添加，0~4 张）
@@ -2312,7 +2385,7 @@ export function AdminGalleryTab({
               </div>
 
               {importRefImages.length === 0 ? (
-                <div className="border border-dashed border-border p-3 text-center text-xs text-muted-foreground">
+                <div className="border border-dashed border-zinc-200 dark:border-zinc-800 p-3 text-center text-xs text-zinc-500 dark:text-zinc-400">
                   未添加参考原图（留空即作为「纯文生图」入库；添加参考原图后自动启用「参考图转绘」与画廊光学拉帘对比）
                 </div>
               ) : (
@@ -2320,12 +2393,12 @@ export function AdminGalleryTab({
                   {importRefImages.map((ref, idx) => (
                     <div
                       key={ref.id}
-                      className="flex items-center gap-2 border border-border bg-muted/30 p-1.5"
+                      className="flex items-center gap-2 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 p-1.5"
                     >
                       <img
                         src={ref.previewUrl}
                         alt={ref.label}
-                        className="h-14 w-12 shrink-0 border border-border object-cover"
+                        className="h-14 w-12 shrink-0 border border-zinc-200 dark:border-zinc-800 object-cover"
                       />
                       <div className="space-y-1">
                         <Input
@@ -2339,7 +2412,7 @@ export function AdminGalleryTab({
                           }
                           className="h-7 w-24 rounded-none px-1.5 text-xs"
                         />
-                        <div className="font-mono text-xs text-muted-foreground">
+                        <div className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
                           {ref.imageBase64 ? '本地上传' : '外链转存'}
                         </div>
                       </div>
@@ -2353,7 +2426,7 @@ export function AdminGalleryTab({
                             return next
                           })
                         }
-                        className="cursor-pointer p-1 text-muted-foreground hover:text-destructive"
+                        className="cursor-pointer p-1 text-zinc-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
                       >
                         <XIcon className="size-3.5" />
                       </button>
@@ -2364,7 +2437,7 @@ export function AdminGalleryTab({
             </div>
           </div>
 
-          <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
+          <div className="grid gap-3 border-t border-zinc-200 dark:border-zinc-800 pt-4 sm:grid-cols-2">
             <div className="space-y-1">
               <Label className="text-xs font-semibold">作品标题</Label>
               <Input
@@ -2437,7 +2510,7 @@ export function AdminGalleryTab({
             </div>
           )}
 
-          <div className="grid gap-3 border-t border-border pt-3 sm:grid-cols-2">
+          <div className="grid gap-3 border-t border-zinc-200 dark:border-zinc-800 pt-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label className="text-xs font-semibold">
                 作者评论区实际提示词（仅当原帖提示词写在评论区一楼时粘贴此处）
@@ -2474,8 +2547,8 @@ export function AdminGalleryTab({
                     : undefined
                   if (!matched) return null
                   return (
-                    <div className="border-l-2 border-foreground/40 bg-muted/35 px-2 py-1 text-xs text-muted-foreground">
-                      <span className="font-semibold text-foreground">已自动命中来源规则（@{matched.handle}）：</span>
+                    <div className="border-l-2 border-zinc-950/40 dark:border-zinc-100/40 bg-zinc-50 dark:bg-zinc-900/60 px-2 py-1 text-xs text-zinc-500 dark:text-zinc-400">
+                      <span className="font-semibold text-zinc-950 dark:text-zinc-50">已自动命中来源规则（@{matched.handle}）：</span>
                       {matched.parserRule}
                     </div>
                   )
@@ -2519,7 +2592,7 @@ export function AdminGalleryTab({
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200 dark:border-zinc-800 pt-3">
             <div className="flex flex-wrap items-center gap-5">
               <label className="flex items-center gap-2 text-xs">
                 <Switch className="rounded-none" checked={importPublishNow} onCheckedChange={setImportPublishNow} />
@@ -2552,14 +2625,14 @@ export function AdminGalleryTab({
       {section === 'x_sources' && (
         <div className="space-y-6">
           {/* 卡片 A：公开作品站增量同步 */}
-          <div className="space-y-3 border border-border p-4">
+          <div className="space-y-3 border border-zinc-200 dark:border-zinc-800 p-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-1">
                 <h3 className="flex items-center gap-1.5 text-sm font-bold">
                   <GlobeIcon className="size-4" />
                   <span>公开作品站增量同步</span>
                 </h3>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   支持从任意公开静态画廊页（含作品数组）或标准 JSON 数据源按原帖自动去重并分批转存高清图至 R2；也可在下方来源列表中登记多个公开站点随时一键同步。
                 </p>
               </div>
@@ -2608,9 +2681,9 @@ export function AdminGalleryTab({
               )
               if (savedStaticSites.length === 0) return null
               return (
-                <div className="space-y-2 border-t border-border pt-2.5">
+                <div className="space-y-2 border-t border-zinc-200 dark:border-zinc-800 pt-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-semibold text-muted-foreground">
+                    <div className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
                       已登记公开作品站（{savedStaticSites.length} 个，可在下方来源管理中增删改）
                     </div>
                     {staticBatchProgress ? (
@@ -2647,8 +2720,8 @@ export function AdminGalleryTab({
                     )}
                   </div>
                   {staticBatchProgress && (
-                    <div className="flex flex-wrap items-center gap-2 border border-border bg-muted/40 px-2.5 py-1.5 font-mono text-xs">
-                      <LoaderCircleIcon className="size-3.5 animate-spin text-foreground" />
+                    <div className="flex flex-wrap items-center gap-2 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 px-2.5 py-1.5 font-mono text-xs">
+                      <LoaderCircleIcon className="size-3.5 animate-spin text-zinc-950 dark:text-zinc-50" />
                       <span>
                         正在同步 [{staticBatchProgress.siteIndex}/{staticBatchProgress.siteTotal}]{' '}
                         <strong>{staticBatchProgress.siteName}</strong> · 累计新增{' '}
@@ -2667,16 +2740,16 @@ export function AdminGalleryTab({
                     {savedStaticSites.map((site) => (
                       <div
                         key={site.id}
-                        className="flex flex-wrap items-center gap-2 border border-border bg-muted/25 px-2.5 py-1.5 text-xs"
+                        className="flex flex-wrap items-center gap-2 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-2.5 py-1.5 text-xs"
                       >
-                        <span className="font-semibold text-foreground">
+                        <span className="font-semibold text-zinc-950 dark:text-zinc-50">
                           {site.displayName || site.handle}
                         </span>
                         <a
                           href={site.sourceUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-mono text-muted-foreground hover:underline"
+                          className="inline-flex items-center gap-1 font-mono text-zinc-500 dark:text-zinc-400 hover:underline"
                         >
                           <span>{site.sourceUrl}</span>
                           <ExternalLinkIcon className="size-3" />
@@ -2714,7 +2787,7 @@ export function AdminGalleryTab({
             })()}
 
             {staticSyncReport && (
-              <div className="space-y-1.5 border border-border bg-muted/30 p-3 font-mono text-xs">
+              <div className="space-y-1.5 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 p-3 font-mono text-xs">
                 <div>
                   共发现 <strong>{staticSyncReport.totalFound}</strong> 条 · 已入库跳过{' '}
                   <strong>{staticSyncReport.alreadyExists}</strong> · 本轮新增{' '}
@@ -2725,7 +2798,7 @@ export function AdminGalleryTab({
                   <strong>{staticSyncReport.remaining}</strong>
                 </div>
                 {staticSyncReport.items.length > 0 && (
-                  <div className="max-h-32 space-y-0.5 overflow-y-auto text-muted-foreground">
+                  <div className="max-h-32 space-y-0.5 overflow-y-auto text-zinc-500 dark:text-zinc-400">
                     {staticSyncReport.items.map((it) => (
                       <div key={it.externalId}>
                         [{it.status === 'created' ? 'OK' : it.status === 'skipped_duplicate' ? 'SKIP' : 'ERR'}] {it.title}
@@ -2739,11 +2812,11 @@ export function AdminGalleryTab({
           </div>
 
           {/* 卡片 B：浏览器油猴采集脚本（通吃 X 自回评论 + Linux.do 单楼/楼主合集增量） */}
-          <div className="space-y-3 border border-border p-4">
+          <div className="space-y-3 border border-zinc-200 dark:border-zinc-800 p-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-1">
                 <h3 className="text-sm font-bold">浏览器油猴一键采集脚本（X 推文含评论区 + Linux.do 整帖增量）</h3>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   安装到 Tampermonkey 后：在 <strong>X 推文页</strong>自动附带作者评论区自回并交由后台多模态 AI 解析；在{' '}
                   <strong>Linux.do 帖子页</strong>支持「收录本楼」及右下角「扫描楼主新楼层」（自动前置查重、直接走你的已登录浏览器会话传图，无惧 403 / 登录板块）。
                 </p>
@@ -2792,7 +2865,7 @@ export function AdminGalleryTab({
                 </Button>
               </div>
             </div>
-            <ol className="list-decimal space-y-1 pl-5 text-xs text-muted-foreground">
+            <ol className="list-decimal space-y-1 pl-5 text-xs text-zinc-500 dark:text-zinc-400">
               <li>点击上方「下载 .user.js」或「复制源码」安装到 Tampermonkey，<strong>已自动预填本站地址与采集密钥，安装即用无需手动配环境变量</strong>。</li>
               <li>若之前安装过旧版脚本，也可直接点「复制采集密钥」粘贴到网页右下角 <code className="font-mono">⚙ CASTDECK</code> 中。</li>
               <li>采集入库默认直接上架公开，且多模型对比帖会自动匹配本站已启用的全部模型（如 GPT / Grok / Gemini 等）。</li>
@@ -2800,10 +2873,10 @@ export function AdminGalleryTab({
           </div>
 
           {/* 卡片 C：来源管理与可选自定义 AI 解析规则 */}
-          <div className="space-y-3 border border-border p-4">
+          <div className="space-y-3 border border-zinc-200 dark:border-zinc-800 p-4">
             <div className="space-y-1">
               <h3 className="text-sm font-bold">来源管理 & 可选自定义 AI 解析规则</h3>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 通用多模态 AI 已自动处理多模型对比、作者评论区自回、多变体挑图、参考图转绘与水印清理；此处用于长期跟踪常驻创作者或公开作品站，仅在个别来源有特殊排版习惯时补充自定义自然语言规则（可选）。
               </p>
             </div>
@@ -2859,15 +2932,25 @@ export function AdminGalleryTab({
                 placeholder="可选自定义 AI 解析规则（留空使用通用多模态拆解；仅在有特殊格式习惯时补充）"
                 className="rounded-none text-xs"
               />
-              <div className="flex items-center justify-between gap-3">
-                <label className="flex items-center gap-1.5 text-xs">
-                  <Switch
-                    className="rounded-none"
-                    checked={newSourceAutoPublish}
-                    onCheckedChange={setNewSourceAutoPublish}
-                  />
-                  <span>自动上架</span>
-                </label>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-1.5 text-xs">
+                    <Switch
+                      className="rounded-none"
+                      checked={newSourceAutoPublish}
+                      onCheckedChange={setNewSourceAutoPublish}
+                    />
+                    <span>自动上架</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-xs">
+                    <Switch
+                      className="rounded-none"
+                      checked={newSourceDefaultNsfw}
+                      onCheckedChange={setNewSourceDefaultNsfw}
+                    />
+                    <span>默认标记 NSFW</span>
+                  </label>
+                </div>
                 <Button
                   type="button"
                   disabled={creatingSource}
@@ -2881,11 +2964,11 @@ export function AdminGalleryTab({
             </div>
 
             {xSources.length === 0 ? (
-              <div className="border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+              <div className="border border-dashed border-zinc-200 dark:border-zinc-800 p-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
                 暂无已登记的外部来源或自定义解析规则，可按需在上方添加。
               </div>
             ) : (
-              <div className="divide-y divide-border border border-border">
+              <div className="divide-y divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800">
                 {xSources.map((src) => {
                   const srcAuthor = formatAuthorMeta(src.displayName, src.handle)
                   return (
@@ -2896,37 +2979,37 @@ export function AdminGalleryTab({
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-xs">
+                          <span className="border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 px-1.5 py-0.5 font-mono text-xs">
                             {src.platform === 'linux_do'
                               ? 'Linux.do'
                               : src.platform === 'static_site'
                                 ? '公开作品站'
                                 : 'X'}
                           </span>
-                          <span className="font-semibold text-foreground">
+                          <span className="font-semibold text-zinc-950 dark:text-zinc-50">
                             {src.platform === 'static_site' ? src.displayName || src.handle : srcAuthor.primary}
                           </span>
                           {src.platform !== 'static_site' && srcAuthor.secondary && (
-                            <span className="font-mono text-muted-foreground">{srcAuthor.secondary}</span>
+                            <span className="font-mono text-zinc-500 dark:text-zinc-400">{srcAuthor.secondary}</span>
                           )}
                           {src.platform === 'static_site' && src.sourceUrl && (
                             <a
                               href={src.sourceUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 font-mono text-muted-foreground underline"
+                              className="inline-flex items-center gap-1 font-mono text-zinc-500 dark:text-zinc-400 underline"
                             >
                               <span>{src.sourceUrl}</span>
                               <ExternalLinkIcon className="size-3" />
                             </a>
                           )}
                           {src.note && (
-                            <span className="border border-border px-1.5 py-0.5 text-muted-foreground">
+                            <span className="border border-zinc-200 dark:border-zinc-800 px-1.5 py-0.5 text-zinc-500 dark:text-zinc-400">
                               {src.note}
                             </span>
                           )}
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-zinc-500 dark:text-zinc-400">
                           <span>
                             上次同步：
                             {src.lastSyncedAt ? formatAdminDateTime(src.lastSyncedAt) : '尚未同步'}
@@ -3005,13 +3088,29 @@ export function AdminGalleryTab({
                           />
                           <span>自动上架</span>
                         </label>
+                        <label className="flex items-center gap-1.5">
+                          <Switch
+                            className="rounded-none"
+                            checked={Boolean(src.defaultNsfw)}
+                            onCheckedChange={(checked) => {
+                              void updateAdminXSyncSourceApi(src.id, { defaultNsfw: checked })
+                                .then(() => loadXSources())
+                                .catch((err) => {
+                                  toast.error(err instanceof Error ? err.message : '更新默认 NSFW 状态失败')
+                                })
+                            }}
+                          />
+                          <span className={cn(src.defaultNsfw && 'font-semibold text-rose-700 dark:text-rose-300')}>
+                            默认 NSFW
+                          </span>
+                        </label>
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
                           aria-label={`移除来源 ${src.handle}`}
                           title={`移除 ${src.handle}`}
-                          className={cn(ADMIN_BTN_SM_CLS, 'text-destructive')}
+                          className={cn(ADMIN_BTN_SM_CLS, 'text-red-600 hover:bg-red-600/10 dark:text-red-400')}
                           onClick={() =>
                             onConfirm({
                               title: '移除来源规则',
@@ -3032,14 +3131,14 @@ export function AdminGalleryTab({
                     </div>
 
                     {src.parserRule && editingRuleId !== src.id && (
-                      <div className="border-l-2 border-foreground/40 bg-muted/35 px-2.5 py-1.5 text-xs text-foreground/85">
+                      <div className="border-l-2 border-zinc-950/40 dark:border-zinc-100/40 bg-zinc-50 dark:bg-zinc-900/60 px-2.5 py-1.5 text-xs text-zinc-800 dark:text-zinc-200">
                         <span className="font-semibold">AI 解析规则：</span>
                         {src.parserRule}
                       </div>
                     )}
 
                     {editingRuleId === src.id && (
-                      <div className="flex flex-col gap-2 border border-border bg-muted/20 p-2 sm:flex-row sm:items-end">
+                      <div className="flex flex-col gap-2 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/40 p-2 sm:flex-row sm:items-end">
                         <Textarea
                           rows={2}
                           value={editingRuleText}
@@ -3087,13 +3186,13 @@ export function AdminGalleryTab({
             )}
           </div>
 
-          <div className="space-y-3 border border-border p-4">
+          <div className="space-y-3 border border-zinc-200 dark:border-zinc-800 p-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-1">
                 <h3 className="text-sm font-bold">
                   Grok Bot 每日定时同步（Routine / Skill）与开放采集接口
                 </h3>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   将下方指令复制到桌面版 <strong>Grok Bot</strong> 创建每日 Routine（定时任务），即可在云端自动消耗每日 X 额度拉取上方已启用的 X 创作者新帖（含评论区自回）并推送入库，电脑关机也能定时运行。
                 </p>
               </div>
@@ -3135,7 +3234,7 @@ export function AdminGalleryTab({
             </div>
 
             <div className="relative">
-              <pre className="overflow-x-auto border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
+              <pre className="overflow-x-auto border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 p-3 font-mono text-xs leading-relaxed">
                 {`# 1. 拉取启用中的 X 创作者及双游标（按最久未同步优先；可加 &limit=15 分批或 &handle=xxx 单测）\nGET /api/gallery/sync-sources?platform=x&limit=15\nAuthorization: Bearer <GALLERY_INGEST_KEY>\n\n# 2. 批量前置查重（返回 existingIds 与 missingIds）\nPOST /api/gallery/check-existing\nBody: { "externalIds": ["x:<tweetId>"] }\n\n# 3. 推送单帖精简 8 字段原始包（超时建议 90s，遇 502/503/504 重试 1 次；自动多模态拆图 + 转存 R2）\nPOST /api/gallery/ingest-raw\n\n${webhookExample}\n\n# 4. 每扫完一位博主上报双游标（含跳过的非画作帖，单调扩张不回退）\nPOST /api/gallery/sync-sources/checkpoint\nBody: { "platform": "x", "handle": "<handle>", "newestTweetId": "...", "oldestTweetId": "...", "backfillDone": false }`}
               </pre>
               <Button
@@ -3164,10 +3263,11 @@ export function AdminGalleryTab({
       {section === 'comments' && (
         <div ref={commentsTopRef} className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs text-muted-foreground">
+            <div className="text-xs text-zinc-500 dark:text-zinc-400">
               公开评论列表（共 {commentsTotal} 条），支持关键词筛选与一键屏蔽删除。
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="relative flex items-center">
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-zinc-500 dark:text-zinc-400" />
               <Input
                 value={commentSearch}
                 onChange={(e) => {
@@ -3175,17 +3275,30 @@ export function AdminGalleryTab({
                   setCommentsOffset(0)
                 }}
                 placeholder="搜索评论内容、用户或作品名…"
-                className={cn(ADMIN_TEXT_INPUT_CLS, 'w-60')}
+                className={cn(ADMIN_TEXT_INPUT_CLS, 'w-60 pl-8 pr-7')}
               />
+              {commentSearch && (
+                <button
+                  type="button"
+                  aria-label="清空评论搜索"
+                  onClick={() => {
+                    setCommentSearch('')
+                    setCommentsOffset(0)
+                  }}
+                  className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-50"
+                >
+                  <XIcon className="size-3.5" />
+                </button>
+              )}
             </div>
           </div>
 
           {adminComments.length === 0 ? (
-            <div className="border border-border p-10 text-center text-xs text-muted-foreground">
+            <div className="border border-zinc-200 dark:border-zinc-800 p-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
               暂无匹配的公开评论
             </div>
           ) : (
-            <div className="divide-y divide-border border border-border">
+            <div className="divide-y divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800">
               {adminComments.map((cmt) => (
                 <div
                   key={cmt.id}
@@ -3193,15 +3306,15 @@ export function AdminGalleryTab({
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-foreground">{cmt.authorName}</span>
-                      <span className="border border-border px-1.5 py-0.5 text-muted-foreground">
+                      <span className="font-bold text-zinc-950 dark:text-zinc-50">{cmt.authorName}</span>
+                      <span className="border border-zinc-200 dark:border-zinc-800 px-1.5 py-0.5 text-zinc-500 dark:text-zinc-400">
                         作品：{cmt.itemTitle}
                       </span>
-                      <span className="font-mono text-muted-foreground">
+                      <span className="font-mono text-zinc-500 dark:text-zinc-400">
                         {formatAdminDateTime(cmt.createdAt)}
                       </span>
                     </div>
-                    <p className="whitespace-pre-wrap break-words text-foreground/90">
+                    <p className="whitespace-pre-wrap break-words text-zinc-900 dark:text-zinc-100">
                       {cmt.content}
                     </p>
                   </div>
@@ -3209,7 +3322,7 @@ export function AdminGalleryTab({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className={cn(ADMIN_BTN_SM_CLS, 'text-destructive hover:bg-destructive/10')}
+                    className={cn(ADMIN_BTN_SM_CLS, 'text-red-600 hover:bg-red-600/10 dark:text-red-400')}
                     onClick={() =>
                       onConfirm({
                         title: '删除画廊评论',
@@ -3255,14 +3368,14 @@ export function AdminGalleryTab({
       <Dialog
         open={rejectTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setRejectTarget(null)
+          if (!open && !(rejectTarget && busyId === rejectTarget.id)) setRejectTarget(null)
         }}
       >
-        <DialogContent className={cn(ADMIN_DIALOG_CLS, 'max-w-md')}>
-          <DialogHeader>
+        <DialogContent className={cn(ADMIN_DIALOG_CLS, 'w-[95vw] max-w-md sm:max-w-md')}>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">驳回画廊投稿</DialogTitle>
             <DialogDescription className="text-xs">
-              驳回后用户可在「我的画廊 → 我的投稿」看到驳回原因并修改重提。
+              驳回后用户可在「画廊 → 投稿」看到驳回原因并修改重提。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2 py-2">
@@ -3270,6 +3383,7 @@ export function AdminGalleryTab({
             <Textarea
               rows={3}
               value={rejectReason}
+              disabled={Boolean(rejectTarget && busyId === rejectTarget.id)}
               onChange={(e) => setRejectReason(e.target.value)}
               placeholder="例如：画面包含敏感元素 / 提示词不完整…"
               className="rounded-none text-xs"
@@ -3279,6 +3393,7 @@ export function AdminGalleryTab({
             <Button
               type="button"
               variant="outline"
+              disabled={Boolean(rejectTarget && busyId === rejectTarget.id)}
               className={ADMIN_BTN_CLS}
               onClick={() => setRejectTarget(null)}
             >
@@ -3287,10 +3402,14 @@ export function AdminGalleryTab({
             <Button
               type="button"
               variant="destructive"
+              disabled={Boolean(rejectTarget && busyId === rejectTarget.id)}
               className={ADMIN_BTN_CLS}
               onClick={() => void handleConfirmReject()}
             >
-              确认驳回
+              {rejectTarget && busyId === rejectTarget.id ? (
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+              ) : null}
+              <span>确认驳回</span>
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -3300,11 +3419,11 @@ export function AdminGalleryTab({
       <Dialog
         open={editTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setEditTarget(null)
+          if (!open && !editSaving && !editInferring) setEditTarget(null)
         }}
       >
-        <DialogContent className={cn(ADMIN_DIALOG_CLS, 'max-h-[90dvh] max-w-xl overflow-y-auto')}>
-          <DialogHeader>
+        <DialogContent className={cn(ADMIN_DIALOG_CLS, 'max-h-[90dvh] w-[95vw] max-w-xl overflow-y-auto sm:max-w-xl')}>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">编辑画廊作品</DialogTitle>
           </DialogHeader>
           {editTarget && (
@@ -3440,13 +3559,13 @@ export function AdminGalleryTab({
                         : '提示词'}
                     </Label>
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 select-none">
                         <input
                           type="checkbox"
                           checked={editInferWithOriginal}
                           onChange={(e) => setEditInferWithOriginal(e.target.checked)}
                           disabled={editInferring}
-                          className="size-3.5 accent-foreground"
+                          className="size-3.5 accent-zinc-950 dark:accent-white"
                         />
                         <span>参考当前提示词</span>
                       </label>
@@ -3477,16 +3596,25 @@ export function AdminGalleryTab({
                 </div>
               )}
 
-              <label className="flex items-center gap-2 text-xs">
-                <Switch className="rounded-none" checked={editFeatured} onCheckedChange={setEditFeatured} />
-                <span>设为精选推荐</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-5">
+                <label className="flex items-center gap-2 text-xs">
+                  <Switch className="rounded-none" checked={editFeatured} onCheckedChange={setEditFeatured} />
+                  <span>设为精选推荐</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs">
+                  <Switch className="rounded-none" checked={editNsfw} onCheckedChange={setEditNsfw} />
+                  <span className={cn(editNsfw && 'font-semibold text-rose-700 dark:text-rose-300')}>
+                    标记为 NSFW（SFW 模式下隐藏）
+                  </span>
+                </label>
+              </div>
             </div>
           )}
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
+              disabled={editSaving || editInferring}
               className={ADMIN_BTN_CLS}
               onClick={() => setEditTarget(null)}
             >
@@ -3494,7 +3622,7 @@ export function AdminGalleryTab({
             </Button>
             <Button
               type="button"
-              disabled={editSaving}
+              disabled={editSaving || editInferring}
               className={ADMIN_BTN_CLS}
               onClick={() => void handleSaveEdit()}
             >
@@ -3512,8 +3640,8 @@ export function AdminGalleryTab({
           if (!open && !batchEditSaving) setBatchEditOpen(false)
         }}
       >
-        <DialogContent className={cn(ADMIN_DIALOG_CLS, 'max-h-[90dvh] max-w-2xl overflow-y-auto')}>
-          <DialogHeader>
+        <DialogContent className={cn(ADMIN_DIALOG_CLS, 'max-h-[90dvh] w-[95vw] max-w-2xl overflow-y-auto sm:max-w-2xl')}>
+          <DialogHeader className="pr-8">
             <DialogTitle className="text-sm font-bold">
               批量编辑画廊作品（已选 {selectedIds.length} 条）
             </DialogTitle>
@@ -3525,7 +3653,7 @@ export function AdminGalleryTab({
           <div className="space-y-4 py-2">
             {/* 已选作品缩略图预览条 */}
             {selectedItems.length > 0 && (
-              <div className="space-y-2 border border-border bg-muted/25 p-2.5">
+              <div className="space-y-2 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 p-2.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {selectedItems.slice(0, 10).map((it) => (
                     <img
@@ -3533,11 +3661,11 @@ export function AdminGalleryTab({
                       src={it.thumbUrl || it.imageUrl}
                       alt={it.title || it.id}
                       title={it.title || it.id}
-                      className="h-11 w-9 border border-border object-cover"
+                      className="h-11 w-9 border border-zinc-200 dark:border-zinc-800 object-cover"
                     />
                   ))}
                   {selectedIds.length > 10 && (
-                    <span className="flex h-11 min-w-9 items-center justify-center border border-border bg-background px-1.5 font-mono text-xs font-semibold text-muted-foreground">
+                    <span className="flex h-11 min-w-9 items-center justify-center border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-1.5 font-mono text-xs font-semibold text-zinc-500 dark:text-zinc-400">
                       +{selectedIds.length - 10}
                     </span>
                   )}
@@ -3562,7 +3690,7 @@ export function AdminGalleryTab({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="rounded-none">
-                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                    <SelectItem value="__keep__" className="text-xs text-zinc-500 dark:text-zinc-400">
                       保持原样
                     </SelectItem>
                     {(['pending', 'published', 'rejected', 'hidden'] as const).map((st) => (
@@ -3593,7 +3721,7 @@ export function AdminGalleryTab({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="rounded-none">
-                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                    <SelectItem value="__keep__" className="text-xs text-zinc-500 dark:text-zinc-400">
                       保持原样
                     </SelectItem>
                     {(['gallery', 'costume', 'pose'] as const).map((t) => (
@@ -3612,7 +3740,7 @@ export function AdminGalleryTab({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="rounded-none">
-                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                    <SelectItem value="__keep__" className="text-xs text-zinc-500 dark:text-zinc-400">
                       保持原样
                     </SelectItem>
                     {getCategoryOptionsForTarget(
@@ -3640,7 +3768,7 @@ export function AdminGalleryTab({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="rounded-none">
-                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                    <SelectItem value="__keep__" className="text-xs text-zinc-500 dark:text-zinc-400">
                       保持原样
                     </SelectItem>
                     {(['3:4', '9:16', '1:1', '4:3', '16:9'] as const).map((r) => (
@@ -3664,7 +3792,7 @@ export function AdminGalleryTab({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="rounded-none">
-                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                    <SelectItem value="__keep__" className="text-xs text-zinc-500 dark:text-zinc-400">
                       保持原样
                     </SelectItem>
                     <SelectItem value="t2i" className="text-xs">
@@ -3690,7 +3818,7 @@ export function AdminGalleryTab({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="rounded-none">
-                    <SelectItem value="__keep__" className="text-xs text-muted-foreground">
+                    <SelectItem value="__keep__" className="text-xs text-zinc-500 dark:text-zinc-400">
                       保持原样
                     </SelectItem>
                     <SelectItem value="true" className="text-xs">
@@ -3698,6 +3826,29 @@ export function AdminGalleryTab({
                     </SelectItem>
                     <SelectItem value="false" className="text-xs">
                       取消精选
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">NSFW 标记</Label>
+                <Select
+                  value={batchNsfw}
+                  onValueChange={(v) => setBatchNsfw(v as '__keep__' | 'true' | 'false')}
+                >
+                  <SelectTrigger className={ADMIN_SELECT_CLS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-none">
+                    <SelectItem value="__keep__" className="text-xs text-zinc-500 dark:text-zinc-400">
+                      保持原样
+                    </SelectItem>
+                    <SelectItem value="true" className="text-xs">
+                      标记为 NSFW（SFW 隐藏）
+                    </SelectItem>
+                    <SelectItem value="false" className="text-xs">
+                      取消 NSFW（恢复正常）
                     </SelectItem>
                   </SelectContent>
                 </Select>
@@ -3717,7 +3868,7 @@ export function AdminGalleryTab({
                     />
                     <span>作品标题</span>
                   </label>
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
                     {batchEditTitleEnabled ? '将统一覆盖' : '保持原样'}
                   </span>
                 </div>
@@ -3747,7 +3898,7 @@ export function AdminGalleryTab({
                     />
                     <span>来源生图模型</span>
                   </label>
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
                     {batchEditProfileEnabled ? '留空将清空' : '保持原样'}
                   </span>
                 </div>
@@ -3794,7 +3945,7 @@ export function AdminGalleryTab({
                     </Button>
                   )}
                 </div>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
                   {batchEditPromptEnabled ? '将统一覆盖所选非配方作品' : '保持原样'}
                 </span>
               </div>
@@ -3828,7 +3979,7 @@ export function AdminGalleryTab({
                   />
                   <span>审核备注</span>
                 </label>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
                   {batchEditReviewNoteEnabled ? '留空将清空' : '保持原样'}
                 </span>
               </div>
@@ -3849,7 +4000,7 @@ export function AdminGalleryTab({
           </div>
 
           <DialogFooter className="flex-wrap items-center justify-between gap-2 sm:justify-between">
-            <div className="font-mono text-xs text-muted-foreground">
+            <div className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
               {batchChangedFieldCount > 0
                 ? `将修改 ${batchChangedFieldCount} 项字段 · 应用于 ${selectedIds.length} 条作品`
                 : '请至少选择或勾选 1 项要修改的字段'}

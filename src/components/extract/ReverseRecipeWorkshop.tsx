@@ -46,7 +46,6 @@ import {
   EditorialTextEffect,
 } from '@/components/motion/SignatureBlocks'
 import { OpticalSplitCurtain } from '@/components/motion/SkeuomorphicInstruments'
-import { DarkroomDotMatrixField } from '@/components/motion/TactileMotion'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -61,6 +60,7 @@ import {
   decomposeCanvasLayersApi,
   fetchGenerationByIdApi,
   fetchUserAssetsApi,
+  isRecoverableStreamDisconnect,
   nameExtractedAssetsApi,
   startGenerationStreamApi,
   updateUserAssetApi,
@@ -82,7 +82,9 @@ import { useStudioActions, useStudioShallow } from '@/store/studioStore'
 import {
   filterProvidersByCapability,
   getEffectiveProfileCreditCost,
+  getLayerDecomposeCreditCost,
   getProfileModeCompatibility,
+  getUserEffectiveCreditCost,
   mergeGenerationQueueConfig,
   type GenerationHistoryItem,
   type ImageProviderId,
@@ -529,8 +531,6 @@ export function ReverseRecipeWorkshop({
     openAuthModal,
     openAccountModal,
     setStudioMode,
-    setUserPrompt,
-    setSceneNote,
     setRemixGallerySource,
     clearRecipe,
     setPose,
@@ -635,6 +635,17 @@ export function ReverseRecipeWorkshop({
   const cutoutPollTimerRef = useRef<number | null>(null)
   const resumedDecomposeJobIdRef = useRef<string | null>(null)
   const resumedCutoutJobIdRef = useRef<string | null>(null)
+  const decomposeAbortRef = useRef<AbortController | null>(null)
+  const cutoutAbortRef = useRef<AbortController | null>(null)
+  const decomposeQueuedRef = useRef(false)
+  const cutoutQueuedRef = useRef(false)
+  const [decomposePollNonce, setDecomposePollNonce] = useState(0)
+  const [cutoutPollNonce, setCutoutPollNonce] = useState(0)
+  const initialSourceAppliedRef = useRef<string | null>(
+    initialSourceUrl && (!initialSourceUrl.startsWith('/api/files/') || Boolean(user))
+      ? initialSourceUrl
+      : null
+  )
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const resultsSectionRef = useRef<HTMLElement | null>(null)
@@ -697,7 +708,17 @@ export function ReverseRecipeWorkshop({
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (persistPayloadRef.current) {
-        writeExtractSession(persistPayloadRef.current)
+        const existing = readExtractSession()
+        const sameUser = existing && existing.userId === persistPayloadRef.current.userId
+        writeExtractSession({
+          ...persistPayloadRef.current,
+          pendingDecomposeJobId:
+            persistPayloadRef.current.pendingDecomposeJobId ??
+            (sameUser ? existing.pendingDecomposeJobId ?? null : null),
+          pendingCutoutJobId:
+            persistPayloadRef.current.pendingCutoutJobId ??
+            (sameUser ? existing.pendingCutoutJobId ?? null : null),
+        })
       }
     }, 280)
     return () => window.clearTimeout(timer)
@@ -728,6 +749,7 @@ export function ReverseRecipeWorkshop({
     if (switchedAccount) {
       restoredUserIdRef.current = curUserId
       stopBatchRequestedRef.current = true
+      initialSourceAppliedRef.current = null
       writeExtractSession(null)
       for (const ctrl of Object.values(controllersRef.current)) {
         ctrl?.abort()
@@ -754,6 +776,12 @@ export function ReverseRecipeWorkshop({
       setCutoutError(null)
       resumedDecomposeJobIdRef.current = null
       resumedCutoutJobIdRef.current = null
+      decomposeAbortRef.current?.abort()
+      decomposeAbortRef.current = null
+      cutoutAbortRef.current?.abort()
+      cutoutAbortRef.current = null
+      decomposeQueuedRef.current = false
+      cutoutQueuedRef.current = false
       if (decomposePollTimerRef.current !== null) {
         window.clearTimeout(decomposePollTimerRef.current)
         decomposePollTimerRef.current = null
@@ -769,7 +797,6 @@ export function ReverseRecipeWorkshop({
 
   useEffect(() => {
     mountedRef.current = true
-    const controllers = controllersRef
     return () => {
       mountedRef.current = false
       if (decomposePollTimerRef.current !== null) {
@@ -780,14 +807,20 @@ export function ReverseRecipeWorkshop({
         window.clearTimeout(cutoutPollTimerRef.current)
         cutoutPollTimerRef.current = null
       }
-      // 切页卸载时同步落盘并中止前端轮询控制器，返回页面时按持久化 jobId 无缝恢复轮询
+      // 切页卸载时同步落盘（合并保留刚写入的 pending*JobId，不中止可后台续跑任务）
       if (persistPayloadRef.current) {
-        writeExtractSession(persistPayloadRef.current)
+        const existing = readExtractSession()
+        const sameUser = existing && existing.userId === persistPayloadRef.current.userId
+        writeExtractSession({
+          ...persistPayloadRef.current,
+          pendingDecomposeJobId:
+            persistPayloadRef.current.pendingDecomposeJobId ??
+            (sameUser ? existing.pendingDecomposeJobId ?? null : null),
+          pendingCutoutJobId:
+            persistPayloadRef.current.pendingCutoutJobId ??
+            (sameUser ? existing.pendingCutoutJobId ?? null : null),
+        })
       }
-      for (const ctrl of Object.values(controllers.current)) {
-        ctrl?.abort()
-      }
-      controllers.current = {}
       if (
         objectUrlRef.current &&
         liveExtractSession?.source?.previewUrl !== objectUrlRef.current
@@ -891,9 +924,9 @@ export function ReverseRecipeWorkshop({
       providerId: prov.providerId,
       profileId: model.profileId,
       displayName: model.displayName,
-      creditCost: getEffectiveProfileCreditCost(model, model.defaultResolution ?? null),
+      creditCost: getLayerDecomposeCreditCost(model.creditCost, user?.role),
     }
-  }, [layerProviders, selectedProvider, selectedProfileByProvider])
+  }, [layerProviders, selectedProvider, selectedProfileByProvider, user?.role])
 
   const cutoutProviders = useMemo(
     () =>
@@ -927,9 +960,9 @@ export function ReverseRecipeWorkshop({
       displayName: cutoutBrushChoice.profile.displayName,
       resolution: cutoutBrushChoice.resolution ?? undefined,
       resolutions: cutoutBrushChoice.profile.resolutions,
-      creditCost: cutoutBrushChoice.cost,
+      creditCost: getUserEffectiveCreditCost(cutoutBrushChoice.cost, user?.role),
     }
-  }, [cutoutBrushChoice])
+  }, [cutoutBrushChoice, user?.role])
 
   const isDimensionRunning =
     uploadingSource ||
@@ -943,6 +976,20 @@ export function ReverseRecipeWorkshop({
 
   const isAnyRunning = isDimensionRunning || decomposingLayers || cuttingOut
 
+  const clearDimensionResults = useCallback(() => {
+    stopBatchRequestedRef.current = true
+    for (const ctrl of Object.values(controllersRef.current)) {
+      ctrl?.abort()
+    }
+    controllersRef.current = {}
+    resumedJobIdsRef.current.clear()
+    archivingChannelsRef.current = {}
+    userEditedTitlesRef.current = {}
+    savedAssetIdsRef.current = {}
+    setChannelStates(createIdleChannelStates())
+    setInspectKind(null)
+  }, [])
+
   const resetForNewSource = useCallback(() => {
     stopBatchRequestedRef.current = true
     setUploadingSource(false)
@@ -950,6 +997,20 @@ export function ReverseRecipeWorkshop({
       ctrl?.abort()
     }
     controllersRef.current = {}
+    decomposeAbortRef.current?.abort()
+    decomposeAbortRef.current = null
+    cutoutAbortRef.current?.abort()
+    cutoutAbortRef.current = null
+    decomposeQueuedRef.current = false
+    cutoutQueuedRef.current = false
+    if (decomposePollTimerRef.current !== null) {
+      window.clearTimeout(decomposePollTimerRef.current)
+      decomposePollTimerRef.current = null
+    }
+    if (cutoutPollTimerRef.current !== null) {
+      window.clearTimeout(cutoutPollTimerRef.current)
+      cutoutPollTimerRef.current = null
+    }
     archivingChannelsRef.current = {}
     activeSourceKeyRef.current = null
     suggestedTitlesRef.current = { r2Key: null, titles: {} }
@@ -957,9 +1018,11 @@ export function ReverseRecipeWorkshop({
     savedAssetIdsRef.current = {}
     setChannelStates(createIdleChannelStates())
     setInspectKind(null)
+    setDecomposingLayers(false)
     setDecomposedLayers([])
     setPendingDecomposeJobId(null)
     setDecomposeError(null)
+    setCuttingOut(false)
     setCutoutResult(null)
     setPendingCutoutJobId(null)
     setCutoutError(null)
@@ -977,21 +1040,25 @@ export function ReverseRecipeWorkshop({
       window.clearTimeout(decomposePollTimerRef.current)
       decomposePollTimerRef.current = null
     }
+    let cancelled = false
     let round = 0
     let consecutiveErrors = 0
     const pollDecompose = async () => {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || cancelled || resumedDecomposeJobIdRef.current !== targetJobId) return
       round += 1
       if (round > 120) {
+        resumedDecomposeJobIdRef.current = null
+        decomposeQueuedRef.current = false
         setPendingDecomposeJobId(null)
         setDecomposingLayers(false)
         patchExtractSession((prev) => ({ ...prev, pendingDecomposeJobId: null }))
-        toast.info('等待超时，可稍后到「我的作品」查看拆层结果')
+        toast.info('等待超时，可稍后到「我的作品」查看拆分图层结果')
         return
       }
       try {
         const { job } = await fetchGenerationByIdApi(targetJobId)
-        if (!mountedRef.current) return
+        if (!mountedRef.current || cancelled || resumedDecomposeJobIdRef.current !== targetJobId) return
+        decomposeQueuedRef.current = job.status === 'queued'
         if (job.status === 'succeeded') {
           const snapshotLayers = job.snapshot?.decomposedLayers
           const nextLayers: PersistedDecomposedLayer[] =
@@ -1001,7 +1068,7 @@ export function ReverseRecipeWorkshop({
                 ? [
                     {
                       index: 0,
-                      label: '背景层（空镜补全）',
+                      label: '背景层（空景补全）',
                       imageUrl: job.imageUrl,
                       r2Key: job.imageUrl.startsWith('/api/files/')
                         ? job.imageUrl.slice('/api/files/'.length).split('?')[0]
@@ -1010,6 +1077,8 @@ export function ReverseRecipeWorkshop({
                     },
                   ]
                 : []
+          resumedDecomposeJobIdRef.current = null
+          decomposeQueuedRef.current = false
           setDecomposedLayers(nextLayers)
           setPendingDecomposeJobId(null)
           setDecomposingLayers(false)
@@ -1019,17 +1088,20 @@ export function ReverseRecipeWorkshop({
             pendingDecomposeJobId: null,
             decomposedLayers: nextLayers,
           }))
+          void refreshHistory()
           void refreshBootstrap()
           playInkStamp()
           toast.success(
             nextLayers.length > 0
               ? `已拆出 ${nextLayers.length} 个独立透明图层`
-              : '图像分层已完成，可在「我的作品」查看'
+              : '拆分图层已完成，可在「我的作品」查看'
           )
           return
         }
         if (job.status === 'failed' || job.status === 'cancelled') {
-          const errMsg = job.errorMessage || '图像分层失败，积分已退还'
+          const errMsg = job.errorMessage || '拆分图层失败，积分已退还'
+          resumedDecomposeJobIdRef.current = null
+          decomposeQueuedRef.current = false
           setPendingDecomposeJobId(null)
           setDecomposingLayers(false)
           setDecomposeError(errMsg)
@@ -1041,12 +1113,14 @@ export function ReverseRecipeWorkshop({
         consecutiveErrors = 0
         decomposePollTimerRef.current = window.setTimeout(() => void pollDecompose(), 2500)
       } catch (err) {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || cancelled || resumedDecomposeJobIdRef.current !== targetJobId) return
         const isFatal =
           err instanceof ApiError &&
           (err.status === 401 || err.status === 403 || err.status === 404)
         consecutiveErrors += 1
         if (isFatal || consecutiveErrors >= 3) {
+          resumedDecomposeJobIdRef.current = null
+          decomposeQueuedRef.current = false
           setPendingDecomposeJobId(null)
           setDecomposingLayers(false)
           patchExtractSession((prev) => ({ ...prev, pendingDecomposeJobId: null }))
@@ -1057,7 +1131,14 @@ export function ReverseRecipeWorkshop({
       }
     }
     void pollDecompose()
-  }, [pendingDecomposeJobId, refreshBootstrap, user?.id])
+    return () => {
+      cancelled = true
+      if (decomposePollTimerRef.current !== null) {
+        window.clearTimeout(decomposePollTimerRef.current)
+        decomposePollTimerRef.current = null
+      }
+    }
+  }, [pendingDecomposeJobId, decomposePollNonce, refreshBootstrap, refreshHistory, user?.id])
 
   // 切回页面后自动恢复云端运行/排队中的「透明抠图」任务轮询
   useEffect(() => {
@@ -1069,12 +1150,15 @@ export function ReverseRecipeWorkshop({
       window.clearTimeout(cutoutPollTimerRef.current)
       cutoutPollTimerRef.current = null
     }
+    let cancelled = false
     let round = 0
     let consecutiveErrors = 0
     const pollCutout = async () => {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || cancelled || resumedCutoutJobIdRef.current !== targetJobId) return
       round += 1
       if (round > 100) {
+        resumedCutoutJobIdRef.current = null
+        cutoutQueuedRef.current = false
         setPendingCutoutJobId(null)
         setCuttingOut(false)
         patchExtractSession((prev) => ({ ...prev, pendingCutoutJobId: null }))
@@ -1083,7 +1167,8 @@ export function ReverseRecipeWorkshop({
       }
       try {
         const { job } = await fetchGenerationByIdApi(targetJobId)
-        if (!mountedRef.current) return
+        if (!mountedRef.current || cancelled || resumedCutoutJobIdRef.current !== targetJobId) return
+        cutoutQueuedRef.current = job.status === 'queued'
         if (job.status === 'succeeded' && job.imageUrl) {
           const outUrl = job.imageUrl
           const outR2Key = outUrl.startsWith('/api/files/')
@@ -1094,6 +1179,8 @@ export function ReverseRecipeWorkshop({
             imageUrl: outUrl,
             r2Key: outR2Key,
           }
+          resumedCutoutJobIdRef.current = null
+          cutoutQueuedRef.current = false
           setCutoutResult(nextCutout)
           setPendingCutoutJobId(null)
           setCuttingOut(false)
@@ -1103,6 +1190,7 @@ export function ReverseRecipeWorkshop({
             pendingCutoutJobId: null,
             cutoutResult: nextCutout,
           }))
+          void refreshHistory()
           void refreshBootstrap()
           playInkStamp()
           toast.success('透明抠图完成')
@@ -1110,6 +1198,8 @@ export function ReverseRecipeWorkshop({
         }
         if (job.status === 'failed' || job.status === 'cancelled') {
           const errMsg = job.errorMessage || '透明抠图失败，积分已退还'
+          resumedCutoutJobIdRef.current = null
+          cutoutQueuedRef.current = false
           setPendingCutoutJobId(null)
           setCuttingOut(false)
           setCutoutError(errMsg)
@@ -1121,12 +1211,14 @@ export function ReverseRecipeWorkshop({
         consecutiveErrors = 0
         cutoutPollTimerRef.current = window.setTimeout(() => void pollCutout(), 2500)
       } catch (err) {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || cancelled || resumedCutoutJobIdRef.current !== targetJobId) return
         const isFatal =
           err instanceof ApiError &&
           (err.status === 401 || err.status === 403 || err.status === 404)
         consecutiveErrors += 1
         if (isFatal || consecutiveErrors >= 3) {
+          resumedCutoutJobIdRef.current = null
+          cutoutQueuedRef.current = false
           setPendingCutoutJobId(null)
           setCuttingOut(false)
           patchExtractSession((prev) => ({ ...prev, pendingCutoutJobId: null }))
@@ -1137,7 +1229,14 @@ export function ReverseRecipeWorkshop({
       }
     }
     void pollCutout()
-  }, [pendingCutoutJobId, refreshBootstrap, user?.id])
+    return () => {
+      cancelled = true
+      if (cutoutPollTimerRef.current !== null) {
+        window.clearTimeout(cutoutPollTimerRef.current)
+        cutoutPollTimerRef.current = null
+      }
+    }
+  }, [pendingCutoutJobId, cutoutPollNonce, refreshBootstrap, refreshHistory, user?.id])
 
   const applyLocalFile = useCallback(
     (file: File) => {
@@ -1232,11 +1331,6 @@ export function ReverseRecipeWorkshop({
     }
   }, [initialMode])
 
-  const initialSourceAppliedRef = useRef<string | null>(
-    initialSourceUrl && (!initialSourceUrl.startsWith('/api/files/') || Boolean(user))
-      ? initialSourceUrl
-      : null
-  )
   useEffect(() => {
     if (!initialSourceUrl || initialSourceAppliedRef.current === initialSourceUrl) return
     if (initialSourceUrl.startsWith('/api/files/') && !user) return
@@ -1362,7 +1456,7 @@ export function ReverseRecipeWorkshop({
           setSelectedProvider(providerId)
           setSelectedProfileForProvider(providerId, profileId)
         } else {
-          toast.info('该画笔暂不支持原生多图层拆分')
+          toast.info('该画笔暂不支持拆分图层')
         }
         return
       }
@@ -1401,7 +1495,9 @@ export function ReverseRecipeWorkshop({
     (ch) => channelStates[ch.id].status !== 'idle'
   )
   const hasAnyExtractActivity = activeResultChannels.length > 0
-  const totalCost = activeBrush ? activeBrush.cost * activeChannelList.length : 0
+  const totalCost = activeBrush
+    ? getUserEffectiveCreditCost(activeBrush.cost * activeChannelList.length, user?.role)
+    : 0
 
   const ensureSourceUploaded = async (): Promise<{
     url: string
@@ -2053,8 +2149,8 @@ export function ReverseRecipeWorkshop({
       toast.error('请先选择至少一个拆解维度')
       return
     }
-    const neededCredits = activeBrush.cost * targets.length
-    if (user.creditBalance < neededCredits) {
+    const neededCredits = getUserEffectiveCreditCost(activeBrush.cost * targets.length, user.role)
+    if (user.role !== 'admin' && user.creditBalance < neededCredits) {
       toast.error(`积分不足：本次需要 ${neededCredits} 积分，当前剩余 ${user.creditBalance} 积分`)
       openAccountModal('redeem')
       return
@@ -2262,8 +2358,6 @@ export function ReverseRecipeWorkshop({
     if (!st.resultUrl) return
     const spec = EXTRACT_CHANNEL_SPECS.find((c) => c.id === channelId)!
     const label = (st.saveTitle || resolvePreferredTitle(channelId, source?.r2Key)).trim()
-    setUserPrompt('')
-    setSceneNote('')
     setRemixGallerySource(null)
     if (channelId === 'scene') {
       addExtraImage({
@@ -2292,6 +2386,50 @@ export function ReverseRecipeWorkshop({
     }
   }
 
+  const handleStopDecomposeWaiting = useCallback(() => {
+    decomposeAbortRef.current?.abort()
+    decomposeAbortRef.current = null
+    if (decomposePollTimerRef.current !== null) {
+      window.clearTimeout(decomposePollTimerRef.current)
+      decomposePollTimerRef.current = null
+    }
+    const jobId = pendingDecomposeJobId
+    resumedDecomposeJobIdRef.current = null
+    if (jobId && decomposeQueuedRef.current) {
+      void cancelQueuedGenerationApi(jobId)
+        .then(() => void refreshBootstrap())
+        .catch(() => {})
+    }
+    decomposeQueuedRef.current = false
+    patchExtractSession((prev) => ({ ...prev, pendingDecomposeJobId: null }))
+    setPendingDecomposeJobId(null)
+    setDecomposingLayers(false)
+    setUploadingSource(false)
+    toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
+  }, [pendingDecomposeJobId, refreshBootstrap])
+
+  const handleStopCutoutWaiting = useCallback(() => {
+    cutoutAbortRef.current?.abort()
+    cutoutAbortRef.current = null
+    if (cutoutPollTimerRef.current !== null) {
+      window.clearTimeout(cutoutPollTimerRef.current)
+      cutoutPollTimerRef.current = null
+    }
+    const jobId = pendingCutoutJobId
+    resumedCutoutJobIdRef.current = null
+    if (jobId && cutoutQueuedRef.current) {
+      void cancelQueuedGenerationApi(jobId)
+        .then(() => void refreshBootstrap())
+        .catch(() => {})
+    }
+    cutoutQueuedRef.current = false
+    patchExtractSession((prev) => ({ ...prev, pendingCutoutJobId: null }))
+    setPendingCutoutJobId(null)
+    setCuttingOut(false)
+    setUploadingSource(false)
+    toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
+  }, [pendingCutoutJobId, refreshBootstrap])
+
   const handleDecomposeLayers = async () => {
     if (decomposingLayers || isAnyRunning) return
     if (!user) {
@@ -2303,7 +2441,7 @@ export function ReverseRecipeWorkshop({
       return
     }
     if (!geminiLayerBrush) {
-      toast.error('当前暂无支持原生分层的可用画笔')
+      toast.error('当前暂无支持拆分图层的可用画笔')
       return
     }
     if (user.role !== 'admin' && user.creditBalance < geminiLayerBrush.creditCost) {
@@ -2315,11 +2453,20 @@ export function ReverseRecipeWorkshop({
     }
     const submitUid = user.id
     let startedDecomposeJobId: string | null = null
+    let streamCompleted = false
+    let handedOffToRecovery = false
+    decomposeAbortRef.current?.abort()
+    const controller = new AbortController()
+    decomposeAbortRef.current = controller
+    decomposeQueuedRef.current = false
     playCameraShutter()
     setDecomposeError(null)
     setDecomposingLayers(true)
     window.setTimeout(() => {
-      layersSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      layersSectionRef.current?.scrollIntoView({
+        behavior: prefersReduced ? 'auto' : 'smooth',
+        block: 'nearest',
+      })
     }, 80)
     try {
       let uploadedRef: { url: string; r2Key?: string }
@@ -2333,6 +2480,7 @@ export function ReverseRecipeWorkshop({
           if (mountedRef.current) setUploadingSource(false)
         }
       }
+      if (controller.signal.aborted) return
       const cleanLayerSpec = layerSpec.trim()
       const res = await decomposeCanvasLayersApi(
         {
@@ -2343,7 +2491,9 @@ export function ReverseRecipeWorkshop({
           ...(cleanLayerSpec ? { layerSpec: cleanLayerSpec } : {}),
         },
         {
+          signal: controller.signal,
           onStarted: ({ jobId }) => {
+            if (controller.signal.aborted) return
             startedDecomposeJobId = jobId
             resumedDecomposeJobIdRef.current = jobId
             patchExtractSession((prev) => ({
@@ -2358,10 +2508,13 @@ export function ReverseRecipeWorkshop({
           },
         }
       )
+      streamCompleted = true
+      if (controller.signal.aborted) return
       const nextLayers: PersistedDecomposedLayer[] = res.layers.map((layer) => ({
         ...layer,
         jobId: res.jobId,
       }))
+      resumedDecomposeJobIdRef.current = null
       patchExtractSession((prev) => ({
         ...prev,
         pendingDecomposeJobId: null,
@@ -2379,20 +2532,43 @@ export function ReverseRecipeWorkshop({
           })
         })
       }
+      void refreshHistory()
       void refreshBootstrap()
     } catch (err) {
-      if (!mountedRef.current && startedDecomposeJobId) {
-        return
+      if (controller.signal.aborted) return
+      if (startedDecomposeJobId && !streamCompleted && isRecoverableStreamDisconnect(err)) {
+        if (!mountedRef.current) return
+        if (prevUserIdRef.current === submitUid) {
+          handedOffToRecovery = true
+          resumedDecomposeJobIdRef.current = null
+          patchExtractSession((prev) => ({
+            ...prev,
+            userId: submitUid,
+            extractMode: 'layers',
+            pendingDecomposeJobId: startedDecomposeJobId,
+          }))
+          setPendingDecomposeJobId(startedDecomposeJobId)
+          setDecomposePollNonce((n) => n + 1)
+          toast.info('网络波动，拆分图层仍在云端处理，正在恢复进度同步')
+          return
+        }
       }
+      resumedDecomposeJobIdRef.current = null
       patchExtractSession((prev) => ({ ...prev, pendingDecomposeJobId: null }))
       if (mountedRef.current && prevUserIdRef.current === submitUid) {
         setPendingDecomposeJobId(null)
-        const msg = err instanceof Error ? err.message : '图像分层失败，积分已退还'
+        const msg = err instanceof Error ? err.message : '拆分图层失败，积分已退还'
         setDecomposeError(msg)
         toast.error(msg)
       }
+      void refreshBootstrap()
     } finally {
-      if (mountedRef.current && prevUserIdRef.current === submitUid) {
+      if (
+        !controller.signal.aborted &&
+        !handedOffToRecovery &&
+        mountedRef.current &&
+        prevUserIdRef.current === submitUid
+      ) {
         setDecomposingLayers(false)
       }
     }
@@ -2442,8 +2618,6 @@ export function ReverseRecipeWorkshop({
   const handleSendLayerToStudio = (layerIndex: number, goNow = true) => {
     const target = decomposedLayers.find((l) => l.index === layerIndex)
     if (!target) return
-    setUserPrompt('')
-    setSceneNote('')
     setRemixGallerySource(null)
     addExtraImage({
       name: target.label,
@@ -2521,9 +2695,20 @@ export function ReverseRecipeWorkshop({
     const submitUid = user.id
     let startedCutoutJobId: string | null = null
     let queuedHandOff = false
+    let streamCompleted = false
+    cutoutAbortRef.current?.abort()
+    const controller = new AbortController()
+    cutoutAbortRef.current = controller
+    cutoutQueuedRef.current = false
     playCameraShutter()
     setCutoutError(null)
     setCuttingOut(true)
+    window.setTimeout(() => {
+      cutoutSectionRef.current?.scrollIntoView({
+        behavior: prefersReduced ? 'auto' : 'smooth',
+        block: 'nearest',
+      })
+    }, 80)
     try {
       let uploadedRef: { url: string; r2Key?: string }
       if (source.uploadedUrl && source.r2Key) {
@@ -2536,6 +2721,7 @@ export function ReverseRecipeWorkshop({
           if (mountedRef.current) setUploadingSource(false)
         }
       }
+      if (controller.signal.aborted) return
       const res = await startGenerationStreamApi(
         {
           idempotencyKey: crypto.randomUUID(),
@@ -2564,7 +2750,14 @@ export function ReverseRecipeWorkshop({
           },
         },
         {
+          signal: controller.signal,
           onProgress: (p) => {
+            if (controller.signal.aborted) return
+            if (p.stage === 'queued') {
+              cutoutQueuedRef.current = true
+            } else if (p.stage) {
+              cutoutQueuedRef.current = false
+            }
             if (p.jobId && startedCutoutJobId !== p.jobId) {
               startedCutoutJobId = p.jobId
               resumedCutoutJobIdRef.current = p.jobId
@@ -2581,8 +2774,11 @@ export function ReverseRecipeWorkshop({
           },
         }
       )
+      streamCompleted = true
+      if (controller.signal.aborted) return
       void refreshBootstrap()
       if (res.kind === 'done' && res.job.imageUrl) {
+        void refreshHistory()
         const outUrl = res.job.imageUrl
         const outR2Key = outUrl.startsWith('/api/files/')
           ? outUrl.slice('/api/files/'.length).split('?')[0]
@@ -2592,6 +2788,8 @@ export function ReverseRecipeWorkshop({
           imageUrl: outUrl,
           r2Key: outR2Key,
         }
+        resumedCutoutJobIdRef.current = null
+        cutoutQueuedRef.current = false
         patchExtractSession((prev) => ({
           ...prev,
           pendingCutoutJobId: null,
@@ -2611,6 +2809,7 @@ export function ReverseRecipeWorkshop({
         }
       } else if (res.kind === 'queued') {
         queuedHandOff = true
+        cutoutQueuedRef.current = true
         resumedCutoutJobIdRef.current = null
         patchExtractSession((prev) => ({
           ...prev,
@@ -2620,13 +2819,36 @@ export function ReverseRecipeWorkshop({
         }))
         if (mountedRef.current && prevUserIdRef.current === submitUid) {
           setPendingCutoutJobId(res.job.id)
+          setCutoutPollNonce((n) => n + 1)
           toast.info('已进入透明抠图队列，将自动更新结果')
         }
       }
     } catch (err) {
-      if (!mountedRef.current && startedCutoutJobId) {
-        return
+      if (controller.signal.aborted) return
+      if (
+        startedCutoutJobId &&
+        !queuedHandOff &&
+        !streamCompleted &&
+        isRecoverableStreamDisconnect(err)
+      ) {
+        if (!mountedRef.current) return
+        if (prevUserIdRef.current === submitUid) {
+          queuedHandOff = true
+          resumedCutoutJobIdRef.current = null
+          patchExtractSession((prev) => ({
+            ...prev,
+            userId: submitUid,
+            extractMode: 'cutout',
+            pendingCutoutJobId: startedCutoutJobId,
+          }))
+          setPendingCutoutJobId(startedCutoutJobId)
+          setCutoutPollNonce((n) => n + 1)
+          toast.info('网络波动，透明抠图仍在云端处理，正在恢复进度同步')
+          return
+        }
       }
+      resumedCutoutJobIdRef.current = null
+      cutoutQueuedRef.current = false
       patchExtractSession((prev) => ({ ...prev, pendingCutoutJobId: null }))
       if (mountedRef.current && prevUserIdRef.current === submitUid) {
         setPendingCutoutJobId(null)
@@ -2634,8 +2856,14 @@ export function ReverseRecipeWorkshop({
         setCutoutError(msg)
         toast.error(msg)
       }
+      void refreshBootstrap()
     } finally {
-      if (!queuedHandOff && mountedRef.current && prevUserIdRef.current === submitUid) {
+      if (
+        !controller.signal.aborted &&
+        !queuedHandOff &&
+        mountedRef.current &&
+        prevUserIdRef.current === submitUid
+      ) {
         setCuttingOut(false)
       }
     }
@@ -2677,8 +2905,6 @@ export function ReverseRecipeWorkshop({
 
   const handleSendCutoutToStudio = () => {
     if (!cutoutResult) return
-    setUserPrompt('')
-    setSceneNote('')
     setRemixGallerySource(null)
     addExtraImage({
       name: `${extractMeaningfulSourceStem(source) || '透明主体'}`,
@@ -2698,8 +2924,6 @@ export function ReverseRecipeWorkshop({
     )
     if (succeeded.length === 0) return
     clearRecipe({ silent: true })
-    setUserPrompt('')
-    setSceneNote('')
     setRemixGallerySource(null)
     if (succeeded.some((ch) => ch.id !== 'scene')) {
       setStudioMode('recipe')
@@ -2743,8 +2967,21 @@ export function ReverseRecipeWorkshop({
     : activeResultChannels.length === 2
       ? 'grid-cols-1 sm:grid-cols-2'
       : activeResultChannels.length === 3
-        ? 'grid-cols-1 sm:grid-cols-3'
-        : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+        ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+        : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
+
+  const headerDoneLabel =
+    extractMode === 'dimensions'
+      ? !isDimensionRunning && extractedReadyCount > 0
+        ? `已完成 ${extractedReadyCount} 项`
+        : null
+      : extractMode === 'layers'
+        ? !decomposingLayers && decomposedLayers.length > 0
+          ? `已完成 ${decomposedLayers.length} 层`
+          : null
+        : !cuttingOut && cutoutResult
+          ? '透明抠图已就绪'
+          : null
 
   return (
     <div className="flex w-full flex-1 flex-col gap-5">
@@ -2764,33 +3001,10 @@ export function ReverseRecipeWorkshop({
           </h1>
         </div>
 
-        {(isAnyRunning || extractedReadyCount > 0) && (
+        {headerDoneLabel && (
           <span className="ed-oval-stamp bg-card/85 text-foreground">
-            <span
-              aria-hidden="true"
-              className={cn(
-                'size-1.5 rounded-full',
-                isAnyRunning ? 'animate-pulse bg-[#E5A918] motion-reduce:animate-none' : 'bg-[#19857B]'
-              )}
-            />
-            <span>
-              {decomposingLayers ? (
-                '拆分图层中…'
-              ) : cuttingOut ? (
-                '透明抠图中…'
-              ) : isAnyRunning ? (
-                <>
-                  生成中 ·{' '}
-                  <span className="font-mono tabular-nums">
-                    {extractedReadyCount}/{activeResultChannels.length || activeChannelList.length}
-                  </span>
-                </>
-              ) : (
-                <>
-                  已完成 <span className="font-mono tabular-nums">{extractedReadyCount}</span> 项
-                </>
-              )}
-            </span>
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-[#19857B]" />
+            <span>{headerDoneLabel}</span>
           </span>
         )}
       </header>
@@ -2846,7 +3060,7 @@ export function ReverseRecipeWorkshop({
             activeBrushName={
               extractMode === 'layers'
                 ? (geminiLayerBrush?.displayName ??
-                  (providersLoaded ? '暂无可用分层画笔' : '加载画笔中…'))
+                  (providersLoaded ? '暂无可用画笔' : '加载画笔中…'))
                 : extractMode === 'cutout'
                   ? (cutoutBrush?.displayName ??
                     (providersLoaded ? '暂无可用抠图画笔' : '加载画笔中…'))
@@ -2921,24 +3135,26 @@ export function ReverseRecipeWorkshop({
             onStartExtract={() => void handleExtractSelected()}
           />
 
-          {/* 一键透明抠图结果展台 */}
+          <div className="flex flex-col gap-6">
+          {/* 透明抠图结果展台 */}
           {(cuttingOut || cutoutResult || cutoutError) && (
-            <section ref={cutoutSectionRef} className="space-y-4 border-t border-border/75 pt-5">
+            <section
+              ref={cutoutSectionRef}
+              className={cn(
+                'space-y-4 border-t border-border/75 pt-5',
+                extractMode === 'cutout' && 'order-first'
+              )}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
-                    <ScissorsIcon className="size-4 text-[#19857B] dark:text-[#4FD1C5]" />
+                    <ScissorsIcon className="size-4 text-[#116E65] dark:text-[#4FD1C5]" />
                     <span>透明抠图结果</span>
                   </h2>
                   {cuttingOut && (
                     <button
                       type="button"
-                      onClick={() => {
-                        patchExtractSession((prev) => ({ ...prev, pendingCutoutJobId: null }))
-                        setPendingCutoutJobId(null)
-                        setCuttingOut(false)
-                        toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
-                      }}
+                      onClick={handleStopCutoutWaiting}
                       className="ml-1 inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-3 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
                     >
                       <span>停止等待</span>
@@ -2960,16 +3176,18 @@ export function ReverseRecipeWorkshop({
                   )}
                 </div>
                 {cutoutResult && (
-                  <span className="font-mono text-xs text-muted-foreground">RGBA PNG</span>
+                  <span className="text-xs text-muted-foreground">透明底 PNG</span>
                 )}
               </div>
 
               {cuttingOut ? (
-                <div className="flex min-h-[200px] flex-col items-center justify-center gap-3 rounded-[22px] border border-border/85 bg-card/80 p-6 text-center">
-                  <LoaderCircleIcon className="size-8 animate-spin text-[#19857B] dark:text-[#4FD1C5]" />
+                <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-[22px] border border-border/85 bg-card/80 p-6 text-center">
                   <div className="text-sm font-semibold text-foreground">
                     正在提取前景主体并生成透明底 PNG…
                   </div>
+                  <p className="text-xs text-muted-foreground">
+                    完成后自动展示并归档到「我的作品」
+                  </p>
                 </div>
               ) : cutoutError ? (
                 <div className="flex flex-col items-center justify-center gap-2.5 rounded-[22px] border border-destructive/35 bg-card p-6 text-center">
@@ -3010,7 +3228,7 @@ export function ReverseRecipeWorkshop({
                     <div className="space-y-2">
                       <div className="text-base font-bold text-foreground">透明底主体已就绪</div>
                       <p className="text-xs leading-relaxed text-muted-foreground">
-                        已保留主体细节并去除背景，输出为标准带 Alpha 透明通道 PNG，并同步归档到「我的作品」。
+                        已保留主体细节并去除背景，输出为透明底 PNG，并同步归档到「我的作品」。
                       </p>
                     </div>
                     <div className="space-y-2.5">
@@ -3037,24 +3255,36 @@ export function ReverseRecipeWorkshop({
                         )}
                       </button>
                       <div className="flex flex-wrap items-center gap-2">
-                        {!cutoutResult.savedAssetId && (
-                          <button
-                            type="button"
-                            disabled={cutoutResult.saving}
-                            onClick={() => void handleSaveCutoutToVault()}
-                            className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-secondary/45 px-3 text-xs font-semibold text-foreground hover:bg-secondary disabled:opacity-50"
-                          >
-                            <BookmarkPlusIcon className="size-3.5 shrink-0" />
-                            <span>{cutoutResult.saving ? '保存中…' : '存为素材'}</span>
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={cutoutResult.saving || Boolean(cutoutResult.savedAssetId)}
+                          onClick={() => void handleSaveCutoutToVault()}
+                          className={cn(
+                            'inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors',
+                            cutoutResult.savedAssetId
+                              ? 'cursor-default border-[#19857B]/35 bg-[#19857B]/10 text-[#116E65] dark:text-[#4FD1C5]'
+                              : 'cursor-pointer border-border bg-secondary/45 text-foreground hover:bg-secondary disabled:opacity-50'
+                          )}
+                        >
+                          {cutoutResult.savedAssetId ? (
+                            <>
+                              <CheckIcon className="size-3.5 shrink-0" />
+                              <span>已存素材</span>
+                            </>
+                          ) : (
+                            <>
+                              <BookmarkPlusIcon className="size-3.5 shrink-0" />
+                              <span>{cutoutResult.saving ? '保存中…' : '存为素材'}</span>
+                            </>
+                          )}
+                        </button>
                         <a
                           href={cutoutResult.imageUrl}
                           download={downloadFileName('transparent-cutout', cutoutResult.imageUrl, 'png')}
                           className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full border border-border bg-secondary/45 px-3 text-xs font-semibold text-foreground hover:bg-secondary"
                         >
                           <DownloadIcon className="size-3.5 shrink-0" />
-                          <span>下载 PNG</span>
+                          <span>下载原图</span>
                         </a>
                       </div>
                     </div>
@@ -3064,14 +3294,20 @@ export function ReverseRecipeWorkshop({
             </section>
           )}
 
-          {/* 原生图像分层结果展台 */}
+          {/* 拆分图层结果展台 */}
           {(decomposingLayers || decomposedLayers.length > 0 || decomposeError) && (
-            <section ref={layersSectionRef} className="space-y-4 border-t border-border/75 pt-5">
+            <section
+              ref={layersSectionRef}
+              className={cn(
+                'space-y-4 border-t border-border/75 pt-5',
+                extractMode === 'layers' && 'order-first'
+              )}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
                     <LayersIcon className="size-4 text-[#855B00] dark:text-[#F5C443]" />
-                    <span>分层结果</span>
+                    <span>拆分图层结果</span>
                   </h2>
                   {decomposedLayers.length > 0 && (
                     <button
@@ -3094,12 +3330,7 @@ export function ReverseRecipeWorkshop({
                   {decomposingLayers && (
                     <button
                       type="button"
-                      onClick={() => {
-                        patchExtractSession((prev) => ({ ...prev, pendingDecomposeJobId: null }))
-                        setPendingDecomposeJobId(null)
-                        setDecomposingLayers(false)
-                        toast.info('已停止等待，若云端任务已开始稍后可在「我的作品」查看')
-                      }}
+                      onClick={handleStopDecomposeWaiting}
                       className="ml-1 inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-3 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
                     >
                       <span>停止等待</span>
@@ -3116,7 +3347,7 @@ export function ReverseRecipeWorkshop({
                       className="ml-1 inline-flex h-8.5 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
                     >
                       <XIcon className="size-3" />
-                      <span>清空分层</span>
+                      <span>清空结果</span>
                     </button>
                   )}
                 </div>
@@ -3128,16 +3359,18 @@ export function ReverseRecipeWorkshop({
               </div>
 
               {decomposingLayers ? (
-                <div className="flex min-h-[200px] flex-col items-center justify-center gap-3 rounded-[22px] border border-border/85 bg-card/80 p-6 text-center">
-                  <LoaderCircleIcon className="size-8 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-[22px] border border-border/85 bg-card/80 p-6 text-center">
                   <div className="text-sm font-semibold text-foreground">
-                    正在将画面拆分为背景层与透明前景图层…
+                    正在拆分背景层与独立透明前景图层…
                   </div>
+                  <p className="text-xs text-muted-foreground">
+                    完成后自动展示并归档到「我的作品」
+                  </p>
                 </div>
               ) : decomposeError ? (
                 <div className="flex flex-col items-center justify-center gap-2.5 rounded-[22px] border border-destructive/35 bg-card p-6 text-center">
                   <CircleAlertIcon className="size-7 text-destructive" />
-                  <div className="text-sm font-semibold text-destructive">分层拆解失败</div>
+                  <div className="text-sm font-semibold text-destructive">拆分图层失败</div>
                   <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
                     {decomposeError}
                   </p>
@@ -3213,23 +3446,35 @@ export function ReverseRecipeWorkshop({
                             )}
                           </button>
 
-                          {!layer.savedAssetId && (
-                            <button
-                              type="button"
-                              disabled={layer.saving}
-                              onClick={() => void handleSaveLayerToVault(layer.index)}
-                              className="inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/50 px-2.5 text-xs font-semibold text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
-                            >
-                              <BookmarkPlusIcon className="size-3.5 shrink-0" />
-                              <span>{layer.saving ? '保存中…' : '存为素材'}</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={layer.saving || Boolean(layer.savedAssetId)}
+                            onClick={() => void handleSaveLayerToVault(layer.index)}
+                            className={cn(
+                              'inline-flex h-8.5 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors',
+                              layer.savedAssetId
+                                ? 'cursor-default border-[#19857B]/35 bg-[#19857B]/10 text-[#116E65] dark:text-[#4FD1C5]'
+                                : 'cursor-pointer border-border bg-secondary/50 text-foreground hover:bg-secondary disabled:opacity-50'
+                            )}
+                          >
+                            {layer.savedAssetId ? (
+                              <>
+                                <CheckIcon className="size-3.5 shrink-0" />
+                                <span>已存素材</span>
+                              </>
+                            ) : (
+                              <>
+                                <BookmarkPlusIcon className="size-3.5 shrink-0" />
+                                <span>{layer.saving ? '保存中…' : '存为素材'}</span>
+                              </>
+                            )}
+                          </button>
 
                           <a
                             href={layer.imageUrl}
                             download={downloadFileName(layer.label, layer.imageUrl)}
                             aria-label={`下载 ${layer.label}`}
-                            title="下载 PNG"
+                            title="下载原图"
                             className="inline-flex size-8.5 shrink-0 items-center justify-center rounded-full border border-border bg-secondary/45 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                           >
                             <DownloadIcon className="size-3.5" />
@@ -3245,7 +3490,13 @@ export function ReverseRecipeWorkshop({
 
           {/* 下层：全宽 12 列拆图结果展台 */}
           {hasAnyExtractActivity && (
-            <section ref={resultsSectionRef} className="space-y-4 border-t border-border/75 pt-5">
+            <section
+              ref={resultsSectionRef}
+              className={cn(
+                'space-y-4 border-t border-border/75 pt-5',
+                extractMode === 'dimensions' && 'order-first'
+              )}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-base font-semibold text-foreground">拆图结果</h2>
@@ -3278,7 +3529,7 @@ export function ReverseRecipeWorkshop({
                       title="清空当前预览"
                       onClick={() => {
                         playBrassDialTick()
-                        resetForNewSource()
+                        clearDimensionResults()
                       }}
                       className="ml-1 inline-flex h-8.5 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
                     >
@@ -3331,11 +3582,6 @@ export function ReverseRecipeWorkshop({
                             isSingleLandscapeScene ? 'aspect-[4/3]' : 'min-h-[340px] md:min-h-[400px]'
                           )}
                         >
-                          <DarkroomDotMatrixField
-                            active={isBusy}
-                            mode={st.status === 'queued' ? 'ripple' : 'warp'}
-                          />
-
                           {st.status === 'succeeded' && st.resultUrl ? (
                             <button
                               type="button"
@@ -3351,7 +3597,7 @@ export function ReverseRecipeWorkshop({
                                 className="max-h-[420px] max-w-full rounded-xl object-contain shadow-lg transition-transform duration-200 group-hover:scale-[1.02]"
                               />
                               <span className="pointer-events-none absolute right-2 bottom-2 inline-flex h-7.5 items-center gap-1 rounded-full bg-black/75 px-2.5 text-xs font-medium text-white opacity-90 backdrop-blur-xs">
-                                <Columns2Icon className="size-3.5 text-[#E5A918]" />
+                                <Columns2Icon className="size-3.5 text-[#F5C443]" />
                                 <span>对比原图</span>
                               </span>
                             </button>
@@ -3372,8 +3618,7 @@ export function ReverseRecipeWorkshop({
                               </Button>
                             </div>
                           ) : isBusy ? (
-                            <div className="relative z-10 flex flex-col items-center gap-3 text-center">
-                              <LoaderCircleIcon className="size-8 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                            <div className="relative z-10 flex flex-col items-center gap-2.5 text-center">
                               <div className="text-xs font-semibold text-foreground">
                                 {st.progressText || '正在拆解中…'}
                               </div>
@@ -3413,7 +3658,7 @@ export function ReverseRecipeWorkshop({
                           <div className="space-y-3">
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
-                                <Icon style={{ color: ch.ledHex }} className="size-4.5 shrink-0" />
+                                <Icon className={cn('size-4.5 shrink-0', ch.iconClass)} />
                                 <span className="text-base font-bold text-foreground">{ch.label}</span>
                               </div>
                               <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
@@ -3473,17 +3718,29 @@ export function ReverseRecipeWorkshop({
                               </button>
 
                               <div className="flex flex-wrap items-center gap-2">
-                                {!st.savedAssetId && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleSaveChannelToVault(ch.id)}
-                                    disabled={st.saving}
-                                    className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-secondary/45 px-3 text-xs font-semibold text-foreground hover:bg-secondary disabled:opacity-50"
-                                  >
-                                    <BookmarkPlusIcon className="size-3.5 shrink-0" />
-                                    <span>{st.saving ? '保存中…' : '存为素材'}</span>
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSaveChannelToVault(ch.id)}
+                                  disabled={st.saving || Boolean(st.savedAssetId)}
+                                  className={cn(
+                                    'inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors',
+                                    st.savedAssetId
+                                      ? 'cursor-default border-[#19857B]/35 bg-[#19857B]/10 text-[#116E65] dark:text-[#4FD1C5]'
+                                      : 'cursor-pointer border-border bg-secondary/45 text-foreground hover:bg-secondary disabled:opacity-50'
+                                  )}
+                                >
+                                  {st.savedAssetId ? (
+                                    <>
+                                      <CheckIcon className="size-3.5 shrink-0" />
+                                      <span>已存素材</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <BookmarkPlusIcon className="size-3.5 shrink-0" />
+                                      <span>{st.saving ? '保存中…' : '存为素材'}</span>
+                                    </>
+                                  )}
+                                </button>
                                 <button
                                   type="button"
                                   disabled={isAnyRunning}
@@ -3523,7 +3780,7 @@ export function ReverseRecipeWorkshop({
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-border/75 px-3.5 py-2.5">
                         <div className="flex items-center gap-2">
-                          <Icon style={{ color: ch.ledHex }} className="size-4 shrink-0" />
+                          <Icon className={cn('size-4 shrink-0', ch.iconClass)} />
                           <span className="text-sm font-bold text-foreground">{ch.label}</span>
                         </div>
                         <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
@@ -3532,11 +3789,6 @@ export function ReverseRecipeWorkshop({
                       </div>
 
                       <div className="relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden bg-secondary/65 p-3.5 text-foreground dark:bg-[#161513] dark:text-[#F5F1E8]">
-                        <DarkroomDotMatrixField
-                          active={isBusy}
-                          mode={st.status === 'queued' ? 'ripple' : 'warp'}
-                        />
-
                         {st.status === 'succeeded' && st.resultUrl ? (
                           <button
                             type="button"
@@ -3552,7 +3804,7 @@ export function ReverseRecipeWorkshop({
                               className="max-h-full max-w-full rounded-xl object-contain shadow-lg transition-transform duration-200 group-hover:scale-[1.02]"
                             />
                             <span className="pointer-events-none absolute right-2 bottom-2 inline-flex h-7.5 items-center gap-1 rounded-full bg-black/75 px-2.5 text-xs font-medium text-white opacity-90 backdrop-blur-xs">
-                              <Columns2Icon className="size-3.5 text-[#E5A918]" />
+                              <Columns2Icon className="size-3.5 text-[#F5C443]" />
                               <span>对比原图</span>
                             </span>
                           </button>
@@ -3573,8 +3825,7 @@ export function ReverseRecipeWorkshop({
                             </Button>
                           </div>
                         ) : isBusy ? (
-                          <div className="relative z-10 flex flex-col items-center gap-3 text-center">
-                            <LoaderCircleIcon className="size-8 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+                          <div className="relative z-10 flex flex-col items-center gap-2.5 text-center">
                             <div className="text-xs font-semibold text-foreground">
                               {st.progressText || '正在拆解中…'}
                             </div>
@@ -3651,18 +3902,30 @@ export function ReverseRecipeWorkshop({
                               )}
                             </button>
 
-                            {!st.savedAssetId && (
-                              <button
-                                type="button"
-                                disabled={st.saving}
-                                onClick={() => void handleSaveChannelToVault(ch.id)}
-                                title="存为素材"
-                                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary/50 px-2.5 text-xs font-semibold text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
-                              >
-                                <BookmarkPlusIcon className="size-3.5 shrink-0" />
-                                <span>{st.saving ? '保存中…' : '存为素材'}</span>
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              disabled={st.saving || Boolean(st.savedAssetId)}
+                              onClick={() => void handleSaveChannelToVault(ch.id)}
+                              title={st.savedAssetId ? '已存素材' : '存为素材'}
+                              className={cn(
+                                'inline-flex h-9 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors',
+                                st.savedAssetId
+                                  ? 'cursor-default border-[#19857B]/35 bg-[#19857B]/10 text-[#116E65] dark:text-[#4FD1C5]'
+                                  : 'cursor-pointer border-border bg-secondary/50 text-foreground hover:bg-secondary disabled:opacity-50'
+                              )}
+                            >
+                              {st.savedAssetId ? (
+                                <>
+                                  <CheckIcon className="size-3.5 shrink-0" />
+                                  <span>已存素材</span>
+                                </>
+                              ) : (
+                                <>
+                                  <BookmarkPlusIcon className="size-3.5 shrink-0" />
+                                  <span>{st.saving ? '保存中…' : '存为素材'}</span>
+                                </>
+                              )}
+                            </button>
 
                             <a
                               href={st.resultUrl}
@@ -3693,6 +3956,7 @@ export function ReverseRecipeWorkshop({
               </div>
             </section>
           )}
+          </div>
       </div>
 
       {/* 结果检查弹窗（单页对比原图 + 内联改名 + 下载 / 跨工具使用） */}
@@ -3827,10 +4091,10 @@ export function ReverseRecipeWorkshop({
                           sourceJobId: inspectState.jobId ?? null,
                         })
                       }}
-                      className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:border-[#E5A918]/75 hover:bg-secondary"
+                      className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:border-[#855B00]/55 hover:bg-secondary dark:hover:border-[#E5A918]/75"
                     >
                       <ContactRoundIcon className="size-3.5 text-[#855B00] dark:text-[#F5C443]" />
-                      <span>存入演员卡</span>
+                      <span>存为演员卡</span>
                     </button>
                   )}
                 </div>

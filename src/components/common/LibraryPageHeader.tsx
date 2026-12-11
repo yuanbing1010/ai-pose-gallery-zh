@@ -37,6 +37,7 @@ export interface LibraryPageHeaderProps {
   extraControls?: ReactNode
   tabsRightSlot?: ReactNode
   hideFilterControls?: boolean
+  hideSearch?: boolean
 }
 
 const LIBRARY_META: Record<
@@ -76,6 +77,7 @@ export function LibraryPageHeader({
   extraControls,
   tabsRightSlot,
   hideFilterControls = false,
+  hideSearch = false,
 }: LibraryPageHeaderProps) {
   const meta = LIBRARY_META[title] ?? LIBRARY_META['姿势库']!
   const totalCount = tabs.find((t) => t.id === 'all' || t.label === '全部')?.count
@@ -103,56 +105,14 @@ export function LibraryPageHeader({
           )}
         </div>
 
-        {/* 右侧：搜索胶囊 + 取景器切角筛选按钮 + 列密度 */}
+        {/* 右侧：视图切换、筛选按钮与搜索胶囊（左筛选、右搜索） */}
         <div className="flex flex-wrap items-center gap-2.5">
-          <div
-            onPointerEnter={(e) => {
-              if (e.pointerType === 'mouse') searchIconRef.current?.startAnimation()
-            }}
-            onPointerLeave={(e) => {
-              if (e.pointerType === 'mouse') searchIconRef.current?.stopAnimation()
-            }}
-            className="relative flex h-9 w-full items-center rounded-full border border-border bg-card pr-2 pl-3.5 shadow-[inset_0_1px_2px_rgba(18,17,16,0.04)] transition-colors focus-within:border-foreground/45 sm:w-64 dark:shadow-none"
-          >
-            <AnimatedSearchIcon
-              ref={searchIconRef}
-              className="mr-2 size-3.5 shrink-0 text-muted-foreground"
-              size={14}
-            />
-            <input
-              ref={searchInputRef}
-              type="text"
-              aria-label={searchPlaceholder}
-              enterKeyHint="search"
-              value={searchValue}
-              onFocus={() => searchIconRef.current?.startAnimation()}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder={searchPlaceholder}
-              className="w-full bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
-            />
-            {searchValue ? (
-              <button
-                type="button"
-                aria-label="清空搜索"
-                onClick={() => onSearchChange('')}
-                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-muted text-muted-foreground transition-[transform,scale,translate,background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-foreground hover:text-background active:scale-95"
-              >
-                <XIcon className="size-3.5" />
-              </button>
-            ) : (
-              <kbd
-                aria-hidden="true"
-                className="hidden h-5.5 min-w-5.5 shrink-0 items-center justify-center rounded-md border border-border bg-muted/70 px-1.5 font-mono text-xs leading-none text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:inline-flex"
-              >
-                /
-              </kbd>
-            )}
-          </div>
+          {extraControls}
 
           {!hideFilterControls && (
             <ViewfinderButton
               tone="paper"
-              size="md"
+              size="sm"
               foley="switch"
               onClick={onOpenFilter}
               onPointerEnter={() => filterIconRef.current?.startAnimation()}
@@ -167,8 +127,6 @@ export function LibraryPageHeader({
               )}
             </ViewfinderButton>
           )}
-
-          {extraControls}
 
           {!hideFilterControls && hasActiveFilters && (
             <button
@@ -186,6 +144,52 @@ export function LibraryPageHeader({
             >
               <AnimatedRotateCcwIcon ref={resetIconRef} className="size-3.5" size={14} />
             </button>
+          )}
+
+          {!hideSearch && (
+            <div
+              onPointerEnter={(e) => {
+                if (e.pointerType === 'mouse') searchIconRef.current?.startAnimation()
+              }}
+              onPointerLeave={(e) => {
+                if (e.pointerType === 'mouse') searchIconRef.current?.stopAnimation()
+              }}
+              className="relative flex h-9 w-full items-center rounded-full border border-border bg-card pr-2 pl-3.5 shadow-[inset_0_1px_2px_rgba(18,17,16,0.04)] transition-colors focus-within:border-foreground/45 sm:w-64 dark:shadow-none"
+            >
+              <AnimatedSearchIcon
+                ref={searchIconRef}
+                className="mr-2 size-3.5 shrink-0 text-muted-foreground"
+                size={14}
+              />
+              <input
+                ref={searchInputRef}
+                type="text"
+                aria-label={searchPlaceholder}
+                enterKeyHint="search"
+                value={searchValue}
+                onFocus={() => searchIconRef.current?.startAnimation()}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder={searchPlaceholder}
+                className="w-full bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
+              />
+              {searchValue ? (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => onSearchChange('')}
+                  className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-muted text-muted-foreground transition-[transform,scale,translate,background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-foreground hover:text-background active:scale-95"
+                >
+                  <XIcon className="size-3.5" />
+                </button>
+              ) : (
+                <kbd
+                  aria-hidden="true"
+                  className="hidden h-5.5 min-w-5.5 shrink-0 items-center justify-center rounded-md border border-border bg-muted/70 px-1.5 font-mono text-xs leading-none text-muted-foreground [@media(hover:hover)_and_(pointer:fine)]:inline-flex"
+                >
+                  /
+                </kbd>
+              )}
+            </div>
           )}
         </div>
       </div>

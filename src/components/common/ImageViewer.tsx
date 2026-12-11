@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from 'react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { DownloadIcon, XIcon } from 'lucide-react'
+import { DownloadIcon, ExternalLinkIcon, XIcon } from 'lucide-react'
 import { downloadFileName } from '@/lib/recipeImages'
 import { ZoomViewport, type ZoomViewportProps } from './ZoomViewport'
 
@@ -27,8 +27,16 @@ export function ImageViewer({ open, onOpenChange, title = '图片大图预览', 
         <DialogPrimitive.Content
           data-slot="dialog-content"
           aria-describedby={undefined}
-          onOpenAutoFocus={() => {
+          onOpenAutoFocus={(event) => {
             returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+            const target =
+              event.currentTarget instanceof HTMLElement
+                ? event.currentTarget.querySelector<HTMLElement>('[data-zoom-viewport]')
+                : null
+            if (target) {
+              event.preventDefault()
+              target.focus()
+            }
           }}
           onCloseAutoFocus={(event) => {
             if (returnFocus.current?.isConnected) {
@@ -41,7 +49,7 @@ export function ImageViewer({ open, onOpenChange, title = '图片大图预览', 
             event.stopPropagation()
             onOpenChange(false)
           }}
-          className="fixed top-1/2 left-1/2 z-[101] flex h-[92dvh] w-[96vw] max-w-6xl -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-hidden overscroll-contain rounded-[24px] border border-border bg-card p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-foreground shadow-2xl outline-none duration-180 ease-[var(--ease-out)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-closed:duration-130 sm:p-5"
+          className="fixed top-1/2 left-1/2 z-[101] flex h-[92dvh] w-[calc(100%-1.5rem)] max-w-6xl -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-hidden overscroll-contain rounded-[24px] border border-border bg-card p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-foreground shadow-2xl outline-none duration-180 ease-[var(--ease-out)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-closed:duration-130 sm:max-w-6xl sm:p-5"
         >
           <div className="flex shrink-0 items-center justify-between gap-2">
             <DialogPrimitive.Title className="truncate text-base font-semibold tracking-tight">
@@ -61,8 +69,17 @@ export function ImageViewer({ open, onOpenChange, title = '图片大图预览', 
                     rel={isCrossOrigin ? 'noopener noreferrer' : undefined}
                     className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-background/90 px-3.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/35 hover:bg-secondary/70"
                   >
-                    <DownloadIcon className="size-3.5" />
-                    <span>下载原图</span>
+                    {isCrossOrigin ? (
+                      <>
+                        <ExternalLinkIcon className="size-3.5" />
+                        <span>新窗口打开原图</span>
+                      </>
+                    ) : (
+                      <>
+                        <DownloadIcon className="size-3.5" />
+                        <span>下载原图</span>
+                      </>
+                    )}
                   </a>
                 )
               })()}

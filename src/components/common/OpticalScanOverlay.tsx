@@ -22,7 +22,12 @@ export function OpticalScanOverlay({
       className={cn('pointer-events-none absolute inset-0 z-20 overflow-hidden', className)}
     >
       {prefersReduced ? (
-        <div className="absolute inset-0 rounded-[inherit] ring-2 ring-inset ring-[#E5A918]/75" />
+        <motion.div
+          initial={{ opacity: 0.6 }}
+          animate={{ opacity: [0.6, 1, 0.6] }}
+          transition={{ duration: 2.4, repeat: Infinity, ease: MOTION_EASE_IN_OUT }}
+          className="absolute inset-0 rounded-[inherit] border-2 border-[#C47F0E]/85 shadow-[inset_0_0_0_1px_rgba(217,56,30,0.32)] dark:border-[#F5C443]/85"
+        />
       ) : (
         <motion.div
           initial={{ y: '-100%' }}

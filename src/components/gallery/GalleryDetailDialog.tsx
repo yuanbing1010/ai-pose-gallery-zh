@@ -73,6 +73,7 @@ export interface GalleryDetailDialogProps {
   onToggleLike: (item: GalleryItemDTO) => Promise<void>
   onToggleBookmark: (item: GalleryItemDTO) => Promise<void>
   onRemix: (item: GalleryItemDTO, options?: GalleryRemixOptions) => void
+  onSaveToCast?: (item: GalleryItemDTO) => void
   onPatchItem: (itemId: string, patch: Partial<GalleryItemDTO>) => void
   onFilterByAuthor?: (authorQuery: string) => void
   onFilterByCategory?: (category: string) => void
@@ -96,6 +97,7 @@ export function GalleryDetailDialog({
   onToggleLike,
   onToggleBookmark,
   onRemix,
+  onSaveToCast,
   onPatchItem,
   onFilterByAuthor,
   onFilterByCategory,
@@ -278,7 +280,7 @@ export function GalleryDetailDialog({
           e.preventDefault()
           ;(e.currentTarget as HTMLElement | null)?.focus()
         }}
-        className="max-h-[92dvh] w-[96vw] max-w-[1060px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl focus:outline-none data-closed:pointer-events-none sm:max-w-[1060px] md:overflow-hidden"
+        className="max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-[1060px] overflow-y-auto rounded-[24px] border border-border bg-card p-0 text-foreground shadow-2xl focus:outline-none data-closed:pointer-events-none sm:max-w-[1060px] md:overflow-hidden"
       >
         <div
           className={cn(
@@ -381,7 +383,7 @@ export function GalleryDetailDialog({
                           className={cn(
                             'h-7 cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors',
                             detailViewMode === mode
-                              ? 'bg-foreground text-background dark:bg-[#E5A918] dark:text-zinc-950'
+                              ? 'bg-foreground text-background dark:bg-[#E5A918]/18 dark:text-[#F5C443] dark:ring-1 dark:ring-[#E5A918]/45'
                               : 'text-muted-foreground hover:bg-muted hover:text-foreground dark:text-white/75 dark:hover:bg-white/10 dark:hover:text-white'
                           )}
                         >
@@ -464,7 +466,7 @@ export function GalleryDetailDialog({
                       </div>
                     </div>
                   ) : !item.imageUrl ? (
-                    <div className="relative z-10 flex max-h-[70dvh] w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-2xl border border-[#C79326]/35 bg-[#FAF7F0] p-6 text-left text-[#1F1C18] shadow-[0_18px_46px_-18px_rgba(18,16,12,0.2)] dark:border-[#E5A918]/30 dark:bg-[#23201C] dark:text-[#F4EFE4] dark:shadow-[0_20px_50px_rgba(0,0,0,0.5)]">
+                    <div className="relative z-10 flex w-full max-w-lg flex-col gap-3 rounded-2xl border border-[#C79326]/35 bg-[#FAF7F0] p-6 text-left text-[#1F1C18] shadow-[0_18px_46px_-18px_rgba(18,16,12,0.2)] md:max-h-[70dvh] md:overflow-y-auto dark:border-[#E5A918]/30 dark:bg-[#23201C] dark:text-[#F4EFE4] dark:shadow-[0_20px_50px_rgba(0,0,0,0.5)]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex w-fit items-center rounded-full border border-[#E5A918]/40 bg-[#E5A918]/15 px-2.5 py-0.5 text-xs font-medium text-[#855B00] dark:text-[#F5C443]">
                           画面描述 · 可直接做同款
@@ -561,7 +563,12 @@ export function GalleryDetailDialog({
                       type="button"
                       onClick={() => onZoom(item.imageUrl)}
                       aria-label="放大查看"
-                      className="absolute right-4 bottom-4 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#C79326]/60 hover:bg-background active:scale-92 dark:border-white/15 dark:bg-black/65 dark:text-white dark:hover:border-[#E5A918]/60 dark:hover:bg-black/85"
+                      className={cn(
+                        'absolute z-20 flex size-9 cursor-pointer items-center justify-center rounded-full border border-border bg-background/85 text-foreground shadow-sm backdrop-blur-md transition-[scale,border-color,background-color] duration-150 ease-[var(--ease-out)] hover:border-[#C79326]/60 hover:bg-background active:scale-92 dark:border-white/15 dark:bg-black/65 dark:text-white dark:hover:border-[#E5A918]/60 dark:hover:bg-black/85',
+                        hasDetailRefs && detailViewMode === 'curtain'
+                          ? 'right-14 bottom-3'
+                          : 'right-4 bottom-4'
+                      )}
                     >
                       <ZoomInIcon className="size-4" />
                     </button>
@@ -569,7 +576,7 @@ export function GalleryDetailDialog({
                 </div>
 
                 <div className="flex flex-col border-t border-border bg-card md:min-h-0 md:border-t-0 md:border-l">
-                  <DialogHeader className="flex shrink-0 flex-row items-start justify-between gap-3 border-b border-border px-6 py-4 text-left">
+                  <DialogHeader className="flex shrink-0 flex-row items-start justify-between gap-3 border-b border-border py-4 pr-14 pl-6 text-left md:pr-6">
                     <div className="min-w-0 space-y-2">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="inline-flex items-center rounded-full border border-border/80 bg-secondary/50 px-2 py-0.5 text-xs font-medium text-muted-foreground">
@@ -827,7 +834,7 @@ export function GalleryDetailDialog({
                             </button>
                           </div>
 
-                          <div className="max-h-32 overflow-y-auto rounded-2xl bg-secondary/70 p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground/90 md:max-h-56">
+                          <div className="rounded-2xl bg-secondary/70 p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground/90 md:max-h-56 md:overflow-y-auto">
                             {item.promptText || item.promptZh || ''}
                           </div>
                         </div>
@@ -877,7 +884,8 @@ export function GalleryDetailDialog({
                                     />
                                   )
                                 })()}
-                                <div className="p-1.5">
+                                <div className="space-y-0.5 p-1.5">
+                                  <div className="text-xs text-muted-foreground">{label}</div>
                                   <div className="truncate text-xs font-medium text-foreground">
                                     {ref.name}
                                   </div>
@@ -1039,7 +1047,7 @@ export function GalleryDetailDialog({
                             <Button
                               type="button"
                               variant="outline"
-                              title="以当前成品图作为底图继续转绘或换装换人"
+                              title="以当前成品图作为参考图继续转绘或换装换人"
                               onClick={() => onRemix(item, { useArtworkAsReference: true })}
                               className="h-9 w-full rounded-full border-border bg-secondary/45 text-xs font-semibold text-foreground hover:bg-secondary dark:border-border dark:bg-secondary/45 dark:hover:bg-secondary"
                             >
@@ -1054,7 +1062,12 @@ export function GalleryDetailDialog({
                               title="以此图为原型创建我的专属演员卡"
                               onClick={() => {
                                 if (!user) {
+                                  toast.info('请先登录后再存为演员卡')
                                   onOpenAuth()
+                                  return
+                                }
+                                if (onSaveToCast) {
+                                  onSaveToCast(item)
                                   return
                                 }
                                 onClose()
@@ -1077,7 +1090,7 @@ export function GalleryDetailDialog({
                             <Button
                               type="button"
                               variant="outline"
-                              title="下载原图"
+                              title="下载成品"
                               onClick={() => {
                                 const a = document.createElement('a')
                                 a.href = referenceImageUrl(item.imageUrl)
@@ -1093,7 +1106,7 @@ export function GalleryDetailDialog({
                               className="h-9 w-full rounded-full border-border bg-secondary/45 text-xs font-semibold text-foreground hover:bg-secondary dark:border-border dark:bg-secondary/45 dark:hover:bg-secondary"
                             >
                               <DownloadIcon className="size-3.5 text-muted-foreground" />
-                              <span>下载原图</span>
+                              <span>下载成品</span>
                             </Button>
                           )}
                         </div>
@@ -1155,8 +1168,8 @@ export function GalleryDetailDialog({
                                   </span>
                                 )}
                                 <div className="min-w-0 flex-1 space-y-1">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="flex items-center gap-1.5 text-xs">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
                                       <span className="font-semibold text-foreground">
                                         {cmt.authorName}
                                       </span>
@@ -1169,11 +1182,12 @@ export function GalleryDetailDialog({
                                         {formatRelativeTime(cmt.createdAt)}
                                       </span>
                                     </div>
-                                    <div className="flex items-center gap-1 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
+                                    <div className="flex shrink-0 items-center gap-1 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
                                       <button
                                         type="button"
                                         onClick={() => {
                                           if (!user) {
+                                            toast.info('请先登录后再回复评论')
                                             onOpenAuth()
                                             return
                                           }

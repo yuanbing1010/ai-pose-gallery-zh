@@ -17,6 +17,7 @@ import {
   BookmarkPlusIcon,
   CameraIcon,
   CheckIcon,
+  ContactRoundIcon,
   CopyIcon,
   DicesIcon,
   DownloadIcon,
@@ -44,7 +45,6 @@ import {
   UsersIcon,
   UsersRoundIcon,
   XIcon,
-  ZoomInIcon,
 } from 'lucide-react'
 import {
   DropdownMenu,
@@ -70,12 +70,18 @@ import {
 } from '@/components/motion/SkeuomorphicInstruments'
 import { STUDIO_ASPECT_RATIOS } from '@/lib/artists'
 import { MOTION_EASE_OUT, useOffscreenPauseRef } from '@/lib/motionTokens'
-import { downloadFileName, hasPoseDepthMap, poseThumbPath } from '@/lib/recipeImages'
+import {
+  downloadFileName,
+  hasPoseDepthMap,
+  poseThumbPath,
+  toPrivateThumbUrl,
+} from '@/lib/recipeImages'
 import { playBrassDialTick, playMechanicalSwitch } from '@/lib/tactileFoley'
 import { cn } from '@/lib/utils'
 import {
   getEffectiveProfileCreditCost,
   getProviderModelFamilyName,
+  getUserEffectiveCreditCost,
 } from '../../../shared/studio'
 import type {
   GenerationHistoryItem,
@@ -133,6 +139,8 @@ export interface CanvasNodeCardProps {
   userCharacters?: readonly UserCharacterDTO[]
   isAuthenticated: boolean
   isAdmin?: boolean
+  sendStitchedSheet?: boolean
+  textFallbackEnabled?: boolean
   userCredits: number
   providersLoaded: boolean
   isCancelling?: boolean
@@ -150,6 +158,8 @@ export interface CanvasNodeCardProps {
   onDeleteNode: (nodeId: string) => void
   onDuplicateNode: (nodeId: string) => void
   onSavePromptToVault?: (node: CanvasTextNode) => void
+  onSaveImageToVault?: (node: CanvasImageNode) => void
+  onSaveImageToCast?: (node: CanvasImageNode) => void
   onCycleTextPreset: (node: CanvasTextNode) => void
   onSpawnImageFromNode: (sourceNode: CanvasNode) => void
   onSpawnBranchesFromNode: (sourceNode: CanvasImageNode) => void
@@ -309,6 +319,8 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   userCharacters = [],
   isAuthenticated,
   isAdmin = false,
+  sendStitchedSheet = false,
+  textFallbackEnabled = true,
   userCredits,
   providersLoaded,
   isCancelling = false,
@@ -326,6 +338,8 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   onDeleteNode,
   onDuplicateNode,
   onSavePromptToVault,
+  onSaveImageToVault,
+  onSaveImageToCast,
   onCycleTextPreset,
   onSpawnImageFromNode,
   onSpawnBranchesFromNode,
@@ -377,8 +391,12 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
   )
   const boundActors = useMemo(
     () =>
-      resolvedUpstream ? extractMentionedActors(resolvedUpstream.combinedPrompt, userCharacters) : [],
-    [resolvedUpstream, userCharacters]
+      resolvedUpstream
+        ? extractMentionedActors(resolvedUpstream.combinedPrompt, userCharacters)
+        : node.kind === 'text'
+          ? extractMentionedActors(node.text, userCharacters)
+          : [],
+    [resolvedUpstream, node, userCharacters]
   )
   const mentionListLength =
     mentionCandidates.mode === 'looks'
@@ -577,7 +595,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
         {pickOverlayBadge}
         <div className="flex items-center justify-between gap-2 rounded-t-[22px] border-b border-[#E5A918]/25 bg-[#E5A918]/12 px-3.5 py-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <GroupIcon className="size-3.5 shrink-0 text-[#B88300] dark:text-[#F5C443]" />
+            <GroupIcon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#F5C443]" />
             <EditableNodeTitle
               title={node.title}
               ariaLabel="编组名称"
@@ -602,7 +620,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
               className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-card/90 px-2 text-xs font-medium text-foreground hover:border-foreground/40"
             >
               <UngroupIcon className="size-3" />
-              <span>拆组</span>
+              <span>解散编组</span>
             </button>
             <button
               type="button"
@@ -623,17 +641,33 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
           onPointerDown={(e) => onStartWireFromOut(e, node)}
         />
 
-        {/* 右下角尺寸缩放拉手 */}
+        {/* 右下角尺寸缩放拉手（支持拖拽与方向键微调） */}
         <div
           role="button"
           tabIndex={0}
-          aria-label="拖动调整编组尺寸"
+          aria-label="调整编组尺寸，支持拖动或方向键微调"
           onPointerDown={(e) => {
             e.stopPropagation()
             onResizeGroupStart?.(e, node)
           }}
-          title="拖动调整编组尺寸"
-          className="absolute right-2 bottom-2 flex size-5 touch-none cursor-nwse-resize items-center justify-center rounded-md border border-[#E5A918]/45 bg-card/85 font-mono text-xs text-[#8A5A00] dark:text-[#F5C443]"
+          onKeyDown={(e) => {
+            const step = e.shiftKey ? 40 : 16
+            if (e.key === 'ArrowRight') {
+              e.preventDefault()
+              onUpdateNode(node.id, { width: Math.min(2000, node.width + step) })
+            } else if (e.key === 'ArrowLeft') {
+              e.preventDefault()
+              onUpdateNode(node.id, { width: Math.max(260, node.width - step) })
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              onUpdateNode(node.id, { height: Math.min(1600, node.height + step) })
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              onUpdateNode(node.id, { height: Math.max(200, node.height - step) })
+            }
+          }}
+          title="拖动或使用方向键调整编组尺寸"
+          className="absolute right-2 bottom-2 flex size-5 touch-none cursor-nwse-resize items-center justify-center rounded-md border border-[#E5A918]/45 bg-card/85 font-mono text-xs text-[#855B00] dark:text-[#F5C443]"
         >
           ⤡
         </div>
@@ -688,7 +722,6 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                 className="size-2.5 rounded-full transition-[transform,scale,translate,background-color] duration-150"
                 style={{
                   backgroundColor: node.muted ? 'rgba(130,124,114,0.4)' : accent,
-                  boxShadow: node.muted ? 'none' : `0 0 9px ${accent}`,
                 }}
               />
             </button>
@@ -703,8 +736,8 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
             {onSavePromptToVault && (
               <button
                 type="button"
-                aria-label="存入我的素材"
-                title="存入我的素材"
+                aria-label="存为素材"
+                title="存为素材"
                 onClick={() => onSavePromptToVault(node)}
                 className="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-[#855B00] dark:hover:text-[#F5C443]"
               >
@@ -789,6 +822,28 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
             placeholder="输入主体、光影、氛围，支持 @ 引用演员…"
             className="min-h-[84px] w-full resize-none rounded-xl border border-border/80 bg-background/85 px-2.5 py-2 text-base leading-relaxed text-foreground outline-none focus:border-[#E5A918] sm:min-h-0 sm:text-xs"
           />
+          {boundActors.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+              {boundActors.map((m) => (
+                <span
+                  key={m.character.id}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#E5A918]/50 bg-[#E5A918]/12 py-0.5 pr-2 pl-1 text-xs font-semibold text-[#855B00] dark:text-[#F5C443]"
+                >
+                  <img
+                    src={toPrivateThumbUrl(m.imageUrl)}
+                    alt={m.character.name}
+                    className={cn(
+                      'size-4 rounded-full',
+                      m.anchorKind === 'sheet'
+                        ? 'bg-white object-contain dark:bg-[#1E1D1A]'
+                        : 'object-cover object-top'
+                    )}
+                  />
+                  <span className="max-w-[72px] truncate">@{m.character.name}</span>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="mt-2 flex items-center justify-between gap-2">
@@ -882,7 +937,6 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                 className="size-2.5 rounded-full transition-[transform,scale,translate,background-color] duration-150"
                 style={{
                   backgroundColor: node.muted ? 'rgba(130,124,114,0.4)' : '#19857B',
-                  boxShadow: node.muted ? 'none' : '0 0 9px #2DD4BF',
                 }}
               />
             </button>
@@ -1005,17 +1059,80 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
     brushes.find(
       (b) => b.providerId === imgNode.providerId && b.profile.profileId === imgNode.profileId
     ) ?? pickDefaultCanvasBrush(brushes)
+  const visibleResolutions = activeBrush
+    ? (() => {
+        const non8k = activeBrush.profile.resolutions.filter((r) => r.resolution !== '8K')
+        return non8k.length > 0 ? non8k : activeBrush.profile.resolutions
+      })()
+    : []
   const activeResolution: StudioResolution | undefined =
-    activeBrush?.profile.resolutions.find((r) => r.resolution === imgNode.resolution)?.resolution ??
-    activeBrush?.profile.defaultResolution ??
-    activeBrush?.profile.resolutions[0]?.resolution
+    visibleResolutions.find((r) => r.resolution === imgNode.resolution)?.resolution ??
+    (activeBrush?.profile.defaultResolution &&
+    visibleResolutions.some((r) => r.resolution === activeBrush.profile.defaultResolution)
+      ? activeBrush.profile.defaultResolution
+      : visibleResolutions[0]?.resolution)
 
-  const creditCost = activeBrush
+  const rawCreditCost = activeBrush
     ? getEffectiveProfileCreditCost(activeBrush.profile, activeResolution)
     : 0
+  const creditCost = getUserEffectiveCreditCost(rawCreditCost, isAdmin ? 'admin' : 'user')
   const isBusy = imgNode.status === 'generating' || imgNode.status === 'queued'
   const isPrimarySelected = selected && selectedCount === 1
   const effectiveRefCount = resolved.refCount + boundActors.length
+  const effectiveCheckRefCount = imgNode.pendingLocalEdit
+    ? Math.max(effectiveRefCount, imgNode.pendingLocalEdit.guideUrl ? 2 : 1)
+    : effectiveRefCount
+  const checkBrushAutoStitch = (b: FlatCanvasBrushOption) => {
+    const threshold = b.profile.stitchedAboveRefCount
+    return Boolean(
+      !imgNode.pendingLocalEdit &&
+        boundActors.length === 0 &&
+        resolved.refCount >= 2 &&
+        (sendStitchedSheet ||
+          b.profile.needsStitchedSheet ||
+          (typeof threshold === 'number' && effectiveCheckRefCount > threshold))
+    )
+  }
+  const activeBrushNeedsStitched = activeBrush ? checkBrushAutoStitch(activeBrush) : false
+  const canActiveBrushTextFallback = Boolean(
+    activeBrush &&
+      !resolved.combinedPrompt &&
+      textFallbackEnabled &&
+      activeBrush.profile.supportsTextFallback !== false
+  )
+  const selectableBrushes = (() => {
+    const compatible = brushes.filter((b) => {
+      if (effectiveCheckRefCount === 0) return b.profile.supportsTextToImage !== false
+      if (b.profile.supportsImageToImage === false) {
+        return (
+          !resolved.combinedPrompt &&
+          textFallbackEnabled &&
+          b.profile.supportsTextFallback !== false
+        )
+      }
+      if (
+        !checkBrushAutoStitch(b) &&
+        typeof b.profile.maxRefImages === 'number' &&
+        b.profile.maxRefImages > 0 &&
+        effectiveCheckRefCount > b.profile.maxRefImages
+      ) {
+        return false
+      }
+      return true
+    })
+    if (compatible.length === 0) return brushes
+    if (
+      activeBrush &&
+      !compatible.some(
+        (b) =>
+          b.providerId === activeBrush.providerId &&
+          b.profile.profileId === activeBrush.profile.profileId
+      )
+    ) {
+      return [activeBrush, ...compatible]
+    }
+    return compatible
+  })()
   const isKnownStyle =
     imgNode.stylePreset === 'none' || stylePresets.some((st) => st.id === imgNode.stylePreset)
   const effectiveStyleValue = isKnownStyle ? imgNode.stylePreset : 'none'
@@ -1101,7 +1218,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
       {/* 节点顶条 */}
       <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border/80 pb-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <ApertureIcon className="size-3.5 shrink-0 text-[#B88300] dark:text-[#E5A918]" />
+          <ApertureIcon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#E5A918]" />
           <EditableNodeTitle
             title={imgNode.title}
             ariaLabel="生图节点标题"
@@ -1302,15 +1419,6 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
               <div className="flex items-center gap-0.5">
                 <button
                   type="button"
-                  title="放大查看"
-                  aria-label="放大查看"
-                  onClick={() => onZoomImage(imgNode.resultUrl!, imgNode.title)}
-                  className="flex size-7 cursor-pointer items-center justify-center rounded-full text-foreground hover:bg-secondary dark:text-white dark:hover:bg-white/15"
-                >
-                  <ZoomInIcon className="size-3.5" />
-                </button>
-                <button
-                  type="button"
                   title="局部重绘"
                   aria-label="局部重绘"
                   onClick={() => onOpenInpaint(imgNode)}
@@ -1366,7 +1474,25 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                         className="cursor-pointer rounded-lg text-xs"
                       >
                         <TypeIcon className="mr-2 size-3.5 text-[#D9381E] dark:text-[#FF7A63]" />
-                        <span>活字 SVG</span>
+                        <span>活字排版</span>
+                      </DropdownMenuItem>
+                    )}
+                    {onSaveImageToVault && (
+                      <DropdownMenuItem
+                        onClick={() => onSaveImageToVault(imgNode)}
+                        className="cursor-pointer rounded-lg text-xs"
+                      >
+                        <BookmarkPlusIcon className="mr-2 size-3.5 text-muted-foreground" />
+                        <span>存为素材</span>
+                      </DropdownMenuItem>
+                    )}
+                    {onSaveImageToCast && (
+                      <DropdownMenuItem
+                        onClick={() => onSaveImageToCast(imgNode)}
+                        className="cursor-pointer rounded-lg text-xs"
+                      >
+                        <ContactRoundIcon className="mr-2 size-3.5 text-muted-foreground" />
+                        <span>存为演员卡</span>
                       </DropdownMenuItem>
                     )}
                     {imgNode.resultJob && (
@@ -1429,7 +1555,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
         {/* 生成中 / 排队中进度遮罩 */}
         {isBusy && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-background/88 px-4 text-center text-foreground backdrop-blur-md dark:bg-[#161513]/88 dark:text-white">
-            <LoaderCircleIcon className="size-6 animate-spin text-[#B88300] dark:text-[#E5A918]" />
+            <LoaderCircleIcon className="size-6 animate-spin text-[#855B00] dark:text-[#E5A918]" />
             <div className="text-xs font-bold">
               {imgNode.progressMessage || (imgNode.status === 'queued' ? '排队等待生成…' : '正在绘制成图…')}
             </div>
@@ -1459,9 +1585,9 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
       </div>
 
       {imgNode.status === 'failed' && imgNode.errorMessage && (
-        <div className="mt-2 rounded-xl border border-rose-500/35 bg-rose-500/12 px-2.5 py-1.5 text-xs text-rose-700 dark:text-rose-200">
+        <div className="mt-2 rounded-xl border border-destructive/35 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
           <div className="flex items-start gap-1.5">
-            <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+            <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" />
             <span className={cn('min-w-0 flex-1 break-words', !errorExpanded && 'line-clamp-2')}>
               {imgNode.errorMessage}
             </span>
@@ -1470,7 +1596,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
             <button
               type="button"
               onClick={() => setErrorExpanded((v) => !v)}
-              className="mt-1 cursor-pointer text-xs font-semibold text-rose-700 underline-offset-2 hover:underline dark:text-rose-300"
+              className="mt-1 cursor-pointer text-xs font-semibold text-destructive underline-offset-2 hover:underline"
             >
               {errorExpanded ? '收起详情' : '查看完整原因'}
             </button>
@@ -1479,13 +1605,13 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
       )}
 
       {resolved.truncatedRefCount > 0 && (
-        <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
-          <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+        <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-[#E5A918]/45 bg-[#E5A918]/12 px-2 py-1 text-xs text-[#855B00] dark:border-[#E5A918]/35 dark:text-[#F5C443]">
+          <AlertCircleIcon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#F5C443]" />
           <span>已超 6 张上限，仅前 6 张生效</span>
         </div>
       )}
 
-      {/* 节点局部微调词（支持 @ 点名演员） */}
+      {/* 节点局部微调词（支持 @ 引用演员） */}
       <div className="relative mt-2.5">
         <CastMentionPopover
           open={Boolean(activeMention && isAuthenticated)}
@@ -1551,9 +1677,14 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                 className="inline-flex items-center gap-1 rounded-full border border-[#E5A918]/50 bg-[#E5A918]/12 py-0.5 pr-2 pl-1 text-xs font-semibold text-[#855B00] dark:text-[#F5C443]"
               >
                 <img
-                  src={m.imageUrl}
+                  src={toPrivateThumbUrl(m.imageUrl)}
                   alt={m.character.name}
-                  className="size-4 rounded-full object-cover object-top"
+                  className={cn(
+                    'size-4 rounded-full',
+                    m.anchorKind === 'sheet'
+                      ? 'bg-white object-contain dark:bg-[#1E1D1A]'
+                      : 'object-cover object-top'
+                  )}
                 />
                 <span className="max-w-[72px] truncate">@{m.character.name}</span>
               </span>
@@ -1574,28 +1705,40 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
               (b) => b.providerId === pid && b.profile.profileId === profId
             )
             if (found) {
+              const non8k = found.profile.resolutions.filter((r) => r.resolution !== '8K')
+              const pool = non8k.length > 0 ? non8k : found.profile.resolutions
+              const nextRes =
+                found.profile.defaultResolution &&
+                pool.some((r) => r.resolution === found.profile.defaultResolution)
+                  ? found.profile.defaultResolution
+                  : pool[0]?.resolution
               onUpdateNode(node.id, {
                 providerId: found.providerId,
                 profileId: found.profile.profileId,
-                resolution:
-                  found.profile.defaultResolution ?? found.profile.resolutions[0]?.resolution,
+                resolution: nextRes,
               })
             }
           }}
-          className="h-9 w-full truncate rounded-lg border border-border/85 bg-secondary/65 px-2 text-base whitespace-nowrap text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#181715]"
+          className="h-9 w-full truncate rounded-lg border border-border/85 bg-secondary/65 px-2 text-base whitespace-nowrap text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#1A1916] dark:text-[#FAFAFA]"
         >
-          {brushes.length === 0 ? (
-            <option value="">{providersLoaded ? '暂无可用画笔' : '画笔加载中…'}</option>
+          {selectableBrushes.length === 0 ? (
+            <option value="" className="dark:bg-[#1A1916] dark:text-[#FAFAFA]">
+              {providersLoaded ? '暂无可用画笔' : '画笔加载中…'}
+            </option>
           ) : (
             (() => {
               const groups = new Map<ImageProviderId, FlatCanvasBrushOption[]>()
-              for (const b of brushes) {
+              for (const b of selectableBrushes) {
                 const list = groups.get(b.providerId)
                 if (list) list.push(b)
                 else groups.set(b.providerId, [b])
               }
               return Array.from(groups.entries()).map(([providerId, list]) => (
-                <optgroup key={providerId} label={getProviderModelFamilyName(providerId)}>
+                <optgroup
+                  key={providerId}
+                  label={getProviderModelFamilyName(providerId)}
+                  className="dark:bg-[#1A1916] dark:text-[#FAFAFA]"
+                >
                   {list.map((b) => {
                     const modeSuffix =
                       b.profile.supportsTextToImage === false
@@ -1607,6 +1750,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                       <option
                         key={`${b.providerId}::${b.profile.profileId}`}
                         value={`${b.providerId}::${b.profile.profileId}`}
+                        className="dark:bg-[#1A1916] dark:text-[#FAFAFA]"
                       >
                         {(b.profile.displayName || '默认画笔') + modeSuffix}
                       </option>
@@ -1626,16 +1770,16 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
               playBrassDialTick()
               onUpdateNode(node.id, { aspectRatio: e.target.value as StudioAspectRatio })
             }}
-            className="h-9 min-w-0 flex-1 rounded-lg border border-border/85 bg-secondary/65 px-1.5 font-mono text-base text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#181715]"
+            className="h-9 min-w-0 flex-1 rounded-lg border border-border/85 bg-secondary/65 px-1.5 font-mono text-base text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#1A1916] dark:text-[#FAFAFA]"
           >
             {STUDIO_ASPECT_RATIOS.map((r) => (
-              <option key={r.id} value={r.id}>
+              <option key={r.id} value={r.id} className="dark:bg-[#1A1916] dark:text-[#FAFAFA]">
                 {r.label}
               </option>
             ))}
           </select>
 
-          {activeBrush && activeBrush.profile.resolutions.length > 1 && (
+          {activeBrush && visibleResolutions.length > 1 && (
             <select
               aria-label="选择清晰度"
               value={activeResolution || ''}
@@ -1643,10 +1787,14 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
                 playBrassDialTick()
                 onUpdateNode(node.id, { resolution: e.target.value as StudioResolution })
               }}
-              className="h-9 w-[58px] shrink-0 rounded-lg border border-border/85 bg-secondary/65 px-1 font-mono text-base text-[#855B00] outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#181715] dark:text-[#F5C443]"
+              className="h-9 w-[58px] shrink-0 rounded-lg border border-border/85 bg-secondary/65 px-1 font-mono text-base text-[#855B00] outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#1A1916] dark:text-[#F5C443]"
             >
-              {activeBrush.profile.resolutions.map((res) => (
-                <option key={res.resolution} value={res.resolution}>
+              {visibleResolutions.map((res) => (
+                <option
+                  key={res.resolution}
+                  value={res.resolution}
+                  className="dark:bg-[#1A1916] dark:text-[#FAFAFA]"
+                >
                   {res.resolution}
                 </option>
               ))}
@@ -1663,11 +1811,13 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
             playBrassDialTick()
             onUpdateNode(node.id, { stylePreset: e.target.value })
           }}
-          className="mt-1.5 h-9 w-full rounded-lg border border-border/85 bg-secondary/65 px-2 text-base text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#181715]"
+          className="mt-1.5 h-9 w-full rounded-lg border border-border/85 bg-secondary/65 px-2 text-base text-foreground outline-none focus:border-[#E5A918] sm:h-8 sm:text-xs dark:bg-[#1A1916] dark:text-[#FAFAFA]"
         >
-          <option value="none">画风：默认直出</option>
+          <option value="none" className="dark:bg-[#1A1916] dark:text-[#FAFAFA]">
+            画风：默认直出
+          </option>
           {stylePresets.map((st) => (
-            <option key={st.id} value={st.id}>
+            <option key={st.id} value={st.id} className="dark:bg-[#1A1916] dark:text-[#FAFAFA]">
               画风：{st.label}
             </option>
           ))}
@@ -1675,35 +1825,41 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({
       )}
 
       {brushes.length === 0 && providersLoaded && (
-        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
-          <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-[#E5A918]/45 bg-[#E5A918]/12 px-2 py-1 text-xs text-[#855B00] dark:border-[#E5A918]/35 dark:text-[#F5C443]">
+          <AlertCircleIcon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#F5C443]" />
           <span>当前暂无可用画笔，请稍后刷新或联系管理员开启画笔</span>
         </div>
       )}
 
-      {activeBrush && effectiveRefCount === 0 && activeBrush.profile.supportsTextToImage === false && (
-        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
-          <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+      {activeBrush && effectiveCheckRefCount === 0 && activeBrush.profile.supportsTextToImage === false && (
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-[#E5A918]/45 bg-[#E5A918]/12 px-2 py-1 text-xs text-[#855B00] dark:border-[#E5A918]/35 dark:text-[#F5C443]">
+          <AlertCircleIcon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#F5C443]" />
           <span>该画笔仅支持参考转绘，请连入参考图、@ 演员或更换画笔</span>
         </div>
       )}
-      {activeBrush && effectiveRefCount > 0 && activeBrush.profile.supportsImageToImage !== false && typeof activeBrush.profile.maxRefImages === 'number' && activeBrush.profile.maxRefImages > 0 && effectiveRefCount > activeBrush.profile.maxRefImages && (
-        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
-          <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+      {activeBrush &&
+        !activeBrushNeedsStitched &&
+        effectiveCheckRefCount > 0 &&
+        activeBrush.profile.supportsImageToImage !== false &&
+        typeof activeBrush.profile.maxRefImages === 'number' &&
+        activeBrush.profile.maxRefImages > 0 &&
+        effectiveCheckRefCount > activeBrush.profile.maxRefImages && (
+          <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-[#E5A918]/45 bg-[#E5A918]/12 px-2 py-1 text-xs text-[#855B00] dark:border-[#E5A918]/35 dark:text-[#F5C443]">
+            <AlertCircleIcon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#F5C443]" />
+            <span>
+              {activeBrush.profile.maxRefImages === 1
+                ? `该画笔仅支持 1 张参考图（当前 ${effectiveCheckRefCount} 张），请减少连线或更换画笔`
+                : `该画笔最多支持 ${activeBrush.profile.maxRefImages} 张参考图（当前 ${effectiveCheckRefCount} 张），请减少连线或更换画笔`}
+            </span>
+          </div>
+        )}
+      {activeBrush && effectiveCheckRefCount > 0 && activeBrush.profile.supportsImageToImage === false && (
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-[#E5A918]/45 bg-[#E5A918]/12 px-2 py-1 text-xs text-[#855B00] dark:border-[#E5A918]/35 dark:text-[#F5C443]">
+          <AlertCircleIcon className="size-3.5 shrink-0 text-[#855B00] dark:text-[#F5C443]" />
           <span>
-            {activeBrush.profile.maxRefImages === 1
-              ? `该画笔仅支持 1 张参考图（当前 ${effectiveRefCount} 张），请减少连线或更换画笔`
-              : `该画笔最多支持 ${activeBrush.profile.maxRefImages} 张参考图（当前 ${effectiveRefCount} 张），请减少连线或更换画笔`}
-          </span>
-        </div>
-      )}
-      {activeBrush && effectiveRefCount > 0 && activeBrush.profile.supportsImageToImage === false && (
-        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
-          <AlertCircleIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-          <span>
-            {resolved.combinedPrompt || activeBrush.profile.supportsTextFallback === false
-              ? '该画笔仅支持纯文生图，请断开图片/演员引用或更换画笔'
-              : '纯文生图画笔 · 将自动识别参考图内容后生成'}
+            {canActiveBrushTextFallback
+              ? '纯文生图画笔 · 将自动识别参考图内容后生成'
+              : '该画笔仅支持纯文生图，请断开图片/演员引用或更换画笔'}
           </span>
         </div>
       )}
