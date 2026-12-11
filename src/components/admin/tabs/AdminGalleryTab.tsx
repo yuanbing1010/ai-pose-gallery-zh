@@ -224,10 +224,14 @@ export function AdminGalleryTab({
   const [batchBusy, setBatchBusy] = useState(false)
   const [nsfwScanStatus, setNsfwScanStatus] = useState<AdminGalleryNsfwScanStatus | null>(null)
   const [nsfwScanning, setNsfwScanning] = useState(false)
+  const [scanAuthorInput, setScanAuthorInput] = useState('')
   const [nsfwScanSummary, setNsfwScanSummary] = useState<{
     scanned: number
     markedNsfw: number
+    movedToCostume: number
+    movedToPose: number
     flagged: AdminGalleryNsfwScanItemResult[]
+    moved: AdminGalleryNsfwScanItemResult[]
     visionModel?: string
   } | null>(null)
   const nsfwScanAbortRef = useRef(false)
@@ -508,13 +512,18 @@ export function AdminGalleryTab({
     }
   }, [])
 
-  const handleRunNsfwVisionScan = async (maxBatches: number) => {
+  const handleRunNsfwVisionScan = async (maxBatches: number, authorOverride?: string) => {
     if (nsfwScanning) return
     nsfwScanAbortRef.current = false
     setNsfwScanning(true)
+    const authorHandle = (authorOverride ?? '').replace(/^@+/, '').trim()
     let totalScanned = 0
     let totalMarked = 0
+    let totalMovedCostume = 0
+    let totalMovedPose = 0
+    let nextOffset = 0
     const flagged: AdminGalleryNsfwScanItemResult[] = []
+    const moved: AdminGalleryNsfwScanItemResult[] = []
     let lastModel: string | undefined
     let consecutiveErrors = 0
 
@@ -522,20 +531,30 @@ export function AdminGalleryTab({
       for (let round = 0; round < maxBatches; round += 1) {
         if (nsfwScanAbortRef.current) break
         try {
-          const res = await runAdminGalleryNsfwScanBatchApi(8)
+          const res = await runAdminGalleryNsfwScanBatchApi({
+            batchSize: 8,
+            ...(authorHandle ? { authorHandle, offset: nextOffset } : {}),
+          })
           consecutiveErrors = 0
           const r = res.result
           setNsfwScanStatus(r.status)
           totalScanned += r.scanned
           totalMarked += r.markedNsfw
+          totalMovedCostume += r.movedToCostume ?? 0
+          totalMovedPose += r.movedToPose ?? 0
+          if (typeof r.nextOffset === 'number') nextOffset = r.nextOffset
           if (r.visionModel) lastModel = r.visionModel
           for (const it of r.items) {
             if (it.isNsfw) flagged.push(it)
+            if (it.movedTo) moved.push(it)
           }
           setNsfwScanSummary({
             scanned: totalScanned,
             markedNsfw: totalMarked,
-            flagged: flagged.slice(0, 12),
+            movedToCostume: totalMovedCostume,
+            movedToPose: totalMovedPose,
+            flagged: flagged.slice(0, 10),
+            moved: moved.slice(0, 10),
             visionModel: lastModel,
           })
           if (r.remaining <= 0 || r.scanned === 0) break
@@ -547,13 +566,19 @@ export function AdminGalleryTab({
         }
       }
       if (totalScanned > 0) {
+        const movePart =
+          totalMovedCostume + totalMovedPose > 0
+            ? `，移入服装库 ${totalMovedCostume} 张 / 姿势库 ${totalMovedPose} 张`
+            : ''
         toast.success(
-          `视觉扫描结束：共扫 ${totalScanned} 张，新标 NSFW ${totalMarked} 张${nsfwScanAbortRef.current ? '（已手动停止）' : ''}`
+          `视觉审计结束：共扫 ${totalScanned} 张，新标 NSFW ${totalMarked} 张${movePart}${nsfwScanAbortRef.current ? '（已手动停止）' : ''}`
         )
         invalidateExternalGalleryCaches()
         void queryClient.invalidateQueries({ queryKey: ['gallery'] })
         void queryClient.invalidateQueries({ queryKey: ['gallery-public'] })
         loadGallery()
+      } else if (authorHandle) {
+        toast.info(`未在公共画廊找到作者「${authorHandle}」的待复核作品`)
       }
     } finally {
       setNsfwScanning(false)
@@ -1587,7 +1612,7 @@ export function AdminGalleryTab({
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                     <ShieldAlertIcon className="size-3.5 text-rose-600 dark:text-rose-400" />
-                    <span>AI 视觉 NSFW 扫描</span>
+                    <span>AI 视觉审计（NSFW + 服装/姿势分流）</span>
                   </span>
                   <span className="font-mono text-muted-foreground tabular-nums">
                     已审 {nsfwScanStatus.scannedCount} / {nsfwScanStatus.totalPublished}（
@@ -1598,6 +1623,13 @@ export function AdminGalleryTab({
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <Input
+                    value={scanAuthorInput}
+                    onChange={(e) => setScanAuthorInput(e.target.value)}
+                    disabled={nsfwScanning}
+                    placeholder="定向作者如 rexxarbpk"
+                    className={cn(ADMIN_TEXT_INPUT_CLS, 'h-7 w-40 text-xs')}
+                  />
                   {nsfwScanning ? (
                     <Button
                       type="button"
@@ -1610,6 +1642,17 @@ export function AdminGalleryTab({
                     >
                       <LoaderCircleIcon className="size-3.5 animate-spin" />
                       <span>停止扫描</span>
+                    </Button>
+                  ) : scanAuthorInput.trim() ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={ADMIN_BTN_SM_CLS}
+                      onClick={() => void handleRunNsfwVisionScan(100, scanAuthorInput.trim())}
+                    >
+                      <SparklesIcon className="size-3.5" />
+                      <span>复核该作者画廊</span>
                     </Button>
                   ) : (
                     <>
@@ -1639,18 +1682,30 @@ export function AdminGalleryTab({
                 </div>
               </div>
               {nsfwScanSummary && (
-                <div className="border-t border-border/70 pt-1.5 text-xs text-muted-foreground">
-                  <span className="font-mono">
-                    本轮已扫 {nsfwScanSummary.scanned} 张，新标 NSFW {nsfwScanSummary.markedNsfw} 张
+                <div className="space-y-1 border-t border-border/70 pt-1.5 text-xs text-muted-foreground">
+                  <div className="font-mono">
+                    本轮已扫 {nsfwScanSummary.scanned} 张 · 新标 NSFW {nsfwScanSummary.markedNsfw} 张 · 移入服装库{' '}
+                    {nsfwScanSummary.movedToCostume} 张 · 移入姿势库 {nsfwScanSummary.movedToPose} 张
                     {nsfwScanSummary.visionModel ? `（${nsfwScanSummary.visionModel}）` : ''}
-                  </span>
+                  </div>
+                  {nsfwScanSummary.moved.length > 0 && (
+                    <div className="text-emerald-700 dark:text-emerald-300">
+                      已迁入素材库：
+                      {nsfwScanSummary.moved
+                        .map(
+                          (m) =>
+                            `${m.title} → ${m.movedTo === 'costume' ? '服装库' : '姿势库'}${m.movedCategory ? `(${m.movedCategory})` : ''}`
+                        )
+                        .join('、')}
+                    </div>
+                  )}
                   {nsfwScanSummary.flagged.length > 0 && (
-                    <span className="ml-2 text-rose-700 dark:text-rose-300">
-                      检出：
+                    <div className="text-rose-700 dark:text-rose-300">
+                      标为 NSFW：
                       {nsfwScanSummary.flagged
                         .map((f) => `${f.title}${f.reason ? `(${f.reason})` : ''}`)
                         .join('、')}
-                    </span>
+                    </div>
                   )}
                 </div>
               )}

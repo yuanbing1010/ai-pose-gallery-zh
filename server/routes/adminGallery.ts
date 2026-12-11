@@ -229,7 +229,7 @@ adminGalleryRoutes.get('/nsfw-scan/status', async (c) => {
   return c.json({ ok: true, status })
 })
 
-/** 执行一批视觉模型 NSFW 扫描（优先扫描精选与高互动热门作品，断点续扫） */
+/** 执行一批视觉模型内容审计（同步判定 NSFW + 自动纠偏误入画廊的服装/姿势参考图；支持按作者定向复核） */
 adminGalleryRoutes.post('/nsfw-scan/run', async (c) => {
   let body: Record<string, unknown> = {}
   try {
@@ -241,13 +241,23 @@ adminGalleryRoutes.post('/nsfw-scan/run', async (c) => {
     typeof body.batchSize === 'number' && Number.isFinite(body.batchSize)
       ? Math.min(12, Math.max(1, Math.trunc(body.batchSize)))
       : 8
+  const authorHandle =
+    typeof body.authorHandle === 'string' ? body.authorHandle.trim().slice(0, 60) : ''
+  const offset =
+    typeof body.offset === 'number' && Number.isFinite(body.offset)
+      ? Math.max(0, Math.trunc(body.offset))
+      : 0
   try {
-    const result = await scanGalleryBatchForNsfw(c.env, { batchSize })
+    const result = await scanGalleryBatchForNsfw(c.env, {
+      batchSize,
+      authorHandle: authorHandle || undefined,
+      offset,
+    })
     c.header('Cache-Control', 'no-store')
     return c.json({ ok: true, result })
   } catch (err) {
     return c.json(
-      { error: { message: err instanceof Error ? err.message : '视觉 NSFW 扫描失败' } },
+      { error: { message: err instanceof Error ? err.message : '视觉扫描失败' } },
       502
     )
   }

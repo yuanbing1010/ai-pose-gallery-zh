@@ -4680,12 +4680,17 @@ export interface AdminGalleryNsfwScanItemResult {
   title: string
   isNsfw: boolean
   reason?: string
+  movedTo?: 'costume' | 'pose'
+  movedCategory?: string
 }
 
 export interface AdminGalleryNsfwScanBatchResult {
   scanned: number
   markedNsfw: number
+  movedToCostume: number
+  movedToPose: number
   remaining: number
+  nextOffset?: number
   visionModel?: string
   items: AdminGalleryNsfwScanItemResult[]
   status: AdminGalleryNsfwScanStatus

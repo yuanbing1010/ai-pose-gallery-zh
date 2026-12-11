@@ -1036,13 +1036,16 @@ export function fetchAdminGalleryNsfwScanStatusApi(): Promise<{
   return requestJson('/api/admin/gallery/nsfw-scan/status')
 }
 
-export function runAdminGalleryNsfwScanBatchApi(batchSize = 8): Promise<{
+export function runAdminGalleryNsfwScanBatchApi(
+  options: number | { batchSize?: number; authorHandle?: string; offset?: number } = 8
+): Promise<{
   ok: boolean
   result: AdminGalleryNsfwScanBatchResult
 }> {
+  const payload = typeof options === 'number' ? { batchSize: options } : options
   return requestJson('/api/admin/gallery/nsfw-scan/run', {
     method: 'POST',
-    body: JSON.stringify({ batchSize }),
+    body: JSON.stringify(payload),
   })
 }
 

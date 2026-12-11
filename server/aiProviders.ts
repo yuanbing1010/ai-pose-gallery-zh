@@ -5626,6 +5626,8 @@ export async function runMultiImageVisionPrompt(args: {
   images: Array<{ mime: string; base64: string; label?: string }>
   timeoutMs?: number
   responseJson?: boolean
+  /** 遇到上游内容安全策略拦截时立即抛出，不再向末尾兜底通道盲目回退（便于扫描器二分隔离判 NSFW） */
+  stopOnSafetyBlock?: boolean
 }): Promise<{ text: string; visionModel: string; visionSupplierName: string }> {
   const { env, targets, systemInstruction, userPrompt, images } = args
   const timeoutMs = args.timeoutMs ?? 55_000
@@ -5633,6 +5635,8 @@ export async function runMultiImageVisionPrompt(args: {
     throw new Error('未找到可用的多模态解析模型（请先在管理后台「图转文视觉模型」中配置可用模型）')
   }
 
+  let firstErr: unknown = null
+  let safetyErr: unknown = null
   let lastErr: unknown = null
   const geoBlockedSuppliers = new Set<string>()
   const hasNonCoolingTarget = targets.some(
@@ -5826,8 +5830,15 @@ export async function runMultiImageVisionPrompt(args: {
         visionSupplierName: target.supplierName,
       }
     } catch (err) {
+      if (!firstErr) firstErr = err
       lastErr = err
       const errMsg = err instanceof Error ? err.message : String(err || '')
+      if (isSafetyOrPolicyError(errMsg)) {
+        if (!safetyErr) safetyErr = err
+        if (args.stopOnSafetyBlock) {
+          throw err
+        }
+      }
       if (isGeoBlockedMessage(errMsg)) {
         geoBlockedSuppliers.add(target.supplierId)
         markSupplierRecentlyGeoBlocked(target.supplierId)
@@ -5835,7 +5846,8 @@ export async function runMultiImageVisionPrompt(args: {
     }
   }
 
-  throw lastErr instanceof Error ? lastErr : new Error('多模态解析请求失败')
+  const finalErr = safetyErr ?? firstErr ?? lastErr
+  throw finalErr instanceof Error ? finalErr : new Error('多模态解析请求失败')
 }
 
 async function resolveSourceRefKeyAndPreview(
