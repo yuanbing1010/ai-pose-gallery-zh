@@ -15,6 +15,8 @@ export interface Env {
   BOOTSTRAP_SETUP_TOKEN?: string
   GEMINI_API_KEY?: string
   OPENAI_API_KEY?: string
+  OPENAI_AUTH_PROXY_BASE?: string
+  OPENAI_CHATGPT_PROXY_BASE?: string
   XAI_API_KEY?: string
   MUSE_API_KEY?: string
   WECHAT_APP_ID?: string

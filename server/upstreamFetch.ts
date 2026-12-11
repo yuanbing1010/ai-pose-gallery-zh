@@ -27,6 +27,34 @@ export function isGeoBlockedMessage(text: string): boolean {
   )
 }
 
+export function resolveExternalOriginProxy(
+  rawUrl: string,
+  env?: Env
+): { url: string; secretBase: string; originalOrigin: string } | null {
+  if (!env) return null
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return null
+  }
+  const host = parsed.hostname.toLowerCase()
+  const proxyBase =
+    host === 'auth.openai.com'
+      ? env.OPENAI_AUTH_PROXY_BASE
+      : host === 'chatgpt.com'
+        ? env.OPENAI_CHATGPT_PROXY_BASE
+        : undefined
+  if (!proxyBase) return null
+  const cleanBase = proxyBase.trim().replace(/\/+$/, '')
+  if (!/^https:\/\/[^/\s]+/i.test(cleanBase)) return null
+  return {
+    url: `${cleanBase}${parsed.pathname}${parsed.search}`,
+    secretBase: cleanBase,
+    originalOrigin: parsed.origin,
+  }
+}
+
 async function sendViaUsRelay(
   relayNamespace: DurableObjectNamespace,
   targetUrl: string,
@@ -68,6 +96,31 @@ export async function devProxyAwareFetch(
   const req = new Request(url, init)
   const method = (req.method || 'POST').toUpperCase()
   const hasBody = method !== 'GET' && method !== 'HEAD' && req.body !== null
+
+  // Cloudflare Workers 调同在 Cloudflare 后的 OpenAI/ChatGPT 域会触发边缘 403，优先走外置非 CF 代理出口
+  const externalProxy = !env?.DEV_ASSETS_ORIGIN ? resolveExternalOriginProxy(url, env) : null
+  if (externalProxy) {
+    const forwardHeaders = new Headers(req.headers)
+    forwardHeaders.delete('host')
+    try {
+      return await fetch(externalProxy.url, {
+        method,
+        headers: forwardHeaders,
+        body: hasBody ? req.body : undefined,
+        redirect: init.redirect,
+        signal: init.signal,
+      })
+    } catch (err) {
+      if (err instanceof Error && err.message.includes(externalProxy.secretBase)) {
+        const sanitized = new Error(
+          err.message.replaceAll(externalProxy.secretBase, externalProxy.originalOrigin)
+        )
+        sanitized.name = err.name
+        throw sanitized
+      }
+      throw err
+    }
+  }
 
   // 直走 US_RELAY 且非本地开发代理时直接流式转发 req.body，避免大图片请求体二次 arrayBuffer() 内存放大
   if (!env?.DEV_ASSETS_ORIGIN && env?.US_RELAY && shouldRouteViaUsRelay(url)) {
