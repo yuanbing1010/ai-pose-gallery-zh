@@ -512,11 +512,41 @@ export function AdminGalleryTab({
     }
   }, [])
 
+  const sleepWhileScanning = async (ms: number) => {
+    const deadline = Date.now() + ms
+    while (!nsfwScanAbortRef.current && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, Math.min(250, Math.max(20, deadline - Date.now()))))
+    }
+  }
+
+  const parseRateLimitRetryMs = (msg: string): { isRateLimit: boolean; retryMs: number | null } => {
+    const isRateLimit = /429|rate limit|tokens per min|requests per min|\bTPM\b|\bRPM\b|too many requests|限流/i.test(
+      msg
+    )
+    if (!isRateLimit) return { isRateLimit: false, retryMs: null }
+    const tryAgain = msg.match(/try again in\s+([0-9.a-z\s]+)/i)?.[1]
+    if (!tryAgain) return { isRateLimit: true, retryMs: 15_000 }
+    let totalMs = 0
+    for (const m of tryAgain.matchAll(/(\d+(?:\.\d+)?)\s*(ms|d|h|m|s)(?=\d|\s|$|[^a-z])/gi)) {
+      const val = Number(m[1])
+      const unit = m[2].toLowerCase()
+      if (!Number.isFinite(val)) continue
+      if (unit === 'd') totalMs += val * 86_400_000
+      else if (unit === 'h') totalMs += val * 3_600_000
+      else if (unit === 'm') totalMs += val * 60_000
+      else if (unit === 's') totalMs += val * 1000
+      else if (unit === 'ms') totalMs += val
+    }
+    return { isRateLimit: true, retryMs: totalMs > 0 ? Math.ceil(totalMs) : 15_000 }
+  }
+
   const handleRunNsfwVisionScan = async (maxBatches: number, authorOverride?: string) => {
     if (nsfwScanning) return
     nsfwScanAbortRef.current = false
     setNsfwScanning(true)
     const authorHandle = (authorOverride ?? '').replace(/^@+/, '').trim()
+    const batchSize = 6
+    const minBatchGapMs = 4000
     let totalScanned = 0
     let totalMarked = 0
     let totalMovedCostume = 0
@@ -526,16 +556,22 @@ export function AdminGalleryTab({
     const moved: AdminGalleryNsfwScanItemResult[] = []
     let lastModel: string | undefined
     let consecutiveErrors = 0
+    let rateLimitRetries = 0
 
     try {
       for (let round = 0; round < maxBatches; round += 1) {
         if (nsfwScanAbortRef.current) break
+        if (round > 0) {
+          await sleepWhileScanning(minBatchGapMs)
+          if (nsfwScanAbortRef.current) break
+        }
         try {
           const res = await runAdminGalleryNsfwScanBatchApi({
-            batchSize: 8,
+            batchSize,
             ...(authorHandle ? { authorHandle, offset: nextOffset } : {}),
           })
           consecutiveErrors = 0
+          rateLimitRetries = 0
           const r = res.result
           setNsfwScanStatus(r.status)
           totalScanned += r.scanned
@@ -561,8 +597,26 @@ export function AdminGalleryTab({
         } catch (err) {
           consecutiveErrors += 1
           const msg = err instanceof Error ? err.message : '视觉扫描单批失败'
+          const rl = parseRateLimitRetryMs(msg)
+          if (rl.isRateLimit) {
+            if (rl.retryMs !== null && rl.retryMs <= 90_000 && rateLimitRetries < 2) {
+              rateLimitRetries += 1
+              const waitMs = Math.max(5_000, rl.retryMs + 1_500)
+              toast.info(`触发上游限流，暂停 ${Math.ceil(waitMs / 1000)} 秒后自动继续…`)
+              await sleepWhileScanning(waitMs)
+              round -= 1
+              continue
+            }
+            toast.error(`触发上游限流，已自动停止扫描：${msg}`)
+            break
+          }
           toast.error(msg)
-          if (consecutiveErrors >= 2 || /尚未在管理后台|401|403/.test(msg)) break
+          if (
+            consecutiveErrors >= 2 ||
+            /尚未在管理后台|401|403|400|unsupported parameter|invalid_request/i.test(msg)
+          ) {
+            break
+          }
         }
       }
       if (totalScanned > 0) {
@@ -1665,7 +1719,7 @@ export function AdminGalleryTab({
                         onClick={() => void handleRunNsfwVisionScan(5)}
                       >
                         <SparklesIcon className="size-3.5" />
-                        <span>快扫热门 40 张</span>
+                        <span>快扫热门 30 张</span>
                       </Button>
                       <Button
                         type="button"

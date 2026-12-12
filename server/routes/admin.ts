@@ -4316,7 +4316,9 @@ adminRoutes.post('/reference-descriptions/transcribe', async (c) => {
   try {
     const platform = await getPlatformConfig(c.env.DB)
     const visionCfg = mergeVisionFallbackConfig(platform.visionFallback)
-    const targets = await resolveVisionFallbackTargets(c.env, visionCfg)
+    const targets = await resolveVisionFallbackTargets(c.env, visionCfg, {
+      allowCrossSupplierFallback: false,
+    })
     const res = await resolveOrTranscribeReferenceDescription({
       env: c.env,
       kind,
@@ -4378,7 +4380,9 @@ adminRoutes.post('/reference-descriptions/:id/regenerate', async (c) => {
   try {
     const platform = await getPlatformConfig(c.env.DB)
     const visionCfg = mergeVisionFallbackConfig(platform.visionFallback)
-    const targets = await resolveVisionFallbackTargets(c.env, visionCfg)
+    const targets = await resolveVisionFallbackTargets(c.env, visionCfg, {
+      allowCrossSupplierFallback: false,
+    })
     const regenerated = await regenerateReferenceDescriptionFromPreview({
       env: c.env,
       kind: existing.kind,

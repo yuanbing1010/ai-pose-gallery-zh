@@ -3648,11 +3648,13 @@ async function resolveSupplierPoolRuntimeCredentials(
  */
 export async function resolveVisionFallbackTargets(
   env: Env,
-  cfg: VisionFallbackConfig
+  cfg: VisionFallbackConfig,
+  options?: { allowCrossSupplierFallback?: boolean }
 ): Promise<VisionFallbackTarget[]> {
   const model = (cfg.model || 'gemini-4-hydrogen').trim() || 'gemini-4-hydrogen'
   const endpointMode = cfg.endpointMode === 'openai_chat' ? 'openai_chat' : 'gemini_native'
   const authMode = cfg.authMode || 'auto'
+  const allowCrossSupplierFallback = options?.allowCrossSupplierFallback !== false
 
   const primaryTargets: VisionFallbackTarget[] = []
   const seenPrimarySuppliers = new Set<string>()
@@ -3692,8 +3694,11 @@ export async function resolveVisionFallbackTargets(
     }
   }
 
-  // 当主供应商（如 OpenAI 官方）在部分边缘节点遭遇区域封锁或故障时，自动追加其他已启用的多模态供应商作容灾兜底
+  // 当主供应商（如 OpenAI 官方）在部分边缘节点遭遇区域封锁或故障时，按需追加其他已启用的多模态供应商作容灾兜底
   if (primaryTargets.length > 0) {
+    if (!allowCrossSupplierFallback) {
+      return primaryTargets
+    }
     const fallbackSupRows = await env.DB.prepare(
       `SELECT id, name, auth_mode, base_url, api_key_encrypted
        FROM suppliers

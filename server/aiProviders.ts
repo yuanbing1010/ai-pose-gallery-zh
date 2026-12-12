@@ -5558,7 +5558,7 @@ function markSupplierRecentlyGeoBlocked(supplierId: string): void {
   geoBlockedSupplierUntil.set(supplierId, Date.now() + GEO_BLOCKED_SUPPLIER_TTL_MS)
 }
 
-const VISION_TARGET_429_COOLDOWN_MS = 5 * 60 * 1000
+const VISION_TARGET_429_COOLDOWN_MS = 60 * 1000
 const VISION_TARGET_HARD_ERR_COOLDOWN_MS = 15 * 60 * 1000
 const visionTargetCooldownUntil = new Map<string, number>()
 
@@ -5626,6 +5626,8 @@ export async function runMultiImageVisionPrompt(args: {
   images: Array<{ mime: string; base64: string; label?: string }>
   timeoutMs?: number
   responseJson?: boolean
+  /** OpenAI / Codex 图像输入清晰度（批量审计传 'low' 可大幅降低 TPM 消耗） */
+  imageDetail?: 'low' | 'high' | 'auto'
   /** 遇到上游内容安全策略拦截时立即抛出，不再向末尾兜底通道盲目回退（便于扫描器二分隔离判 NSFW） */
   stopOnSafetyBlock?: boolean
 }): Promise<{ text: string; visionModel: string; visionSupplierName: string }> {
@@ -5725,6 +5727,7 @@ export async function runMultiImageVisionPrompt(args: {
           content.push({
             type: 'input_image',
             image_url: `data:${img.mime || 'image/jpeg'};base64,${img.base64}`,
+            ...(args.imageDetail ? { detail: args.imageDetail } : {}),
           })
         }
         content.push({ type: 'input_text', text: userPrompt })
@@ -5780,13 +5783,23 @@ export async function runMultiImageVisionPrompt(args: {
         if (img.label) userContent.push({ type: 'text', text: img.label })
         userContent.push({
           type: 'image_url',
-          image_url: { url: `data:${img.mime || 'image/jpeg'};base64,${img.base64}` },
+          image_url: {
+            url: `data:${img.mime || 'image/jpeg'};base64,${img.base64}`,
+            ...(args.imageDetail ? { detail: args.imageDetail } : {}),
+          },
         })
       }
       userContent.push({ type: 'text', text: userPrompt })
 
       const useJsonResponseFormat = Boolean(args.responseJson && !isXaiOAuth)
-      const sendChatCompletion = (withJsonFormat: boolean) =>
+      const initialTokenLimitMode: 'max_completion_tokens' | 'max_tokens' | 'none' =
+        /^(?:gpt-[56]|o[1-9])(?:$|-|\.)/i.test(target.model.trim())
+          ? 'max_completion_tokens'
+          : 'max_tokens'
+      const sendChatCompletion = (
+        withJsonFormat: boolean,
+        tokenLimitMode: 'max_completion_tokens' | 'max_tokens' | 'none'
+      ) =>
         fetchUpstream(
           `${v1}/chat/completions`,
           {
@@ -5794,7 +5807,11 @@ export async function runMultiImageVisionPrompt(args: {
             headers: chatHeaders,
             body: JSON.stringify({
               model: target.model,
-              max_tokens: 8192,
+              ...(tokenLimitMode === 'max_completion_tokens'
+                ? { max_completion_tokens: 8192 }
+                : tokenLimitMode === 'max_tokens'
+                  ? { max_tokens: 8192 }
+                  : {}),
               ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
               messages: [
                 { role: 'system', content: systemInstruction },
@@ -5805,11 +5822,29 @@ export async function runMultiImageVisionPrompt(args: {
           env,
           timeoutMs
         )
-      let { res, json } = await sendChatCompletion(useJsonResponseFormat)
-      if (!res.ok && useJsonResponseFormat && res.status === 400) {
+      let currentJsonFormat = useJsonResponseFormat
+      let currentTokenLimitMode: 'max_completion_tokens' | 'max_tokens' | 'none' =
+        initialTokenLimitMode
+      let { res, json } = await sendChatCompletion(currentJsonFormat, currentTokenLimitMode)
+      if (!res.ok && res.status === 400) {
         const errPreview = summarizeUpstreamError(json, res.status)
-        if (/response_format|json_object/i.test(errPreview)) {
-          ;({ res, json } = await sendChatCompletion(false))
+        let shouldRetry = false
+        if (currentJsonFormat && /response_format|json_object/i.test(errPreview)) {
+          currentJsonFormat = false
+          shouldRetry = true
+        }
+        if (/max_tokens/i.test(errPreview) && currentTokenLimitMode === 'max_tokens') {
+          currentTokenLimitMode = 'max_completion_tokens'
+          shouldRetry = true
+        } else if (
+          /max_completion_tokens/i.test(errPreview) &&
+          currentTokenLimitMode === 'max_completion_tokens'
+        ) {
+          currentTokenLimitMode = 'none'
+          shouldRetry = true
+        }
+        if (shouldRetry) {
+          ;({ res, json } = await sendChatCompletion(currentJsonFormat, currentTokenLimitMode))
         }
       }
       if (!res.ok) {

@@ -488,7 +488,9 @@ export async function parseRawPostWithVisionAi(
       .all<{ provider_id: string }>(),
   ])
   const visionCfg = mergeVisionFallbackConfig(platformCfg.visionFallback)
-  const targets = await resolveVisionFallbackTargets(env, visionCfg)
+  const targets = await resolveVisionFallbackTargets(env, visionCfg, {
+    allowCrossSupplierFallback: false,
+  })
   if (targets.length === 0) {
     throw new Error('尚未在管理后台「图转文视觉模型」中配置可用的多模态模型，无法执行 AI 智能拆解')
   }
@@ -800,7 +802,9 @@ export async function inferPromptFromGalleryImage(options: {
 }): Promise<{ prompt: string; visionModel?: string }> {
   const platformCfg = await getPlatformConfig(options.env.DB)
   const visionCfg = mergeVisionFallbackConfig(platformCfg.visionFallback)
-  const targets = await resolveVisionFallbackTargets(options.env, visionCfg)
+  const targets = await resolveVisionFallbackTargets(options.env, visionCfg, {
+    allowCrossSupplierFallback: false,
+  })
   if (targets.length === 0) {
     throw new Error('尚未在管理后台「图转文视觉模型」中配置可用的多模态模型，无法重推提示词')
   }
@@ -2198,7 +2202,9 @@ export async function scanGalleryBatchForNsfw(
   const authorOffset = Math.max(0, Math.trunc(options.offset || 0))
   const platformCfg = await getPlatformConfig(env.DB)
   const visionCfg = mergeVisionFallbackConfig(platformCfg.visionFallback)
-  const allTargets = await resolveVisionFallbackTargets(env, visionCfg)
+  const allTargets = await resolveVisionFallbackTargets(env, visionCfg, {
+    allowCrossSupplierFallback: false,
+  })
   // 若主配置并非 Grok(oauth_xai)，批量扫描不自动跨协议回退到 oauth_xai，避免耗尽/误报 Grok 额度
   const preferredTargets =
     allTargets.length > 0 && allTargets[0].supplierAuthMode !== 'oauth_xai'
@@ -2318,6 +2324,7 @@ export async function scanGalleryBatchForNsfw(
         images,
         timeoutMs: 60_000,
         responseJson: true,
+        imageDetail: 'low',
         stopOnSafetyBlock: true,
       })
       visionModel = resp.visionModel || visionModel
@@ -2374,6 +2381,7 @@ export async function scanGalleryBatchForNsfw(
         }
         const mid = Math.ceil(chunk.length / 2)
         await classifyChunk(chunk.slice(0, mid))
+        await new Promise((r) => setTimeout(r, 1500))
         await classifyChunk(chunk.slice(mid))
         return
       }
