@@ -702,6 +702,9 @@ async function readUpstreamResponsesSse(
   const orderedItemIds: string[] = []
   const imagePartialById = new Map<string, string>()
   const textDeltas: string[] = []
+  const textDoneParts: string[] = []
+  const refusalParts: string[] = []
+  const seenEventTypes = new Set<string>()
   let eventName = ''
   let dataLines: string[] = []
 
@@ -719,6 +722,9 @@ async function readUpstreamResponsesSse(
       const evt = JSON.parse(payloadStr) as Record<string, unknown>
       const evtType =
         (typeof evt.type === 'string' && evt.type) || currentEvent || ''
+      if (evtType && seenEventTypes.size < 16) {
+        seenEventTypes.add(evtType)
+      }
 
       const imgFrame = extractOpenAiImageSseFrame(evt, currentEvent)
       if (imgFrame) {
@@ -733,7 +739,11 @@ async function readUpstreamResponsesSse(
         return
       }
 
-      if (evtType === 'response.completed' || evtType === 'response.done') {
+      if (
+        evtType === 'response.completed' ||
+        evtType === 'response.done' ||
+        evtType === 'response.incomplete'
+      ) {
         if (evt.response && typeof evt.response === 'object') {
           completedResponse = evt.response as Record<string, unknown>
         }
@@ -744,6 +754,19 @@ async function readUpstreamResponsesSse(
         streamError = evt.error ?? evt
       } else if (evtType === 'response.output_text.delta' && typeof evt.delta === 'string') {
         textDeltas.push(evt.delta)
+      } else if (evtType === 'response.output_text.done' && typeof evt.text === 'string' && evt.text.trim()) {
+        textDoneParts.push(evt.text)
+      } else if (evtType === 'response.refusal.delta' && typeof evt.delta === 'string') {
+        refusalParts.push(evt.delta)
+      } else if (evtType === 'response.refusal.done' && typeof evt.refusal === 'string' && evt.refusal.trim()) {
+        if (refusalParts.length === 0) refusalParts.push(evt.refusal)
+      } else if (evtType === 'response.content_part.done' && evt.part && typeof evt.part === 'object') {
+        const part = evt.part as Record<string, unknown>
+        if (typeof part.text === 'string' && part.text.trim()) {
+          textDoneParts.push(part.text)
+        } else if (typeof part.refusal === 'string' && part.refusal.trim()) {
+          refusalParts.push(part.refusal)
+        }
       } else if (evtType === 'response.output_item.done' && evt.item && typeof evt.item === 'object') {
         const item = evt.item as Record<string, unknown>
         const itemId =
@@ -864,8 +887,19 @@ async function readUpstreamResponsesSse(
   if (existingOutput.length > 0) {
     baseObj.output = existingOutput
   }
-  if (typeof baseObj.output_text !== 'string' && textDeltas.length > 0) {
-    baseObj.output_text = textDeltas.join('')
+  const hasOutputText = typeof baseObj.output_text === 'string' && baseObj.output_text.trim().length > 0
+  if (!hasOutputText) {
+    if (textDeltas.length > 0) {
+      baseObj.output_text = textDeltas.join('')
+    } else if (textDoneParts.length > 0) {
+      baseObj.output_text = textDoneParts.join('\n')
+    }
+  }
+  if (refusalParts.length > 0) {
+    baseObj._refusal = refusalParts.join('').trim()
+  }
+  if (seenEventTypes.size > 0) {
+    baseObj._sseEvents = Array.from(seenEventTypes)
   }
   if (Object.keys(baseObj).length === 0) {
     return { _raw: rawSnippet }
@@ -881,11 +915,19 @@ function extractTextFromResponsesOutput(json: any): string | null {
   const texts: string[] = []
   for (const item of output) {
     if (!item || typeof item !== 'object') continue
-    if (item.type === 'message' && Array.isArray(item.content)) {
+    if (typeof item.text === 'string' && item.text.trim()) {
+      texts.push(item.text.trim())
+      continue
+    }
+    if (typeof item.content === 'string' && item.content.trim()) {
+      texts.push(item.content.trim())
+      continue
+    }
+    if (Array.isArray(item.content)) {
       for (const part of item.content) {
+        if (!part || typeof part !== 'object') continue
         if (
-          part &&
-          (part.type === 'output_text' || part.type === 'text') &&
+          (part.type === 'output_text' || part.type === 'text' || !part.type) &&
           typeof part.text === 'string' &&
           part.text.trim()
         ) {
@@ -896,6 +938,50 @@ function extractTextFromResponsesOutput(json: any): string | null {
   }
   const merged = texts.join('\n').trim()
   return merged || null
+}
+
+function extractResponsesEmptyReason(json: any, fallbackLabel: string): string {
+  if (json?.error) {
+    return summarizeUpstreamError(json, 200)
+  }
+  const refusals: string[] = []
+  if (typeof json?._refusal === 'string' && json._refusal.trim()) {
+    refusals.push(json._refusal.trim())
+  }
+  const output = Array.isArray(json?.output) ? json.output : []
+  for (const item of output) {
+    if (!item || typeof item !== 'object') continue
+    if (typeof item.refusal === 'string' && item.refusal.trim()) {
+      refusals.push(item.refusal.trim())
+    }
+    if (Array.isArray(item.content)) {
+      for (const part of item.content) {
+        if (part && part.type === 'refusal' && typeof part.refusal === 'string' && part.refusal.trim()) {
+          refusals.push(part.refusal.trim())
+        }
+      }
+    }
+  }
+  if (refusals.length > 0) {
+    return `模型安全策略拦截（refusal）：${refusals[0].slice(0, 160)}`
+  }
+  const status = typeof json?.status === 'string' ? json.status : ''
+  const incompleteReason =
+    typeof json?.incomplete_details?.reason === 'string' ? json.incomplete_details.reason : ''
+  const itemTypes = output
+    .map((item: any) => (item && typeof item.type === 'string' ? item.type : 'unknown'))
+    .slice(0, 8)
+  const diagParts: string[] = []
+  if (status) diagParts.push(`status=${status}`)
+  if (incompleteReason) diagParts.push(`reason=${incompleteReason}`)
+  if (itemTypes.length > 0) diagParts.push(`output=[${itemTypes.join(',')}]`)
+  if (Array.isArray(json?._sseEvents) && json._sseEvents.length > 0) {
+    diagParts.push(`events=${json._sseEvents.slice(0, 6).join(',')}`)
+  }
+  if (diagParts.length === 0 && typeof json?._raw === 'string' && json._raw.trim()) {
+    diagParts.push(`raw=${json._raw.replace(/\s+/g, ' ').slice(0, 120)}`)
+  }
+  return diagParts.length > 0 ? `${fallbackLabel}（${diagParts.join(' · ')}）` : fallbackLabel
 }
 
 async function fetchUpstream(
@@ -5467,9 +5553,12 @@ export async function describeLoadedImageViaVision(args: {
           markVisionTargetHttpError(target, res.status)
           throw new Error(summarizeUpstreamError(json, res.status))
         }
+        if (json?.error) {
+          throw new Error(summarizeUpstreamError(json, res.status))
+        }
         const text = extractTextFromResponsesOutput(json)
         if (!text) {
-          throw new Error('Codex 视觉模型未返回有效的文字描述内容')
+          throw new Error(extractResponsesEmptyReason(json, 'Codex 视觉模型未返回有效的文字描述内容'))
         }
         return {
           description: text.slice(0, maxChars),
@@ -5753,9 +5842,14 @@ export async function runMultiImageVisionPrompt(args: {
           markVisionTargetHttpError(target, res.status)
           throw new Error(summarizeUpstreamError(json, res.status))
         }
+        if (json?.error) {
+          throw new Error(summarizeUpstreamError(json, res.status))
+        }
         const text = extractTextFromResponsesOutput(json)
         if (!text) {
-          throw new Error(`Codex 多模态解析模型（${target.model}）未返回有效内容`)
+          throw new Error(
+            extractResponsesEmptyReason(json, `Codex 多模态解析模型（${target.model}）未返回有效内容`)
+          )
         }
         if (args.responseJson && !hasParseableJsonObject(text)) {
           const snippet = text.replace(/\s+/g, ' ').slice(0, 120)
