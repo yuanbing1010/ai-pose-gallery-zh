@@ -691,8 +691,21 @@ async function readUpstreamResponsesSse(
   onPartialImage?: (dataUrl: string) => void
 ): Promise<any> {
   const contentType = (res.headers.get('content-type') || '').toLowerCase()
+  let prefetchedText: string | null = null
   if (!contentType.includes('text/event-stream')) {
-    return readUpstreamJson(res)
+    const rawText = await readResponseTextWithLimit(res, MAX_UPSTREAM_JSON_BYTES)
+    const trimmed = rawText.trimStart()
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return JSON.parse(rawText)
+      } catch {
+        // fall through to SSE / raw fallback
+      }
+    }
+    if (!/(?:^|\n)\s*(?:event:|data:)/.test(trimmed)) {
+      return { _raw: rawText.slice(0, 400) }
+    }
+    prefetchedText = rawText
   }
 
   let completedResponse: Record<string, unknown> | null = null
@@ -811,7 +824,12 @@ async function readUpstreamResponsesSse(
   }
 
   // 使用 ReadableStream 逐块按行流式解析，边消费边释放中间 partial_image 分片，防止多图 SSE 打爆 128MB 内存
-  if (res.body) {
+  if (prefetchedText !== null) {
+    appendSnippet(prefetchedText)
+    for (const line of prefetchedText.split(/\r?\n/)) {
+      processLine(line)
+    }
+  } else if (res.body) {
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
     let pending = ''
