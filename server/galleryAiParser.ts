@@ -23,7 +23,7 @@ import {
   type StaticSiteSyncResult,
 } from '../shared/studio'
 import { runMultiImageVisionPrompt } from './aiProviders'
-import { base64ToBytes, bytesToBase64, detectImageFormat } from './crypto'
+import { base64ToBytes, bytesToBase64, detectImageDimensions, detectImageFormat } from './crypto'
 import { getPlatformConfig, resolveVisionFallbackTargets } from './db'
 import {
   cleanTweetTextToPrompt,
@@ -32,6 +32,7 @@ import {
   fetchXTweetPreview,
   findGalleryItemByImageSha256,
   inferAspectRatioFromDims,
+  isExtremeSlicedStripImage,
   normalizeGalleryCategory,
   parseXTweetUrl,
   resolveAndCacheAuthorAvatar,
@@ -104,7 +105,8 @@ General classification rules (apply automatically to any creator or source):
      * software/UI screenshots, error popups, parameter panels, chat screenshots, plain text announcements, or empty/broken images;
      * infographics, educational/encyclopedia charts, timelines, algorithm/monetization/ops guides (e.g. X/Blue-check tips, traffic/engagement charts), or text-heavy knowledge posters;
      * follower-milestone thank-you/celebration posters (e.g. "4000+ followers", brand-logo banners) or standalone anniversary number graphics;
-     * political/geopolitical/social satire comics, low-effort memes/stickers, or cute anthropomorphic cartoon-animal office/holiday gag illustrations (e.g. capybara/donkey/frog/hamster office-worker memes).
+     * political/geopolitical/social satire comics, low-effort memes/stickers, or cute anthropomorphic cartoon-animal office/holiday gag illustrations (e.g. capybara/donkey/frog/hamster office-worker memes);
+     * INCOMPLETE SLICED / SPLIT STRIP IMAGES (切图长条 / 多图拼接分片 / 点开看全图切条): when a creator cuts one artwork into multiple ultra-narrow vertical strips or ultra-thin horizontal strips (showing only a fragmented sliver of hair, eyes, body, or background edge per image). SKIP every sliced strip image! However, if the SAME bundle (e.g. from the author's self-replies under the original post) ALSO contains the complete uncropped artwork image(s), SKIP ONLY the sliced strips and KEEP the complete image(s) in "works". If ALL provided images in the post are incomplete sliced strips with no complete image, set "isValidArtPost": false and "skipReason": "配图均为不完整切图长条".
    - SINGLE-PROMPT MULTI-IMAGE RULE (CRITICAL): When a post provides ONE original prompt and MULTIPLE finished artwork images (and does NOT explicitly assign different prompts to different images), EVERY finished artwork image in "works" MUST share that SAME original prompt via "sharedPrompt" + "promptOriginal": "@shared" and "promptSource": "original". NEVER assign the original prompt only to 1-2 images and set "promptSource": "ai_inferred" for the remaining images — even if those images vary in pose, framing, seed, lighting, outfit, or model!
    - Use "promptSource": "ai_inferred" ONLY when the post has NO written prompt at all (e.g. image-only showcase or pure chatter without a prompt), OR when the post explicitly states a specific image has no prompt. In that case, put ONLY concise Chinese search keywords (20~45 characters covering subject, outfit, pose, scene, lighting, style) into "promptOriginal" for internal search indexing — do NOT write a long reverse-engineered prompt.
    - Do NOT reject valid art/fashion/cosplay/portrait works for stylistic or maturity preferences. Instead, ALWAYS label "isNsfw": true when the image or prompt clearly depicts adult/suggestive content (lingerie/underwear, bikini/swimsuit, bunny-girl, boudoir/bedroom teasing, explicit nudity, suggestive sexual poses or intimate couple poses), and false for normal SFW fashion/portraits/scenes/anime.
@@ -370,7 +372,13 @@ function toVisionPreviewImageUrl(validUrl: URL): string {
 async function loadImageForVision(
   img: RawPostImageInput,
   env: Env
-): Promise<{ mime: string; base64: string } | null> {
+): Promise<{
+  mime: string
+  base64: string
+  width: number | null
+  height: number | null
+  isScaledPreview: boolean
+} | null> {
   if (img.base64 && img.base64.trim()) {
     const clean = img.base64.replace(/^data:[^;]+;base64,/, '').trim()
     try {
@@ -379,7 +387,14 @@ async function loadImageForVision(
       if (!detected || bytes.byteLength === 0 || bytes.byteLength > MAX_VISION_IMAGE_BYTES) {
         return null
       }
-      return { mime: detected.mime, base64: clean }
+      const dims = detectImageDimensions(bytes)
+      return {
+        mime: detected.mime,
+        base64: clean,
+        width: dims?.width ?? null,
+        height: dims?.height ?? null,
+        isScaledPreview: false,
+      }
     } catch {
       return null
     }
@@ -408,7 +423,14 @@ async function loadImageForVision(
         const bytes = await readResponseBodyWithLimit(res, MAX_VISION_IMAGE_BYTES)
         const detected = detectImageFormat(bytes)
         if (!detected || bytes.byteLength === 0) continue
-        return { mime: detected.mime, base64: bytesToBase64(bytes) }
+        const dims = detectImageDimensions(bytes)
+        return {
+          mime: detected.mime,
+          base64: bytesToBase64(bytes),
+          width: dims?.width ?? null,
+          height: dims?.height ?? null,
+          isScaledPreview: candidateUrl === previewUrl && previewUrl !== valid.toString(),
+        }
       } catch {
         // 降级尝试原图链接
       }
@@ -506,21 +528,49 @@ export async function parseRawPostWithVisionAi(
       : creatorLookup
 
   const cappedImages = (bundle.images || []).slice(0, MAX_VISION_IMAGE_COUNT)
+  const blockedStripIndices = new Set<number>()
   const loadedEntries = await Promise.all(
     cappedImages.map(async (img, idx) => {
+      if (isExtremeSlicedStripImage(img.width, img.height)) {
+        blockedStripIndices.add(idx)
+        return null
+      }
       const loaded = await loadImageForVision(img, env)
-      return loaded
-        ? {
-            index: idx,
-            mime: loaded.mime,
-            base64: loaded.base64,
-            alt: (img.alt || '').trim(),
-            width: img.width,
-            height: img.height,
-          }
-        : null
+      if (!loaded) return null
+      const resolvedWidth = img.width || (!loaded.isScaledPreview ? loaded.width ?? undefined : undefined)
+      const resolvedHeight = img.height || (!loaded.isScaledPreview ? loaded.height ?? undefined : undefined)
+      // 缩略图仅做缩放不变的极端长宽比校验，避免将完整 1:4 长图因缩略图变窄误判为切图
+      const isStripFromLoaded =
+        resolvedWidth && resolvedHeight
+          ? isExtremeSlicedStripImage(resolvedWidth, resolvedHeight)
+          : Boolean(
+              loaded.width &&
+                loaded.height &&
+                Math.max(loaded.width, loaded.height) / Math.min(loaded.width, loaded.height) > 6.2
+            )
+      if (isStripFromLoaded) {
+        blockedStripIndices.add(idx)
+        return null
+      }
+      return {
+        index: idx,
+        mime: loaded.mime,
+        base64: loaded.base64,
+        alt: (img.alt || '').trim(),
+        width: resolvedWidth ?? loaded.width ?? undefined,
+        height: resolvedHeight ?? loaded.height ?? undefined,
+      }
     })
   )
+
+  // 若原帖带图但所有配图均被判定为不完整超长切图分片，直接跳过且不消耗视觉模型额度
+  if (cappedImages.length > 0 && blockedStripIndices.size >= cappedImages.length) {
+    return {
+      isValidArtPost: false,
+      skipReason: '配图均为不完整超长切图分片，已跳过',
+      works: [],
+    }
+  }
 
   const visionImages = loadedEntries
     .filter((x): x is NonNullable<typeof x> => x !== null)
@@ -635,6 +685,7 @@ export async function parseRawPostWithVisionAi(
     if (!isTextOnly) {
       const rawResultIdx = typeof rec.resultImageIndex === 'number' ? Math.trunc(rec.resultImageIndex) : 0
       resultImageIndex = Math.min(cappedImages.length - 1, Math.max(0, rawResultIdx))
+      if (blockedStripIndices.has(resultImageIndex)) continue
       if (seenResultIndices.has(resultImageIndex)) continue
       seenResultIndices.add(resultImageIndex)
     }
@@ -1854,11 +1905,40 @@ export async function syncStaticSiteGallerySource(
         }
       }
 
-      let stored: { r2Key: string; mime: string; bytes: number; sha256: string } | null = null
+      let stored: {
+        r2Key: string
+        mime: string
+        bytes: number
+        sha256: string
+        width: number | null
+        height: number | null
+      } | null = null
       if (effectiveImageUrl) {
+        if (isExtremeSlicedStripImage(entry.width, entry.height)) {
+          alreadyExists += 1
+          itemResults.push({
+            externalId: entry.externalId,
+            title: entry.title,
+            status: 'skipped_duplicate',
+            error: '跳过不完整超长切图分片',
+          })
+          return
+        }
         try {
           stored = await downloadExternalImageToGalleryR2(effectiveImageUrl, itemId, env)
           uploadedKey = stored.r2Key
+          if (isExtremeSlicedStripImage(entry.width ?? stored.width, entry.height ?? stored.height)) {
+            await env.BUCKET.delete(stored.r2Key).catch(() => {})
+            uploadedKey = null
+            alreadyExists += 1
+            itemResults.push({
+              externalId: entry.externalId,
+              title: entry.title,
+              status: 'skipped_duplicate',
+              error: '跳过不完整超长切图分片',
+            })
+            return
+          }
           const dupInBatch = batchSha256Set.has(stored.sha256)
           const dupByHash = dupInBatch
             ? { id: 'batch-dup' }
@@ -1930,7 +2010,9 @@ export async function syncStaticSiteGallerySource(
         promptSource = 'none'
       }
 
-      const aspectRatio = inferAspectRatioFromDims(entry.width, entry.height)
+      const resolvedWidth = entry.width ?? stored?.width ?? null
+      const resolvedHeight = entry.height ?? stored?.height ?? null
+      const aspectRatio = inferAspectRatioFromDims(resolvedWidth ?? undefined, resolvedHeight ?? undefined)
       const normalizedCategory = normalizeGalleryCategory(category)
       const creationKind =
         storedRefs.length > 0 || entry.hintedCreationKind === 'i2i_redraw' ? 'i2i_redraw' : 't2i'
@@ -1970,8 +2052,8 @@ export async function syncStaticSiteGallerySource(
           entry.promptZh,
           promptSource,
           aspectRatio,
-          entry.width ?? null,
-          entry.height ?? null,
+          resolvedWidth,
+          resolvedHeight,
           entry.profileName || noteModelHint || tweetMeta?.profileName || null,
           stored?.r2Key ?? '',
           stored?.r2Key ?? '',
@@ -2167,24 +2249,80 @@ export async function getGalleryNsfwScanStatus(db: D1Database): Promise<AdminGal
 }
 
 async function loadR2ImageForNsfwScan(
-  bucket: R2Bucket,
+  env: Env,
   imageR2Key: string
-): Promise<{ mime: string; base64: string } | null> {
+): Promise<{ mime: string; base64: string; byteLength: number } | null> {
   const thumbKey = deriveThumbR2Key(imageR2Key)
-  let obj: R2ObjectBody | null = null
   if (thumbKey) {
-    obj = await bucket.get(thumbKey).catch(() => null)
+    const thumbObj = await env.BUCKET.get(thumbKey).catch(() => null)
+    if (thumbObj) {
+      if (thumbObj.size > 0 && thumbObj.size <= 1.5 * 1024 * 1024) {
+        const bytes = new Uint8Array(await thumbObj.arrayBuffer())
+        if (bytes.length > 0) {
+          const detected = detectImageFormat(bytes)
+          const mime = detected?.mime || thumbObj.httpMetadata?.contentType || 'image/webp'
+          return { mime, base64: bytesToBase64(bytes), byteLength: bytes.byteLength }
+        }
+      } else {
+        await thumbObj.body?.cancel().catch(() => {})
+      }
+    }
   }
-  if (!obj) {
-    obj = await bucket.get(imageR2Key).catch(() => null)
+
+  const origObj = await env.BUCKET.get(imageR2Key).catch(() => null)
+  if (!origObj) return null
+  if (origObj.size <= 0 || origObj.size > 15 * 1024 * 1024) {
+    await origObj.body?.cancel().catch(() => {})
+    return null
   }
-  if (!obj) return null
-  if (obj.size <= 0 || obj.size > 6 * 1024 * 1024) return null
-  const bytes = new Uint8Array(await obj.arrayBuffer())
+
+  // 未生成缩略图的大原图直接流式喂给 Cloudflare Images 缩放为 560px WebP，避免多张数 MB PNG 撑爆 Worker 128MB 内存
+  if (env.IMAGES && origObj.size > 180 * 1024 && origObj.body) {
+    try {
+      const transformed = await env.IMAGES.input(origObj.body)
+        .transform({ width: 560, fit: 'scale-down' })
+        .output({ format: 'image/webp', quality: 80 })
+      const thumbBytes = new Uint8Array(await transformed.response().arrayBuffer())
+      if (thumbBytes.byteLength > 0) {
+        if (thumbKey && thumbBytes.byteLength < origObj.size) {
+          await env.BUCKET.put(thumbKey, thumbBytes, {
+            httpMetadata: {
+              contentType: 'image/webp',
+              cacheControl: 'public, max-age=31536000, immutable',
+            },
+          }).catch(() => {})
+        }
+        return {
+          mime: 'image/webp',
+          base64: bytesToBase64(thumbBytes),
+          byteLength: thumbBytes.byteLength,
+        }
+      }
+    } catch {
+      // IMAGES 失败时若原图不大则重新拉取降级处理
+      const retryObj = await env.BUCKET.get(imageR2Key).catch(() => null)
+      if (!retryObj) return null
+      if (retryObj.size <= 0 || retryObj.size > 2.5 * 1024 * 1024) {
+        await retryObj.body?.cancel().catch(() => {})
+        return null
+      }
+      const bytes = new Uint8Array(await retryObj.arrayBuffer())
+      if (bytes.length === 0) return null
+      const detected = detectImageFormat(bytes)
+      const mime = detected?.mime || retryObj.httpMetadata?.contentType || 'image/webp'
+      return { mime, base64: bytesToBase64(bytes), byteLength: bytes.byteLength }
+    }
+  }
+
+  if (origObj.size > 2.5 * 1024 * 1024) {
+    await origObj.body?.cancel().catch(() => {})
+    return null
+  }
+  const bytes = new Uint8Array(await origObj.arrayBuffer())
   if (bytes.length === 0) return null
   const detected = detectImageFormat(bytes)
-  const mime = detected?.mime || obj.httpMetadata?.contentType || 'image/webp'
-  return { mime, base64: bytesToBase64(bytes) }
+  const mime = detected?.mime || origObj.httpMetadata?.contentType || 'image/webp'
+  return { mime, base64: bytesToBase64(bytes), byteLength: bytes.byteLength }
 }
 
 /**
@@ -2276,25 +2414,26 @@ export async function scanGalleryBatchForNsfw(
   }
   const loaded: LoadedCandidate[] = []
   const missingIds: string[] = []
+  const MAX_BATCH_RAW_BYTES = 3 * 1024 * 1024
+  let batchRawBytes = 0
 
-  const fetched = await Promise.all(
-    candidates.map(async (row) => ({
-      row,
-      img: await loadR2ImageForNsfwScan(env.BUCKET, row.image_r2_key),
-    }))
-  )
-  for (const entry of fetched) {
-    if (entry.img) {
-      loaded.push({
-        row: entry.row,
-        id: entry.row.id,
-        title: entry.row.title || '未命名作品',
-        mime: entry.img.mime,
-        base64: entry.img.base64,
-      })
-    } else {
-      missingIds.push(entry.row.id)
+  for (const row of candidates) {
+    const img = await loadR2ImageForNsfwScan(env, row.image_r2_key)
+    if (!img) {
+      missingIds.push(row.id)
+      continue
     }
+    if (loaded.length > 0 && batchRawBytes + img.byteLength > MAX_BATCH_RAW_BYTES) {
+      break
+    }
+    batchRawBytes += img.byteLength
+    loaded.push({
+      row,
+      id: row.id,
+      title: row.title || '未命名作品',
+      mime: img.mime,
+      base64: img.base64,
+    })
   }
 
   type VisionAuditJudgment = {
@@ -2492,7 +2631,8 @@ export async function scanGalleryBatchForNsfw(
 
   // 定向按作者扫描时，被迁出 gallery 的条目会从 gallery 结果集中消失，因此下一页偏移只需加留在 gallery 中的数量
   const movedCount = movedToCostume + movedToPose
-  const nextAuthorOffset = authorOffset + Math.max(0, candidates.length - movedCount)
+  const processedCount = loaded.length + missingIds.length
+  const nextAuthorOffset = authorOffset + Math.max(0, processedCount - movedCount)
   let authorRemaining = 0
   if (cleanAuthor) {
     const remRow = await env.DB.prepare(
